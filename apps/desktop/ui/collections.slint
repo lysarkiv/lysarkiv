@@ -6,7 +6,8 @@
 // exist as items. This file also has the New Collection… dialog (with its
 // Rename, Move to Set and Delete variants), the Add to Collection… picker
 // and the Info panel's Collections row.
-import { LineEdit, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { DialogButton, GroupRow } from "settings-sync.slint";
@@ -241,7 +242,7 @@ component SidebarRowView inherits Rectangle {
         padding-right: Metrics.space-sm;
         padding-top: 1px;
         padding-bottom: 1px;
-        LineEdit {
+        Field {
             text <=> KeywordState.filter;
             placeholder-text: "Filter keywords";
             font-size: Metrics.font-sm;
@@ -771,7 +772,7 @@ export component CollectionDialog inherits Rectangle {
                 }
                 if root.naming: DialogField {
                     label: "Name";
-                    LineEdit {
+                    Field {
                         horizontal-stretch: 1;
                         text <=> CollectionState.dialog-name;
                         font-size: Metrics.font-body;
@@ -947,7 +948,7 @@ export component CollectionPicker inherits Rectangle {
                     }
                     reject
                 }
-                LineEdit {
+                Field {
                     width: parent.width;
                     height: parent.height;
                     placeholder-text: "Filter collections";

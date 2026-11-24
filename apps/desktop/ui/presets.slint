@@ -4,7 +4,7 @@
 // folder, so a group or a preset appears without UI changes, and runs
 // `develop.preset.*` for every action here.
 
-import { LineEdit } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, IconButton, LayoutState } from "layout.slint";
@@ -302,7 +302,7 @@ component PresetRowView inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.renaming: LineEdit {
+        if root.renaming: Field {
             horizontal-stretch: 1;
             text: root.item.name;
             font-size: Metrics.font-body;
@@ -717,7 +717,7 @@ export component PresetDialog inherits Rectangle {
                 }
                 if root.saving: DialogField {
                     label: "Name";
-                    LineEdit {
+                    Field {
                         horizontal-stretch: 1;
                         text <=> PresetState.dialog-name;
                         font-size: Metrics.font-body;
@@ -752,7 +752,7 @@ export component PresetDialog inherits Rectangle {
                 }
                 if PresetState.new-group && (PresetState.dialog == "save" || PresetState.dialog == "move"): DialogField {
                     label: "";
-                    LineEdit {
+                    Field {
                         horizontal-stretch: 1;
                         text <=> PresetState.dialog-group;
                         placeholder-text: "Group name";

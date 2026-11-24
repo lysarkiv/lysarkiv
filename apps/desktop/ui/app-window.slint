@@ -1,4 +1,5 @@
 import { Appearance, Metrics, Palette, Theme } from "theme.slint";
+import { Palette as StdPalette } from "std-widgets.slint";
 import { AvailabilityStatus } from "primitives.slint";
 import { AppHeader } from "header.slint";
 import { LayoutState, Splitter } from "layout.slint";
@@ -87,7 +88,13 @@ export component AppWindow inherits Window {
         self.window-width = self.width;
         self.window-height = self.height;
     }
-    init => { self.measure-window(); }
+    init => {
+        // The app is dark whatever the system's appearance: std-widgets'
+        // remaining controls (buttons, combo boxes, check boxes) follow
+        // the system's unless told otherwise. Text fields are our Field.
+        StdPalette.color-scheme = ColorScheme.dark;
+        self.measure-window();
+    }
     changed width => { self.measure-window(); }
     changed height => { self.measure-window(); }
 

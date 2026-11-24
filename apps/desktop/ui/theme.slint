@@ -364,6 +364,11 @@ export global Metrics {
     out property <length> dropdown-popup-gap: 2px;
     out property <length> dropdown-shadow-blur: 8px;
     out property <length> field-height: 22px;
+    // The shared text field (field.slint): as tall as a sheet's buttons
+    // where there is room, shrinking to a row's height in a list, and as
+    // wide at least as std-widgets' LineEdit was.
+    out property <length> text-field-height: 26px;
+    out property <length> text-field-min-width: 160px;
     // The spot tool's toolbar sliders and their readouts (spots.slint).
     out property <length> spot-slider-width: 120px;
     out property <length> spot-value-min-width: 48px;
