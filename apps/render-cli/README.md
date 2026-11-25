@@ -72,6 +72,7 @@ behind.
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
 | `--no-metadata` | Write no metadata: no EXIF, GPS, XMP or IPTC |
 | `--strip-gps` | Write metadata without the GPS position |
+| `--keywords K` | `hierarchy` (default): the file's keywords plus its `lr:hierarchicalSubject` paths; `leaves`: the keywords alone, no paths |
 
 `--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for

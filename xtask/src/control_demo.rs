@@ -38,8 +38,12 @@
 //!    path and a pasted `|` path make Places › Denmark › Copenhagen and
 //!    Aarhus in KEYWORDS with counts that include the levels below and the
 //!    selection's checkboxes; Denmark as the source shows both photos; a
-//!    rename is undone in one step, and every keyword step is undone; the
-//!    folder is the source again;
+//!    rename is undone in one step; with Denmark left out of exports and
+//!    København a synonym of Copenhagen, the photo exports (#228 step 3)
+//!    as Copenhagen, Places and København with the path `Places` (cut at
+//!    Denmark) with hierarchy, and as Copenhagen alone and no paths with
+//!    leaves only, read back from the JPEGs; every keyword step is undone;
+//!    the folder is the source again;
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id, a two-finger drag (`ui.scroll`)
 //!    pans at 100 % without zooming (#119), Z glides Fit ↔ 100 % (#71)
@@ -584,7 +588,7 @@ fn demo(
     filter(&mut client, photos)?;
     collections(&mut client, photos, folder)?;
     folders(&mut client, photos, folder, dir)?;
-    keywords(&mut client, photos, folder)?;
+    keywords(&mut client, photos, folder, dir)?;
     relink(&mut client, photos, folder, dir)?;
 
     // 3. Develop.
@@ -4991,6 +4995,15 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
 /// Exports the open photo into a new `folder` and returns the JPEG's bytes.
 /// `size` is `original` or a long edge in pixels.
 fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    export_with(client, folder, json!({ "size": size }))
+}
+
+/// [`export_once`] with `export.start`'s parameters.
+fn export_with(
+    client: &mut Client,
+    folder: &Path,
+    start: Value,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     fs::create_dir_all(folder)?;
     client.execute("export.open", json!({}))?;
     client.execute(
@@ -4998,7 +5011,7 @@ fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>
         json!({ "path": folder.to_str().ok_or("the export path is not UTF-8")? }),
     )?;
     let started = Instant::now();
-    client.execute("export.start", json!({ "size": size }))?;
+    client.execute("export.start", start)?;
     let deadline = Instant::now() + Duration::from_millis(SETTLE_TIMEOUT_MS);
     loop {
         let inspect = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -6145,9 +6158,16 @@ fn folders(
 /// Places › Denmark › Copenhagen (and Aarhus) in the sidebar's KEYWORDS,
 /// whose counts include the levels below and whose checkboxes show the
 /// selection's; Denmark as the source shows the photos of both; a rename
-/// is one undo step; then every step is undone, leaving step 1's keywords.
-/// `02-keywords-add.png`, `02-keywords-denmark.png`.
-fn keywords(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Box<dyn Error>> {
+/// is one undo step; the photo exports with each Keywords choice (step 3)
+/// into this step's own folders under `dir`; then every step is undone,
+/// leaving step 1's keywords. `02-keywords-add.png`,
+/// `02-keywords-denmark.png`.
+fn keywords(
+    client: &mut Client,
+    photos: u64,
+    folder: &Path,
+    dir: &Path,
+) -> Result<(), Box<dyn Error>> {
     let inspect = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
         Ok(client.call("ui.inspect", json!({}))?["library"].clone())
     };
@@ -6262,6 +6282,7 @@ fn keywords(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Box<d
         keyword(client, "Copenhagen").is_ok(),
         "one undo step renames it back",
     )?;
+    steps += keyword_export(client, &denmark, &copenhagen, dir)?;
 
     for _ in 0..steps {
         client.execute("library.undo", json!({}))?;
@@ -6288,6 +6309,84 @@ fn keywords(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Box<d
     )?;
     client.execute("library.select", json!({ "index": 0 }))?;
     Ok(())
+}
+
+/// Export with the keyword hierarchy (#228 step 3): Denmark left out of
+/// exports and København a synonym of Copenhagen, the selected photo is
+/// exported with leaves only and then with hierarchy (the default, so the
+/// remembered choice is as before), each into a fresh folder of this
+/// step's under `dir`, and read back. Other steps' keywords on the photo
+/// may be there too, so only these keywords are checked. Returns the
+/// undo steps it added.
+fn keyword_export(
+    client: &mut Client,
+    denmark: &Value,
+    copenhagen: &Value,
+    dir: &Path,
+) -> Result<usize, Box<dyn Error>> {
+    // Copenhagen's photo alone, whatever else Denmark holds.
+    client.execute(
+        "library.source",
+        json!({ "kind": "keyword", "id": copenhagen["id"] }),
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute(
+        "library.keyword.edit",
+        json!({ "keyword": denmark["id"], "export": false }),
+    )?;
+    client.execute(
+        "library.keyword.edit",
+        json!({ "keyword": copenhagen["id"], "synonyms": "København" }),
+    )?;
+    // The flat keywords and the paths of the exported JPEG.
+    type Written = (Vec<String>, Vec<String>);
+    let mut exported = |choice: &str| -> Result<Written, Box<dyn Error>> {
+        let folder = dir.join(format!("keywords-export-{choice}"));
+        let _ = fs::remove_dir_all(&folder);
+        let bytes = export_with(
+            client,
+            &folder,
+            json!({ "size": "256", "metadata": true, "keywords": choice }),
+        )?;
+        let inspect = client.call("ui.inspect", json!({}))?;
+        check(
+            inspect["export"]["keywords"] == choice,
+            &format!("the dialog keeps the {choice} choice"),
+        )?;
+        let embedded = raw_loader::read_jpeg_metadata(&bytes).embedded;
+        Ok((embedded.keywords, embedded.hierarchical_keywords))
+    };
+    let has = |list: &[String], name: &str| list.iter().any(|item| item == name);
+    let (leaves, leaf_paths) = exported("leaves")?;
+    eprintln!("keywords, leaves only: {leaves:?} {leaf_paths:?}");
+    check(
+        has(&leaves, "Copenhagen")
+            && !["Places", "Denmark", "København"]
+                .iter()
+                .any(|name| has(&leaves, name))
+            && leaf_paths.is_empty(),
+        "leaves only writes Copenhagen alone and no paths",
+    )?;
+    let (subjects, paths) = exported("hierarchy")?;
+    eprintln!("keywords, with hierarchy: {subjects:?} {paths:?}");
+    check(
+        ["Copenhagen", "Places", "København"]
+            .iter()
+            .all(|name| has(&subjects, name))
+            && !has(&subjects, "Denmark"),
+        "with hierarchy writes Copenhagen, Places and its synonym, not Denmark",
+    )?;
+    check(
+        has(&paths, "Places") && !paths.iter().any(|path| path.contains("Denmark")),
+        "the path is cut at the excluded Denmark",
+    )?;
+    client.execute(
+        "library.source",
+        json!({ "kind": "keyword", "id": denmark["id"] }),
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    Ok(2)
 }
 
 /// A disk image mounted under /Volumes standing in for Thomas's NAS share,

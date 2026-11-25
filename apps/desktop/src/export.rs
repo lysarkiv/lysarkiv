@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use catalog_sqlite::Availability;
 use render_core::export::{
     BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportJob, ExportOptions, ExportOutcome,
-    ExportSize, FilenameTemplate, OverwritePolicy, run_batch,
+    ExportSize, FilenameTemplate, KeywordExport, OverwritePolicy, run_batch,
 };
 use slint::ComponentHandle;
 
@@ -53,6 +53,8 @@ pub struct ExportSettings {
     pub metadata: bool,
     /// Leave the GPS position out of embedded metadata.
     pub strip_gps: bool,
+    /// Keywords with their hierarchy, or only the assigned ones (#228).
+    pub keywords: KeywordExport,
 }
 
 impl Default for ExportSettings {
@@ -65,6 +67,7 @@ impl Default for ExportSettings {
             policy: OverwritePolicy::default(),
             metadata: true,
             strip_gps: false,
+            keywords: KeywordExport::WithHierarchy,
         }
     }
 }
@@ -116,6 +119,11 @@ impl ExportSettings {
                         settings.strip_gps = on;
                     }
                 }
+                "keywords" => {
+                    if let Some(choice) = KeywordExport::parse(value) {
+                        settings.keywords = choice;
+                    }
+                }
                 _ => {}
             }
         }
@@ -138,6 +146,7 @@ impl ExportSettings {
         let _ = writeln!(text, "overwrite={}", self.policy.as_str());
         let _ = writeln!(text, "metadata={}", self.metadata);
         let _ = writeln!(text, "strip_gps={}", self.strip_gps);
+        let _ = writeln!(text, "keywords={}", self.keywords.as_str());
         text
     }
 
@@ -154,6 +163,23 @@ impl ExportSettings {
                 path.display()
             );
         }
+    }
+}
+
+/// The dialog's Keywords choice for `choice`: 0 with hierarchy, 1 leaves
+/// only.
+pub fn keywords_mode(choice: KeywordExport) -> i32 {
+    match choice {
+        KeywordExport::WithHierarchy => 0,
+        KeywordExport::LeavesOnly => 1,
+    }
+}
+
+pub fn keyword_choice(mode: i32) -> KeywordExport {
+    if mode == 1 {
+        KeywordExport::LeavesOnly
+    } else {
+        KeywordExport::WithHierarchy
     }
 }
 
@@ -284,6 +310,7 @@ impl ExportController {
         });
         state.set_metadata(settings.metadata);
         state.set_strip_gps(settings.strip_gps);
+        state.set_keywords_mode(keywords_mode(settings.keywords));
         state.set_dialog_open(true);
         self.edited();
     }
@@ -321,6 +348,7 @@ impl ExportController {
             policy,
             metadata: state.get_metadata(),
             strip_gps: state.get_strip_gps(),
+            keywords: keyword_choice(state.get_keywords_mode()),
         };
         if settings.folder.is_none() {
             return Err("Choose a destination folder.".to_owned());
@@ -391,6 +419,7 @@ impl ExportController {
                 quality: settings.quality,
                 metadata: settings.metadata,
                 strip_gps: settings.strip_gps,
+                keywords: settings.keywords,
             },
             folder: folder.clone(),
             template: FilenameTemplate::with_suffix(&settings.suffix).unwrap_or_default(),
@@ -710,11 +739,15 @@ pub fn jobs(
         let edits = editor.edits.borrow();
         if let Some(source) = editor.photo() {
             match edits.document().committed().to_edit_parameters() {
-                Ok(edits) => jobs.push(ExportJob {
-                    source,
-                    edits,
-                    descriptive: library.borrow().develop_descriptive(),
-                }),
+                Ok(edits) => {
+                    let (descriptive, keywords) = library.borrow().develop_export_metadata();
+                    jobs.push(ExportJob {
+                        source,
+                        edits,
+                        descriptive,
+                        keywords,
+                    });
+                }
                 Err(error) => left_out
                     .other
                     .push(format!("{}: {error}", file_name(&source))),
@@ -747,6 +780,7 @@ pub fn jobs(
                 source: photo.path.clone(),
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
+                keywords: library.export_keywords(photo),
             }),
             None => left_out.other.push(format!(
                 "{}: its develop settings cannot be read",
@@ -855,18 +889,22 @@ mod tests {
             policy: OverwritePolicy::Skip,
             metadata: false,
             strip_gps: true,
+            keywords: KeywordExport::LeavesOnly,
         };
         assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
-        // Settings saved before #191 embed metadata and keep GPS.
+        // Settings saved before #191 embed metadata and keep GPS, and
+        // before #228 write keywords with their hierarchy.
         let older = ExportSettings::parse("quality=80\n");
         assert!(older.metadata && !older.strip_gps);
+        assert_eq!(older.keywords, KeywordExport::WithHierarchy);
         let original = ExportSettings {
             size: ExportSize::Original,
             ..ExportSettings::default()
         };
         assert_eq!(ExportSettings::parse(&original.to_text()), original);
         let bad = ExportSettings::parse(
-            "size=0\nquality=101\nsuffix=a/b\noverwrite=never\nmetadata=no\nstrip_gps=1\nx=y",
+            "size=0\nquality=101\nsuffix=a/b\noverwrite=never\nmetadata=no\nstrip_gps=1\n\
+             keywords=flat\nx=y",
         );
         assert_eq!(bad, ExportSettings::default());
         assert_eq!(

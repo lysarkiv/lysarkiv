@@ -65,7 +65,7 @@ use library_index::{
     VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
 };
 use lightroom_import::thumbnails::LightroomThumbnails;
-use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField};
+use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField, ExportKeywords};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use crate::{
@@ -2508,11 +2508,29 @@ impl LibraryController {
     }
 
     /// The catalog's descriptive metadata for the photo open in Develop, if
-    /// it is edited there; exports embed it in place of the file's own.
-    pub fn develop_descriptive(&self) -> Option<Descriptive> {
-        let id = self.develop_photo.as_ref()?;
-        let row = *self.row_of.get(id)?;
-        self.rows[row].effective_descriptive().cloned()
+    /// it is edited there, and its keywords as an export writes them;
+    /// exports embed them in place of the file's own.
+    pub fn develop_export_metadata(&self) -> (Option<Descriptive>, Option<ExportKeywords>) {
+        let Some(photo) = self
+            .develop_photo
+            .as_ref()
+            .and_then(|id| self.row_of.get(id))
+            .map(|&row| &self.rows[row])
+        else {
+            return (None, None);
+        };
+        (
+            photo.effective_descriptive().cloned(),
+            self.export_keywords(photo),
+        )
+    }
+
+    /// `photo`'s keywords as an export writes them, from the keyword tree
+    /// and its flags (#228); `None` for a photo without catalog metadata,
+    /// whose file's own keywords are written.
+    pub fn export_keywords(&self, photo: &LibraryPhoto) -> Option<ExportKeywords> {
+        photo.descriptive.as_ref()?;
+        Some(self.keywords.tree.export_keywords(&photo.keywords.assigned))
     }
 
     /// The photos an Info panel edit applies to: on the stage the photo it

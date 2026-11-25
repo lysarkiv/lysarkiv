@@ -426,6 +426,115 @@ fn merging_carries_photos_children_and_synonyms() {
     ));
 }
 
+/// What an export writes (#228, step 3) for a Lightroom-style tree:
+/// `Places › Denmark › Copenhagen` with Denmark excluded and København a
+/// synonym of Copenhagen, a client keyword under an excluded level, a
+/// keyword that does not export its parents or synonyms, and a private one.
+#[test]
+fn export_keywords_follow_the_flags_and_cut_paths_at_excluded_levels() {
+    let workspace = Workspace::new("export");
+    let (mut library, ids) = catalog_with_photos(&workspace, 2);
+    library
+        .assign_keywords(
+            &ids[..1],
+            &[path("Places > Denmark > Copenhagen"), path("places")],
+            &[],
+        )
+        .expect("first");
+    library
+        .assign_keywords(
+            &ids[1..],
+            &[
+                path("Places > Italy > Rome"),
+                path("Clients > ACME > Brief"),
+                path("People > Family > Anna"),
+                path("to print"),
+            ],
+            &[],
+        )
+        .expect("second");
+    let tree = library.keyword_tree().expect("tree");
+    let edit = |library: &mut Library, typed: &str, edit: KeywordEdit| {
+        library
+            .edit_keyword(find(&tree, typed), &edit)
+            .unwrap_or_else(|error| panic!("{typed}: {error}"));
+    };
+    let excluded = || KeywordEdit {
+        export: Some(false),
+        ..KeywordEdit::default()
+    };
+    edit(&mut library, "Places > Denmark", excluded());
+    edit(&mut library, "Clients > ACME", excluded());
+    edit(&mut library, "to print", excluded());
+    edit(
+        &mut library,
+        "Places > Denmark > Copenhagen",
+        KeywordEdit {
+            synonyms: Some(vec!["København".into(), "COPENHAGEN".into()]),
+            ..KeywordEdit::default()
+        },
+    );
+    edit(
+        &mut library,
+        "Places > Italy > Rome",
+        KeywordEdit {
+            synonyms: Some(vec!["Roma".into()]),
+            export_synonyms: Some(false),
+            ..KeywordEdit::default()
+        },
+    );
+    edit(
+        &mut library,
+        "People > Family > Anna",
+        KeywordEdit {
+            export_parents: Some(false),
+            ..KeywordEdit::default()
+        },
+    );
+    let tree = library.keyword_tree().expect("tree");
+    let exported = |id: &PhotoId| {
+        let photo = library.photo(id).expect("query").expect("photo");
+        tree.export_keywords(&photo.keywords.assigned)
+    };
+
+    let copenhagen = exported(&ids[0]);
+    assert_eq!(copenhagen.leaves, ["Copenhagen", "Places"]);
+    assert_eq!(
+        copenhagen.with_hierarchy,
+        ["Copenhagen", "Places", "København"],
+        "Denmark is excluded; Places and the synonym are written once"
+    );
+    assert_eq!(
+        copenhagen.paths,
+        ["Places"],
+        "the path is cut at the excluded Denmark"
+    );
+
+    let second = exported(&ids[1]);
+    assert_eq!(second.leaves, ["Anna", "Brief", "Rome"], "not to print");
+    assert_eq!(
+        second.with_hierarchy,
+        ["Anna", "Brief", "Rome", "Clients", "Italy", "Places"],
+        "no Family (Anna does not export parents), no ACME, no Roma"
+    );
+    assert_eq!(
+        second.paths,
+        ["People|Family|Anna", "Clients", "Places|Italy|Rome"]
+    );
+
+    // An excluded top level leaves no path, but the keyword stays flat.
+    edit(&mut library, "Clients", excluded());
+    let tree = library.keyword_tree().expect("tree");
+    let photo = library.photo(&ids[1]).expect("query").expect("photo");
+    let second = tree.export_keywords(&photo.keywords.assigned);
+    assert_eq!(
+        second.with_hierarchy,
+        ["Anna", "Brief", "Rome", "Italy", "Places"]
+    );
+    assert_eq!(second.paths, ["People|Family|Anna", "Places|Italy|Rome"]);
+    assert_eq!(tree.export_keywords(&[]), Default::default());
+}
+
 #[test]
 fn deleting_takes_the_subtree_and_undo_puts_back_ids_and_photos() {
     let workspace = Workspace::new("delete");

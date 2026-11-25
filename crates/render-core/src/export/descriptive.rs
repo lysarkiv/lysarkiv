@@ -6,8 +6,16 @@
 //! Both carry the same fields: title, headline, caption, keywords,
 //! creators, copyright and the IPTC location. IIM is written as UTF-8
 //! (record 1:90) and cut to IIM's per-dataset lengths at a character
-//! boundary; XMP holds the full text. Hierarchical keywords, ratings and
-//! labels are not written.
+//! boundary; XMP holds the full text. XMP also carries the keyword paths
+//! (`lr:hierarchicalSubject`, `|`-separated, #228), which IIM has no field
+//! for. Ratings and labels are not written.
+//!
+//! Each segment holds at most 64 KiB. When the XMP packet is larger it is
+//! shortened in this order: keyword paths from the end, then the caption,
+//! then the flat keywords from the end; when the IIM record is larger its
+//! keywords are dropped from the end. Keyword lists come most important
+//! first (assigned keywords, then parents, then synonyms), so what goes is
+//! what matters least.
 
 use photo_metadata::Descriptive;
 
@@ -30,8 +38,7 @@ pub fn embed_descriptive(jpeg: Vec<u8>, descriptive: &Descriptive) -> Vec<u8> {
     if let Some(packet) = fitting_xmp_packet(descriptive) {
         push_segment(&mut segments, APP1, &[XMP_HEADER, packet.as_bytes()]);
     }
-    let resources = photoshop_resources(&iim_record(descriptive));
-    if PHOTOSHOP_HEADER.len() + resources.len() <= MAX_SEGMENT_BODY {
+    if let Some(resources) = fitting_photoshop_resources(descriptive) {
         push_segment(&mut segments, APP13, &[PHOTOSHOP_HEADER, &resources]);
     }
     let at = after_leading_app_segments(&jpeg);
@@ -58,6 +65,7 @@ fn has_content(descriptive: &Descriptive) -> bool {
     .iter()
     .any(|value| value.as_deref().is_some_and(|text| !text.trim().is_empty()))
         || !descriptive.keywords.is_empty()
+        || !descriptive.hierarchical_keywords.is_empty()
         || !descriptive.creators.is_empty()
 }
 
@@ -92,26 +100,52 @@ fn after_leading_app_segments(jpeg: &[u8]) -> usize {
     at
 }
 
-/// The XMP packet, shortened until it fits one `APP1` segment: the caption
-/// first, then keywords from the end. `None` if nothing makes it fit.
+/// The XMP packet, shortened until it fits one `APP1` segment: keyword
+/// paths from the end, then the caption, then keywords from the end. `None`
+/// if nothing makes it fit.
 fn fitting_xmp_packet(descriptive: &Descriptive) -> Option<String> {
     let mut descriptive = descriptive.clone();
     loop {
         let packet = xmp_packet(&descriptive);
-        if XMP_HEADER.len() + packet.len() <= MAX_SEGMENT_BODY {
+        let size = XMP_HEADER.len() + packet.len();
+        if size <= MAX_SEGMENT_BODY {
             return Some(packet);
         }
-        if let Some(caption) = descriptive.caption.as_mut().filter(|text| !text.is_empty()) {
+        let excess = size - MAX_SEGMENT_BODY;
+        if !descriptive.hierarchical_keywords.is_empty() {
+            pop_list_items(&mut descriptive.hierarchical_keywords, excess);
+        } else if let Some(caption) = descriptive.caption.as_mut().filter(|text| !text.is_empty()) {
             let keep = caption.chars().count() * 3 / 4;
             *caption = caption.chars().take(keep).collect();
-        } else if descriptive.keywords.pop().is_none() {
+        } else if descriptive.keywords.is_empty() {
             return None;
+        } else {
+            pop_list_items(&mut descriptive.keywords, excess);
         }
     }
 }
 
+/// Drops items from the end of `list` until the `rdf:li` elements they
+/// were written as add up to at least `excess` bytes (or the list is
+/// empty): the fewest that can make the packet `excess` bytes shorter.
+fn pop_list_items(list: &mut Vec<String>, excess: usize) {
+    let mut removed = 0;
+    while removed < excess {
+        let Some(item) = list.pop() else { return };
+        let item = item.trim();
+        if !item.is_empty() {
+            removed += xmp_list_item(item).len();
+        }
+    }
+}
+
+/// One `rdf:li` line of an XMP list.
+fn xmp_list_item(value: &str) -> String {
+    format!("     <rdf:li>{}</rdf:li>\n", escape(value))
+}
+
 /// An XMP packet with the descriptive fields in the Dublin Core, Photoshop
-/// and IPTC Core schemas.
+/// and IPTC Core schemas, and the keyword paths in Lightroom's.
 pub(crate) fn xmp_packet(descriptive: &Descriptive) -> String {
     let mut body = String::new();
     let mut alt = |name: &str, value: &Option<String>| {
@@ -136,12 +170,17 @@ pub(crate) fn xmp_packet(descriptive: &Descriptive) -> String {
         }
         body.push_str(&format!("   <{name}>\n    <rdf:{kind}>\n"));
         for value in values {
-            body.push_str(&format!("     <rdf:li>{}</rdf:li>\n", escape(value)));
+            body.push_str(&xmp_list_item(value));
         }
         body.push_str(&format!("    </rdf:{kind}>\n   </{name}>\n"));
     };
     list("dc:subject", "Bag", &descriptive.keywords);
     list("dc:creator", "Seq", &descriptive.creators);
+    list(
+        "lr:hierarchicalSubject",
+        "Bag",
+        &descriptive.hierarchical_keywords,
+    );
     let location = &descriptive.location;
     for (name, value) in [
         ("photoshop:Headline", &descriptive.headline),
@@ -162,7 +201,8 @@ pub(crate) fn xmp_packet(descriptive: &Descriptive) -> String {
          <rdf:Description rdf:about=\"\"\n    \
          xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n    \
          xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n    \
-         xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\">\n\
+         xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\"\n    \
+         xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">\n\
          {body}  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n\
          <?xpacket end=\"w\"?>"
     )
@@ -221,8 +261,13 @@ pub(crate) fn iim_record(descriptive: &Descriptive) -> Vec<u8> {
         }
     };
     text(OBJECT_NAME, descriptive.title.as_deref(), 64);
+    // Cutting to IIM's length can make two keywords the same.
+    let mut seen = std::collections::HashSet::new();
     for keyword in &descriptive.keywords {
-        text(KEYWORDS, Some(keyword), 64);
+        let keyword = truncate(keyword.trim(), 64);
+        if seen.insert(keyword.to_lowercase()) {
+            text(KEYWORDS, Some(keyword), 64);
+        }
     }
     for creator in &descriptive.creators {
         text(BY_LINE, Some(creator), 32);
@@ -255,6 +300,35 @@ fn truncate(text: &str, limit: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// The Photoshop resources with the IIM record, keywords dropped from the
+/// end until they fit one `APP13` segment. `None` if nothing makes it fit.
+fn fitting_photoshop_resources(descriptive: &Descriptive) -> Option<Vec<u8>> {
+    let mut keywords = descriptive.keywords.len();
+    loop {
+        let shortened;
+        let record = if keywords == descriptive.keywords.len() {
+            iim_record(descriptive)
+        } else {
+            shortened = Descriptive {
+                keywords: descriptive.keywords[..keywords].to_vec(),
+                ..descriptive.clone()
+            };
+            iim_record(&shortened)
+        };
+        let resources = photoshop_resources(&record);
+        if PHOTOSHOP_HEADER.len() + resources.len() <= MAX_SEGMENT_BODY {
+            return Some(resources);
+        }
+        // Each keyword dataset is at most 69 bytes: skip straight to a
+        // count that could fit, then one at a time.
+        let excess = PHOTOSHOP_HEADER.len() + resources.len() - MAX_SEGMENT_BODY;
+        if keywords == 0 {
+            return None;
+        }
+        keywords = keywords.saturating_sub(excess.div_ceil(5 + 64).max(1));
+    }
 }
 
 /// A Photoshop image resource block with one IPTC-NAA resource (0x0404).
@@ -364,10 +438,128 @@ mod tests {
         assert_eq!(embed_descriptive(jpeg(), &Descriptive::default()), jpeg());
         let only_rating = Descriptive {
             rating: Some(4),
-            hierarchical_keywords: vec!["a|b".into()],
+            label: Some("Red".into()),
             ..Descriptive::default()
         };
         assert_eq!(embed_descriptive(jpeg(), &only_rating), jpeg());
+    }
+
+    #[test]
+    fn keyword_paths_are_written_in_the_lightroom_namespace() {
+        let descriptive = Descriptive {
+            keywords: vec!["Copenhagen".into(), "Places".into()],
+            hierarchical_keywords: vec!["Places|Denmark|Copenhagen".into(), "R&D".into()],
+            ..Descriptive::default()
+        };
+        let packet = xmp_packet(&descriptive);
+        assert!(packet.contains("xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\""));
+        assert!(packet.contains("<rdf:li>R&amp;D</rdf:li>"));
+        let read =
+            raw_loader::read_jpeg_metadata(&embed_descriptive(jpeg(), &descriptive)).embedded;
+        assert_eq!(read.keywords, descriptive.keywords);
+        assert_eq!(
+            read.hierarchical_keywords,
+            descriptive.hierarchical_keywords
+        );
+        // Paths alone are content too.
+        let only_paths = Descriptive {
+            hierarchical_keywords: vec!["Places|Denmark".into()],
+            ..Descriptive::default()
+        };
+        let read = raw_loader::read_jpeg_metadata(&embed_descriptive(jpeg(), &only_paths)).embedded;
+        assert_eq!(read.hierarchical_keywords, ["Places|Denmark"]);
+    }
+
+    /// Paths go first, from the end; then the caption; flat keywords last.
+    #[test]
+    fn shortening_drops_paths_before_the_caption_and_keywords() {
+        // Sizes keep each list under the reader's cap of 1024 entries.
+        let pad = "x".repeat(40);
+        let keywords: Vec<String> = (0..600)
+            .map(|index| format!("keyword {index:04} {pad}"))
+            .collect();
+        let paths: Vec<String> = (0..2000)
+            .map(|index| format!("Places|Region {index:04} {pad}|Town {index:04} {pad}"))
+            .collect();
+        let descriptive = Descriptive {
+            caption: Some("A caption that stays whole.".into()),
+            keywords: keywords.clone(),
+            hierarchical_keywords: paths.clone(),
+            ..Descriptive::default()
+        };
+        let packet = fitting_xmp_packet(&descriptive).expect("fits");
+        assert!(XMP_HEADER.len() + packet.len() <= MAX_SEGMENT_BODY);
+        let read =
+            raw_loader::read_jpeg_metadata(&embed_descriptive(jpeg(), &descriptive)).embedded;
+        assert_eq!(read.caption, descriptive.caption, "the caption is kept");
+        assert_eq!(read.keywords, keywords, "every flat keyword is kept");
+        let kept = read.hierarchical_keywords.len();
+        assert!(kept > 50 && kept < paths.len(), "{kept} paths");
+        assert_eq!(read.hierarchical_keywords, paths[..kept], "from the end");
+        let one_more = Descriptive {
+            hierarchical_keywords: paths[..kept + 1].to_vec(),
+            ..descriptive.clone()
+        };
+        assert!(XMP_HEADER.len() + xmp_packet(&one_more).len() > MAX_SEGMENT_BODY);
+
+        // With more keywords than fit, the paths are all gone first.
+        let many: Vec<String> = (0..5000)
+            .map(|index| format!("keyword {index:05} {pad}"))
+            .collect();
+        let descriptive = Descriptive {
+            keywords: many.clone(),
+            hierarchical_keywords: paths,
+            ..Descriptive::default()
+        };
+        let read =
+            raw_loader::read_jpeg_metadata(&embed_descriptive(jpeg(), &descriptive)).embedded;
+        assert!(read.hierarchical_keywords.is_empty());
+        let kept = read.keywords.len();
+        assert!(kept > 500 && kept < many.len(), "{kept} keywords");
+        assert_eq!(read.keywords, many[..kept]);
+    }
+
+    /// IIM keeps as many keywords as fit one segment, from the start, and
+    /// does not repeat one that cutting to 64 bytes made the same.
+    #[test]
+    fn iim_keywords_are_dropped_from_the_end_to_fit() {
+        let many: Vec<String> = (0..2000)
+            .map(|index| format!("{index:05} {}", "x".repeat(58)))
+            .collect();
+        let descriptive = Descriptive {
+            title: Some("Kept".into()),
+            keywords: many.clone(),
+            ..Descriptive::default()
+        };
+        let resources = fitting_photoshop_resources(&descriptive).expect("fits");
+        assert!(PHOTOSHOP_HEADER.len() + resources.len() <= MAX_SEGMENT_BODY);
+        let mut only_iim = vec![0xff, 0xd8];
+        push_segment(&mut only_iim, APP13, &[PHOTOSHOP_HEADER, &resources]);
+        only_iim.extend_from_slice(&[0xff, 0xd9]);
+        let read = raw_loader::read_jpeg_metadata(&only_iim).embedded;
+        assert_eq!(read.title.as_deref(), Some("Kept"));
+        let kept = read.keywords.len();
+        assert!(kept > 900 && kept < many.len(), "{kept} keywords");
+        assert_eq!(read.keywords, many[..kept]);
+        // One dataset more would not have fitted.
+        let one_more = Descriptive {
+            keywords: many[..kept + 1].to_vec(),
+            ..descriptive.clone()
+        };
+        let resources = photoshop_resources(&iim_record(&one_more));
+        assert!(PHOTOSHOP_HEADER.len() + resources.len() > MAX_SEGMENT_BODY);
+
+        let long = format!("{}a", "ø".repeat(32));
+        let same_when_cut = Descriptive {
+            keywords: vec![long.clone(), format!("{}b", "ø".repeat(32)), "Ø".repeat(32)],
+            ..Descriptive::default()
+        };
+        let record = iim_record(&same_when_cut);
+        let count = record
+            .windows(3)
+            .filter(|window| *window == [IIM_MARKER, 2, KEYWORDS])
+            .count();
+        assert_eq!(count, 1, "ø×32 three times, cut and folded");
     }
 
     #[test]
