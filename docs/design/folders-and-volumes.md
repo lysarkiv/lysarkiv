@@ -1,7 +1,8 @@
 # Design proposal: folders, volumes, offline originals and relinking (#227)
 
 **Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
-Steps 1 (Volumes, #232) and 2 (Sidebar and Folders) are implemented; see
+Steps 1 (Volumes, #232) to 5 (Lightroom roots and offline import) are
+implemented; see
 [technical-direction.md](../technical-direction.md#folders-and-the-library-sidebar-227-step-2)
 for what step 2 deferred (Volume Info…, Remove from Catalog…, Find Missing
 Folder…, the rows' ⋯ button and the sidebar's filter field) and its
@@ -628,9 +629,12 @@ catalog's photos, and skips images found nowhere as missing. With volumes:
   unknown kind named after the `/Volumes/<name>` component. Lightroom's
   root folder table records an absolute path and a display name; no
   volume identifier was found in the columns studied so far. Step 5
-  re-checks a copy of Thomas's catalog for one (read-only, by SQLite
-  introspection, as the rest of the schema was learnt). If one exists,
-  it seeds the volume's identity.
+  re-checked a copy of Thomas's catalog (read-only, by SQLite
+  introspection) and found none. `AgLibraryRootFolder` has only ids,
+  `absolutePath`, `name` and `relativePathFromCatalog`. The
+  `AgLibrary_volumeInfo` entry of `Adobe_variablesTable` has a name,
+  sizes and an offline flag per mount path. So the volume monitor binds
+  the identity when the volume first mounts.
 - **Offline shares import as offline.** When a root's folder is not
   found and its path is on a volume that is not mounted (no
   `/Volumes/<name>`, or one with another identity), its images are not
@@ -1264,10 +1268,11 @@ flowchart LR
 | 2. Sidebar and Folders | The Library sidebar shell (CATALOG and FOLDERS; COLLECTIONS and KEYWORDS arrive with #228), the tree, counts, sources and the header label, Library ▸ Include Subfolders, Tab, Add Folder to Catalog…, the Library menu, nested catalogued folders; the scan scheduler (per-volume walks, scopes, background sync on mount); `getattrlistbulk` listing and the SMB measurement; `library.source`, `library.folder.*`, `library.sidebar` | Every catalogued folder, grouped by volume, one click away |
 | 3. Offline previews | The durable store (all thumbnails of network and external photos, and offline previews); the `preview` kind (2048 px, embedded and developed); the per-volume policy and rules, the budget with least-recently-shown eviction and the low-disk guard, the background pass, Offline Previews…, Available Offline and Not Offline on folders (and on collections once #228 has them), `library.previews.*`; stand-ins from the store; the Loupe, Compare and Survey offline with the "thumbnail only" and "Lightroom preview" cases; the availability filter's new choices; Develop's read-only notice with Connect; the export dialog's skip report; ↻ badges for settings applied offline; measured sizes and times on Thomas's share | Browsing his picks on the train at full size, and every other photo as a thumbnail that says so |
 | 4. Missing and relinking | Find Missing Folder… and Locate…, the relink plan and sheet, merging duplicates, `move_candidates` and the banner, Missing Photos, Remove from Catalog…, undo steps | rsync, trash, one click |
-| 5. Lightroom roots and offline import | Roots as catalogued folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a catalog copy for volume ids | His Lightroom tree, NAS included, while the NAS is off |
+| 5. Lightroom roots and offline import | Roots as catalogued folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a catalog copy for volume ids (none found) | His Lightroom tree, NAS included, while the NAS is off |
 | Later | Move to… with its journal; FSEvents catch-up for local volumes; offline editing from stored proxies; choosing several folders as one source; duplicates | Each its own issue |
 
-Steps 3 and 4 are independent once step 2 has landed. #228's
+Steps 1 to 5 have landed; only *Later* remains, each part as its own
+issue. Steps 3 and 4 are independent once step 2 has landed. #228's
 Collections section needs step 2's sidebar shell; if collections are
 wanted first, the shell can land with #228's step 1 instead and FOLDERS
 joins it later.

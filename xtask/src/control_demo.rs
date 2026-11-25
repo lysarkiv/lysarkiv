@@ -292,7 +292,8 @@ pub struct Options {
     /// The folder to open instead of the RAW fixtures. Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
-    /// Run only this step (`offline` or `relink`), in one launch.
+    /// Run only this step (`offline`, `relink` or `lightroom-offline`), in
+    /// one launch.
     only: Option<String>,
 }
 
@@ -306,7 +307,7 @@ impl Options {
                 "--keep-open" => options.keep_open = true,
                 "--only" => {
                     let step = arguments.next().ok_or("--only needs a step")?;
-                    if !matches!(step.as_str(), "offline" | "relink") {
+                    if !matches!(step.as_str(), "offline" | "relink" | "lightroom-offline") {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
                     options.only = Some(step);
@@ -414,6 +415,25 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .spawn()?;
         Ok(App { child, quit: false })
     };
+    // The Lightroom offline import's own catalog, folder and volume
+    // (#227 step 5): nothing another step catalogues.
+    let offline_import = dir.join("lightroom-offline");
+    let launch_offline_import = |log: &Path| -> Result<App, Box<dyn Error>> {
+        let _ = fs::remove_file(dir.join("control.json"));
+        let start = offline_import.join("start");
+        fs::create_dir_all(&start)?;
+        launch_on(log, &offline_import.join("catalog.sqlite3"), &start)
+    };
+    if options.only.as_deref() == Some("lightroom-offline") {
+        let log = dir.join("app-lightroom-offline.log");
+        let mut app = launch_offline_import(&log)?;
+        let result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES));
+        app.stop();
+        if result.is_err() {
+            eprintln!("app log: {}", log.display());
+        }
+        return result;
+    }
     let launch = |log: &Path| launch_on(log, &dir.join("catalog.sqlite3"), &folder);
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
@@ -449,6 +469,14 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         let _ = fs::remove_file(dir.join("control.json"));
         app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
         result = lightroom_reference(&mut app, &dir, catalog);
+    }
+    if result.is_ok() {
+        // The fifth launch: a Lightroom catalog with a root on a volume
+        // that is not connected (#227 step 5).
+        app.stop();
+        log = dir.join("app-lightroom-offline.log");
+        app = launch_offline_import(&log)?;
+        result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES));
     }
     if result.is_ok() {
         eprintln!("control demo passed; screenshots in {}", dir.display());
@@ -6557,10 +6585,224 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
     Ok(())
 }
 
+/// File ▸ Import Lightroom Catalog… with a root on a volume that is not
+/// connected (#227 step 5), in a launch of its own: the dry run names the
+/// volume and how many photos import as offline; the import adds the roots
+/// to FOLDERS and the photos as offline; Lightroom's previews become their
+/// thumbnails in the background; Choose… offers the volume for the root
+/// that is missing; and a disk image of that name, attached where the share
+/// would mount, is adopted: the same photos, now indexed, with the
+/// imported pick.
+fn lightroom_offline(
+    app: &mut App,
+    dir: &Path,
+    work: &Path,
+    fixtures: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let fixture = lightroom_import::synthetic::create_offline(&work.join("lightroom"))?;
+    let volume = fixture
+        .volume
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the volume has no name")?
+        .to_owned();
+    let lrcat = fs::read(&fixture.catalog)?;
+    let mut client = Client::connect(app, dir)?;
+    client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let wait = |client: &mut Client,
+                what: &str,
+                done: &dyn Fn(&Value) -> bool|
+     -> Result<(Value, u128), Box<dyn Error>> {
+        let started = Instant::now();
+        loop {
+            let inspect = client.call("ui.inspect", json!({}))?;
+            if done(&inspect) {
+                return Ok((inspect, started.elapsed().as_millis()));
+            }
+            if started.elapsed() > Duration::from_millis(SETTLE_TIMEOUT_MS) {
+                return Err(format!(
+                    "timed out waiting for {what}: lightroom {}, folders {}",
+                    inspect["lightroom"], inspect["library"]["folders"]
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let catalog_path = fixture
+        .catalog
+        .to_str()
+        .ok_or("the fixture path is not UTF-8")?
+        .to_owned();
+    let open = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
+        client.execute("lightroom.open", json!({ "path": catalog_path }))?;
+        let (inspect, _) = wait(client, "the dry run", &|inspect| {
+            inspect["lightroom"]["has_report"] == true && inspect["lightroom"]["busy"] == false
+        })?;
+        Ok(inspect["lightroom"].clone())
+    };
+    let root_of = |state: &Value, recorded: &str| -> Value {
+        state["roots"]
+            .as_array()
+            .and_then(|roots| roots.iter().find(|root| root["recorded"] == recorded))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let the_volume = |inspect: &Value| -> Value {
+        inspect["library"]["folders"]["volumes"]
+            .as_array()
+            .and_then(|volumes| {
+                volumes
+                    .iter()
+                    .find(|entry| entry["name"] == volume.as_str())
+            })
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    // The dry run.
+    let state = open(&mut client)?;
+    let offline = root_of(&state, &fixture.offline_root);
+    eprintln!(
+        "lightroom offline: {} imported as offline; {}",
+        state["counts"]["Imported as offline"], offline["status"]
+    );
+    check(
+        state["counts"]["Imported as offline"] == "3" && state["counts"]["Missing"] == "1",
+        "the dry run imports the volume's 3 photos as offline and misses 1",
+    )?;
+    check(
+        offline["offline"] == true
+            && offline["status"]
+                == format!("{volume}: not connected; 3 photos will be imported as offline")
+                    .as_str(),
+        &format!("the volume's root is not connected ({offline})"),
+    )?;
+    client.screenshot("10-lightroom-offline")?;
+    client.check_labelled("the Lightroom dialog with an offline root")?;
+
+    // The import, and Lightroom's previews as thumbnails.
+    client.execute("lightroom.import", json!({}))?;
+    let (inspect, _) = wait(&mut client, "the import", &|inspect| {
+        inspect["lightroom"]["dialog_open"] == false
+    })?;
+    let status = inspect["library"]["status"].as_str().unwrap_or_default();
+    eprintln!("lightroom offline: {status}");
+    check(
+        status.contains("4 added (3 offline)") && status.contains("2 new folders in FOLDERS"),
+        "the import adds 4 photos, 3 offline, and 2 folders",
+    )?;
+    let (inspect, took) = wait(&mut client, "Lightroom's thumbnails", &|inspect| {
+        let thumbnails = &inspect["lightroom"]["thumbnails"];
+        the_volume(inspect)["photos"] == 3
+            && thumbnails["made"].as_u64() >= Some(2)
+            && thumbnails["busy"] == false
+    })?;
+    let thumbnails = &inspect["lightroom"]["thumbnails"];
+    eprintln!("lightroom offline: thumbnails {thumbnails} after {took} ms");
+    check(
+        the_volume(&inspect)["state"] != "online"
+            && thumbnails["made"] == 2
+            && thumbnails["without_preview"] == 1
+            && thumbnails["failed"] == 0,
+        "Lightroom's previews give the 2 offline photos that have one a thumbnail",
+    )?;
+
+    // Choose… offers the volume for the missing root.
+    let state = open(&mut client)?;
+    let choice = state["root_choices"]
+        .as_array()
+        .and_then(|choices| {
+            choices
+                .iter()
+                .find(|choice| choice["label"] == format!("This root is on {volume}").as_str())
+        })
+        .and_then(|choice| choice["id"].as_str())
+        .and_then(|id| id.strip_prefix("volume-"))
+        .and_then(|id| id.parse::<i64>().ok())
+        .ok_or_else(|| format!("Choose… offers {volume} ({})", state["root_choices"]))?;
+    let gone = root_of(&state, &fixture.gone_root)["index"].clone();
+    client.execute(
+        "lightroom.remap",
+        json!({ "index": gone, "volume": choice }),
+    )?;
+    let (inspect, _) = wait(&mut client, "the root on the volume", &|inspect| {
+        inspect["lightroom"]["busy"] == false
+            && root_of(&inspect["lightroom"], &fixture.gone_root)["offline"] == true
+    })?;
+    let pinned = root_of(&inspect["lightroom"], &fixture.gone_root);
+    check(
+        pinned["status"]
+            == format!("{volume}: not connected; 1 photo will be imported as offline").as_str(),
+        &format!("Choose… points the missing root at {volume} ({pinned})"),
+    )?;
+    client.screenshot("10-lightroom-offline-choose")?;
+    client.execute("lightroom.cancel", json!({}))?;
+
+    // The share mounts: the first scan adopts the photos.
+    let share = work.join("share");
+    for file in &fixture.offline_files {
+        let target = share.join("Archive").join(file);
+        fs::create_dir_all(target.parent().ok_or("no parent")?)?;
+        let name = Path::new(file).file_name().ok_or("no file name")?;
+        fs::copy(fixtures.join(name), target)?;
+    }
+    let Some(mut disk) = DiskImage::attach_as_volume(work, &volume, &share)? else {
+        eprintln!("lightroom offline: no disk image at /Volumes/{volume}; adoption skipped");
+        client.call("app.quit", json!({}))?;
+        app.quit = true;
+        return Ok(());
+    };
+    let archive = disk.mount.join("Archive");
+    client.execute("library.volume.refresh", json!({}))?;
+    let (inspect, took) = wait(&mut client, "the share's adoption", &|inspect| {
+        let entry = the_volume(inspect);
+        entry["state"] == "online"
+            && entry["photos"] == 3
+            && entry["folders"][0]["missing"] == 0
+            && inspect["library"]["scans"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    })?;
+    eprintln!(
+        "lightroom offline: {volume} adopted after {took} ms: {}",
+        the_volume(&inspect)
+    );
+    let archive_text = archive.to_str().ok_or("the share is not UTF-8")?.to_owned();
+    client.execute("library.open_folder", json!({ "path": archive_text }))?;
+    let (inspect, _) = wait(&mut client, "the share's folder", &|inspect| {
+        inspect["library"]["photos"] == 3
+    })?;
+    let mut picked = 0;
+    for index in 0..3 {
+        client.execute("library.select", json!({ "index": index }))?;
+        let culling = client.call("ui.inspect", json!({}))?["library"]["culling"].clone();
+        if culling["flag"] == "pick" && culling["rating"] == 3 {
+            picked += 1;
+        }
+    }
+    check(
+        inspect["library"]["photos"] == 3 && picked == 1,
+        "the adopted photos keep the pick and rating imported from Lightroom",
+    )?;
+    client.screenshot("10-lightroom-offline-adopted")?;
+    check(
+        fs::read(&fixture.catalog)? == lrcat,
+        "the Lightroom catalog is unchanged",
+    )?;
+    client.call("app.quit", json!({}))?;
+    app.quit = true;
+    disk.detach()?;
+    Ok(())
+}
+
 /// A disk image attached for the offline previews step, detached when
 /// dropped.
 struct DiskImage {
     mount: PathBuf,
+    /// Attached at `mount` rather than at `/Volumes/<name>`.
+    at_mount: bool,
     attached: bool,
 }
 
@@ -6589,18 +6831,54 @@ impl DiskImage {
         image.push(".sparseimage");
         let mut disk = Self {
             mount,
+            at_mount: true,
             attached: false,
         };
         disk.reattach(Path::new(&image))?;
         Ok(Some(disk))
     }
 
+    /// An APFS image at `dir/<name>.dmg` named `name` with `contents`,
+    /// attached where macOS mounts it: `/Volumes/<name>`, as a share would
+    /// be, with its files there from the start. `None` where `hdiutil` is
+    /// unavailable or the name is taken.
+    fn attach_as_volume(
+        dir: &Path,
+        name: &str,
+        contents: &Path,
+    ) -> Result<Option<Self>, Box<dyn Error>> {
+        let mount = Path::new("/Volumes").join(name);
+        if !cfg!(target_os = "macos") || mount.exists() {
+            return Ok(None);
+        }
+        let image = dir.join(format!("{name}.dmg"));
+        let created = Command::new("hdiutil")
+            .args(["create", "-quiet", "-fs", "APFS", "-format", "UDRW"])
+            .args(["-volname", name, "-srcfolder"])
+            .arg(contents)
+            .arg(&image)
+            .status();
+        if !created.is_ok_and(|status| status.success()) {
+            return Ok(None);
+        }
+        let mut disk = Self {
+            mount,
+            at_mount: false,
+            attached: false,
+        };
+        disk.reattach(Path::new(&image))?;
+        check(disk.mount.is_dir(), "the disk image mounts under /Volumes")?;
+        Ok(Some(disk))
+    }
+
     fn reattach(&mut self, image: &Path) -> Result<(), Box<dyn Error>> {
-        let status = Command::new("hdiutil")
-            .args(["attach", "-quiet", "-mountpoint"])
-            .arg(&self.mount)
-            .arg(image)
-            .status()?;
+        let mut attach = Command::new("hdiutil");
+        attach.args(["attach", "-quiet"]);
+        // Not `-nobrowse`: the app ignores volumes the Finder hides.
+        if self.at_mount {
+            attach.arg("-mountpoint").arg(&self.mount);
+        }
+        let status = attach.arg(image).status()?;
         check(status.success(), "the demo share's disk image attaches")?;
         self.attached = true;
         Ok(())
@@ -7375,6 +7653,10 @@ mod tests {
         assert_eq!(
             parse(&["--only", "relink"]).map(|options| options.only),
             Ok(Some("relink".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--only", "lightroom-offline"]).map(|options| options.only),
+            Ok(Some("lightroom-offline".to_owned()))
         );
         assert!(parse(&["--only", "develop"]).is_err());
         assert_eq!(
