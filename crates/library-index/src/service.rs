@@ -49,8 +49,8 @@ use std::time::Duration;
 
 use catalog_sqlite::{
     CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
-    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome, Storage,
-    ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
+    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, PreviewOrigin, ScanId,
+    ScanOutcome, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
@@ -922,6 +922,10 @@ struct Job {
     path: PathBuf,
     identity: FileIdentity,
     previous_thumbnail: Option<String>,
+    /// Whether that thumbnail came from Lightroom's previews (a photo
+    /// imported while offline, #227 step 5): the photo is new here all
+    /// the same.
+    previous_lightroom: bool,
     /// Re-reads an indexed photo whose metadata an older extractor wrote. A
     /// failure is deferred rather than recorded, so a volume that goes away
     /// mid-scan leaves the photo indexed with what it had.
@@ -1315,6 +1319,11 @@ impl ScanContext {
                             .thumbnail
                             .as_ref()
                             .map(|thumbnail| thumbnail.cache_key.clone()),
+                        previous_lightroom: entry
+                            .photo
+                            .thumbnail
+                            .as_ref()
+                            .is_some_and(|thumbnail| thumbnail.origin == PreviewOrigin::Lightroom),
                         refresh,
                     });
                     outstanding += 1;
@@ -1515,7 +1524,7 @@ fn index_file(
     let orientation = inspection.capture.orientation;
     // A new photo the policy pins gets its offline preview from the
     // embedded preview already decoded here: one more encode, no extra read.
-    let wants_preview = job.previous_thumbnail.is_none()
+    let wants_preview = (job.previous_thumbnail.is_none() || job.previous_lightroom)
         && previews.is_some_and(|previews| previews.wants(&job.path));
     let mut offline_preview = None;
     let thumbnail = match inspection.preview {
@@ -1666,6 +1675,7 @@ mod tests {
                     change_token: String::new(),
                 },
                 previous_thumbnail: None,
+                previous_lightroom: false,
                 refresh: false,
             });
         }

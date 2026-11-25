@@ -66,8 +66,10 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "Choose Lightroom Folder…",
             "Matches the photos of the dry run's root folder `index` (as numbered in \
              `lightroom.root.<index>.choose`) under `path` instead of the folder Lightroom \
-             recorded, or under a folder chosen in the picker; `reset` goes back to the \
-             recorded folder.",
+             recorded, or under a folder chosen in the picker; `volume` points it at a \
+             volume that is not connected (its id, as in `ui.inspect`'s \
+             `lightroom.root_choices`), so its photos import as offline; `reset` goes \
+             back to the recorded folder.",
         )
         .param(ParamSpec::required(
             "index",
@@ -82,6 +84,14 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "reset",
             ParamKind::Bool,
             "Use the recorded folder again.",
+        ))
+        .param(ParamSpec::optional(
+            "volume",
+            ParamKind::Integer {
+                min: 1,
+                max: i64::MAX,
+            },
+            "A volume that is not connected.",
         )),
         when(app, import_idle),
         on_app_with(app, |app, params| {
@@ -90,6 +100,18 @@ pub fn register(registry: &Registry, app: &AppWindow) {
                 .map_err(|_| "index is out of range".to_owned())?;
             if !state.get_roots().iter().any(|root| root.index == index) {
                 return Err(format!("the report has no root folder {index}"));
+            }
+            if let Some(volume) = params.integer("volume") {
+                let choice = format!("volume-{volume}");
+                if !state
+                    .get_root_choices()
+                    .iter()
+                    .any(|item| item.id.as_str() == choice)
+                {
+                    return Err(format!("volume {volume} is connected or unknown"));
+                }
+                state.invoke_choose_root_volume(index, choice.into());
+                return Ok(());
             }
             match (params.bool("reset"), params.text("path")) {
                 (Some(true), _) => state.invoke_reset_root(index),
@@ -200,7 +222,9 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "Import from Lightroom",
             "Imports the dry run's matched photos under the chosen policy, with Lightroom's \
              keyword tree and collections, as one Library undo step, and links each photo to \
-             its Lightroom image. In the backfill's dialog, applies it.",
+             its Lightroom image. Lightroom's root folders join FOLDERS; photos on a volume \
+             that is not connected are imported as offline and get thumbnails from \
+             Lightroom's previews in the background. In the backfill's dialog, applies it.",
         ),
         when(app, |app| {
             dialog_idle(app) && app.global::<LightroomState>().get_problem().is_empty()

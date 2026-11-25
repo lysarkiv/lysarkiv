@@ -31,6 +31,7 @@ use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 use super::*;
 
 mod folder_checks;
+mod lightroom_checks;
 mod offline_checks;
 mod preset_checks;
 mod relink_checks;

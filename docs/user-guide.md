@@ -540,6 +540,16 @@ until you click **Import**.
    moved since Lightroom last saw it, click **Choose…** beside it and pick
    the folder it is now; the dry run matches again. **Reset** goes back to
    Lightroom's path.
+
+   A root on a disk or share that is not connected (for example a NAS
+   that is switched off) is not missing: it reads *Photos: not connected;
+   24,904 photos will be imported as offline*, and **Imported as offline**
+   counts them (see *Roots and offline photos* below). A root whose volume
+   *is* connected but whose folder is gone is still missing, and its
+   photos are skipped unless you choose its new folder. When this catalog
+   knows a volume that is not connected, **Choose…** also offers **This
+   root is on** *photo on nas*, so a root Lightroom recorded somewhere
+   else imports its photos as offline on that volume.
 3. The field table shows, for **Pick / reject**, **Rating**, **Colour
    label**, **Title**, **Caption**, **Keywords**, **Creator** and
    **Copyright**, how many photos have a value in Lightroom, how many of
@@ -605,9 +615,34 @@ undo step's name says how many.
 
 Each photo also keeps a link to its Lightroom image, which the **Info**
 panel (**I**) shows in a **Lightroom** section: the catalog, the path
-Lightroom recorded, and the photo's **Reference** (see below). Photos new
-to this catalog appear in the Library when you open their folder. Develop
+Lightroom recorded, and the photo's **Reference** (see below). Develop
 settings and virtual copies are not imported.
+
+### Roots and offline photos
+
+Lightroom's root folders become folders of this catalog: after the
+import they are listed under **FOLDERS** in the Library sidebar, each
+under its volume, so the tree matches Lightroom's. A root on
+`/Volumes/<name>` that this catalog does not know yet adds a volume of
+that name.
+
+Photos on a volume that is not connected are imported as **offline**: they
+are in the catalog with their culling, metadata, keywords and collections,
+and they show in the grid with the **OFFLINE** badge. Their thumbnails come
+from Lightroom's own previews: after the import, a background task takes
+a 512 px thumbnail of each from the catalog's `… Previews.lrdata`, the
+photos on screen first, and for the photos the volume's offline-preview
+policy keeps (by default the picked ones; see *Offline previews*) also
+Lightroom's larger preview, for the Loupe. A photo Lightroom has no
+preview of shows **No preview**. Nothing is written to Lightroom's files.
+
+When the disk or share is connected, the first scan finds the photos where
+Lightroom said they are: they keep everything imported, and get
+thumbnails of their own from the RAW files in place of Lightroom's.
+
+Importing a catalog again is safe: photos already imported are linked
+again rather than added twice, and a catalog imported before roots became
+folders gains its roots under **FOLDERS**.
 
 ### Photos imported before keywords and collections
 

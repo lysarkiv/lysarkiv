@@ -11,6 +11,7 @@
 import { Button, CheckBox, ComboBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
 
 // A line of the report: "Found on disk" and "91", with an optional detail.
 export struct LightroomCount {
@@ -28,6 +29,9 @@ export struct LightroomRoot {
     // The replacement folder, or "".
     folder: string,
     found: bool,
+    // On a volume that is not connected (#227 step 5): its new photos
+    // import as offline, so the status is not an error.
+    offline: bool,
     // "91 of 120 photos found".
     status: string,
 }
@@ -55,6 +59,10 @@ export global LightroomState {
     in property <bool> has-report: false;
     in property <[LightroomCount]> counts: [];
     in property <[LightroomRoot]> roots: [];
+    // Choose…'s choices when a volume is not connected (#227 step 5): a
+    // folder (`folder`), or "This root is on <volume>" (`volume-<id>`).
+    // Empty: Choose… picks a folder.
+    in property <[DropdownItem]> root-choices: [];
     in property <[LightroomField]> fields: [];
     // Lightroom's colour label names and the colour each becomes.
     in property <[LightroomCount]> labels: [];
@@ -86,6 +94,8 @@ export global LightroomState {
     // Picks the folder that stands in for a root.
     callback choose-root(int);
     callback use-root(int, string);
+    // Points a root at a volume that is not connected: `volume-<id>`.
+    callback choose-root-volume(int, string);
     // Goes back to the recorded path.
     callback reset-root(int);
     callback policy-changed();
@@ -169,7 +179,7 @@ component RootRow inherits VerticalLayout {
         }
         Body {
             text: root.folder.status;
-            color: root.folder.found ? Palette.muted : Palette.danger;
+            color: root.folder.found || root.folder.offline ? Palette.muted : Palette.danger;
             overflow: elide;
             horizontal-stretch: 1;
         }
@@ -180,12 +190,29 @@ component RootRow inherits VerticalLayout {
             accessible-id: "lightroom.root." + root.folder.index + ".reset";
             clicked => { LightroomState.reset-root(root.folder.index); }
         }
-        Button {
+        if LightroomState.root-choices.length == 0: Button {
             text: "Choose…";
             enabled: root.enabled;
             accessible-label: "Choose the Folder for " + root.folder.name + "…";
             accessible-id: "lightroom.root." + root.folder.index + ".choose";
             clicked => { LightroomState.choose-root(root.folder.index); }
+        }
+        if LightroomState.root-choices.length > 0: Dropdown {
+            width: Metrics.lightroom-choose-width;
+            popup-width: Metrics.lightroom-choose-popup-width;
+            items: LightroomState.root-choices;
+            current: "Choose…";
+            enabled: root.enabled;
+            id-prefix: "lightroom.root." + root.folder.index + ".choose";
+            accessible-label: "Choose the Folder or Volume for " + root.folder.name;
+            accessible-id: "lightroom.root." + root.folder.index + ".choose";
+            selected(item) => {
+                if item.id == "folder" {
+                    LightroomState.choose-root(root.folder.index);
+                } else {
+                    LightroomState.choose-root-volume(root.folder.index, item.id);
+                }
+            }
         }
     }
     Text {

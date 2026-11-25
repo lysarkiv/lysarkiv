@@ -227,6 +227,24 @@ pub fn view(view: ViewState) -> Value {
     })
 }
 
+/// The background task that makes offline photos' thumbnails from
+/// Lightroom's previews (#227 step 5); null when it is not running.
+pub fn lightroom_thumbnails(progress: Option<lightroom_import::thumbnails::Progress>) -> Value {
+    progress.map_or(Value::Null, |progress| {
+        json!({
+            "busy": progress.busy,
+            "queued": progress.queued,
+            "made": progress.made,
+            "without_preview": progress.without_preview,
+            "failed": progress.failed,
+            "references_queued": progress.references_queued,
+            "references": progress.references,
+            "elapsed_ms": progress.elapsed_ms,
+            "last_error": progress.last_error,
+        })
+    })
+}
+
 /// The Lightroom import dialog (#185): its dry-run report's counts by
 /// label (with "Lightroom previews"), the root folders, the per-field
 /// table and the notes, as shown.
@@ -245,6 +263,8 @@ pub fn lightroom(state: &LightroomState) -> Value {
                 "recorded": root.recorded.as_str(),
                 "folder": root.folder.as_str(),
                 "found": root.found,
+                // On a volume that is not connected (#227 step 5).
+                "offline": root.offline,
                 "status": root.status.as_str(),
             })
         })
@@ -277,6 +297,13 @@ pub fn lightroom(state: &LightroomState) -> Value {
         "has_report": state.get_has_report(),
         "counts": counts,
         "roots": roots,
+        // Choose…'s choices when a volume is not connected, by id
+        // (`folder`, `volume-<id>`); empty when it picks a folder.
+        "root_choices": state
+            .get_root_choices()
+            .iter()
+            .map(|item| json!({"id": item.id.as_str(), "label": item.label.as_str()}))
+            .collect::<Vec<_>>(),
         "fields": fields,
         "tree": tree,
         "unused_label": state.get_unused_label().as_str(),
