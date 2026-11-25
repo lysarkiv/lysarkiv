@@ -14677,13 +14677,36 @@ fn smart_collections_counts_editor_and_undo() {
         .to_string();
     assert!(error.contains("smart"), "{error}");
 
-    // Edit Rules… by command: one undo step.
+    // Edit Rules… by command: one undo step. A folder may be given by its
+    // path.
+    let error = run(
+        "library.collection.rules",
+        json!({ "collection": id, "rules": { "match": "all", "rules": [
+            { "field": "folder", "op": "in", "value": "/no/such/folder" },
+        ] } }),
+    )
+    .expect_err("not a catalogued folder")
+    .to_string();
+    assert!(error.contains("no/such/folder"), "{error}");
+    let here = fixtures.to_str().expect("UTF-8");
     run(
         "library.collection.rules",
-        json!({ "collection": id, "rules": rated(1) }),
+        json!({ "collection": id, "rules": { "match": "all", "rules": [
+            { "field": "folder", "op": "in", "value": here },
+            { "field": "rating", "op": "gte", "value": 1 },
+        ] } }),
     )
     .expect("rules");
     settle(&mut ui, "the new rules", &|| count(&key) == "2");
+    let stored = catalog_sqlite::Library::open(&catalog)
+        .expect("catalog")
+        .smart_rules(catalog_sqlite::CollectionId::from_catalog(id))
+        .expect("rules")
+        .to_value();
+    assert!(
+        stored["rules"][0]["value"]["volume"].is_i64(),
+        "stored as volume and path: {stored}"
+    );
     assert_eq!(
         app.global::<CullState>().get_undo_label(),
         "Undo Edit rules of Rated"
@@ -14798,7 +14821,13 @@ fn smart_collections_counts_editor_and_undo() {
     run("library.collection.rules", json!({ "collection": id })).expect("edit");
     ui.render();
     assert_eq!(editor()["editing"], id);
-    assert_eq!(editor()["rows"][0]["value"], "1");
+    assert_eq!(editor()["rows"][0]["field"], "folder");
+    let shown = editor()["rows"][0]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(shown.ends_with("fixtures/raw"), "{shown}");
+    assert_eq!(editor()["rows"][1]["value"], "1");
     smart.invoke_cancel();
     ui.render();
     assert!(!smart.get_open());

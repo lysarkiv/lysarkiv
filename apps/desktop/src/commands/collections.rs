@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use catalog_sqlite::{CollectionId, CollectionKind, CollectionRules, PhotoId};
+use catalog_sqlite::{CollectionId, CollectionKind, PhotoId};
 use slint::ComponentHandle;
 
 use super::library::{Context, always, in_grid, in_grid_view, surveying};
@@ -250,7 +250,8 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "rules",
             ParamKind::Object,
             "A smart collection's rules: {\"match\": \"all\"|\"any\", \"rules\": \
-             [{\"field\", \"op\", \"value\", ...}, or a group {\"match\", \"rules\"}]}.",
+             [{\"field\", \"op\", \"value\", ...}, or a group {\"match\", \"rules\"}]}; \
+             a folder's value may be its absolute path.",
         ))
         .param(ParamSpec::optional(
             "add",
@@ -328,7 +329,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             match params.value("rules") {
                 None => library.borrow_mut().open_rules_editor(id),
                 Some(rules) => {
-                    let rules = CollectionRules::from_value(rules)?;
+                    let rules = library.borrow().rules_from_value(rules)?;
                     let changed = library.borrow_mut().set_collection_rules(id, &rules);
                     finish(app, library, changed)
                 }
@@ -590,7 +591,7 @@ fn new_smart(
 ) -> Result<(), String> {
     let rules = params
         .value("rules")
-        .map(CollectionRules::from_value)
+        .map(|rules| library.borrow().rules_from_value(rules))
         .transpose()?;
     let parent = match params.integer("parent") {
         Some(0) => None,

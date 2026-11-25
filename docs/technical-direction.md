@@ -3601,7 +3601,8 @@ schema change: v8's `collections.rules_json` holds the rules and
 - **Control.** `library.collection.new {kind: "smart", name, rules}`
   (without `name` it opens the editor) and
   `library.collection.rules {collection, rules?}` (without `rules` it opens
-  the editor); `ui.inspect`'s collections are `"kind": "smart"` with their
+  the editor); both take a folder rule's value as the folder's absolute
+  path too (`rules_from_value`). `ui.inspect`'s collections are `"kind": "smart"` with their
   current count in `photos`, and `library.smart_editor` shows the open
   editor's rows, count, `count_ms` and error.
 - **Lightroom.** `lightroom-import/src/smart.rs` reads the stored Lua table

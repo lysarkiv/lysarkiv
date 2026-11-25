@@ -655,7 +655,7 @@ Measured on a synthetic catalog of 100,000 photos with 2,000 keywords
 | `library.collection.remove` | `collection`, `photos` | Remove |
 | `library.collection.toggle` | `collection` (default: the target), `advance` | B and Shift-B |
 | `library.collection.target` | `collection` | Set as Target Collection |
-| `library.collection.rules` | `collection`, `rules` | Replaces a smart collection's rules; without `rules`, Edit Rules… |
+| `library.collection.rules` | `collection`, `rules` | Replaces a smart collection's rules (a folder rule's value may be the folder's absolute path); without `rules`, Edit Rules… |
 | `library.keyword.assign` | `keywords` (paths or ids), `photos`, `remove` | Cmd-K, the checkboxes, `info.set` for keywords |
 | `library.keyword.new` | `path` | New Keyword |
 | `library.keyword.edit` | `keyword`, `name`, `parent`, `synonyms`, `export`, `export_parents`, `export_synonyms` | Rename, Move, Edit Keyword |

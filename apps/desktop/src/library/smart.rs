@@ -622,6 +622,52 @@ impl LibraryController {
         self.smart.is_idle()
     }
 
+    /// Rules as the control channel gives them: as stored, except that a
+    /// folder rule's value may also be the folder's absolute path.
+    pub fn rules_from_value(&self, value: &Value) -> Result<CollectionRules, String> {
+        fn resolve(controller: &LibraryController, value: &mut Value) -> Result<(), String> {
+            let Some(rules) = value.get_mut("rules").and_then(Value::as_array_mut) else {
+                return Ok(());
+            };
+            for rule in rules {
+                if rule.get("rules").is_some() {
+                    resolve(controller, rule)?;
+                } else if rule.get("field").and_then(Value::as_str) == Some("folder")
+                    && let Some(path) = rule.get("value").and_then(Value::as_str)
+                {
+                    let (volume, relative) = controller
+                        .rule_folder(path)
+                        .ok_or_else(|| format!("{path} is not a catalogued folder"))?;
+                    rule["value"] = json!({ "volume": volume.value(), "path": relative });
+                }
+            }
+            Ok(())
+        }
+        let mut value = value.clone();
+        resolve(self, &mut value)?;
+        CollectionRules::from_value(&value)
+    }
+
+    /// The volume and path of the folder a rule names by `path`: as typed
+    /// when the catalog knows it so, else with `..` and links resolved.
+    fn rule_folder(&self, path: &str) -> Option<(VolumeId, String)> {
+        let path = Path::new(path);
+        let known = self.folders.tree.node_at(path).is_some()
+            || self
+                .catalog
+                .as_ref()
+                .ok()
+                .and_then(|catalog| catalog.folder_at(path).ok().flatten())
+                .is_some();
+        if !known
+            && let Ok(canonical) = std::fs::canonicalize(path)
+            && canonical != path
+        {
+            return self.place_of(&canonical);
+        }
+        self.place_of(path)
+    }
+
     // The editor.
 
     /// New Smart Collection… inside `parent`, starting from `rules` (or one
@@ -987,7 +1033,7 @@ impl LibraryController {
                 }
                 RuleField::Folder => {
                     let (volume, relative) = self
-                        .place_of(Path::new(text))
+                        .rule_folder(text)
                         .ok_or_else(|| Some(format!("{text} is not a catalogued folder")))?;
                     json!({ "volume": volume.value(), "path": relative })
                 }
