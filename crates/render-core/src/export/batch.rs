@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use image_domain::EditParameters;
-use photo_metadata::Descriptive;
+use photo_metadata::{Descriptive, ExportKeywords};
 
 use super::naming::{FilenameTemplate, OverwritePolicy};
 use super::write::Placed;
@@ -25,6 +25,10 @@ pub struct ExportJob {
     /// `None` embeds the file's own (an `.xmp` sidecar over the embedded
     /// fields).
     pub descriptive: Option<Descriptive>,
+    /// The keywords to embed for each Keywords choice, from the catalog's
+    /// keyword tree (#228). `None` embeds `descriptive`'s (or the file's)
+    /// keywords as they are.
+    pub keywords: Option<ExportKeywords>,
 }
 
 /// Photos and where and how to export them.
@@ -136,6 +140,7 @@ pub fn run_batch(
                 &job.source,
                 job.edits,
                 job.descriptive.as_ref(),
+                job.keywords.as_ref(),
                 &batch.options,
                 &destination,
                 batch.policy,

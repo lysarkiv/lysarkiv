@@ -1,5 +1,6 @@
 // File > Export… (#62): a small dialog for the destination, size, quality,
-// file name, overwrite policy and embedded metadata (#191), and a strip that shows a running export's
+// file name, overwrite policy, embedded metadata (#191) and how keywords are
+// written (#228), and a strip that shows a running export's
 // progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
 import { Button, CheckBox, ComboBox, SpinBox } from "std-widgets.slint";
@@ -26,6 +27,10 @@ export global ExportState {
     // creator, copyright and location (#191), and whether to leave GPS out.
     in-out property <bool> metadata: true;
     in-out property <bool> strip-gps: false;
+    // Keywords (#228): 0 = with hierarchy (parents, synonyms and
+    // lr:hierarchicalSubject paths, per each keyword's export flags),
+    // 1 = leaves only (just the assigned keywords).
+    in-out property <int> keywords-mode: 0;
     // The first photo's output name, e.g. "DSCF1746-web.jpg".
     in property <string> example: "";
     // Why Export is disabled, or "".
@@ -235,6 +240,23 @@ export component ExportDialog inherits Rectangle {
                         toggled => { ExportState.edited(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "KEYWORDS"; }
+                    ComboBox {
+                        model: ["With hierarchy", "Leaves only"];
+                        enabled: ExportState.metadata;
+                        accessible-label: "Keywords";
+                        accessible-description: ExportState.keywords-mode == 0
+                            ? "Each keyword with its parents and synonyms, and its path for apps that read keyword hierarchies"
+                            : "Only the keywords assigned to each photo";
+                        accessible-id: "export.keywords";
+                        current-index <=> ExportState.keywords-mode;
+                        selected => { ExportState.edited(); }
+                        horizontal-stretch: 1;
+                    }
                 }
 
                 Text {

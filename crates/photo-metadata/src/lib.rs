@@ -18,12 +18,14 @@
 use serde::{Deserialize, Serialize};
 
 mod edits;
+mod export;
 pub mod labels;
 
 pub use edits::{
     DescriptiveEdits, DescriptiveRecord, EDITS_SCHEMA, EditField, normalize_keywords,
     parse_keywords, same_keyword,
 };
+pub use export::{ExportKeywords, KeywordExport};
 
 /// The version of the [`PhotoDetails`] JSON document. A document with a
 /// newer schema than this build knows decodes as absent.

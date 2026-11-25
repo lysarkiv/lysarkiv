@@ -11,7 +11,7 @@ use develop_settings::CropRect;
 use develop_settings::{DevelopSettings, ProcessVersion};
 use photo_workflow_render_cli::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
-    OverwritePolicy, run_batch,
+    KeywordExport, OverwritePolicy, run_batch,
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
@@ -152,6 +152,9 @@ export options:
                        overwrite
       --no-metadata    Write no metadata (EXIF, GPS, XMP or IPTC)
       --strip-gps      Leave the GPS position out of the metadata
+      --keywords K     hierarchy (default): the file's keywords and their
+                       lr:hierarchicalSubject paths; leaves: the keywords
+                       without the paths
 ";
 
 fn main() -> ExitCode {
@@ -195,6 +198,7 @@ struct Arguments {
     policy: OverwritePolicy,
     metadata: bool,
     strip_gps: bool,
+    keywords: KeywordExport,
 }
 
 fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
@@ -214,6 +218,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
         policy: OverwritePolicy::default(),
         metadata: true,
         strip_gps: false,
+        keywords: KeywordExport::default(),
     };
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
@@ -359,6 +364,14 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (Command::Export, "--no-metadata") => parsed.metadata = false,
             (Command::Export, "--strip-gps") => parsed.strip_gps = true,
+            (Command::Export, "--keywords") => {
+                let text = value(argument)?;
+                parsed.keywords = KeywordExport::parse(&text).ok_or_else(|| {
+                    usage(format!(
+                        "--keywords needs hierarchy or leaves, got '{text}'"
+                    ))
+                })?;
+            }
             (_, flag) if flag.starts_with('-') => {
                 return Err(usage(format!("unknown option '{flag}'")));
             }
@@ -462,6 +475,7 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
                 source: source.clone(),
                 edits,
                 descriptive: None,
+                keywords: None,
             })
             .collect(),
         options: ExportOptions {
@@ -469,6 +483,7 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
             quality: parsed.quality,
             metadata: parsed.metadata,
             strip_gps: parsed.strip_gps,
+            keywords: parsed.keywords,
         },
         folder: parsed.output.clone().unwrap_or_default(),
         template: parsed.template.clone(),

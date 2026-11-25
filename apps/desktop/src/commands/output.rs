@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use render_core::export::KeywordExport;
 use slint::ComponentHandle;
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
@@ -192,7 +193,8 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.start",
             "Start Export",
             "Starts the export with the dialog's choices; `size` (`original` or a long \
-             edge in pixels), `metadata` and `strip_gps` set the dialog's choices first.",
+             edge in pixels), `metadata`, `strip_gps` and `keywords` set the dialog's \
+             choices first.",
         )
         .param(ParamSpec::optional(
             "size",
@@ -208,6 +210,12 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "strip_gps",
             ParamKind::Bool,
             "Leave the GPS position out.",
+        ))
+        .param(ParamSpec::optional(
+            "keywords",
+            ParamKind::Text,
+            "`hierarchy` (keywords with their parents and synonyms, and their paths) or \
+             `leaves` (only the assigned keywords).",
         )),
         when(app, |app| {
             let export = app.global::<ExportState>();
@@ -215,6 +223,13 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
         }),
         on_app_with(app, |app, params| {
             let state = app.global::<ExportState>();
+            let keywords = params
+                .text("keywords")
+                .map(|text| {
+                    KeywordExport::parse(text)
+                        .ok_or_else(|| format!("keywords `{text}` is not `hierarchy` or `leaves`"))
+                })
+                .transpose()?;
             match params.text("size").map(str::trim) {
                 None => {}
                 Some("original") => state.set_size_mode(0),
@@ -229,6 +244,9 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             }
             if let Some(strip) = params.bool("strip_gps") {
                 state.set_strip_gps(strip);
+            }
+            if let Some(choice) = keywords {
+                state.set_keywords_mode(crate::export::keywords_mode(choice));
             }
             state.invoke_edited();
             let problem = state.get_problem();

@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use icu_normalizer::ComposingNormalizerBorrowed;
-use photo_metadata::{Descriptive, DescriptiveRecord};
+use photo_metadata::{Descriptive, DescriptiveRecord, ExportKeywords};
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
@@ -449,6 +449,83 @@ impl KeywordTree {
                 photo.descriptive = Some(Box::new(record));
             }
             None => {}
+        }
+    }
+
+    /// The keywords an export writes for a photo with `assigned`, for both
+    /// of the export dialog's Keywords choices (#228, step 3):
+    ///
+    /// - only keywords marked *Include on export* are written, each once
+    ///   (compared case-insensitively), in the Info panel's order;
+    /// - with hierarchy, the flat list is those keywords, then the included
+    ///   ancestors of the ones marked *Export parents*, then the synonyms
+    ///   of the ones marked *Export synonyms*, so shortening from the end
+    ///   drops synonyms and parents before assigned keywords;
+    /// - each path runs from the top level down to the keyword and is cut
+    ///   at its first excluded level (`Clients|ACME|Brief` with ACME
+    ///   excluded is `Clients`), so an excluded keyword is never written.
+    pub fn export_keywords(&self, assigned: &[KeywordId]) -> ExportKeywords {
+        let mut included: Vec<&Keyword> = assigned
+            .iter()
+            .filter_map(|id| self.get(*id))
+            .filter(|keyword| keyword.export)
+            .collect();
+        included.sort_by(|left, right| {
+            compare_names(&left.name, &right.name)
+                .then_with(|| compare_names(&self.typed_path(left.id), &self.typed_path(right.id)))
+        });
+        let mut leaves = UniqueNames::default();
+        for keyword in &included {
+            leaves.push(&keyword.name);
+        }
+        let mut with_hierarchy = leaves.clone();
+        for keyword in included.iter().filter(|keyword| keyword.export_parents) {
+            for ancestor in self.ancestors(keyword.id) {
+                if let Some(ancestor) = self.get(ancestor).filter(|ancestor| ancestor.export) {
+                    with_hierarchy.push(&ancestor.name);
+                }
+            }
+        }
+        for keyword in included.iter().filter(|keyword| keyword.export_synonyms) {
+            for synonym in &keyword.synonyms {
+                with_hierarchy.push(synonym);
+            }
+        }
+        let mut paths = UniqueNames::default();
+        for keyword in &included {
+            let mut levels: Vec<KeywordId> = self.ancestors(keyword.id);
+            levels.reverse();
+            levels.push(keyword.id);
+            let path: Vec<&str> = levels
+                .iter()
+                .map_while(|id| self.get(*id).filter(|level| level.export))
+                .map(|level| level.name.as_str())
+                .collect();
+            if !path.is_empty() {
+                paths.push(&path.join("|"));
+            }
+        }
+        ExportKeywords {
+            with_hierarchy: with_hierarchy.names,
+            paths: paths.names,
+            leaves: leaves.names,
+        }
+    }
+}
+
+/// Names in the order first pushed, without blank ones or repeats compared
+/// by [`name_key`].
+#[derive(Clone, Default)]
+struct UniqueNames {
+    names: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl UniqueNames {
+    fn push(&mut self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() && self.seen.insert(name_key(name)) {
+            self.names.push(name.to_owned());
         }
     }
 }
