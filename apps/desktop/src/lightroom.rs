@@ -1178,14 +1178,45 @@ fn tree_rows(tree: &TreeReport) -> Vec<LightroomCount> {
         ));
     }
     rows.extend(placement_tail(placement));
-    if !tree.smart_skipped.is_empty() {
-        rows.push(count(
-            "Smart collections",
-            tree.smart_skipped.len() as u64,
-            "skipped in this version; listed in the details",
-        ));
-    }
+    rows.extend(smart_row(tree));
     rows
+}
+
+/// Smart collections (#228 step 5): imported with their rules when every
+/// rule has an equivalent here.
+fn smart_row(tree: &TreeReport) -> Option<LightroomCount> {
+    let imported = tree.smart_imported.len() as u64;
+    let skipped = tree.smart_skipped.len() as u64;
+    (imported + skipped > 0).then(|| {
+        count(
+            "Smart collections",
+            imported + skipped,
+            if skipped == 0 {
+                format!("{} imported with their rules", number(imported))
+            } else {
+                format!(
+                    "{} imported, {} skipped; listed in the details",
+                    number(imported),
+                    number(skipped)
+                )
+            },
+        )
+    })
+}
+
+fn smart_details(tree: &TreeReport) -> Vec<String> {
+    if tree.smart_skipped.is_empty() {
+        return Vec::new();
+    }
+    let mut details = vec![
+        "Smart collections skipped, with the first rule that has no equivalent here:".to_owned(),
+    ];
+    details.extend(
+        tree.smart_skipped
+            .iter()
+            .map(|(path, unmapped)| format!("    {path}: {unmapped}")),
+    );
+    details
 }
 
 /// What placing the tree does: the rows of the backfill's section, and the
@@ -1273,16 +1304,7 @@ fn tree_details(tree: &TreeReport) -> Vec<String> {
                 .map(|(from, to)| format!("    {from}  →  {to}")),
         );
     }
-    if !tree.smart_skipped.is_empty() {
-        details.push(
-            "Smart collections are skipped in this version, with their first rule:".to_owned(),
-        );
-        details.extend(
-            tree.smart_skipped
-                .iter()
-                .map(|(path, rule)| format!("    {path}: {rule}")),
-        );
-    }
+    details.extend(smart_details(tree));
     if tree.renamed_keywords.len() + tree.smart_skipped.len() >= TreeReport::LISTED {
         details.push(format!("Lists stop at {} names each.", TreeReport::LISTED));
     }
@@ -1389,7 +1411,7 @@ fn backfill_problem(report: Option<&BackfillReport>) -> Option<String> {
 
 /// ", 12 keywords and 3 collections new" for the status line, or "".
 fn tree_summary(counts: &TreeCounts) -> String {
-    let collections = counts.collections_created + counts.sets_created;
+    let collections = counts.collections_created + counts.sets_created + counts.smart_created;
     if counts.keywords_created + collections == 0 {
         return String::new();
     }

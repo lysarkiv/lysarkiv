@@ -55,6 +55,7 @@ mod lightroom_tree;
 mod previews;
 mod relink;
 mod schema;
+mod smart;
 mod volumes;
 
 use std::fmt;
@@ -104,6 +105,10 @@ pub use relink::{
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
 };
+pub use smart::{
+    AVAILABILITY_VALUES, CollectionRule, CollectionRules, DateUnit, FLAG_VALUES, LABEL_VALUES,
+    RULES_VERSION, RuleEntry, RuleField, RuleMatch, RuleOp, fold, is_date,
+};
 pub use volumes::{
     ProbeSample, SYSTEM_MOUNT, SYSTEM_VOLUME_NAME, VOLUMES_DIR, Volume, VolumeCounts, VolumeId,
     VolumeIdentity, VolumeKind, VolumeState, share_host_and_name,
@@ -145,6 +150,7 @@ pub(crate) fn open_connection(path: &Path) -> Result<Connection, CatalogError> {
     connection.set_transaction_behavior(TransactionBehavior::Immediate);
     connection.pragma_update(None, "foreign_keys", true)?;
     enable_wal(&connection)?;
+    smart::register_functions(&connection)?;
     schema::migrate(&mut connection, path)?;
     Ok(connection)
 }
@@ -204,6 +210,8 @@ pub enum CatalogError {
     KeywordNameTaken(String),
     /// A keyword change the tree does not allow, said for the user.
     InvalidKeyword(&'static str),
+    /// Smart collection rules that cannot be saved, said for the user.
+    InvalidRules(String),
 }
 
 impl fmt::Display for CatalogError {
@@ -243,6 +251,7 @@ impl fmt::Display for CatalogError {
                 )
             }
             Self::InvalidCollection(reason) => formatter.write_str(reason),
+            Self::InvalidRules(reason) => formatter.write_str(reason),
             Self::UnknownKeyword(id) => {
                 write!(formatter, "keyword {} is not in the catalog", id.value())
             }

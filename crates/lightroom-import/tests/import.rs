@@ -157,7 +157,7 @@ fn the_catalog_reads_as_recorded() {
     assert_eq!(image(7).title.as_deref(), Some("The old house"));
     assert_eq!(catalog.collections.collections, 4);
     assert_eq!(catalog.collections.sets, 2);
-    assert_eq!(catalog.collections.smart, 1);
+    assert_eq!(catalog.collections.smart, 2);
     assert_eq!(catalog.collections.other, 0);
 
     // The trees: parents first, Lightroom's unnamed root left out.
@@ -262,10 +262,14 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
         tree.memberships_not_imported, 2,
         "the virtual copy and gone.raf"
     );
+    assert_eq!(tree.smart_imported, vec!["Five Stars".to_owned()]);
+    assert_eq!(tree.smart_skipped.len(), 1);
+    assert_eq!(tree.smart_skipped[0].0, "Trips \u{203a} Located");
     assert_eq!(
-        tree.smart_skipped,
-        vec![("Five Stars".to_owned(), "rating >= 5".to_owned())]
+        tree.smart_skipped[0].1.to_string(),
+        "hasGPSData == true (GPS data is not kept here)"
     );
+    assert_eq!(tree.placement.smart_created, 1);
     assert_eq!(tree.placement.keywords_created, 6);
     assert_eq!(tree.placement.sets_created, 2);
     assert_eq!(tree.placement.collections_created, 4);
@@ -424,10 +428,17 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     assert_eq!(named("Empty").photos, 0);
     assert_eq!(named("S/H").parent, Some(named("Archive").id));
     assert_eq!(named("S/H").photos, 1);
+    let five = named("Five Stars");
+    assert_eq!(five.kind, catalog_sqlite::CollectionKind::Smart);
+    assert_eq!(five.parent, None);
+    assert_eq!(
+        library.smart_rules(five.id).expect("rules").encode(),
+        r#"{"match":"all","rules":[{"field":"rating","op":"gte","value":5}],"version":1}"#
+    );
     assert!(
         !collections
             .iter()
-            .any(|collection| collection.name == "Five Stars")
+            .any(|collection| collection.name == "Located")
     );
     let records = library.lightroom_imports().expect("imports");
     assert_eq!(records[0].import.policy, "fill-empty");
@@ -438,8 +449,9 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     assert_eq!(summary["keywords"]["created"], 6);
     assert_eq!(
         summary["collections"]["smart_skipped"][0]["first_rule"],
-        "rating >= 5"
+        "hasGPSData == true"
     );
+    assert_eq!(summary["collections"]["smart_imported"][0], "Five Stars");
     assert!(
         summary["label_mapping"]
             .as_array()

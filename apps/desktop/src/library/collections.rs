@@ -25,8 +25,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use catalog_sqlite::{
-    Collection, CollectionId, CollectionKind, DeletedCollections, KeywordId, LibraryPhoto,
-    Membership, PhotoFilter, PhotoId, VolumeId,
+    Collection, CollectionId, CollectionKind, CollectionRules, DeletedCollections, KeywordId,
+    LibraryPhoto, Membership, PhotoFilter, PhotoId, VolumeId,
 };
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
@@ -79,7 +79,7 @@ pub struct SidebarPrefs {
 /// One change of a collection step; a step's changes are undone in
 /// reverse order.
 #[derive(Clone, Debug, PartialEq)]
-enum CollectionOp {
+pub(super) enum CollectionOp {
     /// Photos that were not members before.
     Added {
         collection: CollectionId,
@@ -108,11 +108,17 @@ enum CollectionOp {
     Deleted {
         deleted: DeletedCollections,
     },
+    /// A smart collection's rules changed (#228 step 5).
+    Rules {
+        collection: CollectionId,
+        before: CollectionRules,
+        after: CollectionRules,
+    },
 }
 
 /// One step of collection changes on the Library's undo stack: B, Add,
-/// Remove, New Collection…, Rename…, Move to Set…, Delete… or Clear Quick
-/// Collection.
+/// Remove, New Collection…, New Smart Collection…, Edit Rules…, Rename…,
+/// Move to Set…, Delete… or Clear Quick Collection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectionStep {
     pub label: String,
@@ -180,6 +186,9 @@ enum Dialog {
 pub(super) struct Sidebar {
     /// Every set and collection, the Quick Collection first, with counts.
     list: Vec<Collection>,
+    /// The counts the catalog's list leaves out: each smart collection's
+    /// and each set's with one below it, from the counter (#228 step 5).
+    smart_counts: HashMap<CollectionId, u64>,
     quick: Option<CollectionId>,
     target: Option<CollectionId>,
     /// The target's own members: the photos that show ●.
@@ -212,6 +221,7 @@ impl Sidebar {
             .set_rows(rows.clone().into());
         Self {
             list: Vec::new(),
+            smart_counts: HashMap::new(),
             quick: None,
             target: None,
             target_members: HashSet::new(),
@@ -238,6 +248,29 @@ impl Sidebar {
 
     fn get(&self, id: CollectionId) -> Option<&Collection> {
         self.list.iter().find(|collection| collection.id == id)
+    }
+
+    /// Whether `id`'s photos follow rules: a smart collection, or a set
+    /// with one below it.
+    fn is_smart(&self, id: CollectionId) -> bool {
+        match self.get(id).map(|collection| collection.kind) {
+            Some(CollectionKind::Smart) => true,
+            Some(CollectionKind::Set) => self.list.iter().any(|other| {
+                other.kind == CollectionKind::Smart
+                    && other.id != id
+                    && self.is_within(other.id, id)
+            }),
+            _ => false,
+        }
+    }
+
+    /// `collection`'s count; none for a smart one not counted yet.
+    fn count(&self, collection: &Collection) -> Option<u64> {
+        if self.is_smart(collection.id) {
+            self.smart_counts.get(&collection.id).copied()
+        } else {
+            Some(collection.photos)
+        }
     }
 
     fn prefs(&self) -> SidebarPrefs {
@@ -310,6 +343,7 @@ impl Sidebar {
 fn kind_noun(kind: CollectionKind) -> &'static str {
     match kind {
         CollectionKind::Set => "set",
+        CollectionKind::Smart => "smart collection",
         _ => "collection",
     }
 }
@@ -340,6 +374,10 @@ impl LibraryController {
         };
         match self.sidebar.get(id) {
             Some(collection) if collection.kind.holds_photos() => Ok(id),
+            Some(collection) if collection.kind == CollectionKind::Smart => Err(format!(
+                "\"{}\" is a smart collection: its rules choose its photos",
+                collection.name
+            )),
             Some(collection) => Err(format!(
                 "\"{}\" is a set: photos go in its collections",
                 collection.name
@@ -419,6 +457,47 @@ impl LibraryController {
             self.sidebar.list.len(),
             started.elapsed().as_micros()
         );
+        self.smart_collections_loaded();
+    }
+
+    /// Every set and collection, as the sidebar lists them.
+    pub(super) fn sidebar_collections(&self) -> &[Collection] {
+        &self.sidebar.list
+    }
+
+    /// Whether collection `id` is smart or a set with a smart one below.
+    pub(super) fn sidebar_smart(&self, id: CollectionId) -> bool {
+        self.sidebar.is_smart(id)
+    }
+
+    /// The counter's counts; returns whether any changed.
+    pub(super) fn set_smart_counts(&mut self, counts: HashMap<CollectionId, u64>) -> bool {
+        if counts == self.sidebar.smart_counts {
+            return false;
+        }
+        self.sidebar.smart_counts = counts;
+        true
+    }
+
+    /// One smart collection's count, known before the counter's.
+    pub(super) fn set_smart_count(&mut self, id: CollectionId, count: u64) {
+        self.sidebar.smart_counts.insert(id, count);
+    }
+
+    /// A collection's sets and name ("Trips ▸ Rome").
+    pub(super) fn collection_path_name(&self, id: CollectionId) -> String {
+        let path = self.sidebar.path(id);
+        let name = self.name_of(id);
+        if path.is_empty() {
+            name
+        } else {
+            format!("{path} ▸ {name}")
+        }
+    }
+
+    /// Every set, by path: where a new collection can go.
+    pub(super) fn set_choices(&self) -> Vec<(CollectionId, String)> {
+        self.sidebar.parent_choices(None)
     }
 
     /// All Photos' count again, after a scan.
@@ -629,7 +708,7 @@ impl LibraryController {
             .map_err(|error| format!("collections are unavailable: {error}"))
     }
 
-    fn record_collections(&mut self, label: String, ops: Vec<CollectionOp>) {
+    pub(super) fn record_collections(&mut self, label: String, ops: Vec<CollectionOp>) {
         if ops.is_empty() {
             return;
         }
@@ -1074,6 +1153,19 @@ impl LibraryController {
                         catalog.delete_collection(id).map_err(failed)?;
                     }
                 }
+                (
+                    CollectionOp::Rules {
+                        collection,
+                        before,
+                        after,
+                    },
+                    redo,
+                ) => {
+                    let rules = if redo { after } else { before };
+                    catalog
+                        .set_smart_rules(*collection, rules)
+                        .map_err(failed)?;
+                }
             }
         }
         self.collections_changed();
@@ -1213,7 +1305,8 @@ impl LibraryController {
                     CollectionKind::Smart => "smart",
                     _ => "collection",
                 };
-                let mut entry = row(&key, kind, &collection.name, Some(collection.photos), depth);
+                let count = self.sidebar.count(collection);
+                let mut entry = row(&key, kind, &collection.name, count, depth);
                 if collection.kind != CollectionKind::Smart {
                     entry.offline_capable = true;
                     if self.collection_marked(collection.id) {
@@ -1495,6 +1588,9 @@ impl LibraryController {
                         "It holds {count} collections and sets, which go with it. Photos are \
                          never deleted."
                     ),
+                    (CollectionKind::Smart, _) => "Its rules go with it; the photos they match stay \
+                         in the catalog and on disk. Edit ▸ Undo brings it back."
+                        .to_owned(),
                     _ => format!(
                         "It has {}; they stay in the catalog and on disk. Edit ▸ Undo brings it \
                          back.",
@@ -1867,6 +1963,7 @@ impl LibraryController {
         fn tree(
             parent: Option<CollectionId>,
             children: &HashMap<Option<CollectionId>, Vec<&Collection>>,
+            sidebar: &Sidebar,
         ) -> Vec<Value> {
             children
                 .get(&parent)
@@ -1877,11 +1974,11 @@ impl LibraryController {
                                 "id": collection.id.value(),
                                 "kind": collection.kind.as_str(),
                                 "name": collection.name,
-                                "photos": collection.photos,
+                                "photos": sidebar.count(collection),
                             });
                             if collection.kind == CollectionKind::Set {
                                 entry["children"] =
-                                    Value::Array(tree(Some(collection.id), children));
+                                    Value::Array(tree(Some(collection.id), children, sidebar));
                             }
                             entry
                         })
@@ -1906,12 +2003,11 @@ impl LibraryController {
             Some(Source::All) => json!({ "kind": "all", "name": "All Photos" }),
             Some(Source::Missing) => json!({ "kind": "missing", "name": "Missing Photos" }),
             Some(Source::Collection(id)) => json!({
-                "kind": if Some(*id) == self.sidebar.quick {
-                    "quick"
-                } else if self.sidebar.get(*id).is_some_and(|c| c.kind == CollectionKind::Set) {
-                    "set"
-                } else {
-                    "collection"
+                "kind": match self.sidebar.get(*id).map(|collection| collection.kind) {
+                    _ if Some(*id) == self.sidebar.quick => "quick",
+                    Some(CollectionKind::Set) => "set",
+                    Some(CollectionKind::Smart) => "smart",
+                    _ => "collection",
                 },
                 "id": id.value(),
                 "name": self.source_name(),
@@ -1977,7 +2073,7 @@ impl LibraryController {
         json!({
             "source": source,
             "target_collection": target,
-            "collections": tree(None, &children),
+            "collections": tree(None, &children, &self.sidebar),
             "sidebar": {
                 "sections": {
                     "catalog": open("section.catalog"),
@@ -1988,13 +2084,14 @@ impl LibraryController {
                 "rows": rows,
             },
             "collection_dialog": dialog,
+            "smart_editor": self.inspect_smart_editor(),
             "keywords": self.inspect_keywords(),
             "removal": removal,
         })
     }
 }
 
-fn capitalized(text: &str) -> String {
+pub(super) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),

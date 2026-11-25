@@ -13836,7 +13836,13 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     assert_eq!(tree("Keywords").0, "6");
     assert_eq!(tree("Unused keywords").0, "2");
     assert_eq!(tree("Collections").0, "4");
-    assert_eq!(tree("Smart collections").0, "1");
+    assert_eq!(
+        tree("Smart collections"),
+        (
+            "2".to_owned(),
+            "1 imported, 1 skipped; listed in the details".to_owned()
+        )
+    );
     assert_eq!(state.get_unused_label(), "Also import unused keywords (2)");
     run("lightroom.unused", json!({"include": true})).expect("unused");
     assert!(state.get_include_unused());
@@ -13849,9 +13855,8 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         .map(|detail| detail.to_string())
         .collect();
     assert!(
-        details
-            .iter()
-            .any(|detail| detail.contains("Five Stars: rating >= 5")),
+        details.iter().any(|detail| detail
+            .contains("Trips \u{203a} Located: hasGPSData == true (GPS data is not kept here)")),
         "{details:#?}"
     );
     assert!(
@@ -14737,6 +14742,290 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Smart collections (#228 step 5): one made by command shows in
+/// COLLECTIONS with its gear and a count kept current off the UI thread
+/// as photos are rated; as the source, the grid follows its rules. New
+/// Smart Collection… opens the editor with a live count, Edit Rules…
+/// changes them as one undo step, it takes no photos, and the editor fits
+/// 13".
+#[test]
+fn smart_collections_counts_editor_and_undo() {
+    use crate::control::widgets;
+    use serde_json::{Value, json};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-smart-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let smart = app.global::<SmartState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let ids = grid_ids(&library);
+    let report = || library.borrow().inspect_collections();
+    let row = |key: &str| -> Value {
+        report()["sidebar"]["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["key"] == key)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let count = |key: &str| row(key)["count"].as_str().unwrap_or_default().to_owned();
+    let run = |name: &str, params: Value| commands.execute(name, &params);
+    // Until the counter has answered and `check` holds.
+    let settle = |ui: &mut Harness, what: &str, check: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            library.borrow_mut().drain();
+            ui.render();
+            if library.borrow().smart_counts_settled() && check() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let rated = |stars: i64| json!({ "match": "all", "rules": [{ "field": "rating", "op": "gte", "value": stars }] });
+
+    // One rated photo; a smart collection of the rated ones counts it.
+    ui.press_key(Key::Home);
+    run("cull.rate", json!({ "stars": 3 })).expect("rate");
+    run(
+        "library.collection.new",
+        json!({ "name": "Rated", "kind": "smart", "rules": rated(2) }),
+    )
+    .expect("smart");
+    let id = report()["collections"]
+        .as_array()
+        .expect("collections")
+        .iter()
+        .find(|collection| collection["name"] == "Rated")
+        .and_then(|collection| collection["id"].as_i64())
+        .expect("Rated");
+    let key = format!("collection.{id}");
+    assert_eq!(row(&key)["kind"], "smart");
+    assert_eq!(row(&key)["target"], false, "never the target");
+    settle(&mut ui, "the first count", &|| count(&key) == "1");
+    widgets::find(&app, &format!("sidebar.smart.{key}")).expect("its gear");
+    assert_eq!(
+        app.global::<CullState>().get_undo_label(),
+        "Undo New smart collection Rated"
+    );
+    ui.snapshot("smart-1-sidebar");
+
+    // Rating another photo counts it too, off the UI thread.
+    ui.press_key(Key::RightArrow);
+    run("cull.rate", json!({ "stars": 2 })).expect("rate");
+    settle(&mut ui, "the recount", &|| count(&key) == "2");
+
+    // As the source, the grid shows what the rules match, and follows
+    // them: a photo rated down leaves it.
+    run("library.source", json!({ "kind": "collection", "id": id })).expect("source");
+    wait_for_grid(&mut ui, &library, 2);
+    assert_eq!(report()["source"]["kind"], "smart");
+    assert_eq!(grid_ids(&library), vec![ids[0].clone(), ids[1].clone()]);
+    ui.press_key(Key::Home);
+    run("cull.rate", json!({ "stars": 1 })).expect("rate down");
+    settle(&mut ui, "the grid", &|| {
+        count(&key) == "1" && grid_ids(&library) == vec![ids[1].clone()]
+    });
+    // It takes no photos.
+    let error = run("library.collection.add", json!({ "collection": id }))
+        .expect_err("a smart collection takes no photos")
+        .to_string();
+    assert!(error.contains("smart"), "{error}");
+
+    // Edit Rules… by command: one undo step. A folder may be given by its
+    // path.
+    let error = run(
+        "library.collection.rules",
+        json!({ "collection": id, "rules": { "match": "all", "rules": [
+            { "field": "folder", "op": "in", "value": "/no/such/folder" },
+        ] } }),
+    )
+    .expect_err("not a catalogued folder")
+    .to_string();
+    assert!(error.contains("no/such/folder"), "{error}");
+    let here = fixtures.to_str().expect("UTF-8");
+    run(
+        "library.collection.rules",
+        json!({ "collection": id, "rules": { "match": "all", "rules": [
+            { "field": "folder", "op": "in", "value": here },
+            { "field": "rating", "op": "gte", "value": 1 },
+        ] } }),
+    )
+    .expect("rules");
+    settle(&mut ui, "the new rules", &|| count(&key) == "2");
+    let stored = catalog_sqlite::Library::open(&catalog)
+        .expect("catalog")
+        .smart_rules(catalog_sqlite::CollectionId::from_catalog(id))
+        .expect("rules")
+        .to_value();
+    assert!(
+        stored["rules"][0]["value"]["volume"].is_i64(),
+        "stored as volume and path: {stored}"
+    );
+    assert_eq!(
+        app.global::<CullState>().get_undo_label(),
+        "Undo Edit rules of Rated"
+    );
+    library.borrow_mut().undo().expect("undo").expect("a step");
+    settle(&mut ui, "undone", &|| count(&key) == "1");
+    library.borrow_mut().redo().expect("redo").expect("a step");
+    settle(&mut ui, "redone", &|| count(&key) == "2");
+
+    // New Smart Collection…: the editor counts as the rules change.
+    run("library.collection.new", json!({ "kind": "smart" })).expect("editor");
+    ui.render();
+    assert!(smart.get_open());
+    assert!(library.borrow().smart_editor_open());
+    for id in [
+        "smart.dialog",
+        "smart.dialog.name",
+        "smart.dialog.match",
+        "smart.rule.0.field",
+        "smart.rule.0.op",
+        "smart.rule.0.value",
+        "smart.dialog.add_rule",
+        "smart.dialog.count",
+        "smart.dialog.confirm",
+    ] {
+        widgets::find(&app, id).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let problems = widgets::unlabelled(&app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let editor = || report()["smart_editor"].clone();
+    assert_eq!(editor()["rows"][0]["field"], "rating");
+    assert_eq!(editor()["rows"][0]["op"], "gte");
+    settle(&mut ui, "the editor's count", &|| {
+        smart.get_count() == "2 photos match"
+    });
+    smart.invoke_set_value(0, "2".into());
+    settle(&mut ui, "the live count", &|| {
+        smart.get_count() == "1 photo match"
+    });
+    // A second rule, a group of any, and a flag: still counted.
+    smart.invoke_add_rule(0);
+    assert_eq!(editor()["rows"].as_array().expect("rows").len(), 2);
+    smart.invoke_set_field(1, "flag".into());
+    assert_eq!(editor()["rows"][1]["op"], "is");
+    assert_eq!(editor()["rows"][1]["value"], "picked");
+    settle(&mut ui, "no picks", &|| {
+        smart.get_count() == "0 photos match"
+    });
+    smart.invoke_set_op(1, "is_not".into());
+    settle(&mut ui, "unpicked", &|| {
+        smart.get_count() == "1 photo match"
+    });
+    smart.invoke_add_group();
+    assert_eq!(editor()["rows"][2]["kind"], "group");
+    assert_eq!(editor()["rows"][2]["match"], "any");
+    smart.invoke_remove_row(2);
+    assert_eq!(editor()["rows"].as_array().expect("rows").len(), 2);
+    // A value that does not read says so, and saving waits for it.
+    smart.invoke_set_field(0, "iso".into());
+    smart.invoke_set_value(0, "lots".into());
+    ui.render();
+    assert!(!editor()["error"].as_str().unwrap_or_default().is_empty());
+    smart.set_name("Unpicked".into());
+    smart.invoke_confirm();
+    assert!(smart.get_open(), "kept open with the error");
+    smart.invoke_set_value(0, "100".into());
+    settle(&mut ui, "ISO", &|| smart.get_count().ends_with("match"));
+    ui.snapshot("smart-2-editor");
+
+    // The 13" fit.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    for id in [
+        "smart.dialog",
+        "smart.dialog.count",
+        "smart.dialog.cancel",
+        "smart.dialog.confirm",
+    ] {
+        let (x, y, w, h) = widgets::find(&app, id).expect(id).rect();
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1440.5 && y + h <= 891.5,
+            "{id} at {x} {y} {w} {h} does not fit 1440x891"
+        );
+    }
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    smart.invoke_confirm();
+    ui.render();
+    assert!(!smart.get_open());
+    assert!(!library.borrow().smart_editor_open());
+    let unpicked = report()["collections"]
+        .as_array()
+        .expect("collections")
+        .iter()
+        .find(|collection| collection["name"] == "Unpicked")
+        .and_then(|collection| collection["id"].as_i64())
+        .expect("Unpicked");
+    let rules = catalog_sqlite::Library::open(&catalog)
+        .expect("catalog")
+        .smart_rules(catalog_sqlite::CollectionId::from_catalog(unpicked))
+        .expect("rules")
+        .to_value();
+    assert_eq!(rules["rules"][0]["field"], "iso");
+    assert_eq!(rules["rules"][1]["field"], "flag");
+    assert_eq!(rules["rules"][1]["op"], "is_not");
+
+    // Edit Rules… opens with its rules; Cancel leaves them.
+    run("library.collection.rules", json!({ "collection": id })).expect("edit");
+    ui.render();
+    assert_eq!(editor()["editing"], id);
+    assert_eq!(editor()["rows"][0]["field"], "folder");
+    let shown = editor()["rows"][0]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(shown.ends_with("fixtures/raw"), "{shown}");
+    assert_eq!(editor()["rows"][1]["value"], "1");
+    smart.invoke_cancel();
+    ui.render();
+    assert!(!smart.get_open());
+
+    // Deleting it says its photos stay.
+    run(
+        "library.collection.delete",
+        json!({ "collection": id, "confirm": true }),
+    )
+    .expect("delete");
+    ui.render();
+    assert!(
+        app.global::<CollectionState>()
+            .get_dialog_note()
+            .contains("photos they match stay"),
+        "{}",
+        app.global::<CollectionState>().get_dialog_note()
+    );
 
     library.borrow_mut().shutdown();
     drop(library);

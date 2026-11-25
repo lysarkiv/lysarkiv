@@ -19,7 +19,8 @@ import { KeywordCheck, KeywordState } from "keywords.slint";
 export struct SidebarRow {
     // "section", "all", "quick", "missing", "volume-system", "volume-disk",
     // "volume-share", "volume-unknown", "folder", "set", "collection",
-    // "keyword" or "filter" (the KEYWORDS filter field).
+    // "smart" (a smart collection, #228 step 5), "keyword" or "filter" (the
+    // KEYWORDS filter field).
     kind: string,
     // Unique among the rows: "section.collections", "all", "quick",
     // "volume.3", "folder.3:2024/Rome", "collection.7", "keyword.12",
@@ -186,8 +187,9 @@ component SidebarRowView inherits Rectangle {
     property <bool> volume: root.entry.kind == "volume-system" || root.entry.kind == "volume-disk"
         || root.entry.kind == "volume-share" || root.entry.kind == "volume-unknown";
     property <bool> place: root.volume || root.entry.kind == "folder";
+    property <bool> smart: root.entry.kind == "smart";
     property <bool> has-menu: root.entry.kind == "quick" || root.entry.kind == "collection" || root.entry.kind == "set"
-        || root.place;
+        || root.smart || root.place;
     property <color> ink: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.faint : Palette.text;
     property <bool> hint-due: false;
 
@@ -307,6 +309,24 @@ component SidebarRowView inherits Rectangle {
                     : "M 1.5 4 L 6 4 L 7.5 5.5 L 14.5 5.5 L 14.5 13 L 1.5 13 Z";
             }
         }
+        // A smart collection (#228 step 5): a gear, as its photos follow
+        // its rules.
+        if root.smart: Rectangle {
+            width: Metrics.sidebar-glyph-size;
+            accessible-role: image;
+            accessible-label: "Smart collection";
+            accessible-id: "sidebar.smart." + root.entry.key;
+            Path {
+                width: Metrics.sidebar-glyph-size;
+                height: Metrics.sidebar-glyph-size;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                fill: transparent;
+                stroke: root.entry.current ? Palette.on-selected : Palette.muted;
+                stroke-width: Metrics.icon-stroke-width;
+                commands: "M 8 5 A 3 3 0 1 0 8 11 A 3 3 0 1 0 8 5 Z M 8 1 L 8 4 M 8 12 L 8 15 M 1 8 L 4 8 M 12 8 L 15 8 M 3 3 L 5.2 5.2 M 10.8 10.8 L 13 13 M 13 3 L 10.8 5.2 M 5.2 10.8 L 3 13";
+            }
+        }
         Text {
             horizontal-stretch: 1;
             text: root.section ? root.entry.name.to-uppercase() : root.entry.name;
@@ -417,7 +437,7 @@ component SidebarRowView inherits Rectangle {
             border-radius: Metrics.radius-sm;
             background: add-touch.has-hover ? Palette.hover : transparent;
             accessible-role: button;
-            accessible-label: root.entry.key == "section.keywords" ? "New Keyword" : "New Collection or Set";
+            accessible-label: root.entry.key == "section.keywords" ? "New Keyword" : "New Collection, Smart Collection or Set";
             accessible-id: "sidebar.add." + root.entry.key;
             accessible-action-default => { add-menu.show(); }
             Text {
@@ -452,6 +472,10 @@ component SidebarRowView inherits Rectangle {
             if root.entry.key != "section.keywords": MenuRow {
                 label: "New Collection…";
                 clicked => { CollectionState.row-action(root.index, "new-collection"); }
+            }
+            if root.entry.key != "section.keywords": MenuRow {
+                label: "New Smart Collection…";
+                clicked => { CollectionState.row-action(root.index, "new-smart"); }
             }
             if root.entry.key != "section.keywords": MenuRow {
                 label: "New Collection Set…";
@@ -594,13 +618,19 @@ component SidebarRowView inherits Rectangle {
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
-            if root.entry.kind != "set" && !root.entry.target: MenuRow {
+            if root.entry.kind != "set" && !root.smart && !root.entry.target: MenuRow {
                 label: "Set as Target Collection";
                 clicked => { CollectionState.row-action(root.index, "target"); }
             }
-            if root.entry.kind != "set": MenuRow {
+            if root.entry.kind != "set" && !root.smart: MenuRow {
                 label: "Add Selected Photos";
                 clicked => { CollectionState.row-action(root.index, "add"); }
+            }
+            // Its photos follow its rules: they are edited, not added.
+            if root.smart: MenuRow {
+                label: "Edit Rules…";
+                accessible-id: "sidebar.menu.edit-rules";
+                clicked => { CollectionState.row-action(root.index, "edit-rules"); }
             }
             if root.entry.kind == "quick": MenuRow {
                 label: "Clear Quick Collection";
@@ -609,6 +639,10 @@ component SidebarRowView inherits Rectangle {
             if root.entry.kind == "set": MenuRow {
                 label: "New Collection Inside…";
                 clicked => { CollectionState.row-action(root.index, "new-collection"); }
+            }
+            if root.entry.kind == "set": MenuRow {
+                label: "New Smart Collection Inside…";
+                clicked => { CollectionState.row-action(root.index, "new-smart"); }
             }
             if root.entry.kind == "set": MenuRow {
                 label: "New Set Inside…";

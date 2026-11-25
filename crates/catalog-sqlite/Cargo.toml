@@ -8,6 +8,6 @@ publish.workspace = true
 develop-settings = { path = "../develop-settings" }
 icu_normalizer.workspace = true
 photo-metadata = { path = "../photo-metadata" }
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 serde_json.workspace = true
 uuid.workspace = true

@@ -1,7 +1,8 @@
 # Design proposal: collections and the keyword hierarchy, with Lightroom import (#228)
 
 **Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
-Nothing here is implemented yet. He took every recommended answer,
+Steps 1 to 5 of the [Phasing](#phasing) are implemented; only "Later"
+remains. He took every recommended answer,
 including the follow-up raised by #227's offline previews (as a trial
 default); they are recorded under [Decisions](#decisions).
 The Library sidebar these sections live in is designed once, in
@@ -356,6 +357,42 @@ value) and **+** and **−** buttons, and a live count ("88 photos match")
 as it is edited. Membership is not stored: it is evaluated each time, so
 it is never out of date.
 
+### As built (step 5)
+
+- **The rules JSON** is `{"version": 1, "match": "all"|"any", "rules":
+  [...]}`, each rule `{"field", "op", "value", "value2", "unit"}` and each
+  group `{"match", "rules"}` (one level). Keywords, collections and
+  volumes are stored by id, folders as `{"volume", "path"}`, so renames
+  and moves keep them; a deleted one matches nothing for that rule.
+  `catalog_sqlite::CollectionRules` parses and writes it; unknown
+  versions, fields and operators are refused, not dropped.
+- **Fields beyond the table:** text fields (camera, lens, file name,
+  title, caption) take contains, contains all of, does not contain,
+  starts with, ends with, is, is not, is empty and is not empty, folded
+  for case and accents (`pwl_fold`, as the Library search); keywords also
+  take *has any* and name matches (*name contains*, which also reads
+  the keywords above and synonyms, as Lightroom's keyword text rule does); rating also takes
+  *is not*; capture date also takes *is on* and *is not in the last*.
+- **Counts** run on a worker thread with its own catalog connection
+  (`apps/desktop/src/library/smart.rs`): every smart collection's count,
+  and every set's with one below it, at most twice a second after a
+  change (the UI's own writes say so at once, other connections' commits
+  show in `PRAGMA data_version`, polled every 250 ms). The worker also
+  lists the photos of a smart source in the grid after each recount, so
+  the grid follows its rules, and counts the editor's rules 150 ms after
+  the last change. The UI thread never waits for a count.
+- **SQL:** one `WHERE` condition over the photo, its metadata and its
+  descriptive edits; the folder and volume are joined only when a rule
+  reads them, because those joins make SQLite visit the photos in folder
+  order with a lookup each (several times slower for metadata rules at
+  100,000 photos). The grid's row query selects the matching ids first,
+  for the same reason.
+- **Lightroom:** smart collections are imported when every rule maps
+  (`crates/lightroom-import/src/smart.rs` reads Lightroom's stored rule
+  table as data, not as code). Rules with no counterpart here, such as
+  *Has GPS data*, *File type is Video* and *Edit date*, keep the
+  collection skipped, listed with that rule.
+
 ## Export
 
 The export dialog's Metadata section gains a **Keywords** choice:
@@ -610,7 +647,7 @@ Measured on a synthetic catalog of 100,000 photos with 2,000 keywords
 
 | Command | Parameters | Does |
 |---|---|---|
-| `library.collection.new` | `name`, `parent`, `kind` (`collection`, `set`, `smart`), `add` (`selection`, `quick`), `target` | New Collection… |
+| `library.collection.new` | `name`, `parent`, `kind` (`collection`, `set`, `smart`), `rules` (smart), `add` (`selection`, `quick`), `target` | New Collection…; for `smart` without `name`, the rules editor |
 | `library.collection.rename` | `collection`, `name` | Rename |
 | `library.collection.move` | `collection`, `parent` | Move to Set |
 | `library.collection.delete` | `collection` | Delete (photos untouched) |
@@ -618,7 +655,7 @@ Measured on a synthetic catalog of 100,000 photos with 2,000 keywords
 | `library.collection.remove` | `collection`, `photos` | Remove |
 | `library.collection.toggle` | `collection` (default: the target), `advance` | B and Shift-B |
 | `library.collection.target` | `collection` | Set as Target Collection |
-| `library.collection.rules` | `collection`, `rules` | Smart collection rules (step 5) |
+| `library.collection.rules` | `collection`, `rules` | Replaces a smart collection's rules (a folder rule's value may be the folder's absolute path); without `rules`, Edit Rules… |
 | `library.keyword.assign` | `keywords` (paths or ids), `photos`, `remove` | Cmd-K, the checkboxes, `info.set` for keywords |
 | `library.keyword.new` | `path` | New Keyword |
 | `library.keyword.edit` | `keyword`, `name`, `parent`, `synonyms`, `export`, `export_parents`, `export_synonyms` | Rename, Move, Edit Keyword |
@@ -646,6 +683,10 @@ Measured on a synthetic catalog of 100,000 photos with 2,000 keywords
   ]
 }
 ```
+
+Smart collections are `"kind": "smart"` in `collections` and in the
+sidebar rows, and `library.smart_editor` describes the open rules editor
+(its rows, `count`, `error` and `count_ms`), `null` when closed.
 
 The keyword list in `ui.inspect` is the visible part of the tree (open
 levels only), so it stays small. Each tile entry gains `in_target`, and
@@ -786,7 +827,7 @@ flowchart LR
 | 2. Keyword tree | The keyword migration (effective keywords into the tree), the file-or-catalog ownership, the KEYWORDS section with counts and checkboxes, Edit Metadata and Cmd-K with paths, rename, move, merge, delete, purge, synonyms and export flags (Edit Keyword…), filtering in SQL with subtrees, `library.keyword.*` | Places › Denmark › Copenhagen, and clicking Denmark |
 | 3. Export | The Keywords choice, `lr:hierarchicalSubject`, the flags, shortening order. *Implemented:* see [technical direction](../technical-direction.md#exporting-keywords-with-their-hierarchy-228-step-3); paths are dropped first, then the caption is cut, then flat keywords | Exports that other apps file under the right keywords |
 | 4. Lightroom | The import's keyword tree and collections (including empty ones and the Quick Collection), merge by path, `lightroom_items`, structured paths in the links, the dry run's new section, import undo; the backfill command with its dry run; re-checking a copy of Thomas's catalog for synonyms, export flags and smart-collection rules | His Lightroom collections and keywords, also for what he already imported |
-| 5. Smart collections | Rules JSON and its SQL translation, the editor sheet, live counts, Lightroom smart collections imported when every rule maps | "Five stars, last 12 months" keeps itself up to date |
+| 5. Smart collections (**done**) | Rules JSON and its SQL translation, the editor sheet, live counts, Lightroom smart collections imported when every rule maps | "Five stars, last 12 months" keeps itself up to date; 11 of Thomas's 15 Lightroom smart collections import |
 | Later | Custom order of collections and of photos in a collection; drag and drop onto the sidebar; keyword sets (a palette of nine keywords on number keys in a mode); writing keywords to XMP sidecars (#171) | Each its own issue |
 
 If collections are wanted before #227's step 2, step 1 can bring the
@@ -845,3 +886,26 @@ as a trial default.
     #227's other preview settings, both can be changed later at no cost
     beyond the previews made or evicted
     ([Changing the policy](folders-and-volumes.md#changing-the-policy)).
+
+### Made while implementing step 5
+
+Recorded on #228's step 5 PR; each can be changed.
+
+- No schema change: `collections.rules_json` (library v8) holds the rules.
+- Smart collections have no *Available Offline* (they would pin whatever
+  matches today); later, if wanted.
+- A smart collection is never the target and takes no photos (Add to
+  Collection… says why; Delete in a smart source does nothing).
+- Date rules use the local calendar; photos without a capture date match
+  no date rule.
+- The editor leaves out a rule that cannot be read yet from the live
+  count (and marks it), rather than showing no count.
+- A new rule starts as *Rating is at least ★*; a new group matches *any*.
+- Lightroom's camera rule *is* maps to *ends with* (Lightroom's camera
+  text is the model, ours is make and model).
+- Importing again keeps an already imported smart collection as it is;
+  undoing an import keeps a smart collection whose rules were edited
+  since.
+- The backfill (Apply Lightroom Collections and Keywords…) does not create
+  smart collections: the links do not record them. Importing the catalog
+  again does.

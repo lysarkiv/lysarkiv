@@ -89,7 +89,7 @@ impl Availability {
 
 /// A photo's derived availability in SQL (see [`Availability`]), over the
 /// row query's `p` (photos) and `v` (volumes).
-const AVAILABILITY_SQL: &str =
+pub(crate) const AVAILABILITY_SQL: &str =
     "(CASE WHEN v.state = 'online' THEN p.availability ELSE 'offline' END)";
 
 /// How far indexing got for the photo's current file identity.
