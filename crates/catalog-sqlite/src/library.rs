@@ -634,10 +634,11 @@ impl Library {
         Ok(root)
     }
 
-    /// Library roots, most recently opened first.
+    /// Library roots, most recently opened first. Roots a Lightroom import
+    /// recorded and that were never opened are not among them.
     pub fn recent_roots(&self, limit: usize) -> Result<Vec<LibraryRoot>, CatalogError> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {ROOT_COLUMNS} FROM library_roots
+            "SELECT {ROOT_COLUMNS} FROM library_roots WHERE last_opened_unix_ms > 0
              ORDER BY last_opened_unix_ms DESC, id DESC LIMIT ?1"
         ))?;
         let rows =

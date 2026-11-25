@@ -50,6 +50,7 @@ mod folders;
 mod keywords;
 mod library;
 mod lightroom;
+mod lightroom_roots;
 mod lightroom_tree;
 mod previews;
 mod relink;
@@ -86,6 +87,7 @@ pub use lightroom::{
     ImportState, LightroomImage, LightroomImport, LightroomImportRecord, LightroomLink,
     LightroomPhoto, LinkedPath, PhotoState,
 };
+pub use lightroom_roots::{ImportRoot, LightroomThumbnailWork};
 pub use lightroom_tree::{
     AssignedKeyword, KeywordFlags, KeywordRef, LightroomTree, TreeChange, TreeCollection,
     TreeCounts, TreeKeyword, TreeUndone,

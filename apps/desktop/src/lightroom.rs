@@ -17,6 +17,12 @@
 //! (`Library::lightroom_links`: the catalog, the image's id and UUID), which
 //! is what Lightroom's preview cache is keyed by.
 //!
+//! #227 step 5: Lightroom's root folders become catalogued folders, and a
+//! root on a volume that is not connected imports its photos as offline;
+//! Choose… can also point a root at such a volume. Their thumbnails come
+//! from Lightroom's previews in the background
+//! (`lightroom_import::thumbnails`, run by the Library).
+//!
 //! #228 step 4: the import also places Lightroom's keyword tree and
 //! collections (the dry run's COLLECTIONS AND KEYWORDS section), and the
 //! same dialog runs Library ▸ Apply Lightroom Collections and Keywords…
@@ -30,7 +36,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use catalog_sqlite::{Library, TreeCounts};
+use catalog_sqlite::{Library, TreeCounts, VolumeId};
 use lightroom_import::{
     Applied, Backfill, BackfillReport, BackfillRun, Catalog, Plan, Policy, PreviewReport, Report,
     TreeReport, color_name,
@@ -38,19 +44,24 @@ use lightroom_import::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::library::{LibraryController, group_digits, picker};
-use crate::{AppWindow, LightroomCount, LightroomField, LightroomRoot, LightroomState};
+use crate::{
+    AppWindow, DropdownItem, LightroomCount, LightroomField, LightroomRoot, LightroomState,
+};
 
 /// What the background thread did. Moved once, from the worker thread to
 /// the UI thread, so its size does not matter.
 #[allow(clippy::large_enum_variant)]
 enum Done {
     /// Read and matched, or matched again after a root moved.
-    Planned(Result<Plan, String>),
+    Planned(Result<Matched, String>),
     Imported(Plan, Result<Applied, String>),
     /// The backfill's dry run.
     BackfillPlanned(Result<(Backfill, BackfillReport), String>),
     Backfilled(Backfill, Result<BackfillRun, String>),
 }
+
+/// A dry run and the volumes that are not connected, which Choose… offers.
+type Matched = (Plan, Vec<(VolumeId, String)>);
 
 /// What the Library records as one undo step.
 #[allow(clippy::large_enum_variant)]
@@ -72,6 +83,8 @@ pub struct LightroomController {
     source: Option<PathBuf>,
     plan: Option<Plan>,
     report: Option<Report>,
+    /// The volumes a root can be pointed at (#227 step 5).
+    offline_volumes: Vec<(VolumeId, String)>,
     policy: Policy,
     /// "Also import unused keywords".
     unused_keywords: bool,
@@ -93,6 +106,7 @@ impl LightroomController {
             source: None,
             plan: None,
             report: None,
+            offline_volumes: Vec::new(),
             policy: Policy::default(),
             unused_keywords: false,
             backfilling: false,
@@ -204,11 +218,45 @@ impl LightroomController {
         };
         self.spawn(false, &label, move || {
             let result = Library::open(&target)
-                .and_then(|library| plan.remap(root, folder, &library))
-                .map(|()| plan)
+                .and_then(|library| {
+                    plan.remap(root, folder, &library)?;
+                    Ok((plan, offline_volumes(&library)))
+                })
                 .map_err(|error| format!("Could not match the photos: {error}"));
             Done::Planned(result)
         });
+    }
+
+    /// Points root folder `root` at `volume`, one that is not connected:
+    /// its photos import as offline under it (#227 step 5).
+    pub fn remap_volume(&mut self, root: usize, volume: VolumeId) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        if self.running.is_some() {
+            return;
+        }
+        let Some(mut plan) = self.plan.take() else {
+            return;
+        };
+        let name = self
+            .offline_volumes
+            .iter()
+            .find(|(id, _)| *id == volume)
+            .map_or_else(|| "the volume".to_owned(), |(_, name)| name.clone());
+        self.spawn(
+            false,
+            &format!("Matching the photos on {name}…"),
+            move || {
+                let result = Library::open(&target)
+                    .and_then(|library| {
+                        plan.remap_to_volume(root, volume, &library)?;
+                        Ok((plan, offline_volumes(&library)))
+                    })
+                    .map_err(|error| format!("Could not match the photos: {error}"));
+                Done::Planned(result)
+            },
+        );
     }
 
     /// The folder root `root` is matched under now, for the picker.
@@ -399,9 +447,10 @@ impl LightroomController {
             state.set_importing(false);
         }
         match done {
-            Done::Planned(Ok(plan)) => {
+            Done::Planned(Ok((plan, volumes))) => {
                 self.report = Some(plan.report(self.policy, self.unused_keywords));
                 self.plan = Some(plan);
+                self.offline_volumes = volumes;
                 self.publish();
                 None
             }
@@ -483,6 +532,11 @@ impl LightroomController {
                 photos(outcome.changes.len() as u64),
                 group_digits(outcome.linked.len()),
             ),
+            // Photos or folders added, but nothing to undo.
+            Ok(None) if !outcome.created.is_empty() || outcome.roots_added > 0 => format!(
+                "Imported from {source}: {} linked to Lightroom",
+                photos(outcome.linked.len() as u64)
+            ),
             Ok(None) => format!(
                 "Nothing to change from {source}: {} linked to Lightroom",
                 photos(outcome.linked.len() as u64)
@@ -490,9 +544,18 @@ impl LightroomController {
             Err(error) => format!("Imported from {source}, but undo is unavailable: {error}"),
         };
         if !outcome.created.is_empty() {
+            message.push_str(&format!(", {} added", group_digits(outcome.created.len())));
+            if applied.report.matched_offline > 0 {
+                message.push_str(&format!(
+                    " ({} offline)",
+                    number(applied.report.matched_offline)
+                ));
+            }
+        }
+        if outcome.roots_added > 0 {
             message.push_str(&format!(
-                ", {} added (open their folders to see them)",
-                group_digits(outcome.created.len())
+                ", {} in FOLDERS",
+                counted(outcome.roots_added, "new folder", "new folders")
             ));
         }
         message.push_str(&tree_summary(&outcome.tree.counts()));
@@ -580,10 +643,12 @@ impl LightroomController {
                         .unwrap_or_default()
                         .into(),
                     found: root.folder_found,
+                    offline: root.offline_volume.is_some(),
                     status: root_status(root).into(),
                 })
                 .collect(),
         ));
+        state.set_root_choices(model(root_choices(&self.offline_volumes)));
         state.set_fields(model(
             report
                 .fields
@@ -663,6 +728,7 @@ impl LightroomController {
         }
         state.set_counts(model(backfill_counts(report)));
         state.set_roots(ModelRc::default());
+        state.set_root_choices(ModelRc::default());
         state.set_fields(ModelRc::default());
         state.set_labels(ModelRc::default());
         state.set_tree(model(placement_rows(&report.counts)));
@@ -685,6 +751,7 @@ impl LightroomController {
 fn clear(state: &LightroomState<'_>) {
     state.set_counts(ModelRc::default());
     state.set_roots(ModelRc::default());
+    state.set_root_choices(ModelRc::default());
     state.set_fields(ModelRc::default());
     state.set_labels(ModelRc::default());
     state.set_notes(ModelRc::default());
@@ -713,7 +780,7 @@ fn plan_backfill(target: &Path) -> Result<(Backfill, BackfillReport), String> {
 }
 
 /// Reads `catalog` and matches its photos against the catalog at `target`.
-fn read_plan(catalog: &Path, target: &Path) -> Result<Plan, String> {
+fn read_plan(catalog: &Path, target: &Path) -> Result<Matched, String> {
     let started = std::time::Instant::now();
     let lightroom = Catalog::read(catalog).map_err(|error| error.to_string())?;
     let library = Library::open(target)
@@ -726,7 +793,49 @@ fn read_plan(catalog: &Path, target: &Path) -> Result<Plan, String> {
         plan.catalog.images.len(),
         started.elapsed().as_secs_f32()
     );
-    Ok(plan)
+    Ok((plan, offline_volumes(&library)))
+}
+
+/// The volumes that are not connected, by name (#227 step 5).
+fn offline_volumes(library: &Library) -> Vec<(VolumeId, String)> {
+    lightroom_import::roots::offline_volumes(library)
+        .map(|volumes| {
+            volumes
+                .into_iter()
+                .map(|volume| (volume.id, volume.display_name()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Choose…'s choices: a folder, or one of `volumes`. None without
+/// volumes: Choose… then picks a folder straight away.
+fn root_choices(volumes: &[(VolumeId, String)]) -> Vec<DropdownItem> {
+    if volumes.is_empty() {
+        return Vec::new();
+    }
+    let item = |label: String, id: String| DropdownItem {
+        label: label.into(),
+        id: id.into(),
+        removable: false,
+    };
+    std::iter::once(item("Folder…".to_owned(), "folder".to_owned()))
+        .chain(volumes.iter().map(|(id, name)| {
+            item(
+                format!("This root is on {name}"),
+                format!("volume-{}", id.value()),
+            )
+        }))
+        .collect()
+}
+
+/// The volume of a `volume-<id>` choice.
+fn chosen_volume(choice: &str) -> Option<VolumeId> {
+    choice
+        .strip_prefix("volume-")?
+        .parse()
+        .ok()
+        .map(VolumeId::from_catalog)
 }
 
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
@@ -857,6 +966,13 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
             "known to this catalog, on a volume that is not mounted",
         ));
     }
+    if report.matched_offline > 0 {
+        rows.push(count(
+            "Imported as offline",
+            report.matched_offline,
+            "new, on volumes that are not connected",
+        ));
+    }
     rows.push(count(
         "Missing",
         report.missing,
@@ -872,8 +988,8 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
             report.new_photos,
             plural(
                 report.new_photos,
-                "added; open its folder to see it",
-                "added; open their folder to see them",
+                "added; its folder joins FOLDERS",
+                "added; their folders join FOLDERS",
             ),
         ));
     }
@@ -956,6 +1072,20 @@ fn previews_note(previews: &PreviewReport) -> Option<String> {
 }
 
 fn root_status(root: &lightroom_import::RootReport) -> String {
+    if let Some(volume) = &root.offline_volume {
+        let mut status = format!("{volume}: not connected");
+        if root.offline > 0 {
+            status.push_str(&format!(
+                "; {} will be imported as offline",
+                photos(root.offline)
+            ));
+        }
+        let known = root.matched.saturating_sub(root.offline);
+        if known > 0 {
+            status.push_str(&format!("; {} already in this catalog", photos(known)));
+        }
+        return status;
+    }
     let found = format!("{} of {} found", number(root.matched), number(root.images));
     if root.folder_found {
         found
@@ -967,6 +1097,14 @@ fn root_status(root: &lightroom_import::RootReport) -> String {
 fn notes(report: &Report) -> Vec<String> {
     let mut notes = report.warnings.clone();
     notes.extend(previews_note(&report.previews));
+    if report.matched_offline > 0 {
+        notes.push(
+            "Photos imported as offline show Lightroom's previews as their thumbnails until \
+             their volume is connected; the first scan after that reads them and keeps \
+             everything imported."
+                .to_owned(),
+        );
+    }
     notes.push(
         "Develop settings and virtual copies are not imported in this version; Lightroom's \
          previews are not copied now but read once, when O in Develop first shows one beside \
@@ -1378,6 +1516,12 @@ pub fn install(
             lightroom
                 .borrow_mut()
                 .remap(root, Some(PathBuf::from(folder.as_str())));
+        }
+    });
+    let lightroom = Rc::clone(&controller);
+    state.on_choose_root_volume(move |index, choice| {
+        if let (Ok(root), Some(volume)) = (usize::try_from(index), chosen_volume(&choice)) {
+            lightroom.borrow_mut().remap_volume(root, volume);
         }
     });
     let lightroom = Rc::clone(&controller);

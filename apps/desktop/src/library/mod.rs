@@ -65,6 +65,7 @@ use library_index::{
     IndexConfig, IndexEvent, IndexService, OfflineConfig, OfflinePreviews, ScanProgress,
     VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
 };
+use lightroom_import::thumbnails::LightroomThumbnails;
 use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
 
@@ -370,6 +371,9 @@ pub struct LibraryController {
     /// Which photos have one, the availability filter, the offline chip
     /// and notice, and Offline Previews….
     offline_view: offline_view::OfflineView,
+    /// Thumbnails from Lightroom's previews for photos imported while
+    /// their volume was not connected (#227 step 5).
+    lightroom_thumbnails: Option<LightroomThumbnails>,
 }
 
 impl LibraryController {
@@ -432,6 +436,18 @@ impl LibraryController {
                     .map(Arc::new)
             });
         offline::standin_slot().set(offline.clone());
+        let lightroom_thumbnails =
+            index
+                .as_ref()
+                .zip(catalog_path.as_ref())
+                .map(|(index, path)| {
+                    LightroomThumbnails::start(
+                        path.clone(),
+                        index.thumbnails(),
+                        Some(Arc::clone(&notify)),
+                        true,
+                    )
+                });
         let reference = reference::ReferenceView::new(
             catalog.as_ref().ok().and(catalog_path.clone()),
             index.as_ref().map(IndexService::thumbnails),
@@ -528,6 +544,7 @@ impl LibraryController {
             opened_as: None,
             offline,
             offline_view: offline_view::OfflineView::default(),
+            lightroom_thumbnails,
         };
         controller.offline_view_init(app);
         controller.load_collections();
@@ -655,6 +672,7 @@ impl LibraryController {
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
             indexed |= self.apply(event);
         }
+        changed |= self.drain_lightroom_thumbnails();
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
@@ -882,6 +900,11 @@ impl LibraryController {
                 self.volume_list = volumes;
                 if !came_online.is_empty() || !went_offline.is_empty() {
                     self.previews_changed();
+                }
+                if !went_offline.is_empty()
+                    && let Some(task) = &self.lightroom_thumbnails
+                {
+                    task.wake();
                 }
                 if let Some((before, after)) = moved {
                     self.remount(&before, &after);
@@ -1705,6 +1728,9 @@ impl LibraryController {
         self.commit_pending()?;
         // New links: the Info panel's Lightroom section is read again.
         self.info_lightroom = None;
+        if outcome.roots_added > 0 || !outcome.created.is_empty() {
+            self.lightroom_photos_added();
+        }
         if outcome.changes.is_empty() && outcome.tree.is_empty() {
             self.update_ui();
             return Ok(None);
@@ -1733,6 +1759,21 @@ impl LibraryController {
         }));
         self.update_ui();
         Ok(Some(label))
+    }
+
+    /// An import added photos or catalogued folders (#227 step 5): FOLDERS,
+    /// the volumes (one may be new) and the shown source are read again,
+    /// and the photos imported offline get Lightroom's thumbnails.
+    fn lightroom_photos_added(&mut self) {
+        if let Some(monitor) = &self.volumes {
+            monitor.refresh(library_index::RefreshReason::Scanned);
+        }
+        self.reload_folders();
+        self.recount_photos();
+        self.reload_source();
+        if let Some(task) = &self.lightroom_thumbnails {
+            task.wake();
+        }
     }
 
     /// Records Apply Lightroom Collections and Keywords as one undo step,
@@ -2104,6 +2145,9 @@ impl LibraryController {
     pub fn shutdown(&mut self) {
         offline::standin_slot().set(None);
         self.offline.take();
+        if let Some(mut task) = self.lightroom_thumbnails.take() {
+            task.shutdown();
+        }
         self.survey.shutdown();
         self.renderer.take();
         self.loader.take();
@@ -2769,11 +2813,43 @@ impl LibraryController {
             renderer.set_visible(self.looks.visible.clone());
         }
         if pending != self.prioritized {
+            // Offline photos wait for Lightroom's previews, the others for
+            // the indexer.
+            let (online, offline): (Vec<PhotoId>, Vec<PhotoId>) =
+                pending.iter().cloned().partition(|id| {
+                    self.photo(id)
+                        .is_some_and(|photo| photo.availability == Availability::Online)
+                });
             if let Some(index) = &self.index {
-                index.prioritize(&pending);
+                index.prioritize(&online);
+            }
+            if let Some(task) = &self.lightroom_thumbnails {
+                task.prioritize(offline);
             }
             self.prioritized = pending;
         }
+    }
+
+    /// Shows the thumbnails taken from Lightroom's previews since the last
+    /// drain. Returns whether a shown row changed.
+    fn drain_lightroom_thumbnails(&mut self) -> bool {
+        let Some(task) = &self.lightroom_thumbnails else {
+            return false;
+        };
+        let mut photos = task.try_updates();
+        photos.retain(|photo| self.row_of.contains_key(&photo.id));
+        if photos.is_empty() {
+            return false;
+        }
+        self.upsert(photos);
+        true
+    }
+
+    /// The background task's progress, for `ui.inspect`.
+    pub fn lightroom_thumbnail_progress(&self) -> Option<lightroom_import::thumbnails::Progress> {
+        self.lightroom_thumbnails
+            .as_ref()
+            .map(LightroomThumbnails::progress)
     }
 
     fn update_grid_tiles(
@@ -3135,11 +3211,15 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> thumb
 
 /// Visible photos still waiting to be indexed, so the indexer takes them
 /// first.
+/// Notes a visible photo that waits for its thumbnail: from the indexer
+/// when online, from Lightroom's previews when imported offline.
 fn note_pending(photo: &LibraryPhoto, pending: &mut Vec<PhotoId>) {
-    if photo.index_state == IndexState::Pending
-        && photo.availability == Availability::Online
-        && !pending.contains(&photo.id)
-    {
+    let waits = match photo.availability {
+        Availability::Online => true,
+        Availability::Offline => photo.thumbnail.is_none(),
+        Availability::Missing => false,
+    };
+    if photo.index_state == IndexState::Pending && waits && !pending.contains(&photo.id) {
         pending.push(photo.id.clone());
     }
 }

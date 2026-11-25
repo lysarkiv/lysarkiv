@@ -9,7 +9,7 @@ use catalog_sqlite::{
     AssignedKeyword, CatalogError, CollectionRules, ColorLabel, Culling, Flag, ImportDecision,
     ImportOutcome, ImportState, KeywordFlags, KeywordRef, Library, LightroomImage, LightroomImport,
     LightroomPhoto, LightroomTree, LinkedPath, PhotoId, PhotoState, TreeCollection, TreeCounts,
-    TreeKeyword, name_key,
+    TreeKeyword, VolumeId, name_key,
 };
 use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
 use serde_json::json;
@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::catalog::{Catalog, CollectionCounts, CollectionKind, Image};
 use crate::labels::{color_label, color_name};
 use crate::previews::PreviewState;
+use crate::roots::{self, RootVolume};
 use crate::smart::{Unmapped, map_smart};
 
 /// What Lightroom's Quick Collection is called here, so it does not mix
@@ -359,6 +360,9 @@ pub enum Found {
     /// Not on disk, but this catalog already has a photo at that path (an
     /// offline volume, say).
     Catalog,
+    /// Under a root on a volume that is not connected, and new to this
+    /// catalog: imported as an offline photo (#227 step 5).
+    Offline,
 }
 
 /// A Lightroom image matched with a photo path.
@@ -381,12 +385,26 @@ pub struct RootPlan {
     pub root: usize,
     /// The folder chosen to stand in for the root, when it moved.
     pub replacement: Option<PathBuf>,
+    /// The volume the root was pointed at, when it is one that is not
+    /// connected; [`Self::replacement`] is then the folder on it.
+    pub pinned: Option<VolumeId>,
     /// Whether the (replacement) root folder exists.
     pub folder_found: bool,
+    /// The volume of a root folder not found on disk (`None` on the
+    /// system volume).
+    pub volume: Option<RootVolume>,
     /// Importable images (supported formats, no virtual copies) under it.
     pub images: Vec<usize>,
     pub matched: Vec<Match>,
     pub missing: u64,
+}
+
+impl RootPlan {
+    /// The volume the root is on when it is not connected: its new photos
+    /// are imported as offline.
+    pub fn offline_volume(&self) -> Option<&RootVolume> {
+        self.volume.as_ref().filter(|volume| !volume.connected)
+    }
 }
 
 /// A dry run: a catalog matched with disk and with this catalog. Changing a
@@ -432,6 +450,12 @@ pub struct RootReport {
     pub images: u64,
     pub matched: u64,
     pub missing: u64,
+    /// The volume, when the root is on one that is not connected.
+    pub offline_volume: Option<String>,
+    /// Whether the root was pointed at that volume in the dry run.
+    pub pinned: bool,
+    /// Matched photos new to this catalog, imported as offline.
+    pub offline: u64,
 }
 
 /// A Lightroom label name, its colour here (`None` when unmapped) and the
@@ -483,6 +507,9 @@ pub struct Report {
     pub matched_on_disk: u64,
     /// Matched only by this catalog's offline photos.
     pub matched_in_catalog: u64,
+    /// New photos under roots on volumes that are not connected, imported
+    /// as offline (#227 step 5).
+    pub matched_offline: u64,
     pub missing: u64,
     /// Matched photos this catalog does not know yet (added as new photos).
     pub new_photos: u64,
@@ -543,7 +570,7 @@ impl TreeReport {
 
 impl Report {
     pub fn matched(&self) -> u64 {
-        self.matched_on_disk + self.matched_in_catalog
+        self.matched_on_disk + self.matched_in_catalog + self.matched_offline
     }
 
     pub fn unsupported_total(&self) -> u64 {
@@ -561,6 +588,12 @@ impl Report {
             "unsupported_skipped": self.unsupported.iter().map(|(extension, count)| json!({"extension": extension, "images": count})).collect::<Vec<_>>(),
             "matched_on_disk": self.matched_on_disk,
             "matched_in_catalog": self.matched_in_catalog,
+            "matched_offline": self.matched_offline,
+            "offline_roots": self.roots.iter().filter_map(|root| root.offline_volume.as_ref().map(|volume| json!({
+                "lightroom": root.lightroom_path,
+                "volume": volume,
+                "photos": root.offline,
+            }))).collect::<Vec<_>>(),
             "missing": self.missing,
             "new_photos": self.new_photos,
             "remapped_roots": remaps.iter().map(|(from, to)| json!({"lightroom": from, "folder": to})).collect::<Vec<_>>(),
@@ -786,6 +819,29 @@ impl Plan {
     ) -> Result<(), CatalogError> {
         if let Some(plan) = self.roots.get_mut(root) {
             plan.replacement = folder;
+            plan.pinned = None;
+            self.match_root(root, library)?;
+            self.preview_placement(library)?;
+        }
+        Ok(())
+    }
+
+    /// Points Lightroom root `root` at `volume`, one that is not connected
+    /// (see [`roots::offline_volumes`]), so its photos are imported as
+    /// offline under it (#227 step 5); see [`roots::path_on_volume`].
+    pub fn remap_to_volume(
+        &mut self,
+        root: usize,
+        volume: VolumeId,
+        library: &Library,
+    ) -> Result<(), CatalogError> {
+        let found = library
+            .volume(volume)?
+            .ok_or(CatalogError::UnknownVolume(volume))?;
+        if let Some(plan) = self.roots.get_mut(root) {
+            let recorded = Path::new(&self.catalog.roots[plan.root].absolute_path);
+            plan.replacement = Some(roots::path_on_volume(recorded, &found));
+            plan.pinned = Some(volume);
             self.match_root(root, library)?;
             self.preview_placement(library)?;
         }
@@ -803,7 +859,20 @@ impl Plan {
     fn match_root(&mut self, root: usize, library: &Library) -> Result<(), CatalogError> {
         let folder = self.root_folder(root);
         let plan = &mut self.roots[root];
-        plan.folder_found = folder.is_dir();
+        // A root pointed at a volume that is not connected is not looked
+        // for on disk: another volume may be mounted at its path.
+        let pinned = match plan.pinned {
+            Some(id) => roots::volume_of(&folder, library, Some(id))?,
+            None => None,
+        };
+        plan.folder_found =
+            pinned.as_ref().is_none_or(|volume| volume.connected) && folder.is_dir();
+        plan.volume = match (plan.folder_found, pinned) {
+            (true, _) => None,
+            (false, Some(volume)) => Some(volume),
+            (false, None) => roots::volume_of(&folder, library, None)?,
+        };
+        let offline = plan.offline_volume().is_some();
         plan.matched.clear();
         plan.missing = 0;
         let mut directories: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
@@ -825,6 +894,7 @@ impl Plan {
             let found = match (disk, &current) {
                 (true, _) => Found::Disk,
                 (false, Some(_)) => Found::Catalog,
+                (false, None) if offline => Found::Offline,
                 (false, None) => {
                     plan.missing += 1;
                     continue;
@@ -859,7 +929,7 @@ impl Plan {
             })
             .collect();
         let mut labels: BTreeMap<String, (Option<ColorLabel>, u64)> = BTreeMap::new();
-        let (mut on_disk, mut in_catalog, mut new_photos) = (0, 0, 0);
+        let (mut on_disk, mut in_catalog, mut offline, mut new_photos) = (0, 0, 0, 0);
         let (mut changing, mut conflicted, mut hierarchical, mut in_collections) = (0, 0, 0, 0);
         let (mut quick_photos, mut matched_memberships) = (0, 0);
         let empty = PhotoState::default();
@@ -887,6 +957,7 @@ impl Plan {
             match found.found {
                 Found::Disk => on_disk += 1,
                 Found::Catalog => in_catalog += 1,
+                Found::Offline => offline += 1,
             }
             if found.current.is_none() {
                 new_photos += 1;
@@ -970,6 +1041,13 @@ impl Plan {
                     images: plan.images.len() as u64,
                     matched: plan.matched.len() as u64,
                     missing: plan.missing,
+                    offline_volume: plan.offline_volume().map(|volume| volume.name.clone()),
+                    pinned: plan.pinned.is_some(),
+                    offline: plan
+                        .matched
+                        .iter()
+                        .filter(|found| found.found == Found::Offline)
+                        .count() as u64,
                 }
             })
             .collect();
@@ -993,6 +1071,7 @@ impl Plan {
             importable: self.roots.iter().map(|root| root.images.len() as u64).sum(),
             matched_on_disk: on_disk,
             matched_in_catalog: in_catalog,
+            matched_offline: offline,
             missing: self.roots.iter().map(|root| root.missing).sum(),
             new_photos,
             roots,
@@ -1057,6 +1136,18 @@ impl Plan {
         }
         report.memberships_not_imported = memberships.saturating_sub(matched_memberships);
         report
+    }
+
+    /// The roots the import records as catalogued folders: those with a
+    /// matched photo (#227 step 5).
+    pub fn import_roots(&self) -> Vec<catalog_sqlite::ImportRoot> {
+        (0..self.roots.len())
+            .filter(|&root| !self.roots[root].matched.is_empty())
+            .map(|root| {
+                let plan = &self.roots[root];
+                roots::import_root(&self.root_folder(root), plan.folder_found, plan.pinned)
+            })
+            .collect()
     }
 
     /// Indices into [`Self::roots`] of the roots the report lists, in its
@@ -1144,6 +1235,7 @@ impl Plan {
             catalog_id: self.catalog.id.clone(),
             policy: policy.id().to_owned(),
             summary_json: report.summary_json(&remaps),
+            roots: self.import_roots(),
         };
         let outcome = library.import_lightroom(&import, &tree, &photos, |index, current| {
             let mut decision = decide(policy, current, &values[index]);

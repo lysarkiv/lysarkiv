@@ -18,6 +18,7 @@ use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::library::{upsert_cache_entry, utf8};
+use crate::lightroom_roots::{ImportRoot, PlacedRoot, parent_of, pinned_location, place_roots};
 use crate::lightroom_tree::{
     AssignedKeyword, KeywordRef, LightroomTree, TreeChange, TreeCounts, TreeUndone,
     add_memberships, assigned_keywords, delete_flat_copies, items_of, place_tree, redo_tree,
@@ -51,6 +52,9 @@ pub struct LightroomImport {
     pub policy: String,
     /// The dry-run report the user confirmed, as JSON.
     pub summary_json: String,
+    /// Lightroom's root folders to record as catalogued folders (#227
+    /// step 5). Not logged: [`Library::lightroom_imports`] reads none back.
+    pub roots: Vec<ImportRoot>,
 }
 
 /// A logged import, as [`Library::lightroom_imports`] lists it.
@@ -169,6 +173,9 @@ pub struct ImportOutcome {
     pub changes: Vec<ImportChange>,
     /// Keywords and collections placed, assigned and joined.
     pub tree: TreeChange,
+    /// How many of the import's roots became catalogued folders (the others
+    /// already were).
+    pub roots_added: u64,
 }
 
 impl ImportOutcome {
@@ -254,13 +261,16 @@ impl Library {
             linked: Vec::with_capacity(photos.len()),
             changes: Vec::new(),
             tree: TreeChange::default(),
+            roots_added: 0,
         };
+        let (roots, roots_added) = place_roots(&transaction, &import.roots)?;
+        outcome.roots_added = roots_added;
         let placed = place_tree(&transaction, &catalog_path, tree, &mut outcome.tree)?;
         for (index, photo) in photos.iter().enumerate() {
             let (id, current) = match current_state(&transaction, &photo.path)? {
                 Some(found) => found,
                 None => {
-                    let id = create_photo(&transaction, &mut folders, &photo.path, now)?;
+                    let id = create_photo(&transaction, &mut folders, &roots, &photo.path, now)?;
                     outcome.created.push(id.clone());
                     (id, PhotoState::default())
                 }
@@ -579,6 +589,7 @@ impl Library {
                     catalog_id: row.get(2)?,
                     policy: row.get(3)?,
                     summary_json: row.get(4)?,
+                    roots: Vec::new(),
                 },
                 imported_unix_ms: row.get(5)?,
                 undone_unix_ms: row.get(6)?,
@@ -624,17 +635,23 @@ fn current_state(
 }
 
 /// A pending, present photo with no file identity yet: the next scan of
-/// its folder records the identity (keeping this id) and indexes it. A
+/// its folder records the identity (keeping this id) and indexes it. It
+/// goes on the volume the dry run chose for its root, if any; otherwise a
 /// `/Volumes/<name>` the catalog has no volume for gets one, offline until
-/// the volume monitor sees it mounted.
+/// the volume monitor sees it mounted. On an offline volume it is an
+/// offline photo imported from Lightroom (#227 step 5).
 fn create_photo(
     transaction: &Transaction<'_>,
     folders: &mut HashMap<(VolumeId, String), i64>,
+    roots: &[PlacedRoot],
     path: &Path,
     now: i64,
 ) -> Result<PhotoId, CatalogError> {
     let text = utf8(path)?;
-    let located: Located = locate_or_create(transaction, parent_text(path), false)?;
+    let located: Located = match pinned_location(roots, parent_of(path)) {
+        Some(located) => located,
+        None => locate_or_create(transaction, parent_text(path), false)?,
+    };
     let folder = folder_row(transaction, folders, &located)?;
     let id = uuid::Uuid::new_v4().to_string();
     transaction.execute(

@@ -4048,6 +4048,96 @@ being touched. Nothing on disk is changed.
   --release -p library-index --test relink_plan -- --ignored
   --nocapture` and `-p catalog-sqlite --test relink`.
 
+### Lightroom roots and offline import (#227, step 5)
+
+[The design's Lightroom import](design/folders-and-volumes.md#lightroom-import-of-folders-and-volumes)
+with volumes. No schema change: library v11 already has what it needs.
+
+- **Roots as catalogued folders.** Every Lightroom root with importable
+  images becomes a `library_roots` row (`catalog_sqlite::place_roots`, in
+  the import's transaction) unless one is already there. The volume comes
+  from the path: a catalog volume whose mount path contains it, else the
+  `/Volumes/<name>` it names, created as a volume of kind `unknown`. These
+  rows are recorded with `last_opened_unix_ms = 0`, and Open Recent leaves
+  them out: they were imported, not opened. `ImportOutcome.roots_added`
+  counts them, and a re-import adds only what is missing, so a catalog
+  imported before this step gains its roots.
+- **No volume identifier in Lightroom.** Thomas's catalog (a clone, read
+  by SQLite introspection) has none. `AgLibraryRootFolder` has
+  `id_local`, `id_global`, `absolutePath`, `name` and
+  `relativePathFromCatalog`. The `AgLibrary_volumeInfo` entry of
+  `Adobe_variablesTable` (a Lua table) records a name, sizes and an
+  `offline` flag per mount path, with no UUID or share URL. So nothing
+  is seeded. The volume monitor binds an identity-less volume on its
+  first mount at its own mount path, without asking, when there is no
+  content to probe.
+- **Not connected vs missing (`lightroom_import::roots`).** A root whose
+  folder is not on disk is *not connected* when its volume is not
+  mounted. The mount table decides; an unreadable mount table counts as
+  connected, so the photos read as missing. Then `match_root` gives its
+  images `Found::Offline`, and the dry run's `RootReport` carries
+  `offline_volume` and `offline`. On a mounted volume, a root that is not
+  on disk is missing, as before, and its photos are skipped.
+  `Report.matched_offline` is the new count; `summary_json` stays at
+  schema 2 and adds `matched_offline` and `offline_roots`.
+- **Offline rows.** The import creates them as pending rows under the
+  root's volume and folder, with no file identity (they read as offline
+  because their volume is), the imported culling, metadata, keywords and
+  collections, and the Lightroom link.
+  The first scan after the volume mounts finds each path and indexes the
+  row in place, so it keeps its id and everything imported. (The
+  adoption test does it with a fake mount table, and the control demo
+  with a disk image mounted at `/Volumes/<name>`.)
+- **Choose… → a volume.** `Plan::remap_to_volume(root, volume)` pins a
+  root to a volume that is not connected. Its photos go under the same
+  path below `/Volumes/<name>`, or else under the root's name at the top
+  of the volume. They are matched as offline. Only volumes that are not
+  connected are offered (`roots::offline_volumes`). In the dialog,
+  Choose… becomes a dropdown (*Folder…* or *This root is on …*) once
+  there is one; `lightroom.remap` takes `volume`.
+- **Thumbnails from Lightroom's previews
+  (`lightroom_import::thumbnails`).** `Library::lightroom_thumbnail_work()`
+  lists the offline photos linked to a Lightroom image that have no
+  thumbnail. `Extractor` reads each catalog's `PreviewIndex` once and
+  extracts each preview at 512 px. It writes a JPEG
+  under `ThumbnailStore::lightroom_key`, with origin `lightroom` and the
+  preview's stem as the fingerprint. The JPEG goes in the durable store
+  when the volume keeps thumbnails durably. Two workers do this, and
+  `set_lightroom_thumbnails` records each batch of 48. Then, one photo at
+  a time, it takes the reference previews (`ensure_reference`, into the
+  cache) of the photos the volume's preview policy pins. The background
+  task (`LightroomThumbnails`) runs on its own thread with its own
+  connection. The Library starts it at launch and wakes it after an
+  import or when a volume goes offline. It hands it the visible offline
+  tiles first (`prioritize`) and upserts the rows it reports. When the
+  volume mounts, the indexer treats a `lightroom` thumbnail as no
+  thumbnail: it writes its own from the embedded preview and makes the
+  offline preview as for a new photo.
+- **UI and control.** The dry run's root status reads *Photos: not
+  connected; N photos will be imported as offline*, in the muted colour,
+  not red. The counts gain *Imported as offline*, and a note explains the
+  thumbnails. After an import, the status line says *N added (M offline),
+  K new folders in FOLDERS*. `ui.inspect`'s `lightroom` gains each root's
+  `offline`, `root_choices` and `thumbnails` (the task's progress: busy,
+  queued, made, without_preview, failed, references, elapsed_ms,
+  last_error). `cargo xtask control-demo --only lightroom-offline` runs
+  the step in a launch of its own, with its own catalog and volume name.
+- **Cost.** Measured on a clone of Thomas's 1.3 GB catalog, with
+  `/Volumes/Photos` not mounted, release build, on a heavily loaded M
+  laptop, with a local measurement example (kept out of the repository
+  like the other benches) that runs `Plan`, `import` and
+  `thumbnails::run` on the clone.
+
+  | Step | Result |
+  | --- | --- |
+  | Dry run | read 7.6–7.8 s, match 1.9–4.2 s |
+  | Importable (RAF) | 24,995: 91 on disk, 24,904 offline, 0 missing |
+  | Roots | 12 with RAFs: `/Users/someone/Pictures/2026/` (91 found) and `/Volumes/Photos/2016/` … `2026/` (5,075, 3,522, 3,848, 2,184, 422, 1,464, 1,369, 1,636, 2,397, 1,452, 1,535 offline) |
+  | Import | 4.7–5.1 s; 24,995 photos, 12 roots, volume *Photos* (unknown, offline) |
+  | Thumbnails | 24,903 in 136.8 s with 2 workers: 182 per second, 47.5 KB each (1.1 GB durable); 1 without a preview |
+  | References pinned (picked) | 6,711; 237–247 ms and 741 KB each, so about 27 min and 5.0 GB on one thread |
+  | Import again | 11.2–12.0 s; 0 created, 0 roots added, 0 changed |
+
 ### Crop and rotate (#61)
 
 `adjustments.geometry` (`image_domain::Geometry`) frames the developed photo

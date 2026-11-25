@@ -22,7 +22,8 @@ pub struct Fixture {
     /// Where the second root's photos really are: the folder to choose in
     /// place of [`Self::moved_root`].
     pub moved: PathBuf,
-    /// The second root as Lightroom recorded it; it does not exist.
+    /// The second root as Lightroom recorded it; it does not exist (on
+    /// this Mac's own disk, so its photos are missing, not offline).
     pub moved_root: String,
 }
 
@@ -94,8 +95,8 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
     let catalog = directory.join("Synthetic.lrcat");
     let _ = fs::remove_file(&catalog);
     let moved_root = format!(
-        "/Volumes/PWL-Synthetic-Missing-{}/Photos/",
-        std::process::id()
+        "{}/Missing/Photos/",
+        fs::canonicalize(directory).map_err(io)?.display()
     );
 
     let connection = Connection::open(&catalog)?;
@@ -427,4 +428,135 @@ pub fn links_only(catalog: &Path, root: &Path, files: &[&str]) -> rusqlite::Resu
         )?;
     }
     Ok(())
+}
+
+/// What [`create_offline`] made.
+#[derive(Clone, Debug)]
+pub struct OfflineFixture {
+    pub catalog: PathBuf,
+    /// The volume the first root is on: `/Volumes/<name>`, never mounted.
+    pub volume: PathBuf,
+    /// The first root as Lightroom recorded it: on [`Self::volume`].
+    pub offline_root: String,
+    /// Its originals, relative to the root (images 1 to 3).
+    pub offline_files: Vec<String>,
+    /// The second root: on disk, with one original (image 4).
+    pub local_root: PathBuf,
+    /// The third root: on this Mac's disk but gone (image 5, missing).
+    pub gone_root: String,
+}
+
+/// The RAW fixtures in this repository (`fixtures/raw`) the offline root's
+/// images are named after, so a test can put them where the volume mounts.
+pub const OFFLINE_FILES: [&str; 3] = [
+    "2019/fujifilm-gfx-50r-iso100-compressed.raf",
+    "2019/fujifilm-x-pro2-iso500-compressed.raf",
+    "2020/pentax-k10d-iso100.pef",
+];
+
+/// Creates `Offline.lrcat` under `directory` for the import of a volume
+/// that is not connected (#227 step 5):
+///
+/// | Image | Root | Where | Lightroom |
+/// |---|---|---|---|
+/// | 1–3 | `/Volumes/PWL-Offline-<id>/Archive/` | a volume never mounted ([`OFFLINE_FILES`]) | 1 picked and 3★; previews for 1 and 2 |
+/// | 4 | `<directory>/Offline Local/` | on disk (`local.raf`) | a preview |
+/// | 5 | `<directory>/Offline Gone/` | gone from this Mac's disk | — |
+///
+/// `<id>` is unique to the process and call, so runs never share a volume.
+pub fn create_offline(directory: &Path) -> rusqlite::Result<OfflineFixture> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
+    fs::create_dir_all(directory.join("Offline Local")).map_err(io)?;
+    let base = fs::canonicalize(directory).map_err(io)?;
+    let local_root = base.join("Offline Local");
+    fs::write(local_root.join("local.raf"), b"synthetic original").map_err(io)?;
+    let volume = PathBuf::from(format!(
+        "/Volumes/PWL-Offline-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let offline_root = format!("{}/Archive/", volume.display());
+    let gone_root = format!("{}/Offline Gone/", base.display());
+    let catalog = directory.join("Offline.lrcat");
+    let _ = fs::remove_file(&catalog);
+    let connection = Connection::open(&catalog)?;
+    connection.execute_batch(SCHEMA)?;
+    connection.execute(
+        "INSERT INTO Adobe_variablesTable (id_local, id_global, name, value) VALUES (1, 'V1', 'Adobe_DBVersion', '1500000')",
+        [],
+    )?;
+    let roots: [(&str, Vec<&str>); 3] = [
+        (&offline_root, OFFLINE_FILES.to_vec()),
+        (&format!("{}/", local_root.display()), vec!["local.raf"]),
+        (&gone_root, vec!["gone.raf"]),
+    ];
+    let mut image = 0_i64;
+    let mut folder = 100_i64;
+    for (index, (path, files)) in roots.iter().enumerate() {
+        let root = 10 + index as i64;
+        let name = Path::new(path.trim_end_matches('/'))
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        connection.execute(
+            "INSERT INTO AgLibraryRootFolder (id_local, id_global, absolutePath, name) VALUES (?1, ?2, ?3, ?4)",
+            params![root, format!("R{root}"), path, name],
+        )?;
+        let mut folders: Vec<(String, i64)> = Vec::new();
+        for file in files {
+            let (directory, name) = match file.rsplit_once('/') {
+                Some((directory, name)) => (format!("{directory}/"), name),
+                None => (String::new(), *file),
+            };
+            let folder_id = match folders.iter().find(|(known, _)| *known == directory) {
+                Some((_, id)) => *id,
+                None => {
+                    folder += 1;
+                    connection.execute(
+                        "INSERT INTO AgLibraryFolder (id_local, id_global, pathFromRoot, rootFolder) VALUES (?1, ?2, ?3, ?4)",
+                        params![folder, format!("F{folder}"), directory, root],
+                    )?;
+                    folders.push((directory, folder));
+                    folder
+                }
+            };
+            image += 1;
+            let (base, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+            connection.execute(
+                "INSERT INTO AgLibraryFile (id_local, id_global, baseName, extension, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![1000 + image, format!("L{image}"), base, extension, folder_id],
+            )?;
+            let (pick, rating) = if image == 1 {
+                (1.0, Some(3.0))
+            } else {
+                (0.0, None)
+            };
+            connection.execute(
+                "INSERT INTO Adobe_images (id_local, id_global, pick, rating, rootFile) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![image, format!("00000000-0000-4000-8000-{image:012}"), pick, rating, 1000 + image],
+            )?;
+        }
+    }
+    drop(connection);
+    write_previews(
+        &catalog,
+        &[
+            SyntheticPreview::new(1, ExifOrientation::Normal, "sRGB", 1024, 683),
+            SyntheticPreview::new(2, ExifOrientation::Rotate90Cw, "AdobeRGB", 900, 600),
+            SyntheticPreview::new(4, ExifOrientation::Normal, "sRGB", 640, 427),
+        ],
+    )?;
+    Ok(OfflineFixture {
+        catalog,
+        volume,
+        offline_root,
+        offline_files: OFFLINE_FILES
+            .iter()
+            .map(|file| (*file).to_owned())
+            .collect(),
+        local_root,
+        gone_root,
+    })
 }

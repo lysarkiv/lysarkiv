@@ -38,8 +38,10 @@ mod labels;
 mod plan;
 pub mod previews;
 mod reference;
+pub mod roots;
 mod smart;
 pub mod synthetic;
+pub mod thumbnails;
 mod xmp;
 
 pub use backfill::{Backfill, BackfillReport, BackfillRun, BackfillSource, backfill_keywords};
