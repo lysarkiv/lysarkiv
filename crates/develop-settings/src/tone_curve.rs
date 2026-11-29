@@ -257,6 +257,46 @@ pub fn sanitized_points(points: &[[f32; 2]]) -> Result<CurvePoints, SettingsErro
     Ok(points)
 }
 
+/// Reads points written as `X:Y,X:Y,…` (inputs and outputs in `0..=255`,
+/// as Lightroom shows them; the command line's `--curve` and the
+/// desktop's `develop.tone_curve.points`). `off` (or nothing) is the
+/// straight line. `None` when a point is malformed or out of range, or
+/// there is just one. The result is not yet sanitised: see
+/// [`ToneCurveAdjustments::set_points`].
+pub fn parse_curve_points(text: &str) -> Option<CurvePoints> {
+    let text = text.trim();
+    if text.is_empty() || text == "off" {
+        return Some(Vec::new());
+    }
+    let points: CurvePoints = text
+        .split(',')
+        .map(|point| {
+            let (x, y) = point.split_once(':')?;
+            let parse = |value: &str| {
+                value
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|value| (0.0..=255.0).contains(value))
+            };
+            Some([parse(x)?, parse(y)?])
+        })
+        .collect::<Option<_>>()?;
+    (points.len() >= 2).then_some(points)
+}
+
+/// Writes points as [`parse_curve_points`] reads them; `off` for none.
+pub fn format_curve_points(points: &[[f32; 2]]) -> String {
+    if points.is_empty() {
+        return "off".to_owned();
+    }
+    points
+        .iter()
+        .map(|[x, y]| format!("{x}:{y}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -335,6 +375,18 @@ pub(crate) mod tests {
         assert!(sanitized_points(&[[0.0, f32::NAN], [255.0, 255.0]]).is_err());
         let many: Vec<[f32; 2]> = (0..40).map(|i| [i as f32 * 6.0, i as f32]).collect();
         assert_eq!(sanitized_points(&many).unwrap().len(), MAX_CURVE_POINTS);
+    }
+
+    #[test]
+    fn points_read_and_write_as_x_colon_y_pairs() {
+        let points = parse_curve_points(" 0:0, 34:40 ,255:255").unwrap();
+        assert_eq!(points, vec![[0.0, 0.0], [36.0, 42.0], [255.0, 255.0]]);
+        assert_eq!(format_curve_points(&points), "0:0,34:40,255:255");
+        assert_eq!(parse_curve_points("off"), Some(Vec::new()));
+        assert_eq!(format_curve_points(&[]), "off");
+        for bad in ["0:0", "0:0,300:2", "0,0,255,255", "a:b,1:1", "0:0,-1:4"] {
+            assert_eq!(parse_curve_points(bad), None, "{bad}");
+        }
     }
 
     #[test]

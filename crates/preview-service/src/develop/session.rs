@@ -1069,6 +1069,30 @@ impl DevelopView {
     /// roll-off are left out.
     pub fn pick_white_balance(&self, screen: (f64, f64)) -> Result<WhiteBalancePick, PickError> {
         let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
+        let region = self.pick_region(screen)?;
+        let patch = self
+            .sample_patch(region)
+            .map_err(PickError::Develop)?
+            .ok_or(PickError::Clipped)?;
+        let model = &opened.white_balance;
+        let values = model
+            .neutralising(patch.mean)
+            .and_then(|multipliers| model.temperature_tint(multipliers))
+            .ok_or(PickError::NotNeutral)?
+            .clamped();
+        Ok(WhiteBalancePick {
+            values,
+            region,
+            patch,
+        })
+    }
+
+    /// The developed-frame patch an eyedropper at `screen` (physical
+    /// viewport pixels) reads: about four screen pixels across at the
+    /// current zoom, within [`PICK_RADIUS_MIN`] and [`PICK_RADIUS_MAX`]
+    /// developed pixels of the centre.
+    fn pick_region(&self, screen: (f64, f64)) -> Result<PixelRect, PickError> {
+        let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
         let map = self.screen_to_stored().ok_or(PickError::NotOpen)?;
         // Cropped-away pixels are letterboxed, so they cannot be picked.
         if let Some([x0, y0, x1, y1]) = self.output_clip()
@@ -1089,22 +1113,40 @@ impl DevelopView {
         let (cx, cy) = (x as u32, y as u32);
         let (x0, y0) = (cx.saturating_sub(radius), cy.saturating_sub(radius));
         let (x1, y1) = ((cx + radius + 1).min(width), (cy + radius + 1).min(height));
-        let region = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
-        let patch = self
-            .sample_patch(region)
-            .map_err(PickError::Develop)?
-            .ok_or(PickError::Clipped)?;
+        Ok(PixelRect::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// The Tone Curve's target adjustment tool (#248): the display values
+    /// (encoded sRGB, `0..=1`) of the photo around `screen` (physical
+    /// viewport pixels) as they enter the Tone Curve: the patch's mean
+    /// under the current white balance through exposure, the tone
+    /// controls, the process's tone curve and the LUT, but not the Tone
+    /// Curve itself. Spatial and local edits are left out, so it is the
+    /// area's tone rather than one pixel's. A patch at or above the
+    /// highlight roll-off reads as white.
+    pub fn pick_tone(&self, screen: (f64, f64)) -> Result<[f32; 3], PickError> {
+        let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
+        let region = self.pick_region(screen)?;
+        let Some(patch) = self.sample_patch(region).map_err(PickError::Develop)? else {
+            return Ok([1.0; 3]);
+        };
         let model = &opened.white_balance;
-        let values = model
-            .neutralising(patch.mean)
-            .and_then(|multipliers| model.temperature_tint(multipliers))
-            .ok_or(PickError::NotNeutral)?
-            .clamped();
-        Ok(WhiteBalancePick {
-            values,
-            region,
-            patch,
-        })
+        let multipliers = model.resolved(self.current_white_balance().white_balance());
+        let working = model.working(patch.mean, multipliers);
+        let matrix = self.params.linear.matrix;
+        let linear: [f32; 3] = std::array::from_fn(|row| {
+            (0..3)
+                .map(|k| matrix[row * 3 + k] * working[k])
+                .sum::<f32>()
+        });
+        let final_pass = &self.params.final_pass;
+        let adjusted = final_pass
+            .tone
+            .apply(linear.map(|channel| channel * final_pass.exposure_scale));
+        Ok(
+            viewport_renderer::display_rgb(adjusted, final_pass.tone_curve, final_pass.lut, None)
+                .map(|value| value.clamp(0.0, 1.0)),
+        )
     }
 
     /// A colour range's eyedropper (#198 step 6): the mean working-space

@@ -45,5 +45,8 @@ pub use settings::{
     EffectsAdjustments, LensAdjustments, LightAdjustments, LutAdjustments, RenderKey,
     SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments, WhiteBalanceMode,
 };
-pub use tone_curve::{CurvePoints, IDENTITY_POINTS, ToneCurveAdjustments, sanitized_points};
+pub use tone_curve::{
+    CurvePoints, IDENTITY_POINTS, ToneCurveAdjustments, format_curve_points, parse_curve_points,
+    sanitized_points,
+};
 pub use transfer::SettingsTransfer;

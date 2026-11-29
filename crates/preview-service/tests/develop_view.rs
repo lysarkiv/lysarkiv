@@ -778,6 +778,72 @@ fn the_eyedropper_neutralises_the_picked_area() {
     harness.view.shutdown();
 }
 
+/// The Tone Curve's target adjustment tool (#248) reads the tone an area
+/// enters the curve with: close to what the screen shows there without a
+/// curve, and unchanged by one.
+#[test]
+fn the_tone_pick_reads_the_values_entering_the_curve() {
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    let shown = harness.settle();
+    let pixels = harness.pixels(&shown);
+    let points = [
+        (600.0, 400.0),
+        (300.0, 300.0),
+        (900.0, 500.0),
+        (500.0, 600.0),
+    ];
+    let mut picked = Vec::new();
+    for point in points {
+        let tone = harness.view.pick_tone(point).expect("on the photo");
+        assert!(
+            tone.iter().all(|value| (0.0..=1.0).contains(value)),
+            "{tone:?}"
+        );
+        // The screen's mean over a few pixels around the point.
+        let (cx, cy) = (point.0 as usize, point.1 as usize);
+        let mut sum = [0.0_f64; 3];
+        let mut count = 0.0;
+        for y in cy - 2..=cy + 2 {
+            for x in cx - 2..=cx + 2 {
+                let at = (y * VIEWPORT.0 as usize + x) * 4;
+                for (total, value) in sum.iter_mut().zip(&pixels[at..at + 3]) {
+                    *total += f64::from(*value) / 255.0;
+                }
+                count += 1.0;
+            }
+        }
+        let screen = sum.map(|total| total / count);
+        for (tone, screen) in tone.iter().zip(screen) {
+            assert!(
+                (f64::from(*tone) - screen).abs() < 0.08,
+                "{point:?}: picked {tone:?}, shown {screen:?}"
+            );
+        }
+        picked.push(tone);
+    }
+    let curves = image_domain::ToneCurves {
+        point: image_domain::PointCurve::new(&[[0, 0], [128, 200], [255, 255]]).unwrap(),
+        ..image_domain::ToneCurves::IDENTITY
+    };
+    harness.set_edits(
+        EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+            .with_curves(curves),
+    );
+    for (point, before) in points.into_iter().zip(&picked) {
+        assert_eq!(harness.view.pick_tone(point).expect("picked"), *before);
+    }
+    assert!(matches!(
+        harness.view.pick_tone((-50.0, -50.0)),
+        Err(preview_service::develop::PickError::OutsideImage)
+    ));
+    harness.view.shutdown();
+}
+
 #[test]
 fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     // Small enough that panning evicts tiles; each tile keeps its source

@@ -474,26 +474,7 @@ pub fn apply_curve(settings: &mut DevelopSettings, text: &str) -> Result<(), Cli
     let channel = CurveChannel::from_id(channel.trim())
         .filter(|channel| *channel != CurveChannel::Parametric)
         .ok_or_else(invalid)?;
-    let points: Vec<[f32; 2]> = if points.trim() == "off" {
-        Vec::new()
-    } else {
-        points
-            .split(',')
-            .map(|point| {
-                let (x, y) = point.split_once(':')?;
-                let parse = |value: &str| {
-                    value
-                        .trim()
-                        .parse::<f32>()
-                        .ok()
-                        .filter(|value| (0.0..=255.0).contains(value))
-                };
-                Some([parse(x)?, parse(y)?])
-            })
-            .collect::<Option<_>>()
-            .filter(|points: &Vec<[f32; 2]>| points.len() >= 2)
-            .ok_or_else(invalid)?
-    };
+    let points = develop_settings::parse_curve_points(points).ok_or_else(invalid)?;
     settings
         .adjustments
         .tone_curve
