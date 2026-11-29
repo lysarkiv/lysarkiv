@@ -56,7 +56,10 @@
 //! same [`ToneAdjustments::uniform`] values, constants and operation order.
 
 use crate::black_white::BlackWhite;
-use crate::colour_mixer::{COLOUR_UNIFORM_LEN, Calibration, ColourMixer, colour_uniform};
+use crate::colour_mixer::{
+    CALIBRATION_UNIFORM_LEN, COLOUR_MIXER_UNIFORM_LEN, COLOUR_UNIFORM_LEN, Calibration,
+    ColourMixer, calibrate_with, colour_uniform, mix_with,
+};
 use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
 
 /// Scene-linear mid grey, the contrast pivot.
@@ -204,18 +207,81 @@ impl ToneAdjustments {
 
     /// The adjustments on one exposed scene-linear pixel: Calibration,
     /// black & white or else the Colour Mixer, then the tone and colour
-    /// controls.
+    /// controls. For many pixels, [`Self::prepare`] once and apply that.
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let rgb = self.calibration.apply(rgb);
-        let rgb = if self.black_white.enabled {
-            self.black_white.apply(rgb)
-        } else {
-            self.colour_mixer.apply(rgb)
-        };
-        if self.controls_are_neutral() {
-            return rgb;
+        self.prepare().apply(rgb)
+    }
+
+    /// The adjustments with their constants worked out once (Calibration's
+    /// matrix, the Colour Mixer's hue map, the controls'), for a CPU pass
+    /// over many pixels.
+    pub fn prepare(&self) -> PreparedTone {
+        PreparedTone {
+            adjustments: *self,
+            calibration: (!self.calibration.is_neutral()).then(|| self.calibration.uniform()),
+            mixer: (!self.black_white.enabled && !self.colour_mixer.is_neutral())
+                .then(|| self.colour_mixer.uniform()),
+            controls: (!self.controls_are_neutral()).then(|| self.uniform()),
         }
-        adjust_with(&self.uniform(), rgb)
+    }
+}
+
+/// [`ToneAdjustments`] prepared for a CPU final pass ([`ToneAdjustments::prepare`]):
+/// [`Self::apply`] gives exactly [`ToneAdjustments::apply`]'s values without
+/// rebuilding the constants per pixel.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedTone {
+    adjustments: ToneAdjustments,
+    calibration: Option<[f32; CALIBRATION_UNIFORM_LEN]>,
+    mixer: Option<[f32; COLOUR_MIXER_UNIFORM_LEN]>,
+    controls: Option<[f32; 8]>,
+}
+
+impl PreparedTone {
+    /// The adjustments it was prepared from.
+    pub fn adjustments(&self) -> &ToneAdjustments {
+        &self.adjustments
+    }
+
+    /// The adjustments on one exposed scene-linear pixel (see
+    /// [`ToneAdjustments::apply`]).
+    pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let rgb = match &self.calibration {
+            Some(uniform) => calibrate_with(uniform, rgb),
+            None => rgb,
+        };
+        let rgb = if self.adjustments.black_white.enabled {
+            self.adjustments.black_white.apply(rgb)
+        } else {
+            match &self.mixer {
+                Some(uniform) => mix_with(uniform, rgb),
+                None => rgb,
+            }
+        };
+        match &self.controls {
+            Some(constants) => adjust_with(constants, rgb),
+            None => rgb,
+        }
+    }
+
+    /// These adjustments with `tone`'s controls: a local mask's (#198),
+    /// which adds to the controls only, so the colour constants carry over
+    /// and only the controls' are worked out again.
+    pub fn with_controls(&self, tone: &ToneAdjustments) -> Self {
+        debug_assert!(
+            tone.black_white == self.adjustments.black_white
+                && tone.colour_mixer == self.adjustments.colour_mixer
+                && tone.calibration == self.adjustments.calibration,
+            "only the tone controls differ"
+        );
+        if *tone == self.adjustments {
+            return *self;
+        }
+        Self {
+            adjustments: *tone,
+            controls: (!tone.controls_are_neutral()).then(|| tone.uniform()),
+            ..*self
+        }
     }
 }
 
@@ -565,5 +631,100 @@ mod tests {
         }
         let nan = with(|a| a.contrast = f32::NAN);
         assert_eq!(nan.uniform()[0], 0.0);
+    }
+
+    /// The prepared pass (#249 review) gives exactly the stage-by-stage
+    /// values, and a mask's controls carry over the prepared colour.
+    #[test]
+    fn the_prepared_pass_is_bit_identical_to_the_stages() {
+        let mixer = crate::ColourMixer {
+            hue: [-30.0, 10.0, 0.0, 45.0, -20.0, 60.0, 0.0, -80.0],
+            saturation: [20.0, -40.0, 15.0, 0.0, 70.0, -100.0, 30.0, 5.0],
+            luminance: [-10.0, 25.0, 0.0, -60.0, 40.0, 0.0, -5.0, 90.0],
+        };
+        let calibration = crate::Calibration {
+            red_hue: 12.0,
+            red_saturation: 25.0,
+            green_hue: -18.0,
+            green_saturation: 10.0,
+            blue_hue: -40.0,
+            blue_saturation: 35.0,
+            shadows_tint: -7.0,
+        };
+        let black_white = BlackWhite {
+            enabled: true,
+            mix: [10.0, -20.0, 30.0, 0.0, -40.0, 50.0, 0.0, 20.0],
+        };
+        let controls = |a: &mut ToneAdjustments| {
+            a.contrast = 9.0;
+            a.highlights = -41.0;
+            a.shadows = 40.0;
+            a.saturation = 5.0;
+        };
+        let settings = [
+            ToneAdjustments::IDENTITY,
+            with(controls),
+            with(|a| a.colour_mixer = mixer),
+            with(|a| a.calibration = calibration),
+            with(|a| {
+                controls(a);
+                a.colour_mixer = mixer;
+                a.calibration = calibration;
+            }),
+            with(|a| {
+                a.colour_mixer = mixer;
+                a.calibration = calibration;
+                a.black_white = black_white;
+            }),
+        ];
+        let pixels: Vec<[f32; 3]> = (0..=24)
+            .flat_map(|step| {
+                let t = step as f32 / 24.0;
+                [
+                    [t, 0.3, 1.0 - t],
+                    [0.9 * t, 0.6, 0.2],
+                    [0.02, t * 0.05, 0.01],
+                    [t; 3],
+                ]
+            })
+            .collect();
+        let bits = |rgb: [f32; 3]| rgb.map(f32::to_bits);
+        for tone in settings {
+            let prepared = tone.prepare();
+            assert_eq!(*prepared.adjustments(), tone);
+            for &pixel in &pixels {
+                let calibrated = tone.calibration.apply(pixel);
+                let mixed = if tone.black_white.enabled {
+                    tone.black_white.apply(calibrated)
+                } else {
+                    tone.colour_mixer.apply(calibrated)
+                };
+                let expected = if tone.controls_are_neutral() {
+                    mixed
+                } else {
+                    adjust_with(&tone.uniform(), mixed)
+                };
+                assert_eq!(
+                    bits(prepared.apply(pixel)),
+                    bits(expected),
+                    "{tone:?} {pixel:?}"
+                );
+                assert_eq!(bits(tone.apply(pixel)), bits(expected));
+
+                let local = ToneAdjustments {
+                    shadows: tone.shadows + 30.0,
+                    saturation: tone.saturation - 20.0,
+                    ..tone
+                };
+                assert_eq!(
+                    bits(prepared.with_controls(&local).apply(pixel)),
+                    bits(local.prepare().apply(pixel))
+                );
+                assert_eq!(
+                    bits(prepared.with_controls(&tone).apply(pixel)),
+                    bits(expected)
+                );
+            }
+        }
     }
 }

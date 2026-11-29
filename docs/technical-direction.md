@@ -524,6 +524,13 @@ previews against ours on DSCF1577 and DSCF1659, see the PR).
   a gain of up to ±1.5 stops, so chromaticity and hue are unchanged,
   faded in with the pixel's saturation so greys and near-whites stay.
   It is off while black & white is on (the black & white mix replaces it).
+- **CPU constants once per render.** `ToneAdjustments::prepare` builds
+  calibration's matrix, the mixer's hue map and the controls' constants
+  once; `final_pass_rgb8` / `final_pass_at_rgb8` take that
+  `PreparedTone`, and a local mask (#198) only swaps the controls'
+  (`PreparedTone::with_controls`). Output is bit-identical to the
+  per-pixel path (DSCF1577 with #249's preset: CPU final pass 29 s → 24 s
+  summed over workers).
 - All-neutral values skip both, so default output is bit-identical:
   `pwl render` of DSCF1577 and DSCF1659 at defaults and with Thomas's
   basic values gives byte-identical PNGs on main and this branch.
@@ -540,8 +547,10 @@ previews against ours on DSCF1577 and DSCF1659, see the PR).
   tool: while armed, a drag on the viewport samples the pixel under the
   press (the mask colour pick's readback) and moves each band by
   `0.5 × points × weight / max weight`, as one undo step ("Saturation
-  (Target)"). Commands `develop.color_mixer.view`, `.target` and
-  `.target_cancel` (Esc), and `ui.inspect`'s `color_mixer` object, drive
+  (Target)"). A drag ended early (Esc, another band or view, black &
+  white turned on, another photo) drops its preview, so nothing reaches
+  the photo or a later undo step. Commands `develop.color_mixer.view`,
+  `.target` and `.target_cancel` (Esc), and `ui.inspect`'s `color_mixer` object, drive
   and report it. The mixer is a **Mixer** disclosure on the Colour
   heading (13" fit); Calibration is its own section after Effects,
   collapsed by default.

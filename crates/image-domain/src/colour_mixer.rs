@@ -331,7 +331,7 @@ impl ColourMixer {
 }
 
 /// The mixer from its uniform (see [`ColourMixer::uniform`]).
-fn mix_with(uniform: &[f32; COLOUR_MIXER_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3] {
+pub(crate) fn mix_with(uniform: &[f32; COLOUR_MIXER_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3] {
     let x = sanitise(rgb);
     let high = x[0].max(x[1]).max(x[2]);
     let low = x[0].min(x[1]).min(x[2]);
@@ -503,7 +503,7 @@ impl Calibration {
 }
 
 /// The calibration from its uniform (see [`Calibration::uniform`]).
-fn calibrate_with(uniform: &[f32; CALIBRATION_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3] {
+pub(crate) fn calibrate_with(uniform: &[f32; CALIBRATION_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3] {
     let mut y = sanitise(rgb);
     if uniform[3] != 0.0 {
         let x = y;

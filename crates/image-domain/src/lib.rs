@@ -111,7 +111,8 @@ pub use spots::{
 };
 pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use tone_adjustments::{
-    BLACKS_REACH, CONTRAST_RANGE, HIGHLIGHTS, MID_GREY, SHADOWS, ToneAdjustments, ToneRange, WHITES,
+    BLACKS_REACH, CONTRAST_RANGE, HIGHLIGHTS, MID_GREY, PreparedTone, SHADOWS, ToneAdjustments,
+    ToneRange, WHITES,
 };
 pub use vignette::{
     Falloff, FalloffPreview, LensVignetting, LensVignettingField, PostCropField, PostCropVignette,

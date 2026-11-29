@@ -3147,6 +3147,7 @@ fn compose_reference_rows(
     rows: std::ops::Range<u32>,
 ) -> Vec<u8> {
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
+    let prepared = view.tone.prepare();
     for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -3204,9 +3205,11 @@ fn compose_reference_rows(
                 }
                 let mut exposed = linear.map(|channel| channel * view.exposure_scale);
                 let scene = exposed;
-                let mut tone = view.tone;
+                let mut tone = prepared;
                 if let Some(stored) = stored.filter(|_| !view.vignettes.masks.is_empty()) {
-                    (exposed, tone) = view.vignettes.masks.apply(exposed, &view.tone, stored);
+                    let local;
+                    (exposed, local) = view.vignettes.masks.apply(exposed, &view.tone, stored);
+                    tone = prepared.with_controls(&local);
                 }
                 if let Some(vignette) = view.vignettes.post_crop {
                     exposed = vignette.apply_exposed(exposed, centre);

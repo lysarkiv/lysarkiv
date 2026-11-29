@@ -1,5 +1,5 @@
 use image_domain::{
-    Dimensions, EditParameters, LookLut, ProcessVersion, ToneAdjustments, ToneCurve, Vignettes,
+    Dimensions, EditParameters, LookLut, PreparedTone, ProcessVersion, ToneCurve, Vignettes,
     WorkingLinearRgb,
 };
 
@@ -51,11 +51,12 @@ pub fn quantize(value: f32) -> u8 {
 /// controls (#56) and black & white (#130), then [`display_rgb8`] (tone
 /// curve, sRGB and the LUT, #81). This is the per-pixel body of
 /// [`render_reference`] and the final pass of `render-core`'s export render,
-/// so the two agree exactly.
+/// so the two agree exactly. `tone` is prepared once per render
+/// ([`image_domain::ToneAdjustments::prepare`]), not per pixel.
 pub fn final_pass_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
-    tone: &ToneAdjustments,
+    tone: &PreparedTone,
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
 ) -> [u8; 3] {
@@ -86,7 +87,7 @@ pub struct PixelAt {
 pub fn final_pass_at_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
-    tone: &ToneAdjustments,
+    tone: &PreparedTone,
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     vignettes: &Vignettes,
@@ -101,8 +102,8 @@ pub fn final_pass_at_rgb8(
     let local;
     let (exposed, tone) = match at.stored {
         Some(stored) if !vignettes.masks.is_empty() => {
-            let (exposed, adjusted) = vignettes.masks.apply(exposed, tone, stored);
-            local = adjusted;
+            let (exposed, adjusted) = vignettes.masks.apply(exposed, tone.adjustments(), stored);
+            local = tone.with_controls(&adjusted);
             (exposed, &local)
         }
         _ => (exposed, tone),
@@ -176,7 +177,7 @@ pub fn render_reference(
         | ProcessVersion::V12
         | ProcessVersion::V13 => (
             edits.exposure.scale(),
-            edits.tone,
+            edits.tone.prepare(),
             ToneCurve::for_process(edits.process),
         ),
     };
