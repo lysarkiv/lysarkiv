@@ -282,11 +282,12 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 8] = [
+const DEFAULT_COLLAPSED: [&str; 9] = [
     "lut",
     "transform",
     "lens",
     "effects",
+    "tone_curve",
     "presence_detail",
     "lens_vignetting",
     "lens_defringe",
@@ -1326,8 +1327,8 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
             && shown["header"] == true
             && shown["side_panel"] == true
             && shown["filmstrip"] == true
-            // LUT (#81), Transform and Effects (#189) and the disclosures
-            // (#172, #189) start collapsed.
+            // LUT (#81), Transform and Effects (#189), Tone Curve (#248)
+            // and the disclosures (#172, #189) start collapsed.
             && shown["collapsed"] == json!(DEFAULT_COLLAPSED),
         &format!("Develop shows its panels: {shown}"),
     )?;
@@ -1373,6 +1374,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "sharpening",
                 "transform",
                 "effects",
+                "tone_curve",
                 "presence_detail",
                 "lens_vignetting",
                 "lens_defringe",
