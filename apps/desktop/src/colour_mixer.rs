@@ -10,7 +10,7 @@ use develop_settings::{Adjustments, CONTROLS, ControlSpec, Section};
 use image_domain::ColourMixer;
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::edits::EditController;
+use crate::edits::{Change, EditController};
 use crate::{AppWindow, ColourMixerState, Editor};
 
 /// The eight bands, red to magenta: their ids in control ids and views, and
@@ -269,19 +269,38 @@ impl Editor {
     /// Shows a band's sliders, or one slider of every band. Showing a band
     /// ends the target tool, which works across the bands.
     pub(crate) fn set_mixer_view(&self, view: MixerView) {
+        let ended = match view {
+            MixerView::All(_) => None,
+            _ => self.cancel_mixer_drag(),
+        };
         {
             let mut mixer = self.mixer.borrow_mut();
             mixer.view = view;
             match view {
                 MixerView::All(channel) => mixer.channel = channel,
-                _ => {
-                    mixer.targeting = false;
-                    mixer.drag = None;
-                }
+                _ => mixer.targeting = false,
             }
         }
-        if let Some(app) = self.app.upgrade() {
-            self.sync_ui(&app);
+        self.show_mixer_change(ended);
+    }
+
+    /// Drops a target drag in progress, and its preview with it, so its
+    /// values neither stay on the photo nor ride along with the next step.
+    /// The change, if there was a drag.
+    pub(crate) fn cancel_mixer_drag(&self) -> Option<Change> {
+        self.mixer.borrow_mut().drag.take()?;
+        Some(self.edits.borrow_mut().cancel_preview())
+    }
+
+    /// Renders a dropped drag's change, or else just mirrors the panel.
+    fn show_mixer_change(&self, ended: Option<Change>) {
+        match ended {
+            Some(change) => self.apply(Ok(change)),
+            None => {
+                if let Some(app) = self.app.upgrade() {
+                    self.sync_ui(&app);
+                }
+            }
         }
     }
 
@@ -289,10 +308,10 @@ impl Editor {
     /// its channel across the bands, and the white balance eyedropper ends.
     pub(crate) fn set_mixer_target(&self, on: bool) {
         let on = on && !self.edits.borrow().black_white_enabled();
+        let ended = self.cancel_mixer_drag();
         {
             let mut mixer = self.mixer.borrow_mut();
             mixer.targeting = on;
-            mixer.drag = None;
             if on {
                 mixer.view = MixerView::All(mixer.channel);
             }
@@ -300,9 +319,7 @@ impl Editor {
         if on {
             self.develop.set_picking(false);
         }
-        if let Some(app) = self.app.upgrade() {
-            self.sync_ui(&app);
-        }
+        self.show_mixer_change(ended);
     }
 
     pub(crate) fn mixer_targeting(&self) -> bool {
@@ -325,6 +342,7 @@ impl Editor {
         }
         .ok_or(NEUTRAL)?;
         self.finish_crop();
+        self.cancel_mixer_drag();
         let change = {
             let mut edits = self.edits.borrow_mut();
             edits.cancel_preview();
@@ -377,10 +395,16 @@ impl Editor {
         }
     }
 
-    fn mixer_pointer_move(&self, screen: (f64, f64)) {
+    pub(crate) fn mixer_pointer_move(&self, screen: (f64, f64)) {
         let Some(drag) = self.mixer.borrow().drag else {
             return;
         };
+        if self.edits.borrow().black_white_enabled() {
+            // Black & white came on mid-drag: the mixer is off.
+            let ended = self.cancel_mixer_drag();
+            self.show_mixer_change(ended);
+            return;
+        }
         let scale = self
             .app
             .upgrade()
@@ -392,7 +416,7 @@ impl Editor {
         self.apply(change);
     }
 
-    fn mixer_pointer_up(&self, screen: (f64, f64)) {
+    pub(crate) fn mixer_pointer_up(&self, screen: (f64, f64)) {
         self.mixer_pointer_move(screen);
         let Some(drag) = self.mixer.borrow_mut().drag.take() else {
             return;
@@ -426,8 +450,9 @@ impl Editor {
         let available = !adjustments.black_white.enabled;
         let mut mixer = self.mixer.borrow_mut();
         if !available {
+            // A drag in progress ends at its next move, which can drop its
+            // preview (`edits` is borrowed here).
             mixer.targeting = false;
-            mixer.drag = None;
         }
         let state = app.global::<ColourMixerState>();
         state.set_view(mixer.view.id().into());

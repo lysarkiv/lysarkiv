@@ -566,6 +566,8 @@ impl Editor {
         self.finish_crop();
         self.finish_spots();
         self.finish_masks();
+        // A target drag belongs to the photo it started on.
+        self.cancel_mixer_drag();
         self.develop.begin_step();
         let offline = around.offline.clone();
         let edits = match (&self.catalog_path, &offline) {
@@ -758,6 +760,7 @@ impl Editor {
         self.cancel_crop();
         self.close_spots();
         self.close_masks();
+        self.cancel_mixer_drag();
         let mut edits = EditController::open(catalog_path, &path);
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");

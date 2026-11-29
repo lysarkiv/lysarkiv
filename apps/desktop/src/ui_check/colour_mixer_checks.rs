@@ -272,3 +272,107 @@ fn the_colour_mixer_shows_a_band_or_a_channel_and_calibration_names_its_changes(
 
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// A target drag ended any way but by letting go (Esc, a band's swatch,
+/// black & white, another photo) leaves no preview: its values neither
+/// stay on the photo nor ride along with the next step.
+#[test]
+fn a_target_drag_ended_early_leaves_nothing_behind() {
+    use crate::colour_mixer::{Channel, MixerView, TargetDrag};
+
+    let workspace = std::env::temp_dir().join(format!("pwl249-mixer-drag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    ui.render();
+
+    let blue = |ui: &Harness| {
+        let edits = ui.editor.edits.borrow();
+        let document = edits.document();
+        (
+            document.live().adjustments.color_mixer.blue_saturation,
+            document.committed().adjustments.color_mixer.blue_saturation,
+        )
+    };
+    // The headless window has no GPU frame to pick from, so the press is
+    // stood in for: a drag on a blue, started 100 points down.
+    let press = |ui: &Harness| {
+        let committed = ui
+            .editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .clone();
+        let drag = TargetDrag::new(Channel::Saturation, &committed, [0.05, 0.05, 0.8], 100.0)
+            .expect("blue is in a band");
+        ui.editor.set_mixer_target(true);
+        ui.editor.mixer.borrow_mut().drag = Some(drag);
+        ui.editor.mixer_pointer_move((0.0, 40.0));
+        assert_eq!(blue(ui), (30.0, 0.0), "the drag previews");
+        assert_eq!(ui.editor.inspect_mixer()["target"]["dragging"], true);
+    };
+    let left_nothing = |ui: &mut Harness, how: &str, steps: usize| {
+        assert_eq!(blue(ui), (0.0, 0.0), "{how}: the preview is gone");
+        assert_eq!(
+            ui.editor.inspect_mixer()["target"]["dragging"],
+            false,
+            "{how}"
+        );
+        // Letting go afterwards is no step, and the next step is clean.
+        ui.editor.mixer_pointer_up((0.0, 0.0));
+        assert_eq!(ui.steps().0, steps, "{how}: no step");
+        let exposure = 0.25 * (steps + 1) as f64;
+        run("develop.set", json!({ "light.exposure": exposure })).expect("exposure");
+        ui.render();
+        assert_eq!(
+            blue(ui),
+            (0.0, 0.0),
+            "{how}: the next step has no stray values"
+        );
+        assert_eq!(ui.steps().0, steps + 1, "{how}");
+    };
+
+    // Esc.
+    let steps = ui.steps().0;
+    press(&ui);
+    ui.press_key(Key::Escape);
+    left_nothing(&mut ui, "Esc", steps);
+
+    // Choosing a band's swatch.
+    let steps = ui.steps().0;
+    press(&ui);
+    ui.editor.set_mixer_view(MixerView::Band(5));
+    left_nothing(&mut ui, "a swatch", steps);
+
+    // Black & white turned on mid-drag: the next move ends the drag.
+    press(&ui);
+    run("develop.black_white", json!({ "enabled": true })).expect("b&w");
+    ui.render();
+    let steps = ui.steps().0;
+    ui.editor.mixer_pointer_move((0.0, 0.0));
+    left_nothing(&mut ui, "black & white", steps);
+    run("develop.black_white", json!({ "enabled": false })).expect("colour");
+    ui.render();
+
+    // A drag still under way when another photo opens stays with neither.
+    press(&ui);
+    let other = workspace.join("other.pef");
+    std::fs::write(&other, b"raw").expect("other");
+    ui.editor
+        .open_photo(&other, crate::develop::Surroundings::default());
+    ui.render();
+    assert_eq!(ui.editor.inspect_mixer()["target"]["dragging"], false);
+    let steps = ui.steps().0;
+    ui.editor.mixer_pointer_up((0.0, 0.0));
+    assert_eq!(ui.steps().0, steps, "no step on the new photo");
+    assert_eq!(blue(&ui), (0.0, 0.0));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
