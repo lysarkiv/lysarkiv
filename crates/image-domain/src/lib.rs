@@ -50,8 +50,8 @@ pub use brush::{
     rasterise,
 };
 pub use curves::{
-    CURVE_TABLE_SIZE, CURVE_UNIFORM_LEN, CurveChannel, CurveTable, MAX_CURVE_POINTS, ParametricCurve,
-    PointCurve, ToneCurves,
+    CURVE_TABLE_SIZE, CURVE_UNIFORM_LEN, CurveChannel, CurveTable, MAX_CURVE_POINTS,
+    ParametricCurve, PointCurve, ToneCurves,
 };
 pub use defringe::{
     DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,

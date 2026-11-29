@@ -6,9 +6,10 @@ use image_domain::{
     BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, ClarityBase, ClarityLevel,
     ClaritySampling, DefringeControls, FalloffPreview, LensDistortion, LensVignetting, LocalDetail,
     LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d,
-    LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay, PostCropVignette, PresenceControls,
-    ParametricCurve, PointCurve, ProcessVersion, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
+    LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay, ParametricCurve, PointCurve,
+    PostCropVignette, PresenceControls, ProcessVersion, RangeScene, SharpeningControls, SourceMap,
+    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, ToneCurves,
+    VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,

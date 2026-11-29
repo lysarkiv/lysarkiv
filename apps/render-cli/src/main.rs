@@ -15,9 +15,9 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_lut, apply_lut_input, apply_vignette_style, apply_white_balance, parse_crop, parse_frame,
-    parse_mask, parse_mask_component, parse_rotation, parse_spot, parse_straighten,
-    render_scaled_with, write_png,
+    apply_curve, apply_curve_splits, apply_lut, apply_lut_input, apply_vignette_style,
+    apply_white_balance, parse_crop, parse_frame, parse_mask, parse_mask_component, parse_rotation,
+    parse_spot, parse_straighten, render_scaled_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -58,7 +58,9 @@ Common options:
                        black_white.red, orange, yellow, green, aqua, blue,
                        purple and magenta (-100..100) set the black & white
                        mix and turn black & white on; lut.strength
-                       (0..100, after --lut) blends the LUT in
+                       (0..100, after --lut) blends the LUT in;
+                       tone_curve.highlights, lights, darks and shadows
+                       (-100..100) shape the parametric Tone Curve
       --white-balance M
                        as_shot (default), auto, daylight, cloudy, shade,
                        tungsten, fluorescent or flash
@@ -70,6 +72,13 @@ Common options:
                        controls, rolling highlights off below white;
                        highlights spares them from darkening) or paint
                        (darkens or lightens the finished picture)
+      --curve C=X:Y,X:Y,...
+                       Tone Curve point curve for channel C (rgb, red,
+                       green or blue), points in 0..255 as in Lightroom;
+                       C=off straightens it. Repeatable
+      --curve-splits S,M,H
+                       The parametric Tone Curve's splits in percent
+                       (default 25,50,75)
       --lut PATH       Apply a .cube 3D LUT (read, not imported), at full
                        strength, its input guessed from the file name
                        (F-Log2 or F-Log in it, else display); off: none
@@ -279,6 +288,14 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (_, "--vignette-style") => {
                 apply_vignette_style(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--curve") => {
+                apply_curve(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--curve-splits") => {
+                apply_curve_splits(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
             (_, "--lut") => {

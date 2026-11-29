@@ -89,7 +89,9 @@ impl PointCurve {
     /// diagonal, from black to white.
     pub fn is_identity(&self) -> bool {
         let points = self.points();
-        points.iter().all(|[x, y]| x == y) && points[0][0] == 0 && points[points.len() - 1][0] == 255
+        points.iter().all(|[x, y]| x == y)
+            && points[0][0] == 0
+            && points[points.len() - 1][0] == 255
     }
 
     /// The curve's output for an input in `0..=1`.
@@ -133,8 +135,8 @@ impl Spline {
             let before = x[index] - x[index - 1];
             let after = x[index + 1] - x[index];
             diagonal[index] = 2.0 * (before + after);
-            right[index] = 6.0
-                * ((y[index + 1] - y[index]) / after - (y[index] - y[index - 1]) / before);
+            right[index] =
+                6.0 * ((y[index + 1] - y[index]) / after - (y[index] - y[index - 1]) / before);
             if index > 1 {
                 let factor = before / diagonal[index - 1];
                 diagonal[index] -= factor * before;
@@ -145,12 +147,7 @@ impl Spline {
             let after = x[index + 1] - x[index];
             second[index] = (right[index] - after * second[index + 1]) / diagonal[index];
         }
-        Self {
-            x,
-            y,
-            second,
-            len,
-        }
+        Self { x, y, second, len }
     }
 
     fn evaluate(&self, value: f32) -> f32 {
@@ -303,7 +300,9 @@ impl Monotone {
 
     fn evaluate(&self, value: f32) -> f32 {
         let value = value.clamp(0.0, 1.0);
-        let index = (0..5).find(|&index| value <= self.x[index + 1]).unwrap_or(4);
+        let index = (0..5)
+            .find(|&index| value <= self.x[index + 1])
+            .unwrap_or(4);
         let width = self.x[index + 1] - self.x[index];
         let s = (value - self.x[index]) / width;
         let (s2, s3) = (s * s, s * s * s);
@@ -489,8 +488,7 @@ mod tests {
             red: PointCurve::new(&[[0, 0], [44, 24], [110, 116], [180, 198], [255, 255]]).unwrap(),
             green: PointCurve::new(&[[0, 0], [44, 22], [117, 121], [174, 197], [255, 255]])
                 .unwrap(),
-            blue: PointCurve::new(&[[0, 0], [44, 26], [109, 119], [180, 202], [255, 255]])
-                .unwrap(),
+            blue: PointCurve::new(&[[0, 0], [44, 26], [109, 119], [180, 202], [255, 255]]).unwrap(),
         }
     }
 
@@ -512,7 +510,11 @@ mod tests {
         let diagonal = PointCurve::new(&[[0, 0], [100, 100], [255, 255]]).unwrap();
         assert!(diagonal.is_identity());
         // A curve starting above black is not the identity: it lifts black.
-        assert!(!PointCurve::new(&[[10, 10], [255, 255]]).unwrap().is_identity());
+        assert!(
+            !PointCurve::new(&[[10, 10], [255, 255]])
+                .unwrap()
+                .is_identity()
+        );
         // Splits alone do nothing.
         let splits = ParametricCurve {
             splits: [10.0, 30.0, 60.0],
@@ -622,7 +624,10 @@ mod tests {
         // The preset's point curves lift deep shadows on the master but
         // crush them per channel: 44 → 22–26.
         let shadow = table.apply([44.0 / 255.0; 3]).map(|v| v * 255.0);
-        assert!(shadow.iter().all(|v| (15.0..35.0).contains(v)), "{shadow:?}");
+        assert!(
+            shadow.iter().all(|v| (15.0..35.0).contains(v)),
+            "{shadow:?}"
+        );
         let highlight = table.apply([180.0 / 255.0; 3]).map(|v| v * 255.0);
         assert!(highlight.iter().all(|v| *v > 185.0), "{highlight:?}");
     }

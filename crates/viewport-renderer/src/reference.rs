@@ -355,7 +355,12 @@ mod tests {
         );
         assert!(lamp.iter().max().unwrap_or(&0) - lamp.iter().min().unwrap_or(&0) <= 1);
         assert_eq!(
-            display_rgb8([0.18; 3], ToneCurve::for_process(ProcessVersion::V4), None, None),
+            display_rgb8(
+                [0.18; 3],
+                ToneCurve::for_process(ProcessVersion::V4),
+                None,
+                None
+            ),
             [157; 3]
         );
         Ok(())

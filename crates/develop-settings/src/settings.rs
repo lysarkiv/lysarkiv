@@ -2200,7 +2200,13 @@ mod tests {
         };
         let plain_encoded = plain.encode();
         assert!(!plain_encoded.contains("tone_curve"), "{plain_encoded}");
-        assert!(plain.to_edit_parameters().expect("valid").curves.is_identity());
+        assert!(
+            plain
+                .to_edit_parameters()
+                .expect("valid")
+                .curves
+                .is_identity()
+        );
 
         let mut settings = plain.clone();
         settings.adjustments.tone_curve = crate::tone_curve::tests::preset();
@@ -2214,7 +2220,10 @@ mod tests {
         assert_ne!(decoded.render_key(), plain.render_key());
         let curves = decoded.to_edit_parameters().expect("valid").curves;
         assert_eq!(curves.parametric.splits, [20.0, 42.0, 72.0]);
-        assert_eq!(curves.point_curve(CurveChannel::Blue).unwrap().points()[2], [112, 122]);
+        assert_eq!(
+            curves.point_curve(CurveChannel::Blue).unwrap().points()[2],
+            [112, 122]
+        );
         assert!(!curves.is_identity());
 
         // Loading canonicalises: amounts clamped, splits ordered and apart,

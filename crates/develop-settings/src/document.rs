@@ -529,7 +529,11 @@ pub(crate) mod tests {
         );
 
         let committed = document.committed().adjustments.tone_curve.clone();
-        assert!(!document.set_tone_curve(committed, "Tone Curve").expect("set"));
+        assert!(
+            !document
+                .set_tone_curve(committed, "Tone Curve")
+                .expect("set")
+        );
         let mut wild = ToneCurveAdjustments {
             darks: 250.0,
             ..ToneCurveAdjustments::default()
