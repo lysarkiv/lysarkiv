@@ -2477,6 +2477,7 @@ impl DevelopView {
             tone: self.params.final_pass.tone,
             clip: self.output_clip(),
             lut: self.params.final_pass.lut,
+            curves: self.params.final_pass.curves,
             vignettes: self.vignettes(),
         };
         let gpu = if !self
@@ -2774,6 +2775,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: Some([100.0, 0.0, 5000.0, 2880.0]),
             lut: None,
+            curves: None,
             vignettes: Vignettes::OFF,
         };
         let small = reduced(&view, 3);

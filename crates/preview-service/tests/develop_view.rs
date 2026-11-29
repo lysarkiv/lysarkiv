@@ -450,6 +450,7 @@ fn regional_reference_with(
             tone: stages.final_pass.tone,
             clip: None,
             lut: None,
+            curves: None,
             vignettes: harness.view.vignettes(),
         },
         &[ReferencePlane {

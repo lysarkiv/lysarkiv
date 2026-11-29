@@ -142,6 +142,7 @@ impl PresetGroup {
                 Section::WhiteBalance => "WB",
                 Section::Light => "Light",
                 Section::Color => "Colour",
+                Section::ToneCurve => "Curve",
                 Section::BlackWhite => "B&W",
                 Section::Lut => "LUT",
                 Section::Detail => "Detail",

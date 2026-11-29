@@ -692,6 +692,7 @@ fn develop_to_rgb8(
         f64::from(plan.region.width) / f64::from(shown.width()),
         f64::from(plan.region.height) / f64::from(shown.height()),
     );
+    let curves = final_pass.curves.map(|curves| curves.table());
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
         let displayed =
@@ -707,6 +708,7 @@ fn develop_to_rgb8(
                         &final_pass.tone,
                         final_pass.tone_curve,
                         final_pass.lut,
+                        curves.as_ref(),
                     );
                 }
                 let (u, v) = displayed(x as u32);
@@ -720,6 +722,7 @@ fn develop_to_rgb8(
                     &final_pass.tone,
                     final_pass.tone_curve,
                     final_pass.lut,
+                    curves.as_ref(),
                     &vignettes,
                     PixelAt {
                         stored: Some(stored),
@@ -1198,6 +1201,7 @@ fn develop_rotated_to_rgb8(
 
     let vignettes = plan.vignettes(source, &final_pass);
     let no_vignettes = vignettes == Vignettes::OFF;
+    let curves = final_pass.curves.map(|curves| curves.table());
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
@@ -1215,6 +1219,7 @@ fn develop_rotated_to_rgb8(
                         &final_pass.tone,
                         final_pass.tone_curve,
                         final_pass.lut,
+                        curves.as_ref(),
                     );
                 }
                 let centre = (x as f64 + 0.5, row as f64 + 0.5);
@@ -1224,6 +1229,7 @@ fn develop_rotated_to_rgb8(
                     &final_pass.tone,
                     final_pass.tone_curve,
                     final_pass.lut,
+                    curves.as_ref(),
                     &vignettes,
                     PixelAt {
                         stored: to_stored
