@@ -217,7 +217,12 @@ fn short_label(spec: &ControlSpec) -> &'static str {
         }
         _ => {}
     }
-    for group in &GROUPS {
+    // Only a group in the control's own section names it: Light's
+    // Shadows stays "Shadows" beside Calibration's Shadows group.
+    let in_section = |group: &PanelGroup| {
+        control(group.first.as_str()).is_some_and(|first| first.section == spec.section)
+    };
+    for group in GROUPS.iter().filter(|group| in_section(group)) {
         if spec.label == group.title {
             return "Amount";
         }
@@ -1600,6 +1605,9 @@ mod tests {
             (None, detail)
         );
         assert_eq!(texture.short_label, "Texture");
+        // Calibration's Shadows group does not rename Light's Shadows.
+        assert_eq!(view(&views, "light.shadows").short_label, "Shadows");
+        assert_eq!(view(&views, "calibration.shadows_tint").short_label, "Tint");
         assert!(!texture.disclosure_edited);
         assert!(views.iter().all(|view| !view.hidden));
         assert_eq!(view(&views, EXPOSURE).hosts_disclosure, None);

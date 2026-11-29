@@ -1381,10 +1381,12 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "sharpening",
                 "transform",
                 "effects",
+                "calibration",
                 "presence_detail",
                 "lens_vignetting",
                 "lens_defringe",
-                "effects_detail"
+                "effects_detail",
+                "color_mixer"
             ]),
         &format!("the clicked heading collapses and Lens opens: {collapsed}"),
     )?;
