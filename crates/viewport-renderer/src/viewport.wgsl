@@ -13,6 +13,8 @@ struct FrameParameters {
     bw_a: vec4<f32>,
     bw_b: vec4<f32>,
     bw_c: vec4<f32>,
+    // Calibration and the Colour Mixer (display.wgsl)
+    colour: Colour,
 }
 
 @group(0) @binding(0)
@@ -62,7 +64,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(14.0 / 255.0, 15.0 / 255.0, 13.0 / 255.0, 1.0);
     }
     let exposed = sample_nearest(uv) * params.exposure.x;
-    let grey = black_white(exposed, params.bw_a, params.bw_b, params.bw_c);
-    let adjusted = adjust(grey, params.tone_a, params.tone_b);
+    let calibrated = calibrate(exposed, params.colour);
+    let grey = black_white(calibrated, params.bw_a, params.bw_b, params.bw_c);
+    let mixed = colour_mix(grey, params.colour);
+    let adjusted = adjust(mixed, params.tone_a, params.tone_b);
     return vec4<f32>(display(adjusted, params.curve_a, params.curve_b), 1.0);
 }

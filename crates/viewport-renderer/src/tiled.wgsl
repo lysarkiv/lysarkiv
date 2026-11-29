@@ -82,6 +82,8 @@ struct Frame {
     overlay_tint: vec4<f32>,
     overlay_info: vec4<f32>,
     overlay_parts: array<vec4<f32>, 20>,
+    // Calibration and the Colour Mixer (display.wgsl, #249)
+    colour: Colour,
 }
 
 // `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
@@ -426,8 +428,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let exposure = vec3<f32>(frame.vignette_b.w, frame.vignette_c.x, frame.vignette_c.z);
         exposed = exposed * local_exposure_gain(exposed, weight, exposure);
     }
-    let grey = black_white(exposed, frame.bw_a, frame.bw_b, frame.bw_c);
-    let adjusted = adjust(grey, tone_a, tone_b);
+    let calibrated = calibrate(exposed, frame.colour);
+    let grey = black_white(calibrated, frame.bw_a, frame.bw_b, frame.bw_c);
+    let mixed = colour_mix(grey, frame.colour);
+    let adjusted = adjust(mixed, tone_a, tone_b);
     let encoded = display(adjusted, frame.curve_a, frame.curve_b);
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
     if frame.vignette_c.w != 0.0 && !vignetted_scene {

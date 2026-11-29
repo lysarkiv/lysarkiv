@@ -1,4 +1,5 @@
-// The display transform shared by the final passes: black & white (#130),
+// The display transform shared by the final passes: Calibration and the
+// Colour Mixer (#249), black & white (#130),
 // the tone controls (#56), the base tone curve (#55), the linear-to-sRGB
 // encoding and the 3D LUT look (#81). Mirrors `image_domain::ToneCurve`
 // operation for operation; `curve_a` and `curve_b` hold
@@ -153,6 +154,143 @@ fn black_white(rgb: vec3<f32>, bw_a: vec4<f32>, bw_b: vec4<f32>, bw_c: vec4<f32>
     let b = t * weights[index + 1];
     let gain = (a * gains[index] + b * gains[index + 1]) / (a + b);
     return vec3<f32>(max(low + (luminance - low) * gain, 0.0));
+}
+
+// Calibration and the Colour Mixer (#249), before black & white and the
+// tone controls. Mirrors `image_domain::Calibration` and
+// `image_domain::ColourMixer` operation for operation; `colour` holds
+// `ToneAdjustments::colour_uniform()`. Calibration is off while
+// calibration[0].w and calibration[1].w are 0, the mixer while mix[8].xyz
+// is 0 (the pixel is then passed through untouched).
+struct Colour {
+    // the hue map's centres and slopes, the saturation factors, the
+    // luminance stops, then [hue on, saturation on, luminance on, 0]
+    mix: array<vec4<f32>, 9>,
+    // the matrix rows (xyz); [0].w primaries on, [1].w the Shadows Tint's
+    // green stops at full shadow
+    calibration: array<vec4<f32>, 3>,
+}
+
+fn calibrate(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
+    let rows = colour.calibration;
+    if rows[0].w == 0.0 && rows[1].w == 0.0 {
+        return rgb;
+    }
+    var y = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
+    if rows[0].w != 0.0 {
+        let x = y;
+        y = max(
+            vec3<f32>(dot(rows[0].xyz, x), dot(rows[1].xyz, x), dot(rows[2].xyz, x)),
+            vec3<f32>(0.0),
+        );
+    }
+    let tint = rows[1].w;
+    if tint != 0.0 {
+        let luminance = dot(y, LUMINANCE);
+        let high = max(max(y.r, y.g), y.b);
+        let intensity = 0.5 * (luminance + high);
+        let stops = log2(max(intensity, INTENSITY_FLOOR) / MID_GREY);
+        let weight = tone_mask((SHADOWS_CENTRE - stops) / SHADOWS_WIDTH);
+        let tinted = vec3<f32>(y.r, y.g * exp2(tint * weight), y.b);
+        let after = dot(tinted, LUMINANCE);
+        if after > 0.0 {
+            y = tinted * (luminance / after);
+        }
+    }
+    return min(y, vec3<f32>(TONE_INPUT_MAX));
+}
+
+// `image_domain::HUE_RESTORE_LIMIT` and `MIXER_LUMINANCE_CHROMA`.
+const HUE_RESTORE_LIMIT: f32 = 4.0;
+const MIXER_LUMINANCE_CHROMA: f32 = 0.6;
+
+fn mix_entry(table: ptr<function, array<vec4<f32>, 9>>, index: u32) -> f32 {
+    return (*table)[index / 4u][index % 4u];
+}
+
+// The pure colour (largest channel 1, smallest 0) at hexcone hue `h`.
+fn pure_hue(shifted: f32) -> vec3<f32> {
+    let h = shifted - 6.0 * floor(shifted / 6.0);
+    let sector = min(floor(h), 5.0);
+    let f = h - sector;
+    if sector < 0.5 {
+        return vec3<f32>(1.0, f, 0.0);
+    } else if sector < 1.5 {
+        return vec3<f32>(1.0 - f, 1.0, 0.0);
+    } else if sector < 2.5 {
+        return vec3<f32>(0.0, 1.0, f);
+    } else if sector < 3.5 {
+        return vec3<f32>(0.0, 1.0 - f, 1.0);
+    } else if sector < 4.5 {
+        return vec3<f32>(f, 0.0, 1.0);
+    }
+    return vec3<f32>(1.0, 0.0, 1.0 - f);
+}
+
+fn colour_mix(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
+    var table = colour.mix;
+    let flags = table[8];
+    if all(flags.xyz == vec3<f32>(0.0)) {
+        return rgb;
+    }
+    let x = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
+    let high = max(max(x.r, x.g), x.b);
+    let low = min(min(x.r, x.g), x.b);
+    if high <= low {
+        return x;
+    }
+    let chroma = high - low;
+    var h: f32;
+    if x.r >= high {
+        h = (x.g - x.b) / chroma;
+        if h < 0.0 {
+            h = h + 6.0;
+        }
+    } else if x.g >= high {
+        h = 2.0 + (x.b - x.r) / chroma;
+    } else {
+        h = 4.0 + (x.r - x.g) / chroma;
+    }
+    var centres = array<f32, 9>(0.0, HALF_STEP, 1.0, 2.0, 3.0, 4.0, 4.0 + HALF_STEP, 5.0, 6.0);
+    var index = 7u;
+    while index > 0u && h < centres[index] {
+        index = index - 1u;
+    }
+    let gap = centres[index + 1u] - centres[index];
+    let t = clamp((h - centres[index]) / gap, 0.0, 1.0);
+    let next = (index + 1u) % 8u;
+    let w = t * t * (3.0 - 2.0 * t);
+    var y = x;
+    if flags.x != 0.0 {
+        let start = mix_entry(&table, index);
+        var end = mix_entry(&table, next);
+        if next == 0u {
+            end = end + 6.0;
+        }
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let shifted = (2.0 * t3 - 3.0 * t2 + 1.0) * start
+            + (t3 - 2.0 * t2 + t) * gap * mix_entry(&table, 8u + index)
+            + (-2.0 * t3 + 3.0 * t2) * end
+            + (t3 - t2) * gap * mix_entry(&table, 8u + next);
+        y = vec3<f32>(low) + chroma * pure_hue(shifted);
+        let before = dot(x, LUMINANCE);
+        let after = dot(y, LUMINANCE);
+        if after > 0.0 {
+            y = y * clamp(before / after, 1.0 / HUE_RESTORE_LIMIT, HUE_RESTORE_LIMIT);
+        }
+    }
+    if flags.y != 0.0 {
+        let factor = mix_entry(&table, 16u + index) * (1.0 - w) + mix_entry(&table, 16u + next) * w;
+        let luminance = dot(y, LUMINANCE);
+        y = max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor, vec3<f32>(0.0));
+    }
+    if flags.z != 0.0 {
+        let stops = mix_entry(&table, 24u + index) * (1.0 - w) + mix_entry(&table, 24u + next) * w;
+        let s = clamp(chroma / high / MIXER_LUMINANCE_CHROMA, 0.0, 1.0);
+        y = y * exp2(stops * s * s * (3.0 - 2.0 * s));
+    }
+    return min(y, vec3<f32>(TONE_INPUT_MAX));
 }
 
 fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {

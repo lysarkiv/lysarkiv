@@ -3,7 +3,7 @@
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
 //! perspective and distortion warp (and the guided-perspective solve), process
-//! version, the base tone curve, the tone controls and black & white, 3D LUTs (#81), spot removal (#131), the spatial stage's detail
+//! version, the base tone curve, the tone controls, black & white, the Colour Mixer and Calibration (#249), 3D LUTs (#81), spot removal (#131), the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
@@ -13,6 +13,7 @@
 mod admission;
 mod black_white;
 mod brush;
+mod colour_mixer;
 mod defringe;
 mod dimensions;
 mod error;
@@ -46,6 +47,12 @@ pub use brush::{
     BrushStroke, BrushStrokes, LiveStroke, MAX_BRUSH_RADIUS, MAX_BRUSH_STROKES, MAX_STROKE_POINTS,
     MIN_BRUSH_RADIUS, RasterKey, brush_raster, cached_raster_bytes, interned_bytes, raster_size,
     rasterise,
+};
+pub use colour_mixer::{
+    CALIBRATION_HUE_DEGREES, CALIBRATION_SATURATION, CALIBRATION_UNIFORM_LEN,
+    COLOUR_MIXER_UNIFORM_LEN, COLOUR_UNIFORM_LEN, Calibration, ColourMixer, HUE_RESTORE_LIMIT,
+    MIXER_HUE_REACH, MIXER_LUMINANCE_CHROMA, MIXER_LUMINANCE_STOPS, MIXER_MIN_SEGMENT,
+    SHADOWS_TINT_STOPS, colour_uniform,
 };
 pub use defringe::{
     DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,

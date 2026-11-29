@@ -3,12 +3,13 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, ClarityBase, ClarityLevel,
-    ClaritySampling, DefringeControls, FalloffPreview, LensDistortion, LensVignetting, LocalDetail,
-    LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d,
-    LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay, PostCropVignette, PresenceControls,
-    ProcessVersion, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, Calibration, ClarityBase,
+    ClarityLevel, ClaritySampling, ColourMixer, DefringeControls, FalloffPreview, LensDistortion,
+    LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape,
+    LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay,
+    PostCropVignette, PresenceControls, ProcessVersion, RangeScene, SharpeningControls, SourceMap,
+    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle,
+    Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -410,7 +411,41 @@ fn tone_cases() -> Vec<ToneAdjustments> {
             tone.shadows = 50.0;
             tone.saturation = 80.0;
         }),
+        // The Colour Mixer and Calibration (#249), under the tone controls.
+        one(|tone| {
+            tone.colour_mixer = mixer_249();
+            tone.calibration = calibration_249();
+            tone.contrast = 30.0;
+            tone.saturation = 20.0;
+        }),
+        // With black & white on, the mixer is skipped.
+        one(|tone| {
+            tone.colour_mixer = mixer_249();
+            tone.calibration = calibration_249();
+            tone.black_white = BlackWhite::NEUTRAL;
+        }),
     ]
+}
+
+/// A made-up Colour Mixer (#249), every hue band moved.
+fn mixer_249() -> ColourMixer {
+    ColourMixer {
+        hue: [8.0, -3.0, -6.0, 4.0, 0.0, 10.0, -12.0, 6.0],
+        saturation: [-8.0, 4.0, 0.0, -12.0, 6.0, 0.0, 10.0, -20.0],
+        luminance: [-15.0, -6.0, -10.0, 5.0, -8.0, -12.0, 4.0, -18.0],
+    }
+}
+
+/// A made-up Calibration (#249), with a shadows tint.
+fn calibration_249() -> Calibration {
+    Calibration {
+        red_hue: 8.0,
+        red_saturation: 12.0,
+        green_hue: -6.0,
+        green_saturation: 6.0,
+        shadows_tint: 15.0,
+        ..Calibration::NEUTRAL
+    }
 }
 
 /// Every hue at three saturations and four levels, as a 48×12 plane.
@@ -1648,6 +1683,88 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                     "grey: {pixel:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let alternating = [100.0, -100.0, 100.0, -100.0, 100.0, -100.0, 100.0, -100.0];
+    let extreme = ColourMixer {
+        hue: alternating,
+        saturation: alternating,
+        luminance: alternating.map(|value: f32| -value),
+    };
+    let strong = Calibration {
+        red_hue: -100.0,
+        red_saturation: 100.0,
+        green_hue: 100.0,
+        green_saturation: -100.0,
+        blue_hue: 60.0,
+        blue_saturation: 40.0,
+        shadows_tint: -100.0,
+    };
+    let cases = [
+        (mixer_249(), Calibration::NEUTRAL),
+        (ColourMixer::NEUTRAL, calibration_249()),
+        (mixer_249(), calibration_249()),
+        (extreme, strong),
+        (
+            ColourMixer {
+                hue: [-100.0; 8],
+                ..ColourMixer::NEUTRAL
+            },
+            Calibration::NEUTRAL,
+        ),
+    ];
+    for (colour_mixer, calibration) in cases {
+        for tone_curve in [None, Some(ToneCurve::BASE_V4)] {
+            let view = ComposeView {
+                width: 48,
+                height: 12,
+                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+                exposure_scale: 1.0,
+                tone_curve,
+                tone: ToneAdjustments {
+                    colour_mixer,
+                    calibration,
+                    ..ToneAdjustments::IDENTITY
+                },
+                clip: None,
+                lut: None,
+                vignettes: Vignettes::OFF,
+            };
+            let frame = compositor.compose_readable(&view, &draws).expect("compose");
+            let actual = compositor.read_rgba8(&frame).expect("readback");
+            let expected = compose_reference(&view, &reference);
+            assert_close(
+                &actual,
+                &expected,
+                &format!("{colour_mixer:?} {calibration:?}"),
+            );
         }
     }
 }

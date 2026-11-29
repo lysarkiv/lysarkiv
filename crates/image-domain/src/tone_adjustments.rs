@@ -45,6 +45,9 @@
 //! version (a blurred-intensity mask, as a spatial stage) would keep local
 //! contrast in large bright or dark areas; it is proposed as a follow-up.
 //!
+//! Calibration and the Colour Mixer (#249, [`crate::ColourMixer`]) come
+//! first: Calibration, then black & white or (while it is off) the mixer.
+//!
 //! With black & white on, the pixel is first converted to grey
 //! ([`crate::BlackWhite::apply`]), so the tonal steps shape the grey image
 //! and saturation and vibrance have nothing left to act on.
@@ -53,6 +56,7 @@
 //! same [`ToneAdjustments::uniform`] values, constants and operation order.
 
 use crate::black_white::BlackWhite;
+use crate::colour_mixer::{COLOUR_UNIFORM_LEN, Calibration, ColourMixer, colour_uniform};
 use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
 
 /// Scene-linear mid grey, the contrast pivot.
@@ -112,6 +116,10 @@ pub struct ToneAdjustments {
     pub saturation: f32,
     /// Black & white (#130), off by default.
     pub black_white: BlackWhite,
+    /// The Colour Mixer (#249), skipped while black & white is on.
+    pub colour_mixer: ColourMixer,
+    /// Calibration (#249), before black & white and the mixer.
+    pub calibration: Calibration,
 }
 
 impl ToneAdjustments {
@@ -129,21 +137,40 @@ impl ToneAdjustments {
         vibrance: 0.0,
         saturation: 0.0,
         black_white: BlackWhite::OFF,
+        colour_mixer: ColourMixer::NEUTRAL,
+        calibration: Calibration::NEUTRAL,
     };
 
-    /// Whether the adjustments change nothing: every control neutral and
-    /// black & white off.
+    /// Whether the adjustments change nothing: every control neutral,
+    /// black & white off, and the Colour Mixer and Calibration neutral.
     pub fn is_identity(&self) -> bool {
-        self.controls_are_neutral() && self.black_white.is_off()
+        self.controls_are_neutral()
+            && self.black_white.is_off()
+            && self.colour_mixer.is_neutral()
+            && self.calibration.is_neutral()
     }
 
-    /// Whether every tone and colour control is neutral (black & white
-    /// aside): the controls' part of the pass is then skipped.
+    /// Whether every tone and colour control is neutral (black & white,
+    /// the Colour Mixer and Calibration aside): the controls' part of the
+    /// pass is then skipped.
     fn controls_are_neutral(&self) -> bool {
         Self {
             black_white: BlackWhite::OFF,
+            colour_mixer: ColourMixer::NEUTRAL,
+            calibration: Calibration::NEUTRAL,
             ..*self
         } == Self::IDENTITY
+    }
+
+    /// The Colour Mixer's and Calibration's constants for the shaders
+    /// ([`crate::colour_uniform`]); the mixer is off while black & white
+    /// is on.
+    pub fn colour_uniform(&self) -> [f32; COLOUR_UNIFORM_LEN] {
+        colour_uniform(
+            &self.colour_mixer,
+            &self.calibration,
+            self.black_white.enabled,
+        )
     }
 
     /// The constants the shaders evaluate for the tone and colour controls,
@@ -175,10 +202,16 @@ impl ToneAdjustments {
         ]
     }
 
-    /// The adjustments on one exposed scene-linear pixel: black & white,
-    /// then the tone and colour controls.
+    /// The adjustments on one exposed scene-linear pixel: Calibration,
+    /// black & white or else the Colour Mixer, then the tone and colour
+    /// controls.
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let rgb = self.black_white.apply(rgb);
+        let rgb = self.calibration.apply(rgb);
+        let rgb = if self.black_white.enabled {
+            self.black_white.apply(rgb)
+        } else {
+            self.colour_mixer.apply(rgb)
+        };
         if self.controls_are_neutral() {
             return rgb;
         }
@@ -290,6 +323,7 @@ mod tests {
                 vibrance: 0.0,
                 saturation: 0.0,
                 black_white: BlackWhite::OFF,
+                ..ToneAdjustments::IDENTITY
             });
             cases.push(ToneAdjustments {
                 contrast: value,
@@ -300,6 +334,7 @@ mod tests {
                 vibrance: 0.0,
                 saturation: 0.0,
                 black_white: BlackWhite::OFF,
+                ..ToneAdjustments::IDENTITY
             });
         }
         cases
@@ -501,6 +536,20 @@ mod tests {
             vibrance: 100.0,
             saturation: 100.0,
             black_white: BlackWhite::OFF,
+            colour_mixer: crate::ColourMixer {
+                hue: [100.0; 8],
+                saturation: [100.0; 8],
+                luminance: [100.0; 8],
+            },
+            calibration: crate::Calibration {
+                red_hue: 100.0,
+                red_saturation: 100.0,
+                green_hue: -100.0,
+                green_saturation: 100.0,
+                blue_hue: 100.0,
+                blue_saturation: -100.0,
+                shadows_tint: 100.0,
+            },
         };
         for pixel in [
             [f32::MAX, 0.0, f32::INFINITY],

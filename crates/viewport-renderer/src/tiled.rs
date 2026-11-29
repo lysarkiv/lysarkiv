@@ -78,11 +78,16 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 /// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
-/// Masks tool's overlay (#198).
-const FRAME_BYTES: u64 =
-    400 + 4 * (image_domain::MASK_UNIFORM_LEN + image_domain::OVERLAY_FLOATS) as u64;
+/// Masks tool's overlay (#198), then Calibration and the Colour Mixer
+/// (#249).
+const FRAME_BYTES: u64 = 400
+    + 4 * (image_domain::MASK_UNIFORM_LEN
+        + image_domain::OVERLAY_FLOATS
+        + image_domain::COLOUR_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
+/// Where Calibration and the Colour Mixer (#249) start, in floats.
+const COLOUR_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -2281,8 +2286,9 @@ impl TiledCompositor {
         frame[72..100].copy_from_slice(&view.vignettes.uniform());
         frame[100..OVERLAY_AT].copy_from_slice(&view.vignettes.masks.uniform(&view.tone));
         if let Some(overlay) = view.vignettes.overlay {
-            frame[OVERLAY_AT..].copy_from_slice(&overlay.uniform());
+            frame[OVERLAY_AT..COLOUR_AT].copy_from_slice(&overlay.uniform());
         }
+        frame[COLOUR_AT..].copy_from_slice(&view.tone.colour_uniform());
         // Brush masks (#198, step 5): each one's layer in the rasters.
         let mut brushes: Vec<(usize, RasterKey)> = view
             .vignettes
