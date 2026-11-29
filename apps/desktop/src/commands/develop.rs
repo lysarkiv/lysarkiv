@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// A predicate over the window, false once it is gone.
-fn when(
+pub(super) fn when(
     app: &AppWindow,
     predicate: impl Fn(&AppWindow) -> bool + 'static,
 ) -> impl Fn() -> bool + 'static {
@@ -34,14 +34,14 @@ fn in_stage(app: &AppWindow) -> bool {
 
 /// Develop is showing (not the grid, a comparison, #106, nor the Loupe,
 /// which has no develop controls, #190).
-fn in_develop(app: &AppWindow) -> bool {
+pub(super) fn in_develop(app: &AppWindow) -> bool {
     in_stage(app)
         && !app.global::<CompareState>().get_active()
         && !app.global::<LoupeState>().get_active()
 }
 
 /// Develop is showing a photo whose controls are live.
-fn editing(app: &AppWindow) -> bool {
+pub(super) fn editing(app: &AppWindow) -> bool {
     in_develop(app) && app.get_controls_enabled()
 }
 
@@ -50,7 +50,7 @@ fn cropping(app: &AppWindow) -> bool {
 }
 
 /// Runs `action` on the editor while it exists.
-fn on_editor(
+pub(super) fn on_editor(
     editor: &Rc<Editor>,
     action: impl Fn(&Editor, &Params) -> Result<(), String> + 'static,
 ) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
@@ -62,7 +62,7 @@ fn on_editor(
 }
 
 /// Runs `action` on the window while it exists.
-fn on_app(
+pub(super) fn on_app(
     app: &AppWindow,
     action: impl Fn(&AppWindow, &Params) + 'static,
 ) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
@@ -458,6 +458,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     register_spots(registry, app, editor);
     register_masks(registry, app, editor);
     register_view(registry, app, editor);
+    super::tone_curve::register(registry, app, editor);
 }
 
 fn unit(unit: &str) -> String {

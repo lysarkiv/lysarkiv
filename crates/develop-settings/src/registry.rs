@@ -679,11 +679,6 @@ pub static CONTROLS: &[ControlSpec] = &[
         Section::Color,
         color.saturation
     ),
-    // Lightroom's order: the regions from the top of the curve down.
-    curve_control!(ControlId::CURVE_HIGHLIGHTS, "Curve Highlights", highlights),
-    curve_control!(ControlId::CURVE_LIGHTS, "Curve Lights", lights),
-    curve_control!(ControlId::CURVE_DARKS, "Curve Darks", darks),
-    curve_control!(ControlId::CURVE_SHADOWS, "Curve Shadows", shadows),
     black_white_control!(ControlId::BW_RED, "Red", red),
     black_white_control!(ControlId::BW_ORANGE, "Orange", orange),
     black_white_control!(ControlId::BW_YELLOW, "Yellow", yellow),
@@ -900,6 +895,14 @@ pub static CONTROLS: &[ControlSpec] = &[
         highlights,
         PERCENT
     ),
+    // The Tone Curve (#248) last in the panel, below Effects: its heading
+    // would push Effects off a 13" screen with the histogram collapsed.
+    // Lightroom's order within it: the regions from the top of the curve
+    // down.
+    curve_control!(ControlId::CURVE_HIGHLIGHTS, "Curve Highlights", highlights),
+    curve_control!(ControlId::CURVE_LIGHTS, "Curve Lights", lights),
+    curve_control!(ControlId::CURVE_DARKS, "Curve Darks", darks),
+    curve_control!(ControlId::CURVE_SHADOWS, "Curve Shadows", shadows),
 ];
 
 fn set_sharpening(

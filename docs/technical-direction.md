@@ -153,6 +153,7 @@ means does.
 | 16 | Vignetting amounts beyond 100 (#204): `adjustments.lens.vignetting` and `adjustments.effects.vignette` take −200…200 (were −100…100); every other value keeps its range and meaning. See [Vignetting range, Lens groups and the scroll gutter](#vignetting-range-lens-groups-and-the-scroll-gutter-204). Values within ±100 render byte for byte as before and keep their shape and render key, so no process bump. Migration 15 → 16 clamps the two amounts to ±100, as schema 15 read them. The bump makes older builds refuse a document they would clamp back to ±100 |
 | 17 | Masked local adjustments (#198): `adjustments.masks`, a list in application order of at most 16 `{name, kind, …shape, visible, amount, invert, edits}`; `kind` `linear` (`start`, `end`) or `radial` (`centre`, `radius` per axis, `angle`, `feather`, `roundness`), points as fractions of the as-shot frame, radii of its long side; `edits.{exposure (±4 EV), contrast, highlights, shadows, saturation (±100)}`. See [Masked local adjustments](#masked-local-adjustments-198). Masks are edits (`EditParameters`, `render_key()` for the masks that render, `edited_everywhere()`, Copy Settings' Masks, unticked by default). Omitted while empty, so documents without masks keep their shape, render key and pixels; no process bump, since no mask is an exact no-op under every process. On read values are clamped, non-finite ones reset, names cut to 64 characters and the list to 16; an unknown `kind` fails the document. Migration 16 → 17 drops a stray `adjustments.masks` (schema 16 ignored it) |
 | 18 | Lens ▸ Defringe (#173): `adjustments.lens.defringe_{purple,green}_{amount,hue_min,hue_max}`, amounts 0…20 (default 0, off) and hue ranges in degrees 0…360 (defaults purple 250–320, green 90–150; a range whose maximum is below its minimum wraps through 0°). See [Defringe](#defringe-axial-chromatic-aberration-173). Each value is omitted while at its default, so documents without it keep their shape, render key and pixels; no process bump, since amounts 0 run nothing under every process. It renders from process 6 (it is the spatial stage's pre-pass) and is disabled ("Needs process 6") before; it is an edit (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied and reset with Copy Settings' Lens. The bump makes older builds refuse a pasted Defringe they would drop on re-save. Migration 17 → 18 drops stray `lens.defringe_*` values (schema 17 ignored them) |
+| 19 | The Tone Curve (#248): `adjustments.tone_curve.{highlights, lights, darks, shadows}` (−100…100, default 0), `{shadow_split, midtone_split, highlight_split}` (percent, defaults 25, 50, 75; kept in 5…95 and at least 5 apart) and the point curves `{point, red, green, blue}`, each a list of `[input, output]` pairs in 0…255 (2…16 points, whole numbers, inputs strictly increasing; empty for the straight line). See [Tone Curve](#tone-curve-248). Each value is omitted while neutral and the group while all are, so documents without a curve keep their shape, render key and pixels; no process bump, since the identity is skipped under every process. It is an edit (`EditParameters.curves`, `render_key()` while not neutral, `edited_everywhere()`), copied, reset and saved in presets with its section (ticked by default). On read non-finite values fail the document, amounts are clamped, splits sanitised and points rounded, clamped, sorted, deduplicated and cut to 16 (a curve left with fewer than two points is straight). The bump makes older builds refuse a curve they would drop on re-save. Migration 18 → 19 drops a stray `adjustments.tone_curve` (schema 18 ignored it) |
 
 ### Control registry
 
@@ -523,7 +524,7 @@ control demo generate theirs.
 **Where it applies.** The final pass is
 
 ```
-linear → exposure → black & white → tone & colour → base curve → sRGB → LUT → blend
+linear → exposure → black & white → tone & colour → base curve → sRGB → LUT → blend → Tone Curve (#248)
 ```
 
 and the LUT's input encoding chooses what the table reads:
@@ -605,6 +606,95 @@ final pass, never source, linear, spatial or spots (`develop_view.rs` and
 the control demo count the runs). `lut_strength_drag_frame` benches a
 Strength drag on F-Log2, with `plain_ms`/`lut_ms` exposure ticks without
 and with a LUT.
+
+### Tone Curve (#248)
+
+Lightroom's Tone Curve, so a Lightroom or VSCO preset's curves can be typed
+in as they are: a parametric curve (four region amounts and three splits),
+a master point curve ("RGB") and a point curve per channel.
+`image_domain::curves` is the model and `develop_settings::tone_curve` the
+section; the desktop editor is `apps/desktop/src/tone_curve.rs` with
+`ui/tone-curve.slint`.
+
+**Where it applies.** On the finished, encoded display pixel (sRGB code
+values in 0…1): after the base tone curve, the sRGB encoding and the LUT
+(#81), before the post-crop vignette's Paint style and the mask overlay.
+That is what the histogram shows, so a point drawn over the histogram
+moves exactly those tones, as in Lightroom, and Lightroom's numbers (0–255
+code values) mean the same here. Per channel `c` the composition is
+`channel_c(point(parametric(v)))`. The master curve applies to each
+channel alike, not hue-preserving, as Lightroom's point curve does: an S
+curve adds saturation, and a matched preset needs that.
+
+**Shapes.** The parametric curve is a monotone cubic (Fritsch–Carlson with
+Brodlie's weighted harmonic mean) through black, one knot at the centre of
+each region and white; a region's amount moves its knot by up to half the
+region's width, so at ±100 it reaches the region's edge and no amount can
+invert tones. This is our own construction, matched to Lightroom by eye
+and by the measurements below, not a copy of Adobe's. Point curves are
+natural cubic splines through 2…16 points, flat beyond the end points and
+clamped to 0…1.
+
+**Rendering.** The splines are never evaluated per pixel:
+`ToneCurves::table` samples the composed curve of each channel (and the
+master composite, for the editor) at 257 evenly spaced inputs, and
+`CurveTable::apply` interpolates linearly. The GPU gets the same table in
+the frame uniform (`tone_curves` in `tiled.wgsl`, 257 × 4 floats) and the
+CPU twin (`viewport_renderer::reference::display_rgb`, so `render-core`'s
+export and `pwl render`) applies the same samples; `tiled_gpu.rs` holds
+the two within one code value. The table is per pixel, so it is in the
+final stage key only: a curve change re-runs the final pass, never
+source, linear, spatial or spots (`develop_view.rs` and the control demo
+count the runs). Curves at their identity are skipped altogether, so a
+photo without a curve renders byte for byte as before under every
+process: there is no process bump, only schema 19.
+
+**Settings and commands.** The four amounts are registry controls
+(`tone_curve.highlights`, `.lights`, `.darks`, `.shadows`; keyboard step
+5), so `develop.set`, sliders, presets and Copy Settings treat them like
+any control; the splits and points are the section's structured values.
+`develop.tone_curve.points {channel, points}` sets a point curve
+(`"X:Y,X:Y,…"` or `"off"`), `develop.tone_curve.splits {shadows?,
+midtones?, highlights?}` the splits, `develop.tone_curve.reset
+{channel?}` one curve or all, `develop.tone_curve.channel {channel}` the
+editor's tab, and `develop.tone_curve.target {armed?}` /
+`.target_cancel` the target tool; each edit is one undo step. `ui.inspect`
+reports `tone_curve: {channel, targeting, edited, summary, splits,
+points, shown_points, active, marker}`. `pwl render --curve
+rgb=0:0,34:40,255:255 --curve red=… --curve-splits 20,42,72 --set
+tone_curve.shadows=-20` renders one.
+
+**Editor.** A channel row (Parametric, RGB, R, G, B and the target
+button), the plot (150 px) over the dimmed histogram and, under the
+parametric curve, the split handles and its four slider rows. Rust keeps
+the curves and turns presses (in curve units, with the grab tolerance) into
+previews and one commit per gesture. The section is last in the panel and
+collapsed by default: its heading costs a row, and above Effects it would
+push Effects' heading below a 13" screen's filmstrip with the histogram
+collapsed.
+
+**Target adjustment.** `DevelopSession::pick_tone` reads the display
+values entering the curve over the white balance eyedropper's patch
+(about four screen pixels across): the developed patch's mean through
+white balance, the matrix, exposure, the tone controls, the base curve
+and the LUT; spatial and local edits are left out, so it is the area's
+tone rather than one pixel's. The
+tool takes the region (parametric) or point (within 4 units; otherwise one
+is added on the curve) at that tone, on the channel's own value for R, G
+and B and the Rec. 709 luma of the encoded values otherwise, and a
+vertical drag moves it by half a curve unit per physical pixel; the input
+stays fixed. Lightroom's shortcut for it needs Alt, so it has none here
+(Danish keyboard); Esc ends it and it and the white balance eyedropper end
+each other.
+
+**Measured against Lightroom.** Two test RAFs with a made-up preset's
+curves, rendered by `pwl render` and compared with Lightroom's own
+previews: the curve takes most of the way. With matching Basic values too,
+DSCF1659's mean CIEDE2000 falls from 10.5 without the curve to 8.2 with
+it (6.5 with exposure matched), and DSCF1577's histogram intersection
+rises from 0.80 to 0.90 at matched exposure. The gap left is the HSL and
+calibration of #249, the Adobe Standard profile and how Lightroom's Basic
+sliders differ from ours. The images are private.
 
 ### Edit history
 
@@ -5240,7 +5330,7 @@ operators as the viewport reference:
 | Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
 | Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
 | Spatial (sharpening, chroma noise reduction; process 6) | `image_domain::SpatialKernel`, the CPU twin of `TiledCompositor::apply_spatial`, resampled to the output scale | Level renders: per output row after the linear stage, once every resampled row within the kernel's reach is in; a 1:1 render develops that reach around the region, so a 1:1 crop equals the same pixels of a full-size render. Straightened renders: at 1:1 on each developed strip (with the reach) before the bilinear resample |
-| Final (exposure, black & white, tone controls, tone curve, sRGB, LUT) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
+| Final (exposure, black & white, tone controls, base tone curve, sRGB, LUT, Tone Curve) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
 
 A new setting therefore lands by extending `EditParameters`, assigning it a
 stage in `StageParams::from_edits` and implementing its operator once in the

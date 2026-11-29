@@ -11,6 +11,7 @@ import { GuidesOverlay, GuidesState } from "guides.slint";
 import { SpotOverlay, SpotState } from "spots.slint";
 import { MaskOverlay, MaskState } from "masks.slint";
 import { WhiteBalanceState } from "adjustments.slint";
+import { ToneCurveState } from "tone-curve.slint";
 import { Commands } from "commands.slint";
 
 export global DevelopInput {
@@ -157,6 +158,10 @@ export component DevelopViewport inherits Rectangle {
     // (a click zooms, a drag pans) when it does not take it.
     property <bool> masking: root.pane == 0 && MaskState.active;
     property <bool> mask-press: false;
+    // The Tone Curve's target adjustment tool (#248) takes the open
+    // photo's pointer while no tool does.
+    property <bool> targeting: root.pane == 0 && ToneCurveState.targeting
+        && !root.cropping && !root.spotting && !root.masking;
     // Over the crop tool's rotate zone (#186), or turning the photo from
     // it: the system pointer hides and RotateCursor is drawn in its place.
     // Not while the ruler or guides take the pointer, nor once a drag has
@@ -254,6 +259,7 @@ export component DevelopViewport inherits Rectangle {
                     : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
                 : WhiteBalanceState.picking && root.pane == 0 ? MouseCursor.crosshair
+                : root.targeting ? MouseCursor.ns-resize
                 : self.pressed ? MouseCursor.grabbing
                 : root.zoomed ? MouseCursor.grab : MouseCursor.pointer;
             pointer-event(event) => {
@@ -296,6 +302,15 @@ export component DevelopViewport inherits Rectangle {
                     if (!root.mask-press) {
                         DevelopInput.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     }
+                } else if (root.targeting) {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        ToneCurveState.target-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                        || event.kind == PointerEventKind.cancel) {
+                        ToneCurveState.target-up();
+                    } else if (event.kind == PointerEventKind.move) {
+                        ToneCurveState.target-move(self.mouse-x / 1phx, self.mouse-y / 1phx, self.pressed);
+                    }
                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
                 } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
@@ -316,6 +331,9 @@ export component DevelopViewport inherits Rectangle {
             }
             changed has-hover => {
                 if (!self.has-hover) {
+                    if (root.targeting) {
+                        ToneCurveState.target-exit();
+                    }
                     DevelopInput.pointer-pane = root.pane;
                     DevelopInput.pointer-exit();
                 }

@@ -29,7 +29,7 @@
 //! The renderers do not evaluate the splines per pixel: [`ToneCurves::table`]
 //! samples the composed curve of each channel at [`CURVE_TABLE_SIZE`] evenly
 //! spaced inputs, and [`CurveTable::apply`] interpolates linearly between
-//! them, the same operations as `display.wgsl`'s `tone_curves`. Curves at
+//! them, the same operations as `tiled.wgsl`'s `tone_curves`. Curves at
 //! their identity ([`ToneCurves::is_identity`]) are skipped altogether, so
 //! a photo without a curve renders exactly as before the Tone Curve
 //! existed.
@@ -456,7 +456,7 @@ impl CurveTable {
 
     /// The curves on one encoded display pixel (`0..=1` per channel): each
     /// channel interpolated linearly in its own column. The CPU twin of
-    /// `display.wgsl`'s `tone_curves`.
+    /// `tiled.wgsl`'s `tone_curves`.
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
         let last = (CURVE_TABLE_SIZE - 1) as f32;
         std::array::from_fn(|channel| {

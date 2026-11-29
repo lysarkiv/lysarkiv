@@ -93,6 +93,8 @@ pub struct PixelAt {
 /// controls; the Masks tool's overlay tints the display values last. With
 /// [`Vignettes::OFF`] the bytes are exactly [`final_pass_rgb8`]'s. The CPU
 /// twin of `tiled.wgsl`'s final pass.
+// The final pass's per-render parts, each passed as the GPU's uniforms are.
+#[allow(clippy::too_many_arguments)]
 pub fn final_pass_at_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
