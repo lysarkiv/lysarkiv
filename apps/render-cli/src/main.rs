@@ -57,7 +57,13 @@ Common options:
                        (0..100) add a creative post-crop vignette;
                        black_white.red, orange, yellow, green, aqua, blue,
                        purple and magenta (-100..100) set the black & white
-                       mix and turn black & white on; lut.strength
+                       mix and turn black & white on;
+                       color_mixer.red_hue, red_saturation,
+                       red_luminance (and orange, yellow, green, aqua,
+                       blue, purple, magenta; -100..100) set the colour
+                       mixer, calibration.red_hue, red_saturation (and
+                       green, blue) and shadows_tint (-100..100) the
+                       calibration; lut.strength
                        (0..100, after --lut) blends the LUT in
       --white-balance M
                        as_shot (default), auto, daylight, cloudy, shade,

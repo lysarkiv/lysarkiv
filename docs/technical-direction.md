@@ -153,6 +153,8 @@ means does.
 | 16 | Vignetting amounts beyond 100 (#204): `adjustments.lens.vignetting` and `adjustments.effects.vignette` take −200…200 (were −100…100); every other value keeps its range and meaning. See [Vignetting range, Lens groups and the scroll gutter](#vignetting-range-lens-groups-and-the-scroll-gutter-204). Values within ±100 render byte for byte as before and keep their shape and render key, so no process bump. Migration 15 → 16 clamps the two amounts to ±100, as schema 15 read them. The bump makes older builds refuse a document they would clamp back to ±100 |
 | 17 | Masked local adjustments (#198): `adjustments.masks`, a list in application order of at most 16 `{name, kind, …shape, visible, amount, invert, edits}`; `kind` `linear` (`start`, `end`) or `radial` (`centre`, `radius` per axis, `angle`, `feather`, `roundness`), points as fractions of the as-shot frame, radii of its long side; `edits.{exposure (±4 EV), contrast, highlights, shadows, saturation (±100)}`. See [Masked local adjustments](#masked-local-adjustments-198). Masks are edits (`EditParameters`, `render_key()` for the masks that render, `edited_everywhere()`, Copy Settings' Masks, unticked by default). Omitted while empty, so documents without masks keep their shape, render key and pixels; no process bump, since no mask is an exact no-op under every process. On read values are clamped, non-finite ones reset, names cut to 64 characters and the list to 16; an unknown `kind` fails the document. Migration 16 → 17 drops a stray `adjustments.masks` (schema 16 ignored it) |
 | 18 | Lens ▸ Defringe (#173): `adjustments.lens.defringe_{purple,green}_{amount,hue_min,hue_max}`, amounts 0…20 (default 0, off) and hue ranges in degrees 0…360 (defaults purple 250–320, green 90–150; a range whose maximum is below its minimum wraps through 0°). See [Defringe](#defringe-axial-chromatic-aberration-173). Each value is omitted while at its default, so documents without it keep their shape, render key and pixels; no process bump, since amounts 0 run nothing under every process. It renders from process 6 (it is the spatial stage's pre-pass) and is disabled ("Needs process 6") before; it is an edit (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied and reset with Copy Settings' Lens. The bump makes older builds refuse a pasted Defringe they would drop on re-save. Migration 17 → 18 drops stray `lens.defringe_*` values (schema 17 ignored them) |
+| 19 | Reserved for the tone curve (#248), built in a parallel lane. Until it lands the 18 → 19 migration only renumbers |
+| 20 | Colour Mixer and Calibration (#249): `adjustments.color_mixer.{red,orange,yellow,green,aqua,blue,purple,magenta}_{hue,saturation,luminance}` and `adjustments.calibration.{red,green,blue}_{hue,saturation}` and `shadows_tint`, all −100…100, 0 neutral. See [Colour Mixer and Calibration](#colour-mixer-and-calibration-249). Each section is omitted while neutral, so documents keep their shape, render key and pixels; no process bump, since neutral values skip the stage under every process. They are edits (`EditParameters`, `render_key()` while not neutral, `edited_everywhere()`), copied and reset with Copy Settings' Colour (the mixer) and its new Calibration box, and presets carry them. The bump makes older builds refuse a document they would re-save without its colours. Migration 19 → 20 drops a stray `color_mixer` or `calibration` |
 
 ### Control registry
 
@@ -484,6 +486,65 @@ follow through the render key; render-core applies it in
 extreme mix over the hue wheel, with and without the base curve, against
 the CPU reference within the existing one-code tolerance, and that the
 output is grey.
+
+### Colour Mixer and Calibration (#249)
+
+Two colour stages to match Lightroom and VSCO looks, both in the final
+pass on exposed scene-linear RGB (linear sRGB primaries, D65), before the
+tone controls:
+
+```
+… exposure → calibration → black & white | colour mixer → contrast … saturation → base curve → sRGB
+```
+
+`image_domain::colour_mixer` is the model (`ColourMixer`, `Calibration`,
+carried in `ToneAdjustments`); `display.wgsl`'s `calibrate()` and
+`colour_mix()` are the GPU twins, fed twelve more uniform `vec4`s
+(`colour_uniform`: nine for the mixer, three for calibration) in the
+viewport's and the tiled final pass. The maths is the project's own,
+from first principles; Lightroom's behaviour was only observed (its
+previews against ours on DSCF1577 and DSCF1659, see the PR).
+
+- **Calibration** is a 3×3 matrix: each primary's chroma (the primary
+  minus its BT.709 luminance) is turned about the grey axis (Hue, up to
+  20°) and scaled (Saturation, 1 ± 0.5), and the matrix keeps every
+  pixel's luminance, so neutrals stay neutral. A result with a channel
+  below 0 moves towards grey at its luminance instead of being clipped.
+  **Shadows Tint** is a green gain (up to ±¼ stop) weighted by the
+  Shadows control's tone mask, luminance restored. Calibration runs
+  before black & white too, as Lightroom's does.
+- **The mixer** has eight bands at the black & white mix's hue centres,
+  weighted by a smoothstep between neighbouring centres (C¹, summing to
+  one). Hue builds one monotone hue map (cubic Hermite through the moved
+  centres, Brodlie tangents, at least 20 % of each gap kept), so hues
+  never swap or jump; the pixel keeps its largest and smallest channels
+  and its luminance. Saturation scales chroma about luminance, a boost
+  rolling off smoothly (`1 + F·(1 − e^(−(f−1)/F))`) before the gamut
+  edge so no channel clips (clipping reversed hues at +100). Luminance is
+  a gain of up to ±1.5 stops, so chromaticity and hue are unchanged,
+  faded in with the pixel's saturation so greys and near-whites stay.
+  It is off while black & white is on (the black & white mix replaces it).
+- All-neutral values skip both, so default output is bit-identical:
+  `pwl render` of DSCF1577 and DSCF1659 at defaults and with Thomas's
+  basic values gives byte-identical PNGs on main and this branch.
+- **No process bump**: no existing photo changes. Settings schema 20
+  (19 is reserved for #248).
+- **Parity:** `tiled_gpu.rs` checks the mixer and calibration over the
+  hue wheel at extreme and preset values against the CPU reference within
+  the existing tolerance. The image-domain tests check continuity over a
+  hue ramp under #249's preset and at ±100, that luminance moves never
+  shift hue, that boosts stay in gamut with hue and luminance kept, and
+  that out-of-gamut calibration keeps luminance and hue.
+- **Desktop.** `apps/desktop/src/colour_mixer.rs` owns the panel's view
+  (a band, or one channel for all bands; per session) and the target
+  tool: while armed, a drag on the viewport samples the pixel under the
+  press (the mask colour pick's readback) and moves each band by
+  `0.5 × points × weight / max weight`, as one undo step ("Saturation
+  (Target)"). Commands `develop.color_mixer.view`, `.target` and
+  `.target_cancel` (Esc), and `ui.inspect`'s `color_mixer` object, drive
+  and report it. The mixer is a **Mixer** disclosure on the Colour
+  heading (13" fit); Calibration is its own section after Effects,
+  collapsed by default.
 
 ### LUTs (#81)
 
