@@ -429,7 +429,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
             "Light (1)",
             "  Bright [Exposure]",
             "My Looks (2)",
-            "  Punch [Tone, Colour +4]",
+            "  Punch [Tone, Colour +6]",
             "  Warm [WB]",
         ]
     );
@@ -471,7 +471,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     assert_eq!(filtered["filter"], "pun");
     assert_eq!(
         rows(&filtered),
-        ["My Looks (1)", "  Punch [Tone, Colour +4]"]
+        ["My Looks (1)", "  Punch [Tone, Colour +6]"]
     );
     assert_eq!(filtered["highlighted"]["name"], "Punch");
 

@@ -313,9 +313,12 @@ const LAYOUT_VERSION: u32 = 2;
 /// corrections too. And the disclosures: Presence's Detail (#172), which
 /// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
 /// Correction, Lens ▸ Defringe (#173) and the post-crop vignette's Detail
-/// (#189).
-pub const COLLAPSED_BY_DEFAULT: [&str; 8] = [
+/// (#189). The Colour Mixer and Calibration (#249) too, whose headings name
+/// the bands and primaries changed while collapsed.
+pub const COLLAPSED_BY_DEFAULT: [&str; 10] = [
     "lut",
+    "color_mixer",
+    "calibration",
     "effects",
     "transform",
     "lens",

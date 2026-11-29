@@ -79,6 +79,9 @@ export struct ControlRow {
     group-opens-id: string,
     group-summary: string,
     group-edited: bool,
+    // Not in its section's current view: a Colour Mixer row (#249) of a
+    // band, or a channel, other than the one shown.
+    filtered: bool,
 }
 
 // One control's line: its label (double-click resets), slider and value.

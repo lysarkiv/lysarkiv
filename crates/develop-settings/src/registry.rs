@@ -71,6 +71,14 @@ impl ControlId {
     pub const VIGNETTE_ROUNDNESS: Self = Self("effects.vignette_roundness");
     pub const VIGNETTE_FEATHER: Self = Self("effects.vignette_feather");
     pub const VIGNETTE_HIGHLIGHTS: Self = Self("effects.vignette_highlights");
+    /// The Colour Mixer's first control (#249): its rows are
+    /// `color_mixer.{band}_{hue|saturation|luminance}`.
+    pub const MIXER_RED_HUE: Self = Self("color_mixer.red_hue");
+    /// Calibration's first control and each primary's first (#249).
+    pub const SHADOWS_TINT: Self = Self("calibration.shadows_tint");
+    pub const RED_PRIMARY_HUE: Self = Self("calibration.red_hue");
+    pub const GREEN_PRIMARY_HUE: Self = Self("calibration.green_hue");
+    pub const BLUE_PRIMARY_HUE: Self = Self("calibration.blue_hue");
     /// A masked local adjustment's controls (#198, [`crate::MASK_EDITS`]),
     /// read from and written to one mask rather than the adjustments.
     pub const MASK_AMOUNT: Self = Self("mask.amount");
@@ -397,7 +405,9 @@ macro_rules! color_mixer_control {
             id: ControlId(concat!("color_mixer.", stringify!($field))),
             label: $label,
             section: Section::ColorMixer,
-            group: Section::ColorMixer.label(),
+            // Shown under Colour, behind its Mixer disclosure, so the
+            // panel still fits a 13" screen.
+            group: Section::Color.label(),
             minimum: image_domain::ColourMixer::MIN,
             maximum: image_domain::ColourMixer::MAX,
             default: 0.0,
@@ -1345,7 +1355,7 @@ mod tests {
             for (offset, channel) in ["hue", "saturation", "luminance"].iter().enumerate() {
                 let spec = mixer[index * 3 + offset];
                 assert_eq!(spec.id.as_str(), format!("color_mixer.{hue}_{channel}"));
-                assert_eq!(spec.group, "Colour Mixer");
+                assert_eq!(spec.group, "Colour", "under the Colour heading");
                 assert_eq!(spec.kind, ControlKind::Value);
                 assert!(spec.applies_to(ProcessVersion::V1), "every process");
                 let mut settings = DevelopSettings::default();
@@ -1443,12 +1453,15 @@ mod tests {
             assert!(section.is_default(&settings.adjustments));
         }
         // Other sections keep their label as their panel heading, apart
-        // from Detail's Sharpening group; Lens is its own heading, under
-        // Crop & Rotate's Transform.
-        for spec in CONTROLS
-            .iter()
-            .filter(|spec| !matches!(spec.section, Section::Geometry | Section::Detail))
-        {
+        // from Detail's Sharpening group and the Colour Mixer (a
+        // disclosure under Colour); Lens is its own heading, under Crop &
+        // Rotate's Transform.
+        for spec in CONTROLS.iter().filter(|spec| {
+            !matches!(
+                spec.section,
+                Section::Geometry | Section::Detail | Section::ColorMixer
+            )
+        }) {
             assert_eq!(spec.group, spec.section.label(), "{}", spec.label);
         }
     }

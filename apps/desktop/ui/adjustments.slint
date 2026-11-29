@@ -104,6 +104,148 @@ export global WhiteBalanceState {
     callback cancel-picker();
 }
 
+// The Colour Mixer (#249): which rows show, and the target adjustment
+// tool. Its 24 sliders are ordinary registry rows; Rust filters them to the
+// view (ControlRow.filtered) and names them for it.
+export global ColourMixerState {
+    // A band ("red" … "magenta": its Hue, Saturation and Luminance) or a
+    // channel ("hue", "saturation", "luminance": that slider of every band).
+    in property <string> view: "red";
+    // Which bands are changed, red to magenta.
+    in property <[bool]> edited: [false, false, false, false, false, false, false, false];
+    // The target adjustment tool is armed: a vertical drag on the photo
+    // changes `channel` of the bands under the pointer. Two-way, as
+    // BlackWhiteState.checked (#113).
+    in-out property <bool> targeting: false;
+    in property <string> channel: "saturation";
+    // A black & white photo has no colours to mix.
+    in property <bool> available: true;
+    // What a collapsed Calibration heading says is changed ("Shadows,
+    // Red"), "" at its defaults.
+    in property <string> calibration-summary: "";
+    // A press on the photo while targeting (physical viewport pixels):
+    // whether the tool takes it (else the view pans).
+    callback pointer-down(float, float) -> bool;
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+}
+
+// One band's swatch in the Colour Mixer's row (#249): a click shows the
+// band's Hue, Saturation and Luminance. Ringed while shown, marked beneath
+// while changed.
+component MixerSwatch inherits Rectangle {
+    in property <string> band;
+    in property <string> label;
+    in property <color> swatch;
+    in property <bool> enabled;
+    in property <bool> shown;
+    in property <bool> edited;
+
+    width: Metrics.mixer-swatch-size;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.edited ? "Shows the " + root.label + " band's sliders (changed)" : "Shows the " + root.label + " band's sliders";
+    accessible-checkable: true;
+    accessible-checked: root.shown;
+    accessible-enabled: root.enabled;
+    accessible-id: "develop.color_mixer.band." + root.band;
+    accessible-action-default => {
+        if (root.enabled) {
+            Commands.run("develop.color_mixer.view", "{\"view\":\"" + root.band + "\"}");
+        }
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: Metrics.mixer-swatch-size;
+        border-radius: Metrics.radius-sm;
+        background: root.enabled ? root.swatch : root.swatch.with-alpha(0.35);
+        border-width: root.shown ? Metrics.mixer-swatch-ring : 0px;
+        border-color: Palette.mixer-selected;
+    }
+    if root.edited: Rectangle {
+        y: (parent.height + Metrics.mixer-swatch-size) / 2 + Metrics.mixer-swatch-gap;
+        height: Metrics.mixer-edited-mark;
+        background: Palette.mixer-edited;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            Commands.run("develop.color_mixer.view", "{\"view\":\"" + root.band + "\"}");
+        }
+    }
+}
+
+// The Colour Mixer's row (#249), above its sliders: a swatch per band, H,
+// S and L for one slider of every band, and the target adjustment tool. It
+// is the Basic tab of a later colour editor.
+component MixerBar inherits HorizontalLayout {
+    in property <bool> enabled;
+
+    property <bool> live: root.enabled && ColourMixerState.available;
+    spacing: Metrics.space-xs;
+    padding-bottom: Metrics.space-xs;
+    height: Metrics.widget-row-height + Metrics.space-xs;
+    HorizontalLayout {
+        spacing: Metrics.mixer-swatch-gap;
+        for band[index] in [
+            { id: "red", label: "Red", swatch: Palette.mixer-red },
+            { id: "orange", label: "Orange", swatch: Palette.mixer-orange },
+            { id: "yellow", label: "Yellow", swatch: Palette.mixer-yellow },
+            { id: "green", label: "Green", swatch: Palette.mixer-green },
+            { id: "aqua", label: "Aqua", swatch: Palette.mixer-aqua },
+            { id: "blue", label: "Blue", swatch: Palette.mixer-blue },
+            { id: "purple", label: "Purple", swatch: Palette.mixer-purple },
+            { id: "magenta", label: "Magenta", swatch: Palette.mixer-magenta },
+        ]: MixerSwatch {
+            band: band.id;
+            label: band.label;
+            swatch: band.swatch;
+            enabled: root.live;
+            shown: ColourMixerState.view == band.id;
+            edited: ColourMixerState.edited[index];
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    for channel in [
+        { id: "hue", letter: "H", label: "Hue" },
+        { id: "saturation", letter: "S", label: "Saturation" },
+        { id: "luminance", letter: "L", label: "Luminance" },
+    ]: VerticalLayout {
+        alignment: center;
+        ToolButton {
+            width: Metrics.tool-button-height;
+            text: channel.letter;
+            enabled: root.live;
+            checkable: true;
+            checked: ColourMixerState.view == channel.id;
+            accessible-label: "All Bands: " + channel.label;
+            accessible-description: "Shows every band's " + channel.label + " slider";
+            accessible-id: "develop.color_mixer.channel." + channel.id;
+            clicked => {
+                Commands.run("develop.color_mixer.view", "{\"view\":\"" + channel.id + "\"}");
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            // A target: drag on the photo.
+            icon: "M 3 8 A 5 5 0 1 1 13 8 A 5 5 0 1 1 3 8 M 8 1 L 8 5 M 8 11 L 8 15 M 1 8 L 5 8 M 11 8 L 15 8";
+            enabled: root.live;
+            checkable: true;
+            checked: ColourMixerState.targeting;
+            accessible-label: "Target Adjustment";
+            accessible-description: "Drag up or down on the photo to change the "
+                + ColourMixerState.channel + " of the colours under the pointer (Esc ends)";
+            accessible-id: "develop.color_mixer.target";
+            hint: "Drag up or down on a colour in the photo";
+            hint-align: HintAlign.end;
+            clicked => { Commands.run("develop.color_mixer.target", ""); }
+        }
+    }
+}
+
 // The Black & White section's switch and filter preset (#130). The eight
 // mix sliders are ordinary registry rows.
 export global BlackWhiteState {
@@ -839,6 +981,19 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-role: text;
                                 accessible-id: "develop.lens.summary";
                             }
+                            // A collapsed Calibration heading names the
+                            // primaries changed (#249).
+                            if !expanded && row.id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
+                                horizontal-stretch: 1;
+                                text: ColourMixerState.calibration-summary;
+                                color: Palette.value-changed;
+                                font-size: Metrics.font-sm;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-id: "develop.calibration.summary";
+                            }
                             // A collapsed Effects heading names a changed vignette
                             // (#189), and a painted one's style (#197).
                             if !expanded && row.id == "effects.vignette" && !row.is-default: Text {
@@ -940,6 +1095,24 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-id: "develop.white_balance.pick";
                                 accessible-description: "White balance eyedropper: click a neutral area of the photo (W; Esc cancels)";
                                 clicked => { WhiteBalanceState.toggle-picker(); }
+                            }
+                        }
+                        // The Colour Mixer's swatch row (#249), atop its
+                        // disclosure; a black & white photo has no colours
+                        // to mix.
+                        if expanded && row.id == "color_mixer.red_hue" && row.disclosure >= 0 && !LayoutState.collapsed[row.disclosure]: VerticalLayout {
+                            if ColourMixerState.available: MixerBar {
+                                enabled: root.enabled;
+                            }
+                            if !ColourMixerState.available: Text {
+                                height: Metrics.sub-control-row-height;
+                                text: "Off while the photo is black & white";
+                                color: Palette.muted;
+                                font-size: Metrics.font-sm;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-id: "develop.color_mixer.off";
                             }
                         }
                         if expanded && row.id == "black_white.red": HorizontalLayout {
@@ -1069,7 +1242,7 @@ export component DevelopPanel inherits Rectangle {
                         // The mix sliders show while the photo is black and white,
                         // so the panel still fits a 13" screen in colour.
                         // A sub-control shows while its disclosure is open (#172).
-                        if expanded && (row.heading-id != "black_white" || BlackWhiteState.on)
+                        if expanded && !row.filtered && (row.heading-id != "black_white" || BlackWhiteState.on)
                             && (row.heading-id != "lut" || LutState.has-lut)
                             && (row.disclosure < 0 || (!row.hidden && !LayoutState.collapsed[row.disclosure])): ControlLine {
                             control: row;
@@ -1091,7 +1264,7 @@ export component DevelopPanel inherits Rectangle {
                     }
                     Rectangle { height: Metrics.space-xs; }
                     Text {
-                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail or falloff.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail or falloff. In the Colour Mixer a swatch shows its band; H, S and L one slider of every band; the target tool changes the colour you drag on.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                         color: Palette.faint;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;

@@ -395,7 +395,7 @@ impl Editor {
         self.masks.borrow().is_some()
     }
 
-    fn mask_frame(&self) -> Option<MaskFrame> {
+    pub(crate) fn mask_frame(&self) -> Option<MaskFrame> {
         let scale = self
             .app
             .upgrade()

@@ -10,7 +10,7 @@ import { RulerOverlay, RulerState } from "ruler.slint";
 import { GuidesOverlay, GuidesState } from "guides.slint";
 import { SpotOverlay, SpotState } from "spots.slint";
 import { MaskOverlay, MaskState } from "masks.slint";
-import { WhiteBalanceState } from "adjustments.slint";
+import { ColourMixerState, WhiteBalanceState } from "adjustments.slint";
 import { Commands } from "commands.slint";
 
 export global DevelopInput {
@@ -157,6 +157,11 @@ export component DevelopViewport inherits Rectangle {
     // (a click zooms, a drag pans) when it does not take it.
     property <bool> masking: root.pane == 0 && MaskState.active;
     property <bool> mask-press: false;
+    // The Colour Mixer's target adjustment tool (#249): a press it takes
+    // drags the colour under the pointer; one it does not pans.
+    property <bool> targeting: root.pane == 0 && ColourMixerState.targeting
+        && !root.cropping && !root.spotting && !root.masking;
+    property <bool> target-press: false;
     // Over the crop tool's rotate zone (#186), or turning the photo from
     // it: the system pointer hides and RotateCursor is drawn in its place.
     // Not while the ruler or guides take the pointer, nor once a drag has
@@ -254,6 +259,7 @@ export component DevelopViewport inherits Rectangle {
                     : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
                 : WhiteBalanceState.picking && root.pane == 0 ? MouseCursor.crosshair
+                : root.targeting ? MouseCursor.ns-resize
                 : self.pressed ? MouseCursor.grabbing
                 : root.zoomed ? MouseCursor.grab : MouseCursor.pointer;
             pointer-event(event) => {
@@ -296,6 +302,17 @@ export component DevelopViewport inherits Rectangle {
                     if (!root.mask-press) {
                         DevelopInput.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     }
+                } else if (root.targeting && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.target-press = ColourMixerState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    if (!root.target-press) {
+                        DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                } else if (root.target-press && ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                    || event.kind == PointerEventKind.cancel)) {
+                    root.target-press = false;
+                    ColourMixerState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                } else if (root.target-press && event.kind == PointerEventKind.move) {
+                    ColourMixerState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
                 } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {

@@ -1129,6 +1129,10 @@ impl Host {
             },
             "uptime_ms": inspect::ms(self.started.elapsed()),
         });
+        // The Colour Mixer (#249): the view (a band, or a channel across
+        // the bands), the target tool, and the bands and Calibration
+        // primaries changed. The sliders are in `controls`.
+        inspected["color_mixer"] = json!(in_develop.then(|| self.editor.inspect_mixer()));
         // The grid's current photo's metadata as the Info panel shows it
         // (#191), with the stored details; null with no photo. Outside
         // `json!`, which is at its recursion limit.
