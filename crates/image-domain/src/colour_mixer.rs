@@ -24,7 +24,9 @@
 //! luminance. With the new primaries as the columns of `M`, the pixel's
 //! chroma `x − Y·(1, 1, 1)` is mapped by `M` and its luminance `Y` kept:
 //! the matrix is `M + (1 − M·1)·Lᵀ`, so neutrals map to themselves and no
-//! pixel's luminance changes.
+//! pixel's luminance changes. A result outside the working gamut (a
+//! channel below 0) moves towards grey at the same luminance until it is
+//! inside, rather than clipping the channel, which would shift its hue.
 //! Shadows Tint is a green gain of up to [`SHADOWS_TINT_STOPS`] (negative
 //! values add green, positive ones magenta) weighted by the Shadows
 //! control's tone-range mask ([`crate::SHADOWS`]), with the pixel's
@@ -50,7 +52,9 @@
 //!   luminance is then restored (within a factor of
 //!   [`HUE_RESTORE_LIMIT`]).
 //! - *Saturation* scales the pixel's distance from its luminance by
-//!   `1 + s` (−100 is grey), like the global Saturation control.
+//!   `1 + s` (−100 is grey), like the global Saturation control, but a
+//!   boost rolls off smoothly at the working gamut's edge instead of
+//!   clipping a channel, which would shift hue and luminance.
 //! - *Luminance* is a pure gain of up to [`MIXER_LUMINANCE_STOPS`]: it
 //!   keeps the pixel's chromaticity, so it never shifts hue. Its weight
 //!   rises with the pixel's saturation `(max − min) / max` up to
@@ -122,6 +126,23 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// A saturation factor that keeps the pixel inside the working gamut: a
+/// boost's chroma scale `f > 1` approaches the largest scale that keeps the
+/// smallest channel at or above 0, `F = Y / (Y − low)`, along the smooth
+/// knee `1 + (F − 1)·(1 − e^(−(f − 1)/(F − 1)))` (slope 1 at `f = 1`), so
+/// no channel clips: hue and luminance stay put, and a colour already at
+/// the gamut's edge is left as it is. A cut (`f ≤ 1`) is unchanged.
+fn within_gamut(factor: f32, luminance: f32, low: f32) -> f32 {
+    if factor <= 1.0 {
+        return factor;
+    }
+    let room = low / (luminance - low).max(1e-12);
+    if room <= 1e-6 {
+        return 1.0;
+    }
+    1.0 + room * (1.0 - (-(factor - 1.0) / room).exp())
 }
 
 /// NaN to 0 and the tone input range, like the other final-pass stages.
@@ -347,6 +368,8 @@ fn mix_with(uniform: &[f32; COLOUR_MIXER_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3
     if uniform[33] != 0.0 {
         let factor = uniform[16 + index] * (1.0 - w) + uniform[16 + next] * w;
         let luminance = dot(y, LUMINANCE);
+        let low = y[0].min(y[1]).min(y[2]);
+        let factor = within_gamut(factor, luminance, low);
         y = y.map(|value| (luminance + (value - luminance) * factor).max(0.0));
     }
     if uniform[34] != 0.0 {
@@ -489,8 +512,16 @@ fn calibrate_with(uniform: &[f32; CALIBRATION_UNIFORM_LEN], rgb: [f32; 3]) -> [f
                 [uniform[row * 4], uniform[row * 4 + 1], uniform[row * 4 + 2]],
                 x,
             )
-            .max(0.0)
         });
+        // Out of gamut (a channel below 0): towards grey at the same
+        // luminance until it is in, which keeps hue and luminance where
+        // clipping the channel would change both.
+        let luminance = dot(y, LUMINANCE).max(0.0);
+        let low = y[0].min(y[1]).min(y[2]);
+        if low < 0.0 {
+            let scale = luminance / (luminance - low);
+            y = y.map(|value| (luminance + (value - luminance) * scale).max(0.0));
+        }
     }
     let tint = uniform[7];
     if tint != 0.0 {
@@ -868,5 +899,65 @@ mod tests {
         assert_eq!(&uniform[32..36], &[0.0; 4]);
         let uniform = colour_uniform(&mixer, &Calibration::NEUTRAL, false);
         assert_eq!(&uniform[32..35], &[1.0; 3]);
+    }
+
+    #[test]
+    fn a_saturation_boost_stays_in_gamut_and_keeps_hue_and_luminance() {
+        let more = ColourMixer {
+            saturation: [100.0; 8],
+            ..ColourMixer::NEUTRAL
+        };
+        for rgb in ring(96)
+            .into_iter()
+            .chain([[0.9, 0.3, 0.0], [0.2, 0.6, 0.01]])
+        {
+            let out = more.apply(rgb);
+            assert!(out.iter().all(|value| *value >= 0.0), "{rgb:?} -> {out:?}");
+            assert!(
+                hue_distance(hue_of(out), hue_of(rgb)) < 1e-3,
+                "{rgb:?} -> {out:?}"
+            );
+            assert!((dot(out, LUMINANCE) - dot(rgb, LUMINANCE)).abs() < 1e-5);
+        }
+        // Monotone in the slider: more never gives less chroma.
+        let rgb = [0.5, 0.25, 0.1];
+        let mut last = 0.0;
+        for step in 0..=20 {
+            let mixer = ColourMixer {
+                saturation: [5.0 * step as f32; 8],
+                ..ColourMixer::NEUTRAL
+            };
+            let out = mixer.apply(rgb);
+            let spread = out[0] - out[2];
+            assert!(spread >= last - 1e-6, "step {step}: {spread} < {last}");
+            last = spread;
+        }
+    }
+
+    #[test]
+    fn calibration_out_of_gamut_moves_towards_grey_at_the_same_luminance() {
+        let calibration = Calibration {
+            blue_saturation: 100.0,
+            blue_hue: 100.0,
+            ..Calibration::NEUTRAL
+        };
+        for rgb in ring(96) {
+            let raw = calibration.matrix();
+            let unclipped: [f32; 3] = std::array::from_fn(|row| dot(raw[row], rgb));
+            let out = calibration.apply(rgb);
+            assert!(out.iter().all(|value| *value >= 0.0), "{rgb:?} -> {out:?}");
+            let lum = dot(unclipped, LUMINANCE);
+            assert!((dot(out, LUMINANCE) - lum).abs() < 1e-5, "{rgb:?}");
+            assert!(
+                hue_distance(hue_of(out), hue_of(unclipped)) < 1e-3,
+                "{rgb:?} -> {out:?} vs {unclipped:?}"
+            );
+        }
+        assert!(
+            ring(96)
+                .iter()
+                .any(|rgb| (0..3).any(|row| dot(calibration.matrix()[row], *rgb) < 0.0)),
+            "the test should reach outside the gamut"
+        );
     }
 }

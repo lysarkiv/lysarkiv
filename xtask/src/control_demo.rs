@@ -288,15 +288,17 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 8] = [
+const DEFAULT_COLLAPSED: [&str; 10] = [
     "lut",
     "transform",
     "lens",
     "effects",
+    "calibration",
     "presence_detail",
     "lens_vignetting",
     "lens_defringe",
     "effects_detail",
+    "color_mixer",
 ];
 
 #[derive(Debug, Default, PartialEq, Eq)]

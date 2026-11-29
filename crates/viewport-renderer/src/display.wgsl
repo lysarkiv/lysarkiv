@@ -179,10 +179,15 @@ fn calibrate(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
     var y = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
     if rows[0].w != 0.0 {
         let x = y;
-        y = max(
-            vec3<f32>(dot(rows[0].xyz, x), dot(rows[1].xyz, x), dot(rows[2].xyz, x)),
-            vec3<f32>(0.0),
-        );
+        y = vec3<f32>(dot(rows[0].xyz, x), dot(rows[1].xyz, x), dot(rows[2].xyz, x));
+        // Out of gamut: towards grey at the same luminance (see
+        // `calibrate_with` in image-domain).
+        let luminance = max(dot(y, LUMINANCE), 0.0);
+        let low = min(min(y.r, y.g), y.b);
+        if low < 0.0 {
+            let scale = luminance / (luminance - low);
+            y = max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * scale, vec3<f32>(0.0));
+        }
     }
     let tint = rows[1].w;
     if tint != 0.0 {
@@ -281,8 +286,17 @@ fn colour_mix(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
         }
     }
     if flags.y != 0.0 {
-        let factor = mix_entry(&table, 16u + index) * (1.0 - w) + mix_entry(&table, 16u + next) * w;
+        var factor = mix_entry(&table, 16u + index) * (1.0 - w) + mix_entry(&table, 16u + next) * w;
         let luminance = dot(y, LUMINANCE);
+        // Within the gamut: see `within_gamut` in image-domain.
+        if factor > 1.0 {
+            let room = min(min(y.r, y.g), y.b) / max(luminance - min(min(y.r, y.g), y.b), 1e-12);
+            if room <= 1e-6 {
+                factor = 1.0;
+            } else {
+                factor = 1.0 + room * (1.0 - exp(-(factor - 1.0) / room));
+            }
+        }
         y = max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor, vec3<f32>(0.0));
     }
     if flags.z != 0.0 {
