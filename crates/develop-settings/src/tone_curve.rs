@@ -235,9 +235,11 @@ impl ToneCurveAdjustments {
 }
 
 /// A point curve's points made storable: rounded to whole numbers in
-/// `0..=255`, in input order, the first of any with the same input kept,
-/// at most [`MAX_CURVE_POINTS`]. Fewer than two points, or just the
-/// straight line's ends, are stored as none. A non-finite value fails.
+/// `0..=255`, in input order, the first of any with the same input kept.
+/// Fewer than two points, or just the straight line's ends, are stored as
+/// none. A non-finite value fails, and so do more than
+/// [`MAX_CURVE_POINTS`] (dropping some would bend the curve elsewhere,
+/// the white end first).
 pub fn sanitized_points(points: &[[f32; 2]]) -> Result<CurvePoints, SettingsError> {
     if points.iter().flatten().any(|value| !value.is_finite()) {
         return Err(SettingsError::NonFiniteValue {
@@ -250,7 +252,12 @@ pub fn sanitized_points(points: &[[f32; 2]]) -> Result<CurvePoints, SettingsErro
         .collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
     points.dedup_by(|later, earlier| later[0] == earlier[0]);
-    points.truncate(MAX_CURVE_POINTS);
+    if points.len() > MAX_CURVE_POINTS {
+        return Err(SettingsError::Malformed(format!(
+            "a tone curve has at most {MAX_CURVE_POINTS} points, not {}",
+            points.len()
+        )));
+    }
     if points.len() < 2 || points == IDENTITY_POINTS {
         points.clear();
     }
@@ -261,7 +268,7 @@ pub fn sanitized_points(points: &[[f32; 2]]) -> Result<CurvePoints, SettingsErro
 /// as Lightroom shows them; the command line's `--curve` and the
 /// desktop's `develop.tone_curve.points`). `off` (or nothing) is the
 /// straight line. `None` when a point is malformed or out of range, or
-/// there is just one. The result is not yet sanitised: see
+/// there is just one, or more than [`MAX_CURVE_POINTS`]. The result is not yet sanitised: see
 /// [`ToneCurveAdjustments::set_points`].
 pub fn parse_curve_points(text: &str) -> Option<CurvePoints> {
     let text = text.trim();
@@ -282,7 +289,9 @@ pub fn parse_curve_points(text: &str) -> Option<CurvePoints> {
             Some([parse(x)?, parse(y)?])
         })
         .collect::<Option<_>>()?;
-    (points.len() >= 2).then_some(points)
+    (2..=MAX_CURVE_POINTS)
+        .contains(&points.len())
+        .then_some(points)
 }
 
 /// Writes points as [`parse_curve_points`] reads them; `off` for none.
@@ -373,8 +382,15 @@ pub(crate) mod tests {
         assert!(sanitized_points(&[[0.0, 0.0]]).unwrap().is_empty());
         assert!(sanitized_points(&IDENTITY_POINTS).unwrap().is_empty());
         assert!(sanitized_points(&[[0.0, f32::NAN], [255.0, 255.0]]).is_err());
-        let many: Vec<[f32; 2]> = (0..40).map(|i| [i as f32 * 6.0, i as f32]).collect();
-        assert_eq!(sanitized_points(&many).unwrap().len(), MAX_CURVE_POINTS);
+        let many: Vec<[f32; 2]> = (0..17).map(|i| [i as f32 * 15.0, i as f32]).collect();
+        assert!(
+            sanitized_points(&many).is_err(),
+            "17 points are refused, not cut"
+        );
+        assert_eq!(
+            sanitized_points(&many[1..]).unwrap().len(),
+            MAX_CURVE_POINTS
+        );
     }
 
     #[test]
@@ -387,6 +403,14 @@ pub(crate) mod tests {
         for bad in ["0:0", "0:0,300:2", "0,0,255,255", "a:b,1:1", "0:0,-1:4"] {
             assert_eq!(parse_curve_points(bad), None, "{bad}");
         }
+        let format = |count: usize| {
+            (0..count)
+                .map(|i| format!("{}:{}", i * 15, i * 15))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert_eq!(parse_curve_points(&format(16)).map(|p| p.len()), Some(16));
+        assert_eq!(parse_curve_points(&format(17)), None, "no silent cut");
     }
 
     #[test]

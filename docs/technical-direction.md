@@ -654,7 +654,8 @@ process: there is no process bump, only schema 19.
 5), so `develop.set`, sliders, presets and Copy Settings treat them like
 any control; the splits and points are the section's structured values.
 `develop.tone_curve.points {channel, points}` sets a point curve
-(`"X:Y,X:Y,…"` or `"off"`), `develop.tone_curve.splits {shadows?,
+(`"X:Y,X:Y,…"` with 2 to 16 points, or `"off"`; more are refused rather
+than cut), `develop.tone_curve.splits {shadows?,
 midtones?, highlights?}` the splits, `develop.tone_curve.reset
 {channel?}` one curve or all, `develop.tone_curve.channel {channel}` the
 editor's tab, and `develop.tone_curve.target {armed?}` /
@@ -680,10 +681,13 @@ white balance, the matrix, exposure, the tone controls, the base curve
 and the LUT; spatial and local edits are left out, so it is the area's
 tone rather than one pixel's. The
 tool takes the region (parametric) or point (within 4 units; otherwise one
-is added on the curve) at that tone, on the channel's own value for R, G
-and B and the Rec. 709 luma of the encoded values otherwise, and a
-vertical drag moves it by half a curve unit per physical pixel; the input
-stays fixed. Lightroom's shortcut for it needs Alt, so it has none here
+is added on the curve) where that tone enters the shown curve: the
+Rec. 709 luma of the encoded values for the parametric curve, the luma
+after the parametric curve for RGB, and the channel's own value after the
+parametric and RGB curves for R, G and B. A vertical drag moves it by half
+a curve unit per physical pixel; the input stays fixed, and a point stays
+within the plot (dragging a point off is the plot's way to remove it, not
+the tool's). Lightroom's shortcut for it needs Alt, so it has none here
 (Danish keyboard); Esc ends it and it and the white balance eyedropper end
 each other.
 

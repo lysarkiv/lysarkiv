@@ -12,6 +12,7 @@ use develop_settings::{
     BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, CurveChannel, DevelopSettings,
     Geometry, LutAdjustments, LutInput, Section, SettingsError, WhiteBalanceMode, luts,
 };
+use image_domain::MAX_CURVE_POINTS;
 use raw_loader::PixelRect;
 
 pub use render_core::export;
@@ -467,7 +468,7 @@ pub fn apply_vignette_style(settings: &mut DevelopSettings, name: &str) -> Resul
 pub fn apply_curve(settings: &mut DevelopSettings, text: &str) -> Result<(), CliError> {
     let invalid = || {
         CliError::InvalidCurve(format!(
-            "expected --curve CHANNEL=X:Y,X:Y,… with CHANNEL rgb, red, green or blue and X, Y in 0..255, got '{text}'"
+            "expected --curve CHANNEL=X:Y,X:Y,… (2 to {MAX_CURVE_POINTS} points) with CHANNEL rgb, red, green or blue and X, Y in 0..255, got '{text}'"
         ))
     };
     let (channel, points) = text.split_once('=').ok_or_else(invalid)?;

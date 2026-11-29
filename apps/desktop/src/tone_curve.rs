@@ -48,8 +48,8 @@ enum Drag {
         move_x: bool,
         changed: bool,
     },
-    /// A press away from the curve: a drag adds a point on the curve
-    /// there and moves it.
+    /// A press away from any point: a drag adds a point on the curve at
+    /// that input and moves it.
     Pending {
         channel: CurveChannel,
         x: f32,
@@ -241,9 +241,10 @@ impl Editor {
     }
 
     /// A press on the plot at `x`, `y` (curve units): a point within
-    /// `tolerance` is taken; on the curve's line a point is added there;
-    /// elsewhere a drag adds one. Under the parametric curve it takes the
-    /// region beneath the pointer.
+    /// `tolerance` is taken; elsewhere a drag adds a point on the curve at
+    /// that input and moves it. A press alone adds nothing, so the first
+    /// press of a double-click leaves no step. Under the parametric curve
+    /// it takes the region beneath the pointer.
     pub(crate) fn curve_press(&self, x: f32, y: f32, tolerance: [f32; 2]) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -274,13 +275,6 @@ impl Editor {
                 move_x: true,
                 changed: false,
             });
-            return;
-        }
-        let on_line = curve_at(&curve, channel, x);
-        if (on_line - y).abs() <= tolerance[1] * 1.5
-            && let Some((points, index)) = with_point(&points, [x, on_line])
-        {
-            self.begin_point_drag(channel, points, index, [0.0, on_line - y], true);
             return;
         }
         *self.curve_tool.drag.borrow_mut() = Some(Drag::Pending { channel, x, y });
@@ -500,20 +494,12 @@ impl Editor {
         }
     }
 
-    /// The target tool's tone under `screen` (curve units) on the shown
-    /// channel: the red, green or blue value, or the luma for RGB and the
-    /// parametric curve.
+    /// The target tool's tone under `screen` (curve units): where it
+    /// enters the shown channel's curve ([`curve_input`]).
     fn curve_tone(&self, app: &AppWindow, screen: (f64, f64)) -> Result<f32, String> {
-        let [red, green, blue] = self.develop.pick_tone(screen)?;
-        let value = match channel(app) {
-            CurveChannel::Red => red,
-            CurveChannel::Green => green,
-            CurveChannel::Blue => blue,
-            CurveChannel::Parametric | CurveChannel::Rgb => {
-                0.2126 * red + 0.7152 * green + 0.0722 * blue
-            }
-        };
-        Ok(value.clamp(0.0, 1.0) * 255.0)
+        let rgb = self.develop.pick_tone(screen)?;
+        let curve = self.edits.borrow().tone_curve().clone();
+        Ok(curve_input(&curve, channel(app), rgb))
     }
 
     /// The target tool pressed on the photo at `screen` (physical pixels):
@@ -591,7 +577,12 @@ impl Editor {
         };
         if pressed {
             if let Some((y0, base)) = self.curve_tool.target.get() {
-                let y = base - (screen.1 - y0) as f32 * TARGET_UNITS_PER_PIXEL;
+                let mut y = base - (screen.1 - y0) as f32 * TARGET_UNITS_PER_PIXEL;
+                // Its point stays on the plot: dragging it off is the
+                // plot's gesture for taking a point away.
+                if matches!(*self.curve_tool.drag.borrow(), Some(Drag::Point { .. })) {
+                    y = y.clamp(0.0, 255.0);
+                }
                 self.curve_drag(0.0, y);
             }
             return;
@@ -612,6 +603,25 @@ impl Editor {
             app.global::<ToneCurveState>().set_marker(-1.0);
         }
     }
+}
+
+/// Where a display pixel `rgb` (`0..=1`, before the curves) enters
+/// `channel`'s curve, in curve units: the curves run parametric, then
+/// RGB, then each channel's own, so the RGB curve sees the parametric
+/// curve's output and the red, green and blue curves the RGB curve's.
+/// The parametric and RGB curves take the luma, the others their channel.
+fn curve_input(curve: &ToneCurveAdjustments, channel: CurveChannel, rgb: [f32; 3]) -> f32 {
+    let curves = curve.curves();
+    let luma = |[red, green, blue]: [f32; 3]| 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    let rgb = rgb.map(|value| value.clamp(0.0, 1.0));
+    let value = match channel {
+        CurveChannel::Parametric => luma(rgb),
+        CurveChannel::Rgb => luma(rgb.map(|value| curves.parametric.evaluate(value))),
+        CurveChannel::Red => curves.master(rgb[0]),
+        CurveChannel::Green => curves.master(rgb[1]),
+        CurveChannel::Blue => curves.master(rgb[2]),
+    };
+    value.clamp(0.0, 1.0) * 255.0
 }
 
 /// Resets `channel`: its points, or the parametric curve's amounts and
@@ -771,6 +781,38 @@ pub fn inspect(app: &AppWindow, edits: &EditController) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_target_tool_reads_the_tone_entering_the_shown_curve() {
+        let mut curve = ToneCurveAdjustments::default();
+        let grey = [0.4, 0.4, 0.4];
+        for channel in CurveChannel::ALL {
+            let input = curve_input(&curve, channel, grey);
+            assert!((input - 102.0).abs() < 0.01, "{channel:?}: {input}");
+        }
+        curve.darks = 60.0;
+        curve
+            .set_points(
+                CurveChannel::Rgb,
+                &[[0.0, 0.0], [90.0, 140.0], [255.0, 255.0]],
+            )
+            .unwrap();
+        let curves = curve.curves();
+        let parametric = curves.parametric.evaluate(0.4);
+        assert!(parametric > 0.45, "the darks lift it: {parametric}");
+        assert_eq!(
+            curve_input(&curve, CurveChannel::Parametric, grey),
+            0.4 * 255.0
+        );
+        let rgb = curve_input(&curve, CurveChannel::Rgb, grey);
+        assert!((rgb - parametric * 255.0).abs() < 0.01, "{rgb}");
+        let red = curve_input(&curve, CurveChannel::Red, [0.4, 0.1, 0.9]);
+        let master = curves.point.evaluate(parametric);
+        assert!(master > parametric + 0.05, "the RGB curve lifts it");
+        assert!((red - master * 255.0).abs() < 0.01, "{red}");
+        let blue = curve_input(&curve, CurveChannel::Blue, [0.4, 0.1, 0.9]);
+        assert!((blue - curves.master(0.9) * 255.0).abs() < 0.01, "{blue}");
+    }
 
     #[test]
     fn a_press_takes_the_region_beneath_it() {

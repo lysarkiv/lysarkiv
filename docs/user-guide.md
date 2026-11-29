@@ -988,9 +988,9 @@ section. Its tabs choose what the plot shows:
   Drag up or down on the plot to move the region beneath the pointer.
 - **RGB**, **R**, **G** and **B**: point curves. **RGB** applies to all
   three channels (Lightroom's master curve); **R**, **G** and **B** to one
-  channel each, after RGB. Click the line to add a point; drag a point to
-  move it (between its neighbours); drag elsewhere to add a point where
-  the line is and move it; drag a point well off the plot, or
+  channel each, after RGB. Drag a point to move it (between its
+  neighbours); drag anywhere else on the plot to add a point on the line
+  at that input and move it; drag a point well off the plot, or
   double-click it, to remove it. Double-click an end point to send it
   back to its corner, and double-click the plot away from the points to
   straighten the curve. A curve holds up to 16 points. While you drag,
@@ -1005,7 +1005,8 @@ target adjustment tool: drag up or down on the photo and the shown curve
 moves where the tone under the pointer falls (the region of the
 parametric curve, or a point of a point curve, added if none is near).
 On **R**, **G** and **B** it reads that channel; otherwise the
-brightness. Hovering the photo marks the tone on the plot. **Esc** or the
+brightness, each as it reaches the shown curve (after the curves before
+it). The point never leaves the plot. Hovering the photo marks the tone on the plot. **Esc** or the
 button ends it; it has no key of its own, and the white balance
 eyedropper ends it.
 

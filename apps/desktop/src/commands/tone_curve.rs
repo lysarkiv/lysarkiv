@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use develop_settings::{CurveChannel, parse_curve_points};
+use image_domain::MAX_CURVE_POINTS;
 use slint::ComponentHandle;
 
 use super::develop::{editing, on_editor, when};
@@ -70,7 +71,7 @@ pub(super) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
             }
             let text = params.text("points").unwrap_or_default();
             let points = parse_curve_points(text).ok_or_else(|| {
-                format!("points must be X:Y pairs in 0–255, at least two, or off: {text}")
+                format!("points must be 2–{MAX_CURVE_POINTS} X:Y pairs in 0–255, or off: {text}")
             })?;
             let mut curve = editor.edits.borrow().tone_curve().clone();
             curve

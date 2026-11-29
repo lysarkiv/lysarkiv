@@ -162,7 +162,7 @@ fn tone_curve_editor_drags_points_regions_and_splits_one_step_each() {
     assert_eq!(state.get_points().row_count(), 2, "the two ends");
     assert_eq!(ui.steps().0, start.0 + 3, "showing a channel is no step");
 
-    // A press on the line adds a point there; dragging it is one step.
+    // A drag from the line adds a point there and moves it: one step.
     let from = on_plot(&ui, [128.0, 128.0]);
     let to = on_plot(&ui, [128.0, 160.0]);
     drag(&mut ui, from, to);
@@ -220,10 +220,19 @@ fn tone_curve_editor_drags_points_regions_and_splits_one_step_each() {
         json!({ "channel": "rgb", "points": "0:20,128:140,255:235" }),
     );
     assert_eq!(ui.steps().0, start.0 + 8);
-    let at = on_plot(&ui, [40.0, 220.0]);
+    // A double-click on the line, away from the points, resets the
+    // channel too: its first press adds no point (one step, not three).
+    let line = curve(&ui).curves().point.evaluate(64.0 / 255.0) * 255.0;
+    let at = on_plot(&ui, [64.0, line]);
     double_click(&mut ui, at);
     assert!(curve(&ui).is_channel_identity(CurveChannel::Rgb));
     assert_eq!(undo_label(&ui), "Undo Reset Tone Curve RGB");
+    assert_eq!(ui.steps().0, start.0 + 9);
+    ui.editor.undo();
+    ui.render();
+    let at = on_plot(&ui, [40.0, 220.0]);
+    double_click(&mut ui, at);
+    assert!(curve(&ui).is_channel_identity(CurveChannel::Rgb));
     assert_eq!(ui.steps().0, start.0 + 9);
     ui.editor.undo();
     ui.render();
@@ -388,6 +397,17 @@ fn the_target_tool_moves_the_curve_where_the_photo_tone_falls() {
     assert!(state.get_targeting(), "still armed");
     scroll_panel_to(&mut ui, PLOT);
     ui.snapshot("tone-curve-rgb");
+
+    // Dragged far down, the point stops at the plot's floor: the target
+    // tool never takes its point off.
+    drag(&mut ui, at, LogicalPosition::new(at.x, at.y + 380.0));
+    let floored = curve(&ui).points(CurveChannel::Rgb).to_vec();
+    assert_eq!(floored.len(), 3, "the point stays: {floored:?}");
+    assert_eq!(floored[1], [points[1][0], 0.0], "{floored:?}");
+    assert_eq!(ui.steps().0, undo + 2);
+    ui.editor.undo();
+    ui.render();
+    assert_eq!(curve(&ui).points(CurveChannel::Rgb), points.as_slice());
 
     // Under the parametric curve it moves the region of that tone.
     run(
