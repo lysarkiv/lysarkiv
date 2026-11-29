@@ -96,6 +96,9 @@ pub enum Section {
     Light,
     /// Vibrance and saturation.
     Color,
+    /// The Colour Mixer (#249, [`Adjustments::color_mixer`]): the eight
+    /// hue bands' Hue, Saturation and Luminance.
+    ColorMixer,
     /// Black & white (#130): whether the photo is converted, and the
     /// per-hue mix ([`Adjustments::black_white`]).
     BlackWhite,
@@ -123,6 +126,9 @@ pub enum Section {
     /// Creative effects (#189, [`Adjustments::effects`]): the post-crop
     /// vignette, and later film grain (#188).
     Effects,
+    /// Calibration (#249, [`Adjustments::calibration`]): the red, green
+    /// and blue primaries' Hue and Saturation and the Shadows' Tint.
+    Calibration,
     /// Spot removal (#131): healed and cloned spots
     /// ([`Adjustments::spots`]), edited with the spot tool.
     Spots,
@@ -132,16 +138,18 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
+        Self::ColorMixer,
         Self::BlackWhite,
         Self::Lut,
         Self::Detail,
         Self::Geometry,
         Self::Lens,
         Self::Effects,
+        Self::Calibration,
         Self::Spots,
         Self::Masks,
     ];
@@ -151,12 +159,14 @@ impl Section {
             Self::WhiteBalance => "white_balance",
             Self::Light => "light",
             Self::Color => "color",
+            Self::ColorMixer => "color_mixer",
             Self::BlackWhite => "black_white",
             Self::Lut => "lut",
             Self::Detail => "detail",
             Self::Geometry => "geometry",
             Self::Lens => "lens",
             Self::Effects => "effects",
+            Self::Calibration => "calibration",
             Self::Spots => "spots",
             Self::Masks => "masks",
         }
@@ -167,12 +177,14 @@ impl Section {
             Self::WhiteBalance => "White Balance",
             Self::Light => "Light",
             Self::Color => "Colour",
+            Self::ColorMixer => "Colour Mixer",
             Self::BlackWhite => "Black & White",
             Self::Lut => "LUT",
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
             Self::Lens => "Lens",
             Self::Effects => "Effects",
+            Self::Calibration => "Calibration",
             Self::Spots => "Spot Removal",
             Self::Masks => "Masks",
         }
@@ -234,7 +246,7 @@ impl Section {
             // The mode travels with the values: As Shot and Auto resolve on
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
-            Self::Light | Self::Color | Self::Detail => {}
+            Self::Light | Self::Color | Self::ColorMixer | Self::Detail | Self::Calibration => {}
             // The vignette's style travels with its amount (#197).
             Self::Effects => to.effects.vignette_style = from.effects.vignette_style,
             // Whether the photo is black and white travels with its mix.
@@ -272,7 +284,9 @@ impl Section {
             | Self::Lens
             | Self::Spots
             | Self::Masks => true,
-            Self::Light | Self::Color | Self::Detail => false,
+            Self::Light | Self::Color | Self::ColorMixer | Self::Detail | Self::Calibration => {
+                false
+            }
         }
     }
 
@@ -371,6 +385,50 @@ macro_rules! black_white_control {
             kind: ControlKind::BlackWhite,
             getter: |adjustments| adjustments.black_white.$field,
             setter: |adjustments, value| adjustments.black_white.$field = value,
+        }
+    };
+}
+
+/// A Colour Mixer slider (#249): `-100..=100` in whole steps, neutral 0,
+/// evaluated by `image_domain::ColourMixer` in the final pass.
+macro_rules! color_mixer_control {
+    ($label:literal, $field:ident) => {
+        ControlSpec {
+            id: ControlId(concat!("color_mixer.", stringify!($field))),
+            label: $label,
+            section: Section::ColorMixer,
+            group: Section::ColorMixer.label(),
+            minimum: image_domain::ColourMixer::MIN,
+            maximum: image_domain::ColourMixer::MAX,
+            default: 0.0,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.color_mixer.$field,
+            setter: |adjustments, value| adjustments.color_mixer.$field = value,
+        }
+    };
+}
+
+/// A Calibration slider (#249): `-100..=100` in whole steps, neutral 0,
+/// evaluated by `image_domain::Calibration` in the final pass.
+macro_rules! calibration_control {
+    ($label:literal, $field:ident) => {
+        ControlSpec {
+            id: ControlId(concat!("calibration.", stringify!($field))),
+            label: $label,
+            section: Section::Calibration,
+            group: Section::Calibration.label(),
+            minimum: image_domain::Calibration::MIN,
+            maximum: image_domain::Calibration::MAX,
+            default: 0.0,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.calibration.$field,
+            setter: |adjustments, value| adjustments.calibration.$field = value,
         }
     };
 }
@@ -639,6 +697,30 @@ pub static CONTROLS: &[ControlSpec] = &[
         Section::Color,
         color.saturation
     ),
+    color_mixer_control!("Red Hue", red_hue),
+    color_mixer_control!("Red Saturation", red_saturation),
+    color_mixer_control!("Red Luminance", red_luminance),
+    color_mixer_control!("Orange Hue", orange_hue),
+    color_mixer_control!("Orange Saturation", orange_saturation),
+    color_mixer_control!("Orange Luminance", orange_luminance),
+    color_mixer_control!("Yellow Hue", yellow_hue),
+    color_mixer_control!("Yellow Saturation", yellow_saturation),
+    color_mixer_control!("Yellow Luminance", yellow_luminance),
+    color_mixer_control!("Green Hue", green_hue),
+    color_mixer_control!("Green Saturation", green_saturation),
+    color_mixer_control!("Green Luminance", green_luminance),
+    color_mixer_control!("Aqua Hue", aqua_hue),
+    color_mixer_control!("Aqua Saturation", aqua_saturation),
+    color_mixer_control!("Aqua Luminance", aqua_luminance),
+    color_mixer_control!("Blue Hue", blue_hue),
+    color_mixer_control!("Blue Saturation", blue_saturation),
+    color_mixer_control!("Blue Luminance", blue_luminance),
+    color_mixer_control!("Purple Hue", purple_hue),
+    color_mixer_control!("Purple Saturation", purple_saturation),
+    color_mixer_control!("Purple Luminance", purple_luminance),
+    color_mixer_control!("Magenta Hue", magenta_hue),
+    color_mixer_control!("Magenta Saturation", magenta_saturation),
+    color_mixer_control!("Magenta Luminance", magenta_luminance),
     black_white_control!(ControlId::BW_RED, "Red", red),
     black_white_control!(ControlId::BW_ORANGE, "Orange", orange),
     black_white_control!(ControlId::BW_YELLOW, "Yellow", yellow),
@@ -855,6 +937,13 @@ pub static CONTROLS: &[ControlSpec] = &[
         highlights,
         PERCENT
     ),
+    calibration_control!("Shadows Tint", shadows_tint),
+    calibration_control!("Red Primary Hue", red_hue),
+    calibration_control!("Red Primary Saturation", red_saturation),
+    calibration_control!("Green Primary Hue", green_hue),
+    calibration_control!("Green Primary Saturation", green_saturation),
+    calibration_control!("Blue Primary Hue", blue_hue),
+    calibration_control!("Blue Primary Saturation", blue_saturation),
 ];
 
 fn set_sharpening(
@@ -1233,17 +1322,72 @@ mod tests {
                 "white_balance",
                 "light",
                 "color",
+                "color_mixer",
                 "black_white",
                 "lut",
                 "detail",
                 "geometry",
                 "lens",
                 "effects",
+                "calibration",
                 "spots",
                 "masks"
             ]
         );
         assert_eq!(Section::BlackWhite.label(), "Black & White");
+    }
+
+    #[test]
+    fn colour_mixer_and_calibration_controls_reach_the_render() {
+        let mixer: Vec<_> = controls_in(Section::ColorMixer).collect();
+        assert_eq!(mixer.len(), 24);
+        for (index, hue) in image_domain::MIX_HUES.iter().enumerate() {
+            for (offset, channel) in ["hue", "saturation", "luminance"].iter().enumerate() {
+                let spec = mixer[index * 3 + offset];
+                assert_eq!(spec.id.as_str(), format!("color_mixer.{hue}_{channel}"));
+                assert_eq!(spec.group, "Colour Mixer");
+                assert_eq!(spec.kind, ControlKind::Value);
+                assert!(spec.applies_to(ProcessVersion::V1), "every process");
+                let mut settings = DevelopSettings::default();
+                spec.set(&mut settings.adjustments, -30.0).expect("set");
+                let tone = settings.to_edit_parameters().expect("edits").tone;
+                let values = [
+                    tone.colour_mixer.hue,
+                    tone.colour_mixer.saturation,
+                    tone.colour_mixer.luminance,
+                ][offset];
+                assert_eq!(values[index], -30.0, "{}", spec.id.as_str());
+                assert!(!Section::ColorMixer.is_default(&settings.adjustments));
+                Section::ColorMixer.reset(&mut settings.adjustments);
+                assert!(settings.adjustments.tone().is_identity());
+            }
+        }
+        assert_eq!(mixer[0].label, "Red Hue");
+        let calibration: Vec<_> = controls_in(Section::Calibration).collect();
+        assert_eq!(
+            calibration
+                .iter()
+                .map(|spec| spec.label)
+                .collect::<Vec<_>>(),
+            [
+                "Shadows Tint",
+                "Red Primary Hue",
+                "Red Primary Saturation",
+                "Green Primary Hue",
+                "Green Primary Saturation",
+                "Blue Primary Hue",
+                "Blue Primary Saturation"
+            ]
+        );
+        for spec in calibration {
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, 25.0).expect("set");
+            let tone = settings.to_edit_parameters().expect("edits").tone;
+            assert!(!tone.calibration.is_neutral(), "{}", spec.id.as_str());
+            assert_eq!(spec.format(25.0), "+25");
+        }
+        assert!(Section::ColorMixer.copied_by_default());
+        assert!(Section::Calibration.copied_by_default());
     }
 
     #[test]
