@@ -183,17 +183,33 @@ impl Harness {
         }
     }
 
+    /// Whether the develop service is idle: the open thread has binned
+    /// every plane (the fit plane can still be binning after a 100 % view
+    /// settles) and no tile is queued or developing, wanted or not (a tile
+    /// that stopped being wanted still finishes). Its source-run count
+    /// cannot change until something new is requested (#261). Read before a
+    /// pump, everything the service sent is drained by that pump.
+    fn service_idle(&self) -> bool {
+        let finished = self.view.open_finished();
+        let service = self.view.stats().service;
+        finished && service.queued == 0 && service.in_flight == 0
+    }
+
     /// Pumps and composes until every visible tile of the target level is
-    /// resident at settled quality and nothing is pending.
+    /// resident at settled quality, nothing is pending and the service is
+    /// idle with its events drained, so the stage counters only move for
+    /// what the caller does next.
     fn settle(&mut self) -> ComposedFrame {
         let started = Instant::now();
+        let mut idle = false;
         loop {
             assert!(started.elapsed() < DEADLINE, "settle timed out");
             match self.compose() {
                 Ok(frame)
                     if frame.report.quality == Quality::Settled
                         && frame.report.visible_resident == frame.report.visible_tiles
-                        && self.view.stats().pending == 0 =>
+                        && self.view.stats().pending == 0
+                        && idle =>
                 {
                     return frame;
                 }
@@ -202,6 +218,7 @@ impl Harness {
                 | Err(ComposeOutcome::Rejected(PresentationRejection::DraftAfterSettled)) => {}
                 Err(other) => panic!("unexpected {other:?}"),
             }
+            idle = self.service_idle();
             let pumped = self.view.pump_wait(Duration::from_millis(20));
             assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
         }
@@ -212,12 +229,14 @@ impl Harness {
     fn settle_or_stall(&mut self, stall: Duration) -> Result<ComposedFrame, ComposeReport> {
         let started = Instant::now();
         let mut stuck_since: Option<Instant> = None;
+        let mut idle = false;
         loop {
             assert!(started.elapsed() < DEADLINE, "settle timed out");
             match self.compose() {
                 Ok(frame)
                     if frame.report.quality == Quality::Settled
-                        && self.view.stats().pending == 0 =>
+                        && self.view.stats().pending == 0
+                        && idle =>
                 {
                     if frame.report.visible_resident == frame.report.visible_tiles {
                         return Ok(frame);
@@ -234,6 +253,7 @@ impl Harness {
                 }
                 Err(other) => panic!("unexpected {other:?}"),
             }
+            idle = self.service_idle();
             let pumped = self.view.pump_wait(Duration::from_millis(20));
             assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
             if pumped.tiles > 0 {
