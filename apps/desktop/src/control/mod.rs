@@ -1153,6 +1153,11 @@ impl Host {
         // The develop presets (#188): folders, presets, the last applied,
         // and the Develop panel's Presets section (`panel`).
         inspected["presets"] = crate::presets::inspect(app, &self.editor);
+        // The Help menu (#255): the guide's pages, the bundled pwl, the
+        // Command Line Tool dialog and the last page opened; and the
+        // problem banner's message, or null.
+        inspected["help"] = crate::help::inspect(app);
+        inspected["problem"] = crate::help::inspect_problem(app);
         // The Tone Curve (#248): the shown channel, the target tool, the
         // edited channels, splits and stored points; null outside Develop.
         // The parametric amounts are in `controls`.

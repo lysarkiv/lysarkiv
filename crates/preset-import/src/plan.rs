@@ -1,11 +1,15 @@
-//! Reading a file or folder of Lightroom presets, planning their import
-//! into a [`PresetStore`] (the dry run) and writing them.
+//! Reading a file or folder of presets (PWL's own, Lightroom's and Camera
+//! Raw's), planning their import into a [`PresetStore`] (the dry run) and
+//! writing them.
+//!
+//! A file's format is read from its content, not its name (#255): a
+//! Lightroom template saved as `.json` is still a template.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use develop_settings::presets::{
-    MAX_NAME_CHARS, Preset, PresetError, PresetStore, file_stem_for, same_name,
+    DEFAULT_GROUP, MAX_NAME_CHARS, Preset, PresetError, PresetStore, file_stem_for, same_name,
 };
 
 use crate::fields::{LightroomSettings, ReadError, read_lrtemplate, read_xmp_preset};
@@ -19,50 +23,221 @@ pub const MAX_FILE_BYTES: u64 = 4 << 20;
 pub const MAX_FOLDER_DEPTH: usize = 8;
 /// The group of presets whose folder has no usable name.
 pub const FALLBACK_GROUP: &str = "Lightroom Presets";
+/// The extensions a folder is searched for (any case); each file found is
+/// then read by its content.
+pub const EXTENSIONS: [&str; 3] = ["json", "lrtemplate", "xmp"];
+/// How far into a file an XMP packet's start is looked for.
+const XMP_SNIFF_BYTES: usize = 4096;
 
-/// A Lightroom preset file's format.
+/// A preset file's format, as its content shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
-    /// Lightroom Classic's `.lrtemplate` (Lua).
+    /// PWL's own preset (JSON).
+    Pwl,
+    /// Lightroom Classic's template (Lua: `s = { … }`), whatever its
+    /// extension.
     Lrtemplate,
-    /// Camera Raw's and Lightroom's `.xmp` preset.
+    /// Camera Raw's and Lightroom's preset (an XMP packet).
     Xmp,
 }
 
 impl Format {
-    pub fn of(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        match extension.as_str() {
-            "lrtemplate" => Some(Self::Lrtemplate),
-            "xmp" => Some(Self::Xmp),
-            _ => None,
+    /// The format `bytes` (a file's start, or all of it) are in: after an
+    /// optional byte order mark and white space, a JSON object is PWL's,
+    /// an XMP packet Camera Raw's preset, and `name = {` or `return {`
+    /// (after any Lua comments) Lightroom's template.
+    pub fn sniff(bytes: &[u8]) -> Option<Self> {
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let text = bytes.trim_ascii_start();
+        if text.starts_with(b"{") {
+            Some(Self::Pwl)
+        } else if xmp_start(text) {
+            Some(Self::Xmp)
+        } else if lua_table_start(skip_lua_comments(text)) {
+            Some(Self::Lrtemplate)
+        } else {
+            None
         }
+    }
+
+    /// The format of the file at `path`, read from its start.
+    pub fn of(path: &Path) -> Option<Self> {
+        use std::io::Read;
+        let mut head = Vec::with_capacity(XMP_SNIFF_BYTES);
+        fs::File::open(path)
+            .ok()?
+            .take(XMP_SNIFF_BYTES as u64)
+            .read_to_end(&mut head)
+            .ok()?;
+        Self::sniff(&head)
     }
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Pwl => "PWL",
             Self::Lrtemplate => "lrtemplate",
-            Self::Xmp => "xmp",
+            Self::Xmp => "XMP",
         }
     }
 }
 
-/// Reads one Lightroom preset file.
-pub fn read_file(path: &Path) -> Result<LightroomSettings, String> {
-    let format = Format::of(path).ok_or("not a .lrtemplate or .xmp file")?;
+/// Whether `text` starts a Lua assignment of a table (`s = {`, `local s =
+/// {`) or returns one (`return {`).
+fn lua_table_start(text: &[u8]) -> bool {
+    fn name(text: &[u8]) -> Option<(&[u8], &[u8])> {
+        let end = text
+            .iter()
+            .position(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_'))
+            .unwrap_or(text.len());
+        (end > 0 && !text[0].is_ascii_digit()).then(|| text.split_at(end))
+    }
+    let Some((word, rest)) = name(text) else {
+        return false;
+    };
+    if word == b"return" {
+        return rest.trim_ascii_start().starts_with(b"{");
+    }
+    let rest = if word == b"local" {
+        match name(rest.trim_ascii_start()) {
+            Some((_, rest)) => rest,
+            None => return false,
+        }
+    } else {
+        rest
+    };
+    rest.trim_ascii_start()
+        .strip_prefix(b"=")
+        .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"{"))
+}
+
+/// `text` after its leading Lua comments (`-- …` and `--[[ … ]]`) and
+/// white space.
+fn skip_lua_comments(mut text: &[u8]) -> &[u8] {
+    loop {
+        text = text.trim_ascii_start();
+        let Some(comment) = text.strip_prefix(b"--") else {
+            return text;
+        };
+        text = if let Some(block) = comment.strip_prefix(b"[[") {
+            match block.windows(2).position(|window| window == b"]]") {
+                Some(end) => &block[end + 2..],
+                None => return &[],
+            }
+        } else {
+            match comment.iter().position(|byte| *byte == b'\n') {
+                Some(end) => &comment[end + 1..],
+                None => return &[],
+            }
+        };
+    }
+}
+
+/// Whether `text` starts an XMP packet: `<?xpacket` or `<x:xmpmeta`, or
+/// markup (an XML declaration, a comment) with one of them or `<rdf:RDF`
+/// soon after.
+fn xmp_start(text: &[u8]) -> bool {
+    if !text.starts_with(b"<") {
+        return false;
+    }
+    let head = &text[..text.len().min(XMP_SNIFF_BYTES)];
+    [&b"<x:xmpmeta"[..], b"<?xpacket", b"<rdf:RDF"]
+        .iter()
+        .any(|marker| head.windows(marker.len()).any(|window| window == *marker))
+}
+
+/// A file's bytes, unless it is too large or cannot be read.
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let size = fs::metadata(path).map_err(|error| error.to_string())?.len();
     if size > MAX_FILE_BYTES {
         return Err(format!("larger than {} MiB", MAX_FILE_BYTES >> 20));
     }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    match format {
-        Format::Lrtemplate => {
-            let text = String::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
-            read_lrtemplate(&text)
-        }
-        Format::Xmp => read_xmp_preset(&bytes),
+    fs::read(path).map_err(|error| error.to_string())
+}
+
+/// Reads a Lightroom template's text: `s = { … }`, or `return { … }`
+/// read as if assigned.
+fn read_template(bytes: Vec<u8>) -> Result<LightroomSettings, ReadError> {
+    let text =
+        String::from_utf8(bytes).map_err(|_| ReadError::Malformed("not UTF-8 text".to_owned()))?;
+    let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let start = body.len() - skip_lua_comments(body.as_bytes()).len();
+    let (skipped, trimmed) = body.split_at(start);
+    let returned = trimmed
+        .strip_prefix("return")
+        .filter(|table| table.starts_with(|next: char| next == '{' || next.is_whitespace()));
+    match returned {
+        // The leading comments are kept, so errors keep their line.
+        Some(table) => read_lrtemplate(&format!("{skipped}s ={table}")),
+        None => read_lrtemplate(body),
+    }
+}
+
+/// Reads one Lightroom or Camera Raw preset file, whatever its extension.
+pub fn read_file(path: &Path) -> Result<LightroomSettings, String> {
+    let bytes = read_bytes(path)?;
+    match Format::sniff(&bytes) {
+        Some(Format::Lrtemplate) => read_template(bytes),
+        Some(Format::Xmp) => read_xmp_preset(&bytes),
+        Some(Format::Pwl) => return Err("a PWL preset, not a Lightroom one".to_owned()),
+        None => return Err(UNKNOWN.to_owned()),
     }
     .map_err(|error: ReadError| error.to_string())
+}
+
+/// Why a file of no known format is not read.
+const UNKNOWN: &str = "not a PWL, Lightroom or Camera Raw preset";
+
+/// Reads one preset file of any format, by its content: a PWL preset as
+/// it is, a Lightroom or Camera Raw one converted (named `fallback` when
+/// it has no title). A PWL preset's conversion lists no fields.
+pub fn read_preset(path: &Path, fallback: &str) -> Result<(Format, Conversion), String> {
+    read_any(path, fallback)
+        .map(|read| (read.format, read.conversion))
+        .map_err(|(_, why)| why)
+}
+
+/// A preset file read.
+struct Read {
+    format: Format,
+    conversion: Conversion,
+    /// A Camera Raw preset's own group.
+    group: Option<String>,
+}
+
+/// [`read_preset`], with a Camera Raw preset's group, or the format (when
+/// known) and why the file cannot be read.
+fn read_any(path: &Path, fallback: &str) -> Result<Read, (Option<Format>, String)> {
+    let bytes = read_bytes(path).map_err(|why| (None, why))?;
+    let format = Format::sniff(&bytes).ok_or((None, UNKNOWN.to_owned()))?;
+    let failed = |why: String| (Some(format), why);
+    let lightroom = |settings: Result<LightroomSettings, ReadError>| {
+        let settings = settings.map_err(|error| failed(error.to_string()))?;
+        Ok(Read {
+            format,
+            conversion: convert(fallback, &settings),
+            group: settings.group,
+        })
+    };
+    match format {
+        Format::Pwl => {
+            let text = String::from_utf8(bytes).map_err(|_| failed("not UTF-8 text".to_owned()))?;
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            match Preset::decode(text) {
+                Ok((preset, _)) => Ok(Read {
+                    format,
+                    conversion: Conversion {
+                        preset,
+                        fields: Vec::new(),
+                    },
+                    group: None,
+                }),
+                Err(PresetError::NotAPreset) => Err((None, "JSON, but not a preset".to_owned())),
+                Err(error) => Err(failed(error.to_string())),
+            }
+        }
+        Format::Lrtemplate => lightroom(read_template(bytes)),
+        Format::Xmp => lightroom(read_xmp_preset(&bytes)),
+    }
 }
 
 /// What the import does with one preset.
@@ -101,7 +276,8 @@ impl Action {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Planned {
     pub source: PathBuf,
-    pub format: Format,
+    /// As its content shows; `None` when it is none of them.
+    pub format: Option<Format>,
     /// The group of its own: a Camera Raw preset's, else its folder's name.
     pub pack: String,
     /// The PWL group it goes into: the one asked for, else its pack.
@@ -114,6 +290,13 @@ pub struct Planned {
     pub action: Action,
     /// The conversion, when readable.
     pub conversion: Option<Conversion>,
+}
+
+impl Planned {
+    /// Its format's label, or "unknown".
+    pub fn format_label(&self) -> &'static str {
+        self.format.map_or("unknown", Format::label)
+    }
 }
 
 /// The dry run: every preset found and what importing does with it.
@@ -170,20 +353,31 @@ impl Plan {
     }
 }
 
-/// The preset files at `path`: the file itself, or a folder's, walked
-/// recursively (hidden entries and links skipped), sorted.
+/// The preset files at `path`: the file itself (whatever its name; its
+/// content says what it is), or a folder's files with a preset's
+/// extension ([`EXTENSIONS`]), walked recursively (hidden entries and
+/// links skipped), sorted.
 pub fn find_files(path: &Path) -> Result<(Vec<PathBuf>, bool), String> {
     let metadata = fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if metadata.is_file() {
-        return Format::of(path)
-            .map(|_| (vec![path.to_path_buf()], false))
-            .ok_or_else(|| format!("{} is not a .lrtemplate or .xmp file", path.display()));
+        return Ok((vec![path.to_path_buf()], false));
     }
     let mut files = Vec::new();
     let mut truncated = false;
     walk(path, 0, &mut files, &mut truncated);
     files.sort();
     Ok((files, truncated))
+}
+
+/// Whether a folder's file is read: its extension is a preset's.
+fn candidate(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
 }
 
 fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, truncated: &mut bool) {
@@ -206,7 +400,7 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, truncated: &mut bool
             } else {
                 *truncated = true;
             }
-        } else if kind.is_file() && Format::of(&path).is_some() {
+        } else if kind.is_file() && candidate(&path) {
             if files.len() >= MAX_FILES {
                 *truncated = true;
                 return;
@@ -217,17 +411,19 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, truncated: &mut bool
 }
 
 /// A preset file's own group: a Camera Raw preset's, else its folder's
-/// name.
-fn pack_of(path: &Path, settings: Option<&LightroomSettings>) -> String {
-    settings
-        .and_then(|settings| settings.group.clone())
+/// name; a PWL preset chosen on its own goes into [`DEFAULT_GROUP`], as
+/// it did before it was exported.
+fn pack_of(path: &Path, format: Option<Format>, group: Option<&str>, alone: bool) -> String {
+    if alone && format == Some(Format::Pwl) {
+        return DEFAULT_GROUP.to_owned();
+    }
+    group
         .or_else(|| {
             path.parent()
                 .and_then(Path::file_name)
                 .and_then(|name| name.to_str())
-                .map(str::to_owned)
         })
-        .map(|group| usable_group(&group))
+        .map(usable_group)
         .unwrap_or_else(|| FALLBACK_GROUP.to_owned())
 }
 
@@ -243,17 +439,16 @@ fn usable_group(group: &str) -> String {
 
 /// The dry run of importing the presets at `path` (a file or a folder)
 /// into `store`: each into `group` when given, else its pack (a Camera
-/// Raw preset's own group, else its folder's name). Nothing is written.
+/// Raw preset's own group, else its folder's name). Each file's format is
+/// read from its content. Nothing is written.
 pub fn plan(path: &Path, store: &PresetStore, group: Option<&str>) -> Result<Plan, String> {
     let (files, truncated) = find_files(path)?;
+    let alone = path.is_file();
     let mut plan = Plan {
         items: Vec::new(),
         truncated,
     };
     for file in files {
-        let format = Format::of(&file).unwrap_or(Format::Xmp);
-        let read = read_file(&file);
-        let pack = pack_of(&file, read.as_ref().ok());
         let stem = file
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -261,9 +456,15 @@ pub fn plan(path: &Path, store: &PresetStore, group: Option<&str>) -> Result<Pla
             .trim_start_matches('~')
             .trim();
         let fallback = if stem.is_empty() { "Preset" } else { stem };
+        let read = read_any(&file, fallback);
+        let (format, group) = match &read {
+            Ok(read) => (Some(read.format), read.group.as_deref()),
+            Err((format, _)) => (*format, None),
+        };
+        let pack = pack_of(&file, format, group, alone);
         let (action, conversion) = match read {
-            Err(why) => (Action::Unreadable(why), None),
-            Ok(settings) => (Action::Import, Some(convert(fallback, &settings))),
+            Err((_, why)) => (Action::Unreadable(why), None),
+            Ok(read) => (Action::Import, Some(read.conversion)),
         };
         let title = conversion
             .as_ref()
@@ -530,7 +731,7 @@ pub fn report(plan: &Plan, verbose: bool) -> String {
         text.push_str(&format!(
             "  {} [{}] {}{counts}\n",
             item.name,
-            item.format.label(),
+            item.format_label(),
             item.action.label()
         ));
         if let Some(conversion) = item.conversion.as_ref().filter(|_| verbose) {

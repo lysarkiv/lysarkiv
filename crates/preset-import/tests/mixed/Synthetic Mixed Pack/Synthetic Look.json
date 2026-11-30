@@ -1,0 +1,11 @@
+{
+  "format": "photo-workflow-lab-preset",
+  "version": 1,
+  "name": "Synthetic Look",
+  "settings_schema": 20,
+  "controls": {
+    "light.contrast": 12.0,
+    "color.vibrance": 8.0
+  },
+  "parts": []
+}

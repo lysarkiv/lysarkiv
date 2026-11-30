@@ -13,9 +13,13 @@
 //!   LUT shelf, so the preset works in any catalog.
 //! - **Rename, delete, import, export** work on the files; a preset that
 //!   cannot be read is listed with why and never rewritten.
-//! - **Import Lightroom Presets…** (in [`import`], #175) converts
-//!   Lightroom and Camera Raw develop presets after a dry-run review, as
-//!   one Library undo step.
+//! - **Import Presets…** (in [`import`], #175, #255) imports PWL,
+//!   Lightroom and Camera Raw develop presets, each file's format read
+//!   from its content, after a dry-run review, as one Library undo step.
+//!   `develop.preset.import` copies one PWL preset at once (for scripts);
+//!   any other file goes to the review.
+//! - A failure shows in the problem banner (#255), not only in the
+//!   status line and the log.
 //!
 //! The folder is the per-user data folder's (the default catalog's)
 //! unless `--presets-root` names another; without a window (tests,
@@ -60,7 +64,7 @@ pub struct PresetController {
     applied: Option<(PathBuf, PresetApplication)>,
     /// The Presets section's state (#188, step 2).
     panel: panel::PanelState,
-    /// Import Lightroom Presets…'s review, while it is open (#175).
+    /// Import Presets…'s review, while it is open (#175, #255).
     import: Option<import::Review>,
 }
 
@@ -337,12 +341,15 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         CommandSpec::new(
             "develop.preset.import",
             "Import Preset",
-            "Copies a preset file into a group, under a name not yet in it.",
+            "Copies a PWL preset file into a group, under a name not yet in it. A file \
+             whose content is another format (a Lightroom template or a Camera Raw \
+             preset, whatever its extension) opens Import Presets…'s review instead, as \
+             does the picker without `path`.",
         )
         .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
-            "The preset file (.json); without it, a file picker asks.",
+            "The preset file; without it, Import Presets… asks.",
         ))
         .param(group(&format!(
             "The group to import into; \"{DEFAULT_GROUP}\" by default."
@@ -351,12 +358,16 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         ui.run(|ui, params| {
             let path = match params.text("path") {
                 Some(path) => PathBuf::from(path),
-                None => match crate::library::picker::pick_preset_file() {
-                    Ok(Some(path)) => path,
+                None => match crate::library::picker::pick_presets() {
+                    Ok(Some(path)) => return ui.open_import(&path, params.text("group")),
                     Ok(None) => return Ok(()),
                     Err(error) => return ui.fail(error),
                 },
             };
+            let format = preset_import::Format::of(&path);
+            if path.is_file() && format.is_some_and(|format| format != preset_import::Format::Pwl) {
+                return ui.open_import(&path, params.text("group"));
+            }
             ui.import(&path, params.text("group"))
         }),
     );
@@ -465,6 +476,12 @@ impl Live {
     }
 
     fn report(&self, message: String) {
+        crate::help::clear_problem(&self.app);
+        self.show(message);
+    }
+
+    /// Shows `message` in the status line: the Library's, or Develop's.
+    fn show(&self, message: String) {
         if self.in_library() {
             self.library.borrow_mut().report(message);
         } else {
@@ -472,10 +489,13 @@ impl Live {
         }
     }
 
-    /// Reports a failure and returns it.
+    /// Reports a failure, in the status line and the problem banner
+    /// (#255), and returns it.
     fn fail(&self, error: impl ToString) -> Result<(), String> {
         let error = error.to_string();
-        self.report(format!("Presets: {error}"));
+        let message = format!("Presets: {error}");
+        crate::help::show_problem(&self.app, &message);
+        self.show(message);
         Err(error)
     }
 

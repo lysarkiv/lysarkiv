@@ -24,6 +24,7 @@ their menus and keys, as JSON.
 - [Copying, pasting and resetting settings](#copying-pasting-and-resetting-settings)
 - [Export](#export)
 - [Panels, layout and appearance](#panels-layout-and-appearance)
+- [Help and the command line](#help-and-the-command-line)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Menus](#menus)
 
@@ -1096,29 +1097,42 @@ rest of the preset still applies).
 - A preset's **⋯** button at the end of its row (or a right-click) has **Rename**, **Move to Group…**,
   **Update from Current Settings…** (saves the photo's settings into the
   same groups it had), **Duplicate**, **Export…** and **Delete…**.
-- The heading's **⋯** has **Import Preset…** (a PWL preset file),
-  **Import Lightroom Presets…** (below) and **Show Presets Folder**.
+- The heading's **⋯** has **Import Presets…** (below) and **Show Presets
+  Folder**.
 - **Settings ▸ Apply Preset** lists every preset by group. In Develop it
   applies to the photo; in the Library, to every selected photo (one
   Library step, at 100 %).
 
-### Importing Lightroom presets
+### Importing presets
 
-**Import Lightroom Presets…** (the Presets heading's **⋯**, or the
-**Settings** menu) turns Lightroom Classic and Camera Raw develop presets
-into PWL presets. Choose a preset file or a folder (read with its
-subfolders): `.lrtemplate` files (Lightroom's own presets folder, a
-preset pack) and `.xmp` presets (Camera Raw's `Settings` folder, or
-presets exported from newer Lightroom). The files are only read: nothing
-in them is run, and they are never changed.
+**Import Presets…** (the Presets heading's **⋯**, or the **Settings**
+menu) imports develop presets: PWL's own (exported from another Mac, say)
+and Lightroom Classic and Camera Raw presets, which become PWL presets.
+Choose a preset file or a folder (read with its subfolders, where files
+ending `.json`, `.lrtemplate` or `.xmp` are considered). Each file's format
+is read from its content, not its name: a preset pack whose Lightroom
+templates are named `.json` imports like any `.lrtemplate`. The formats:
 
-A review opens before anything is written:
+- **PWL**: a preset saved or exported by Photo Workflow Lab (`.json`).
+- **lrtemplate**: Lightroom Classic's own presets (its presets folder, or a
+  preset pack), whatever the file is named.
+- **XMP**: Camera Raw's `Settings` folder, or presets exported from newer
+  Lightroom.
+
+The files are only read: nothing in them is run, and they are never
+changed. A file that is none of these (JSON that is not a preset, say) is
+listed as **unknown** with why it cannot be read.
+
+A review opens before anything is written, also when nothing can be
+imported: a folder without presets, or a file that cannot be read, says
+why at the top of the review.
 
 - **Presets**: how many were found, how many will be imported, and how
   many have nothing to import (they only set tools PWL does not have, or
   nothing at all) or were imported already.
 - **Groups**: each pack becomes a group, named after its folder (an `.xmp`
-  preset's own group, if it names one). Click a group to see its presets
+  preset's own group, if it names one; a lone PWL preset goes into **My
+  Looks**). Each preset's row shows its format. Click a group to see its presets
   and a preset to see every field it holds: its value, and whether it was
   **mapped** onto a PWL control, **approximated** (with why, such as a
   value outside PWL's range), **skipped** (with why: a tool PWL does not
@@ -1135,7 +1149,7 @@ blacks leaves the rest of the photo alone, and a Tone Curve preset that
 holds only the RGB curve leaves the colour curves alone. The same preset
 is never imported twice; a different preset with a name already in the
 group gets a " 2". The import is one Library undo step (**Cmd-Z** in the
-Library, or **Photo ▸ Undo Import Lightroom Presets** anywhere), which
+Library, or **Photo ▸ Undo Import Presets** anywhere), which
 removes the presets it wrote unless you have changed them since; redo
 writes them again.
 
@@ -1148,9 +1162,15 @@ vignette, and the Black & White switch. The Lightroom fields' names (such as
 `ToneCurvePV2012Red` or `HueAdjustmentOrange`) are shown as written, so
 you can check them against the preset.
 
+When a preset action fails (a file that is not a preset, a folder that
+cannot be written), a red banner at the bottom of the window says why,
+in the Library and in Develop alike, until you dismiss it (**×**) or the
+next preset action works. The log has it too.
+
 From the command line, `pwl presets import <file or folder> --dry-run`
 prints the same review, and without `--dry-run` imports the presets
 (`--group NAME`, `--to FOLDER`, `--verbose` for every field); see
+[Command line](#command-line) and
 [`apps/render-cli`](../apps/render-cli/README.md).
 
 ## Crop & Straighten
@@ -1396,6 +1416,47 @@ panel and the filmstrip.
 - **Settings ▸ Appearance** chooses the theme: **Graphite** (neutral
   greys, the default) or **Warm** (warm charcoal with an amber accent).
 
+## Help and the command line
+
+### Help menu
+
+- **Photo Workflow Lab User Guide** opens this guide in your browser. It
+  comes with the app, so it works offline; links to other documents go to
+  the project on GitHub.
+- **Keyboard Shortcuts** opens the [Keyboard shortcuts](#keyboard-shortcuts)
+  on their own page.
+- **Command Line Tool…** shows where `pwl` is, how to use it and
+  **Install in ~/.local/bin** (below).
+
+### Command line
+
+`pwl` renders and exports RAWs and imports presets from Terminal, through
+the app's own develop and preset import. It comes inside the app, as
+`Photo Workflow Lab.app/Contents/MacOS/pwl`. **Help ▸ Command Line Tool…**
+shows its full path, which you can copy, and **Install in ~/.local/bin**
+puts a link to it at `~/.local/bin/pwl`, making the folder if it is
+missing, so Terminal finds it as `pwl`. Install never asks for an
+administrator password; it replaces an older link there but never a file
+that is not a link. The link follows the app, so after moving the app,
+install again. If Terminal says `command not found: pwl`, `~/.local/bin`
+is not on its PATH; the dialog shows the line that adds it:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+Then, in a new Terminal window:
+
+```sh
+pwl --help                                         # the commands
+pwl presets import ~/Downloads/Presets --dry-run   # review, write nothing
+pwl presets import ~/Downloads/Presets             # import
+pwl export photo.RAF -d ~/Pictures/Export          # export a JPEG
+```
+
+`pwl <command> --help` shows a command's options (`render`, `export`,
+`presets`).
+
 ## Keyboard shortcuts
 
 Where a key works:
@@ -1462,15 +1523,17 @@ Everywhere (menu shortcuts):
 | **Cmd-A** | Select All |
 | **Cmd-N** | New Collection… |
 | **Cmd-K** | Add Keywords… (grid, Loupe, Develop) |
-
-While you type in a text field (Search, Edit Metadata), letters, digits and
-arrow keys stay in the field, and Cmd-Z, Shift-Cmd-Z and Cmd-A act on its
-text.
 | **Cmd-0** / **Cmd-1** / **Cmd-2** | Fit / 100 % / 1:2 |
 | **Cmd-[** / **Cmd-]** | Rotate left / right |
 | **Shift-Cmd-C** / **Shift-Cmd-V** / **Shift-Cmd-S** | Copy / Paste / Sync Settings |
 | **Shift-Cmd-R** | Reset All Settings |
 | **Shift-Cmd-N** | Save Current Settings as Preset… |
+
+While you type in a text field (Search, Edit Metadata), letters, digits and
+arrow keys stay in the field, and Cmd-Z, Shift-Cmd-Z and Cmd-A act on its
+text.
+
+**Help ▸ Keyboard Shortcuts** opens this section on its own, offline.
 
 ## Menus
 
@@ -1480,5 +1543,6 @@ text.
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
-| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Lightroom Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
+| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
+| **Help** | Photo Workflow Lab User Guide, Keyboard Shortcuts, Command Line Tool… |

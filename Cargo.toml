@@ -52,6 +52,9 @@ libc = "=0.2.189"
 # Already in the locked graph (through `flate2`, `png` and `backtrace`);
 # inflates the Lightroom catalog's XMP packets (#185).
 miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+# Already in the locked graph (through Slint's build); `cargo xtask
+# bundle-mac` renders the User Guide to the bundle's offline help (#255).
+pulldown-cmark = { version = "=0.13.4", default-features = false, features = ["html"] }
 
 objc2 = { version = "=0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSColor", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }

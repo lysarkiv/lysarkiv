@@ -1,0 +1,12 @@
+-- A synthetic preset for PWL's tests (#255): a template that returns its
+-- table, saved with a .json name.
+return {
+	title = "Synthetic Returned",
+	type = "Develop",
+	value = {
+		settings = {
+			Exposure2012 = 0.35,
+			Shadows2012 = 18,
+		},
+	},
+}

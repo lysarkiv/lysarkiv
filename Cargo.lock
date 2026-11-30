@@ -6859,6 +6859,7 @@ dependencies = [
  "image",
  "lightroom-import",
  "png",
+ "pulldown-cmark",
  "raw-loader",
  "serde_json",
 ]

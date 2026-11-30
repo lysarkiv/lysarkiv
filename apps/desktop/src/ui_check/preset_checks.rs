@@ -663,10 +663,12 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Import Lightroom Presets… (#175): the dry-run review of synthetic
+/// Import Presets… (#175, #255): the dry-run review of synthetic
 /// Lightroom and Camera Raw presets (never a real pack), its rows and
 /// group, the import as one Library undo step, and the dialog on a 13"
-/// screen.
+/// screen; then a folder of mixed formats, each read by its content
+/// (a template named .json, a PWL preset), and a failure the problem
+/// banner shows.
 #[test]
 fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     use super::{HEIGHT, WIDTH};
@@ -718,11 +720,23 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         presets.join("Synthetic Camera Raw Pack/Synthetic Film.json"),
     ];
 
-    // Nothing to review in a folder without presets.
+    // A folder without presets: the review says so, and imports nothing.
+    std::fs::create_dir_all(workspace.join("empty")).expect("empty");
     assert!(failed(run(
         "preset_import.open",
-        json!({ "path": workspace.join("cache") })
+        json!({ "path": workspace.join("empty") })
     )));
+    assert!(state.get_open());
+    let empty = review(&ui);
+    assert!(
+        empty["problem"]
+            .as_str()
+            .is_some_and(|problem| problem.starts_with("No presets found")),
+        "{empty:#}"
+    );
+    assert_eq!(empty["to_import"], 0);
+    assert!(failed(run("preset_import.import", Value::Null)));
+    run("preset_import.close", Value::Null).expect("close");
     assert!(!state.get_open());
 
     // The review: two packs, closed, a line each; nothing written yet.
@@ -833,7 +847,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     );
     assert_eq!(
         app.global::<CullState>().get_undo_label(),
-        "Undo Import Lightroom Presets (3)"
+        "Undo Import Presets (3)"
     );
 
     // A second review finds them imported already.
@@ -860,6 +874,91 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     for path in &imported {
         assert!(path.is_file(), "{} was not restored", path.display());
     }
+
+    // A folder of mixed formats (#255): each file's format is read from
+    // its content, whatever its extension, and shown on its row.
+    let mixed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/preset-import/tests/mixed/Synthetic Mixed Pack");
+    run("preset_import.open", json!({ "path": mixed })).expect("review the mix");
+    let opened = review(&ui);
+    let formats: Vec<(String, String)> = opened["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| {
+            (
+                item["file"].as_str().expect("file").to_owned(),
+                item["format"].as_str().expect("format").to_owned(),
+            )
+        })
+        .collect();
+    for (file, format) in [
+        ("Synthetic Json Template.json", "lrtemplate"),
+        ("Synthetic Returned.json", "lrtemplate"),
+        ("Synthetic Classic.lrtemplate", "lrtemplate"),
+        ("Synthetic Camera Raw.xmp", "XMP"),
+        ("Synthetic Look.json", "PWL"),
+        ("notes.json", "unknown"),
+    ] {
+        assert!(
+            formats.contains(&(file.to_owned(), format.to_owned())),
+            "{file} as {format}: {formats:?}"
+        );
+    }
+    assert_eq!(opened["to_import"], 5, "{opened:#}");
+    let shown: Vec<&str> = opened["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|row| row["kind"] == "preset")
+        .map(|row| row["value"].as_str().expect("value"))
+        .collect();
+    assert!(
+        shown.contains(&"PWL") && shown.contains(&"lrtemplate"),
+        "{shown:?}"
+    );
+    ui.render();
+    ui.snapshot("preset-import-mixed");
+    run("preset_import.close", Value::Null).expect("close the mix");
+
+    // Import Preset with a template named .json goes to the review.
+    run(
+        "develop.preset.import",
+        json!({ "path": mixed.join("Synthetic Json Template.json") }),
+    )
+    .expect("review the template");
+    assert!(state.get_open());
+    assert_eq!(review(&ui)["items"][0]["format"], "lrtemplate");
+    run("preset_import.close", Value::Null).expect("close the template");
+
+    // A failure shows in the problem banner until the next action works.
+    let problem = || crate::help::inspect_problem(&app);
+    assert_eq!(problem(), Value::Null);
+    assert!(failed(run(
+        "develop.preset.import",
+        json!({ "path": mixed.join("notes.json") })
+    )));
+    assert!(
+        problem()
+            .as_str()
+            .is_some_and(|message| message.starts_with("Presets: ")),
+        "{}",
+        problem()
+    );
+    ui.render();
+    ui.snapshot("problem-banner");
+    let (x, y, w, h) = widgets::find(&ui.app, "problem.banner")
+        .expect("the banner")
+        .rect();
+    assert!(
+        x >= 0.0 && y >= 0.0 && x + w <= WIDTH as f32 + 0.5 && y + h <= HEIGHT as f32 + 0.5,
+        "the banner at {x} {y} {w} {h}"
+    );
+    assert!(widgets::find(&ui.app, "problem.dismiss").is_ok());
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    run("develop.preset.list", Value::Null).expect("list");
+    assert_eq!(problem(), Value::Null);
 
     drop(installed);
     let _ = std::fs::remove_dir_all(&workspace);

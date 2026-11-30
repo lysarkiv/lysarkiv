@@ -5,12 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::icon;
+use crate::{help, icon};
 
 const APP_NAME: &str = "Photo Workflow Lab";
 const BUNDLE_ID: &str = "io.github.tkjaer.photo-workflow-lab";
 const PACKAGE: &str = "photo-workflow-desktop";
 const EXECUTABLE: &str = "photo-workflow-desktop";
+/// The command line tool (#255), beside the app in `Contents/MacOS`.
+const CLI_PACKAGE: &str = "photo-workflow-render-cli";
+const CLI: &str = "pwl";
 const MINIMUM_MACOS: &str = "11.0";
 /// Read by the desktop app's log header; see `apps/desktop/src/launch.rs`.
 const GIT_HASH_ENV: &str = "PWL_BUILD_GIT_HASH";
@@ -66,6 +69,16 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     if !status.success() {
         return Err(format!("cargo build failed ({status})").into());
     }
+    // Its own build: the arguments after `--` are the app's features.
+    eprintln!("building {CLI} ({CLI_PACKAGE}) in release mode");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(root)
+        .args(["build", "--release", "--locked", "--package", CLI_PACKAGE])
+        .status()?;
+    if !status.success() {
+        return Err(format!("cargo build of {CLI} failed ({status})").into());
+    }
 
     let bundle_dir = target.join("bundle");
     let app = bundle_dir.join(format!("{APP_NAME}.app"));
@@ -73,7 +86,11 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     remove_if_present(&staging)?;
     assemble(
         &staging,
-        &target.join("release").join(EXECUTABLE),
+        &Parts {
+            binary: &target.join("release").join(EXECUTABLE),
+            cli: &target.join("release").join(CLI),
+            docs: &root.join("docs"),
+        },
         &BundleInfo {
             version,
             git_hash: &git_hash,
@@ -95,6 +112,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         }
         println!("installed {}", installed.display());
     }
+    println!("pwl is in Contents/MacOS; Help ▸ Command Line Tool… links it into ~/.local/bin");
     println!(
         "open it with: open \"{}\"",
         if options.install {
@@ -106,14 +124,27 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn assemble(app: &Path, binary: &Path, info: &BundleInfo) -> Result<(), Box<dyn Error>> {
+/// What goes into the bundle besides its metadata.
+struct Parts<'a> {
+    /// The app's executable.
+    binary: &'a Path,
+    /// `pwl`.
+    cli: &'a Path,
+    /// The repository's `docs`, for the offline help.
+    docs: &'a Path,
+}
+
+fn assemble(app: &Path, parts: &Parts, info: &BundleInfo) -> Result<(), Box<dyn Error>> {
     let contents = app.join("Contents");
     let macos = contents.join("MacOS");
     let resources = contents.join("Resources");
     fs::create_dir_all(&macos)?;
     fs::create_dir_all(&resources)?;
-    fs::copy(binary, macos.join(EXECUTABLE))
-        .map_err(|error| format!("copy {}: {error}", binary.display()))?;
+    for (from, name) in [(parts.binary, EXECUTABLE), (parts.cli, CLI)] {
+        fs::copy(from, macos.join(name))
+            .map_err(|error| format!("copy {}: {error}", from.display()))?;
+    }
+    help::write(parts.docs, &resources.join("Help"))?;
     fs::write(contents.join("Info.plist"), info_plist(info))?;
     fs::write(contents.join("PkgInfo"), "APPL????")?;
     fs::write(resources.join("AppIcon.icns"), icon::icns()?)?;
@@ -243,10 +274,16 @@ mod tests {
         fs::create_dir_all(&scratch).unwrap();
         let binary = scratch.join("binary");
         fs::write(&binary, b"not really a binary").unwrap();
+        let cli = scratch.join("cli");
+        fs::write(&cli, b"not really pwl").unwrap();
         let app = scratch.join("Test.app");
         assemble(
             &app,
-            &binary,
+            &Parts {
+                binary: &binary,
+                cli: &cli,
+                docs: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs"),
+            },
             &BundleInfo {
                 version: "0.1.0",
                 git_hash: "abc",
@@ -255,6 +292,10 @@ mod tests {
         .unwrap();
         for file in [
             "Contents/MacOS/photo-workflow-desktop",
+            "Contents/MacOS/pwl",
+            "Contents/Resources/Help/user-guide.html",
+            "Contents/Resources/Help/keyboard-shortcuts.html",
+            "Contents/Resources/Help/img/develop.jpg",
             "Contents/Info.plist",
             "Contents/PkgInfo",
             "Contents/Resources/AppIcon.icns",

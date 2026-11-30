@@ -7,6 +7,11 @@ and a headless JPEG export (#62). Both are
 settings → output pixels path the desktop app's File ▸ Export… also uses;
 this crate adds argument parsing and PNG output.
 
+The app bundle ships it as `Photo Workflow Lab.app/Contents/MacOS/pwl`;
+the app's **Help ▸ Command Line Tool…** shows the path and links it into
+`~/.local/bin` (#255). `pwl --help` lists the commands and
+`pwl <command> --help` a command's options.
+
 ```sh
 cargo run --release --locked -p photo-workflow-render-cli -- render \
     fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf \
@@ -20,7 +25,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 | Option | Meaning |
 |---|---|
-| `--preset FILE` | Apply a preset first, as the app's Apply Preset does at 100 %: a PWL preset (`.json`) or a Lightroom or Camera Raw develop preset (`.lrtemplate`, `.xmp`, converted as `pwl presets import` converts it, #175). Only the values it holds change; later options override them. Repeatable, applied in order |
+| `--preset FILE` | Apply a preset first, as the app's Apply Preset does at 100 %: a PWL preset (`.json`) or a Lightroom or Camera Raw develop preset (`.lrtemplate`, `.xmp`, converted as `pwl presets import` converts it, #175; the format read from the content, #255). Only the values it holds change; later options override them. Repeatable, applied in order |
 | `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking`, `clarity`, `lens.vignetting`, `lens.defringe_purple_amount` or `effects.vignette`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--set color_mixer.*`, `calibration.*` | The Colour Mixer (#249): `color_mixer.<band>_hue`, `_saturation` and `_luminance` for the eight bands `red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple` and `magenta` (−100…100; off while the photo is black & white), and Calibration: `calibration.red_hue`, `red_saturation`, the same for `green` and `blue`, and `calibration.shadows_tint` (−100…100, + is magenta). E.g. `--set color_mixer.blue_saturation=-20 --set calibration.blue_saturation=30` |
@@ -94,9 +99,13 @@ cargo run --release --locked -p photo-workflow-render-cli -- presets import \
 ```
 
 `pwl presets import` converts Lightroom Classic and Camera Raw develop
-presets (`.lrtemplate`, `.xmp`; a file, or a folder read recursively) into
-PWL presets with [`crates/preset-import`](../../crates/preset-import), the
-same conversion as the app's Presets ▸ Import Lightroom Presets… (#175).
+presets into PWL presets, and copies PWL's own, with
+[`crates/preset-import`](../../crates/preset-import), the same import as
+the app's Import Presets… (#175, #255): a file, or a folder read
+recursively, where files ending `.json`, `.lrtemplate` or `.xmp` are
+considered. Each file's format (PWL, lrtemplate, XMP) is read from its
+content, not its extension, so a pack of Lightroom templates named `.json`
+imports as templates; the report shows each preset's format.
 The files are only read: an `.lrtemplate`'s Lua table is parsed, never
 run. It is the batch converter: there is no separate converter binary to
 keep in step with settings versions.
