@@ -249,18 +249,15 @@ fn vignette_styles_and_out_of_range_values_are_approximated() {
 #[test]
 fn missing_tools_are_reported_unless_neutral() {
     let neutral = preset(
-        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 0, \
-         SplitToningBalance = 0, ColorGradeBlending = 50, GrainAmount = 0, \
-         GrainSize = 25, Dehaze = 0, LuminanceSmoothing = 0, CropTop = 0, \
-         LensProfileEnable = 0, LensProfileName = \"Some Lens\"",
+        "GrainAmount = 0, GrainSize = 25, Dehaze = 0, LuminanceSmoothing = 0, \
+         CropTop = 0, LensProfileEnable = 0, LensProfileName = \"Some Lens\"",
     );
     assert!(neutral.missing_tools().is_empty());
-    assert_eq!(neutral.counts().neutral, 11);
+    assert_eq!(neutral.counts().neutral, 7);
     assert!(neutral.is_empty());
 
     let used = preset(
-        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 15, \
-         GrainAmount = 20, GrainSize = 25, Dehaze = 10, ColorNoiseReduction = 25, \
+        "GrainAmount = 20, GrainSize = 25, Dehaze = 10, ColorNoiseReduction = 25, \
          Look = { Name = \"Synthetic Look\", Amount = 1 }, AutoExposure = true, \
          ChromaticAberrationR = 5, CropAngle = 2, MysteryField = 3",
     );
@@ -268,7 +265,6 @@ fn missing_tools_are_reported_unless_neutral() {
         used.missing_tools(),
         vec![
             Tool::CreativeProfiles,
-            Tool::ColourGrading,
             Tool::Grain,
             Tool::Dehaze,
             Tool::NoiseReduction,
@@ -354,4 +350,61 @@ fn camera_profiles_are_carried_by_name() {
     }
     assert!(!is_legacy_acr("ACR Look"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn colour_grading_and_split_toning_reach_the_grading_controls() {
+    let graded = preset(
+        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 15, \
+         SplitToningHighlightHue = 40, SplitToningHighlightSaturation = 10, \
+         SplitToningBalance = -20, ColorGradeShadowLum = -5, \
+         ColorGradeMidtoneHue = 120, ColorGradeMidtoneSat = 8, ColorGradeMidtoneLum = 3, \
+         ColorGradeHighlightLum = 4, ColorGradeGlobalHue = 30, ColorGradeGlobalSat = 6, \
+         ColorGradeGlobalLum = -2, ColorGradeBlending = 70",
+    );
+    assert!(graded.missing_tools().is_empty());
+    for (id, expected) in [
+        ("shadow_hue", 200.0),
+        ("shadow_saturation", 15.0),
+        ("shadow_luminance", -5.0),
+        ("midtone_hue", 120.0),
+        ("midtone_saturation", 8.0),
+        ("midtone_luminance", 3.0),
+        ("highlight_hue", 40.0),
+        ("highlight_saturation", 10.0),
+        ("highlight_luminance", 4.0),
+        ("global_hue", 30.0),
+        ("global_saturation", 6.0),
+        ("global_luminance", -2.0),
+        ("blending", 70.0),
+        ("balance", -20.0),
+    ] {
+        let id = format!("color_grading.{id}");
+        assert_eq!(value(&graded.preset, &id), Some(expected), "{id}");
+    }
+    assert!(matches!(
+        outcome(&graded, "SplitToningBalance"),
+        Outcome::Mapped { to } if to == "Colour Grading ▸ Balance"
+    ));
+    let applied = graded.preset.apply_to(&Adjustments::default());
+    assert_eq!(applied.color_grading.global_saturation, 6.0);
+
+    let legacy = preset(
+        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 15, \
+         SplitToningBalance = 10",
+    );
+    assert_eq!(
+        value(&legacy.preset, "color_grading.blending"),
+        Some(100.0),
+        "Split Toning blends across the whole range"
+    );
+    let unblended = preset("ColorGradeMidtoneSat = 8");
+    assert_eq!(value(&unblended.preset, "color_grading.blending"), None);
+
+    let off = preset("EnableSplitToning = false, SplitToningShadowSaturation = 15");
+    assert!(matches!(
+        outcome(&off, "SplitToningShadowSaturation"),
+        Outcome::Skipped(Skip::PanelOff(_))
+    ));
+    assert!(off.is_empty());
 }
