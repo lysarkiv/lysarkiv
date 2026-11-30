@@ -926,9 +926,10 @@ pub fn install(
         .param(ParamSpec::required(
             "section",
             ParamKind::choice(&ids),
-            "The heading: histogram, presets, white_balance, light, color, black_white, \
-             lut, sharpening, presence, transform, lens, effects, tone_curve or all (lut \
-             and tone_curve start collapsed).",
+            "The heading: histogram, presets, white_balance, light, color, color_mixer, \
+             black_white, lut, sharpening, presence, transform, lens, effects, tone_curve, \
+             calibration or all (lut, color_mixer, tone_curve, calibration, effects, \
+             transform and others start collapsed).",
         ))
         .param(ParamSpec::optional(
             "expanded",

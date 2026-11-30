@@ -3935,9 +3935,14 @@ fn colour_mixer(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         again == plain,
         "undone, the export is byte-identical to the one before",
     )?;
-    client.call("ui.click", json!({ "id": "develop.section.calibration" }))?;
-    show_panel_row(client, "develop.section.color_mixer")?;
-    client.call("ui.click", json!({ "id": "develop.section.color_mixer" }))?;
+    // By command, not by scrolling back up: with the Tone Curve between
+    // them, the expanded mixer is far above the Calibration heading.
+    for section in ["calibration", "color_mixer"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": false }),
+        )?;
+    }
     eprintln!("colour mixer: target drag, target command, calibration, undone");
     Ok(())
 }
