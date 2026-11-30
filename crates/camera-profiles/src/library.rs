@@ -194,7 +194,9 @@ pub fn refresh() {
 }
 
 fn refresh_now() {
-    let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+    // Held only while the new index is read and installed: resolving
+    // takes it again (`index()`) if `set_dirs` dropped the index meanwhile.
+    let building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
     let (generation, dirs, current) = with_library(|library| {
         (
             library.generation,
@@ -226,11 +228,12 @@ fn refresh_now() {
         if library.generation != generation {
             return None;
         }
-        library.index = Some(index);
+        library.index = Some(Arc::clone(&index));
         Some(library.resolved.keys().cloned().collect::<Vec<_>>())
     });
+    drop(building);
     for (choice, model) in keys.into_iter().flatten() {
-        let found = resolve_uncached(choice, &model);
+        let found = known_by_hash(choice, &model).or_else(|| resolve_in(&index, choice, &model));
         with_library(|library| {
             if library.generation == generation {
                 library
@@ -613,6 +616,12 @@ fn resolve_in_background(key: (ProfileChoice, String)) {
 }
 
 fn resolve_uncached(choice: ProfileChoice, model: &str) -> Option<Resolved> {
+    known_by_hash(choice, model).or_else(|| resolve_in(&index(), choice, model))
+}
+
+/// The file `choice`'s hash names, when it is loaded already, is for
+/// `model` and is still on disk as loaded.
+fn known_by_hash(choice: ProfileChoice, model: &str) -> Option<Resolved> {
     if !choice.hash().is_empty() {
         let known = with_library(|library| library.by_hash.get(choice.hash()).cloned());
         if let Some((profile, path)) = known
@@ -626,7 +635,12 @@ fn resolve_uncached(choice: ProfileChoice, model: &str) -> Option<Resolved> {
             });
         }
     }
-    let index = index();
+    None
+}
+
+/// The rest of [`resolve_uncached`] against `index`, without reading the
+/// folders.
+fn resolve_in(index: &Index, choice: ProfileChoice, model: &str) -> Option<Resolved> {
     let candidates: Vec<&ProfileEntry> = index
         .by_model
         .get(model)?

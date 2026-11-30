@@ -413,3 +413,60 @@ fn render_job(
         mosaic: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use catalog_sqlite::IndexState;
+
+    use super::*;
+
+    /// A tile's key (#254) waits for the photo's camera profile to settle,
+    /// then names the file its own camera resolves to, and so does the job
+    /// that renders it: installing the profile makes a new thumbnail.
+    #[test]
+    fn a_tile_keys_the_profile_its_camera_resolves_to() {
+        crate::camera_profile::synthetic_profiles_for_tests();
+        let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
+        photo.fingerprint = Some("fp".into());
+        if let Some(metadata) = &mut photo.metadata {
+            metadata.make = Some("PWL".into());
+            metadata.model = Some("Looks Camera Y2".into());
+        }
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.light.exposure_ev = 0.5;
+        settings.adjustments.profile =
+            develop_settings::ProfileAdjustments::named("PWL Looks Later");
+        let mut looks = Looks::new(8);
+        looks.set_settings(&photo.id, settings);
+        let developed = |looks: &Looks| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                match looks.look(&photo) {
+                    Some(look @ Look::Developed { .. }) => return look,
+                    Some(Look::Pending { .. }) => {}
+                    other => panic!("{other:?}"),
+                }
+                assert!(Instant::now() < deadline, "never settled");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let before = developed(&looks);
+        crate::camera_profile::install_later_for_tests(
+            "looks-later.dcp",
+            "PWL Looks Later",
+            "PWL Looks Camera Y2",
+        );
+        let after = developed(&looks);
+        assert_ne!(after.key(), before.key(), "keyed on the photo's camera");
+        let job = render_job(&photo, &after, &after.key(), None);
+        assert_eq!(job.camera.as_deref(), Some("PWL Looks Camera Y2"));
+        let Look::Developed { render_key, .. } = after else {
+            unreachable!()
+        };
+        assert_eq!(
+            job.settings.resolved_render_key_for(job.camera.as_deref()),
+            render_key,
+            "the render is kept under the key"
+        );
+    }
+}

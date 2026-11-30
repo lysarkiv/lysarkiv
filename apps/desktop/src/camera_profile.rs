@@ -285,6 +285,32 @@ pub fn synthetic_profiles_for_tests() -> &'static Path {
     })
 }
 
+/// Installs a synthetic profile `name` for `camera` into
+/// [`synthetic_profiles_for_tests`]'s folder as `file`, once `name` is
+/// settled as missing for it, and waits until a refresh resolves it.
+#[cfg(test)]
+pub fn install_later_for_tests(file: &str, name: &str, camera: &str) {
+    let dir = synthetic_profiles_for_tests();
+    let choice = image_domain::ProfileChoice::new(name, "");
+    let wait = |want: fn(&camera_profiles::Lookup) -> bool, refresh: bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !want(&camera_profiles::try_resolve(choice, camera)) {
+            assert!(std::time::Instant::now() < deadline, "{name} never settled");
+            if refresh {
+                camera_profiles::refresh();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait(|lookup| *lookup == camera_profiles::Lookup::Missing, false);
+    let parts = camera_profiles::synthetic_parts(name, camera, 1.0);
+    std::fs::write(dir.join(file), camera_profiles::write(&parts)).expect("profile");
+    wait(
+        |lookup| matches!(lookup, camera_profiles::Lookup::Resolved(_)),
+        true,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
