@@ -180,7 +180,7 @@ export component PresetImportDialog inherits Rectangle {
         }
 
         panel := Rectangle {
-            width: min(Metrics.lightroom-dialog-width, parent.width - 2 * Metrics.space-lg);
+            width: min(Metrics.preset-import-dialog-width, parent.width - 2 * Metrics.space-lg);
             height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
             x: round((parent.width - self.width) / 2 / 1px) * 1px;
             y: max(Metrics.space-lg, round((parent.height - self.height) / 3 / 1px) * 1px);
