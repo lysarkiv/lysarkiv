@@ -68,6 +68,7 @@ fn controls(ids: impl IntoIterator<Item = &'static ControlSpec>) -> ModelRc<LabC
 /// A Phosphor icon for a section's heading (the icon variants).
 fn icon_of(section: Section, group: &str) -> &'static str {
     match section {
+        Section::Profile => "aperture",
         Section::WhiteBalance => "thermometer-simple",
         Section::Light => "sun",
         Section::Color => "drop-half",
