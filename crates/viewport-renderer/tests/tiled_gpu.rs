@@ -594,13 +594,20 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
 }
 
 /// A synthetic camera profile (#254) bound to an sRGB-like camera, its
-/// tables at `strength`; `tone_curve` and `maps` (0, 1 or 2 HueSatMaps)
+/// tables at `strength`; `tone_curve` and `maps` (0, 1 or 2 HueSatMaps, or
+/// 3 for one 3D sRGB-encoded HueSatMap whose value scales differ from 1)
 /// vary which steps it has.
 fn synthetic_stage(strength: f32, tone_curve: bool, maps: usize) -> ProfileStage {
     let mut parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", strength);
     if !tone_curve {
         parts.tone_curve = None;
     }
+    if maps == 3 {
+        let encoded = parts.look_table.clone().expect("a LookTable");
+        assert!(encoded.srgb_value() && encoded.dims()[2] > 1);
+        parts.hue_sat_maps = vec![encoded];
+    }
+    let maps = if maps == 3 { 1 } else { maps };
     parts.hue_sat_maps.truncate(maps);
     if maps < 2 {
         // One map is used at every white balance, with either calibration.
@@ -664,7 +671,7 @@ fn camera_profiles_match_the_cpu_reference() {
     };
     let without = compose(&plain);
     assert_eq!(without, compose_reference(&plain, &reference));
-    for (tone_curve, maps) in [(true, 2), (false, 1), (true, 0)] {
+    for (tone_curve, maps) in [(true, 2), (false, 1), (true, 0), (false, 3)] {
         let profile = synthetic_stage(1.0, tone_curve, maps);
         for (exposure_scale, lut) in [(1.0, None), (0.4, None), (2.0, Some(graded_lut(17)))] {
             let view = ComposeView {
@@ -696,6 +703,34 @@ fn camera_profiles_match_the_cpu_reference() {
             );
         }
     }
+    // A range mask reads the pixel before the profile, on both.
+    let ranged = Vignettes {
+        masks: LocalMasks::new([LocalMask {
+            parts: LocalParts::NONE,
+            shape: LocalShape::Luminance {
+                low: 30.0,
+                high: 60.0,
+                feather: 0.3,
+            },
+            invert: false,
+            edits: LocalEdits {
+                exposure: 0.8,
+                ..LocalEdits::NONE
+            },
+        }])
+        .fields((48.0, 12.0), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        ..Vignettes::OFF
+    };
+    let view = ComposeView {
+        vignettes: ranged,
+        profile: Some(synthetic_stage(2.0, true, 2)),
+        ..plain
+    };
+    assert_close(
+        &compose(&view),
+        &compose_reference(&view, &reference),
+        "profile under a range mask",
+    );
     // Without a profile the frame is exactly as before.
     assert_eq!(
         compose(&ComposeView {

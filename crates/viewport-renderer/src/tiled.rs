@@ -3318,15 +3318,18 @@ fn compose_reference_rows(
                 if let (Some(lens), Some(stored)) = (view.vignettes.lens, stored) {
                     linear = lens.apply(linear, stored);
                 }
+                let scene = linear.map(|channel| channel * view.exposure_scale);
                 if let Some(profile) = &view.profile {
                     linear = profile.scene(linear);
                 }
                 let mut exposed = linear.map(|channel| channel * view.exposure_scale);
-                let scene = exposed;
                 let mut tone = prepared;
                 if let Some(stored) = stored.filter(|_| !view.vignettes.masks.is_empty()) {
                     let local;
-                    (exposed, local) = view.vignettes.masks.apply(exposed, &view.tone, stored);
+                    (exposed, local) = view
+                        .vignettes
+                        .masks
+                        .apply_reading(exposed, scene, &view.tone, stored);
                     tone = prepared.with_controls(&local);
                 }
                 if let Some(vignette) = view.vignettes.post_crop {

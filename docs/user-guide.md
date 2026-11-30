@@ -1023,15 +1023,19 @@ base curve. Every slider keeps working on top.
 The photo remembers the profile's name and file. If neither is installed
 on this Mac for the photo's camera (another computer, a profile removed),
 the photo shows with PWL's own colour and the section says **Missing**
-until it is installed again. Copy/paste, Sync and presets carry the
+until it is installed again; PWL looks for it again every few seconds,
+so installing it takes effect without restarting. Right after a photo
+opens it may show for a moment without its profile while the file is
+read. Copy/paste, Sync and presets carry the
 profile by name (**Profile** in their checklists), so it applies to other
 cameras that have a profile of the same name. A Lightroom preset's or
 catalog's **CameraProfile** maps here too; Lightroom's creative profiles
 (**Look**, `.xmp`) and its `.xmp` camera profiles are not supported yet.
 
 From the command line, `pwl render --profile "Adobe Standard"` (or a
-`.dcp` path, or `off`) chooses one, and `--camera-profiles DIRS` reads
-profiles from other folders.
+`.dcp` path, or `off`; `pwl export` takes the same) chooses one, and
+`--camera-profiles DIRS` reads profiles from other folders. Both warn
+for a photo whose camera has no such profile.
 
 ### LUTs
 

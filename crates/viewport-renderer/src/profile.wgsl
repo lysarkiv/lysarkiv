@@ -50,6 +50,22 @@ fn profile_srgb(value: f32) -> f32 {
     return 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
 
+fn profile_srgb_decode(encoded: f32) -> f32 {
+    if encoded <= 0.04045 {
+        return encoded / 12.92;
+    }
+    return pow((encoded + 0.055) / 1.055, 2.4);
+}
+
+// `scale_value`: the value scale in the sRGB-encoded value for such a
+// table with more than one value division, else linear.
+fn profile_scale_value(dims: vec4<f32>, value: f32, scale: f32) -> f32 {
+    if dims.w != 0.0 && dims.z > 1.0 {
+        return profile_srgb_decode(profile_srgb(value) * scale);
+    }
+    return value * scale;
+}
+
 // One table's entry at (value, hue, saturation) division.
 fn hsv_entry(offset: u32, dims: vec4<f32>, v: u32, h: u32, s: u32) -> vec3<f32> {
     let hues = u32(dims.x);
@@ -139,7 +155,7 @@ fn profile_map(rgb: vec3<f32>, first: u32, second: u32, dims: vec4<f32>, weight:
     }
     let shifted = hue + entry.x * (6.0 / 360.0);
     let scaled = min(saturation * entry.y, max(saturation, 1.0));
-    return profile_hsv_to_rgb(shifted, scaled, high * entry.z);
+    return profile_hsv_to_rgb(shifted, scaled, profile_scale_value(dims, high, entry.z));
 }
 
 // `ProfileStage::scene`: working RGB through the profile's matrices to

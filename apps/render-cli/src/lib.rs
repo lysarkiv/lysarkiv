@@ -139,7 +139,16 @@ pub fn apply_profile(settings: &mut DevelopSettings, choice: &str) -> Result<(),
             what: path.display().to_string(),
             reason: error.to_string(),
         })?;
-        settings.adjustments.profile = ProfileAdjustments::from_file(profile.0.name(), &hash);
+        // A file without a ProfileName is named by its file name, as the
+        // camera profile folders name it.
+        let name = match profile.0.name() {
+            "" => path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            name => name.to_owned(),
+        };
+        settings.adjustments.profile = ProfileAdjustments::from_file(&name, &hash);
     } else if choice.is_empty() {
         return Err(CliError::Profile {
             what: String::new(),
@@ -149,6 +158,18 @@ pub fn apply_profile(settings: &mut DevelopSettings, choice: &str) -> Result<(),
         settings.adjustments.profile = ProfileAdjustments::named(choice);
     }
     Ok(())
+}
+
+/// The warning for a photo of `camera` whose chosen camera profile (#254)
+/// it has none of, so it rendered without one; `None` otherwise.
+pub fn profile_warning(edits: &image_domain::EditParameters, camera: &str) -> Option<String> {
+    let choice = edits.profile?;
+    camera_profiles::resolve(choice, camera).is_none().then(|| {
+        format!(
+            "no camera profile “{}” for the {camera}; rendered without it",
+            choice.name()
+        )
+    })
 }
 
 /// Searches the colon-separated folders `dirs` for camera profiles
@@ -874,7 +895,7 @@ mod tests {
 
     #[test]
     fn a_profile_is_chosen_by_file_or_name_and_off_removes_it() {
-        let dir = std::env::temp_dir().join(format!("pwl-cli-profile-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pwl254-cli-profile-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let bytes = camera_profiles::write(&camera_profiles::synthetic_parts(
             "PWL Synthetic",
@@ -888,6 +909,27 @@ mod tests {
         assert_eq!(
             settings.adjustments.profile,
             ProfileAdjustments::from_file("PWL Synthetic", &camera_profiles::hash_of(&bytes))
+        );
+        // A photo of another camera renders without it, and says so.
+        let edits = settings.to_edit_parameters().expect("valid");
+        assert_eq!(profile_warning(&edits, "PWL Test Camera"), None);
+        let warning = profile_warning(&edits, "Other Camera").expect("missing");
+        assert!(
+            warning.contains("“PWL Synthetic” for the Other Camera"),
+            "{warning}"
+        );
+        // A file without a ProfileName is named by its file name.
+        let unnamed = camera_profiles::write(&camera_profiles::synthetic_parts(
+            "",
+            "PWL Test Camera",
+            0.5,
+        ));
+        let unnamed_path = dir.join("My Look.dcp");
+        std::fs::write(&unnamed_path, &unnamed).expect("writes");
+        apply_profile(&mut settings, unnamed_path.to_str().expect("utf-8")).expect("unnamed");
+        assert_eq!(
+            settings.adjustments.profile,
+            ProfileAdjustments::from_file("My Look", &camera_profiles::hash_of(&unnamed))
         );
         apply_profile(&mut settings, "Adobe Standard").expect("name");
         assert_eq!(

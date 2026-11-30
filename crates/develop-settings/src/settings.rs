@@ -727,7 +727,7 @@ impl CalibrationAdjustments {
 /// finds each camera's own file; `hash` (the SHA-256 of the DCP, as
 /// lower-case hex) says which file was chosen, and wins while that file
 /// is for the photo's camera. A photo whose camera has no such profile
-/// renders without one (see [`DevelopSettings::profile_missing`]) and keeps
+/// renders without one (see [`DevelopSettings::render_key_for`]) and keeps
 /// the choice, so the colour comes back with the file.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1248,10 +1248,11 @@ struct RenderKeyInput<'a> {
     /// a different picture, so a different key. Omitted otherwise.
     #[serde(skip_serializing_if = "is_false")]
     lut_missing: bool,
-    /// No profile of the chosen name is in the camera profile folders
-    /// (#254), so the photo renders without it. Omitted otherwise.
-    #[serde(skip_serializing_if = "is_false")]
-    profile_missing: bool,
+    /// The camera profile (#254) as resolved for the photo's camera: the
+    /// file's hash, or `missing` (it renders without one) or `pending`
+    /// (not read yet). Omitted without a profile or a camera.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_file: Option<String>,
 }
 
 impl DevelopSettings {
@@ -1420,13 +1421,16 @@ impl DevelopSettings {
         .with_profile(self.adjustments.profile.choice()))
     }
 
-    /// Whether the photo's camera profile (#254) is in none of the camera
-    /// profile folders, for any camera, so it renders without it. A
-    /// profile present for other cameras only is not missing here; the
-    /// photo's own resolution (`camera_profiles::resolve`) says.
-    pub fn profile_missing(&self) -> bool {
-        !self.adjustments.profile.is_default()
-            && !camera_profiles::has_profile_named(&self.adjustments.profile.name)
+    /// The photo's camera profile (#254) as resolved for `camera_model`,
+    /// for the render key: the resolved file's hash, `missing` or
+    /// `pending`. Never waits (`camera_profiles::try_resolve`).
+    fn profile_file(&self, camera_model: Option<&str>) -> Option<String> {
+        let choice = self.adjustments.profile.choice()?;
+        Some(match camera_profiles::try_resolve(choice, camera_model?) {
+            camera_profiles::Lookup::Resolved(resolved) => resolved.hash,
+            camera_profiles::Lookup::Missing => "missing".to_owned(),
+            camera_profiles::Lookup::Pending => "pending".to_owned(),
+        })
     }
 
     /// Whether the photo's LUT (#81) is missing from every registered LUT
@@ -1444,8 +1448,19 @@ impl DevelopSettings {
     /// where the perspective values came from. A LUT whose file is
     /// missing (#81) renders differently from the same LUT present, so the
     /// key says which. Masks (#198) count only while they render (visible,
-    /// with an amount and an edit), without their names.
+    /// with an amount and an edit), without their names. A camera profile
+    /// (#254) counts as chosen (its name and hash); see
+    /// [`Self::render_key_for`] for the key of a photo whose camera is
+    /// known.
     pub fn render_key(&self) -> RenderKey {
+        self.render_key_for(None)
+    }
+
+    /// [`Self::render_key`] for a photo of `camera_model`: the camera
+    /// profile (#254) also counts as resolved for that camera, the file
+    /// it renders with (by hash), or missing, or not read yet, so a
+    /// profile installed or changed since is a new key.
+    pub fn render_key_for(&self, camera_model: Option<&str>) -> RenderKey {
         let rendered;
         let adjustments = if self.adjustments.masks.is_empty() {
             &self.adjustments
@@ -1460,7 +1475,7 @@ impl DevelopSettings {
             process_version: self.process_version.number(),
             adjustments,
             lut_missing: self.lut_missing(),
-            profile_missing: self.profile_missing(),
+            profile_file: self.profile_file(camera_model),
         })
         .expect("develop settings contain only finite numbers and strings");
         RenderKey(Sha256::digest(canonical).into())
@@ -3340,7 +3355,7 @@ mod tests {
             process_version: ProcessVersion::V1.number(),
             adjustments: &base.adjustments,
             lut_missing: false,
-            profile_missing: false,
+            profile_file: None,
         })
         .expect("json");
         assert!(rendered.starts_with(r#"{"process_version":1,"#));
@@ -3360,7 +3375,7 @@ mod tests {
         };
         assert!(!plain.encode().contains("profile\""), "{}", plain.encode());
         assert_eq!(plain.to_edit_parameters().expect("valid").profile, None);
-        assert!(!plain.profile_missing());
+        assert_eq!(plain.profile_file(Some("PWL Test Camera")), None);
 
         let mut settings = plain.clone();
         settings.adjustments.profile =
@@ -3381,6 +3396,37 @@ mod tests {
             Some(ProfileChoice::new("PWL Synthetic", &"ab".repeat(32)))
         );
         assert_ne!(settings.render_key(), plain.render_key());
+
+        // For a photo whose camera is known, the key says which file it
+        // renders with, or that it is missing: installing the profile is
+        // a new picture.
+        let dir = std::env::temp_dir().join(format!("pwl254-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("profiles folder");
+        camera_profiles::set_dirs(vec![dir.clone()]);
+        let camera = Some("PWL Test Camera");
+        let settled = |settings: &DevelopSettings| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let file = settings.profile_file(camera).expect("chosen");
+                if file != "pending" {
+                    return (file, settings.render_key_for(camera));
+                }
+                assert!(std::time::Instant::now() < deadline, "still pending");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let (file, missing_key) = settled(&settings);
+        assert_eq!(file, "missing");
+        assert_ne!(missing_key, settings.render_key());
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", 1.0);
+        let bytes = camera_profiles::write(&parts);
+        std::fs::write(dir.join("synthetic.dcp"), &bytes).expect("profile");
+        camera_profiles::set_dirs(vec![dir.clone()]);
+        let (file, present_key) = settled(&settings);
+        assert_eq!(file, camera_profiles::hash_of(&bytes));
+        assert_ne!(present_key, missing_key);
+        assert_eq!(plain.render_key_for(camera), plain.render_key());
+        std::fs::remove_dir_all(&dir).ok();
 
         // By name only, and a hash that is not a SHA-256 is dropped.
         let named = ProfileAdjustments::named("Adobe Standard");
@@ -3491,7 +3537,7 @@ mod tests {
             process_version: 1,
             adjustments: &settings.adjustments,
             lut_missing: settings.lut_missing(),
-            profile_missing: false,
+            profile_file: None,
         })
         .expect("json");
         assert!(rendered.ends_with(r#""lut_missing":true}"#));

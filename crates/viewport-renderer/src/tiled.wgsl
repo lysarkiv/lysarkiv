@@ -394,14 +394,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if frame.lens_c.w != 0.0 {
         linear = linear * exp2(frame.lens_c.z * lens_falloff(stored_at(input.position.xy)));
     }
+    // What range masks read (step 6): the exposed pixel before the camera
+    // profile (#254) and any local edit, as the spatial stage's ranges and
+    // the colour range eyedropper read it.
+    let scene = linear * frame.final_pass.x;
     let profiled = frame.profile[0].x != 0.0;
     if profiled {
         linear = profile_scene(linear);
     }
     var exposed = linear * frame.final_pass.x;
-    // What range masks read (step 6): the exposed pixel before any local
-    // edit.
-    let scene = exposed;
     // Masked local adjustments (#198): the masks' weights at the stored
     // point, their edits summed; exactly the global path while every
     // weight is 0 (`image_domain::MaskFields::apply`).

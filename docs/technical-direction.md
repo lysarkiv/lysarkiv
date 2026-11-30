@@ -155,7 +155,7 @@ means does.
 | 18 | Lens ▸ Defringe (#173): `adjustments.lens.defringe_{purple,green}_{amount,hue_min,hue_max}`, amounts 0…20 (default 0, off) and hue ranges in degrees 0…360 (defaults purple 250–320, green 90–150; a range whose maximum is below its minimum wraps through 0°). See [Defringe](#defringe-axial-chromatic-aberration-173). Each value is omitted while at its default, so documents without it keep their shape, render key and pixels; no process bump, since amounts 0 run nothing under every process. It renders from process 6 (it is the spatial stage's pre-pass) and is disabled ("Needs process 6") before; it is an edit (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied and reset with Copy Settings' Lens. The bump makes older builds refuse a pasted Defringe they would drop on re-save. Migration 17 → 18 drops stray `lens.defringe_*` values (schema 17 ignored them) |
 | 19 | The Tone Curve (#248): `adjustments.tone_curve.{highlights, lights, darks, shadows}` (−100…100, default 0), `{shadow_split, midtone_split, highlight_split}` (percent, defaults 25, 50, 75; kept in 5…95 and at least 5 apart) and the point curves `{point, red, green, blue}`, each a list of `[input, output]` pairs in 0…255 (2…16 points, whole numbers, inputs strictly increasing; empty for the straight line). See [Tone Curve](#tone-curve-248). Each value is omitted while neutral and the group while all are, so documents without a curve keep their shape, render key and pixels; no process bump, since the identity is skipped under every process. It is an edit (`EditParameters.curves`, `render_key()` while not neutral, `edited_everywhere()`), copied, reset and saved in presets with its section (ticked by default). On read non-finite values fail the document, amounts are clamped, splits sanitised and points rounded, clamped, sorted, deduplicated and cut to 16 (a curve left with fewer than two points is straight). The bump makes older builds refuse a curve they would drop on re-save. Migration 18 → 19 drops a stray `adjustments.tone_curve` (schema 18 ignored it) |
 | 20 | Colour Mixer and Calibration (#249): `adjustments.color_mixer.{red,orange,yellow,green,aqua,blue,purple,magenta}_{hue,saturation,luminance}` and `adjustments.calibration.{red,green,blue}_{hue,saturation}` and `shadows_tint`, all −100…100, 0 neutral. See [Colour Mixer and Calibration](#colour-mixer-and-calibration-249). Each section is omitted while neutral, so documents keep their shape, render key and pixels; no process bump, since neutral values skip the stage under every process. They are edits (`EditParameters`, `render_key()` while not neutral, `edited_everywhere()`), copied and reset with Copy Settings' Colour (the mixer) and its new Calibration box, and presets carry them. The bump makes older builds refuse a document they would re-save without its colours. Migration 19 → 20 (after 18 → 19) drops a stray `color_mixer` or `calibration` |
-| 21 | Camera profiles (#254): `adjustments.profile.{name, hash}`, the DNG camera profile (`.dcp`) the photo's colour starts from: its ProfileName (up to 256 characters) and the SHA-256 of the file chosen (64 lower-case hex digits, or empty for "whichever file the camera has"). See [Camera profiles](#camera-profiles-254). Omitted while there is none (PWL's own colour, the default), so documents keep their shape, render key and pixels; no process bump, since no profile skips the stage under every process. It is an edit (`EditParameters.profile`, `render_key()` while chosen, plus whether it is missing), copied (ticked by default), reset and saved in presets (unticked by default, so a preset saved from a photo without one does not take every photo's profile away; an imported preset that names one sets it) with the new Profile section. On read a name is trimmed and bounded and a malformed hash dropped. The bump makes older builds refuse a profile they would drop on re-save. Migration 20 → 21 drops a stray `adjustments.profile` |
+| 21 | Camera profiles (#254): `adjustments.profile.{name, hash}`, the DNG camera profile (`.dcp`) the photo's colour starts from: its ProfileName (up to 256 characters) and the SHA-256 of the file chosen (64 lower-case hex digits, or empty for "whichever file the camera has"). See [Camera profiles](#camera-profiles-254). Omitted while there is none (PWL's own colour, the default), so documents keep their shape, render key and pixels; no process bump, since no profile skips the stage under every process. It is an edit (`EditParameters.profile`, `render_key()` while chosen; `render_key_for(camera)` also keys the file it resolves to, or that it is missing), copied (ticked by default), reset and saved in presets (unticked by default, so a preset saved from a photo without one does not take every photo's profile away; an imported preset that names one sets it) with the new Profile section. On read a name is trimmed and bounded and a malformed hash dropped. The bump makes older builds refuse a profile they would drop on re-save. Migration 20 → 21 drops a stray `adjustments.profile` |
 
 ### Control registry
 
@@ -597,6 +597,23 @@ lower-case and alphanumeric only), else the camera's profile of that name,
 else none: the photo renders with PWL's own colour and the panel, the
 render key and `ui.inspect` say the profile is **missing**. So a choice
 travels by name to other cameras and in presets, as Lightroom's does.
+`DevelopSettings::render_key_for(camera)` keys the resolution for the
+photo's camera: the resolved file's hash, `missing` or `pending`, so
+installing or changing the file is a new key (the survey's previews use
+it; `render_key()` keys the choice alone).
+
+**Never on the UI thread.** The index is read in the background from
+launch, and a profile's file is read, hashed and parsed in the background
+too: `camera_profiles::try_resolve` (and `try_stage_for`, which the
+Develop view binds with) answers only what is known — resolved, missing
+or pending — and resolves the rest on a worker thread. The view renders
+without the profile while it is pending; when the background settles
+(`camera_profiles::settled` moves) the app binds it again and redraws.
+While the open photo's profile is missing the app reads the folders again
+every 10 s (`camera_profiles::refresh`, in the background, the old index
+answering meanwhile), so installing a profile takes effect without a
+restart. Exports and the CLI resolve on their own worker threads and may
+wait.
 
 **Where it sits.** PWL develops white-balanced camera RGB to linear Rec.
 709 (D65) through its own camera matrix `M` (`raw_loader`, from the
@@ -620,8 +637,12 @@ lens vignetting → profile: M⁻¹ → forward matrix (or colour matrix + Bradf
    xy found by iterating colour matrix → XYZ → xy → correlated colour
    temperature, linear in inverse temperature between the illuminants.
 2. **HueSatMap** in ProPhoto, the two tables blended by the same weight,
-   trilinear in hexcone HSV (hue wrapping; value sRGB-encoded for the
-   index when ProfileHueSatMapEncoding is 1); back to Rec. 709 (linear
+   trilinear in hexcone HSV (hue wrapping). When ProfileHueSatMapEncoding
+   (or ProfileLookTableEncoding) is 1 and the table has value divisions,
+   V is sRGB-encoded for the index **and the table's value scale applies
+   to the encoded V**, decoded after (`decode(encode(V) · scale)`, the
+   curve continued above 1), as the spec says; a 2.5D table scales the
+   linear V. Back to Rec. 709 (linear
    Bradford D50 → D65), times 2^BaselineExposureOffset. Scene values above
    1 are kept (V is clamped for the lookup only), so highlight headroom
    survives for the tone controls and the curve.
@@ -634,13 +655,18 @@ lens vignetting → profile: M⁻¹ → forward matrix (or colour matrix + Bradf
    (Adobe Standard has none) the base curve stays: it plays the part of a
    converter's default curve, which the spec does not define.
 
-Range masks (#198) read the profiled scene. The LUT's log inputs (#81) see
+Range masks (#198) read the exposed pixel **before** the profile, in the
+final pass as in the spatial stage (`RangeScene`, which has no profile)
+and as the colour range eyedropper samples, so a local Texture or Clarity
+and the mask's other edits select the same pixels; the profile only
+recolours what they select. The LUT's log inputs (#81) see
 the profiled, adjusted pixel. The CPU reference (`viewport-renderer`
 `reference.rs`, `image_domain::ProfileStage`) and the GPU
 (`profile.wgsl`; the tables in one RGBA32F texture, 1024 texels wide, the
 constants in eight `vec4`s) are twins; `tiled_gpu.rs` checks them on a
 synthetic profile with a tone curve and two maps, without a curve and one
-map, and with a curve and no maps, at several exposures and with a LUT.
+map, with a curve and no maps, and without a curve and one 3D sRGB-encoded
+map whose value scale differs from 1, at several exposures and with a LUT.
 No profile is bit-identical to before (no process bump, schema 21).
 
 **Measured** (private, `~/Desktop/pwl-quality-check/p254`): a separate
@@ -666,8 +692,9 @@ heading names the photo's profile) lists
 "None" and the camera's profiles, Adobe Standard first, then the
 camera-matching ones, then the rest; `develop.profile.set {name | path}`
 and `ui.inspect`'s `profile` and `camera_profiles` drive and report it.
-`pwl render --profile NAME|FILE.dcp|off` and `--camera-profiles DIRS` do
-the same from the CLI.
+`pwl render|export --profile NAME|FILE.dcp|off` and `--camera-profiles
+DIRS` do the same from the CLI (a file without a ProfileName is named by
+its file name), and warn for each photo whose camera has none of it.
 
 **Not yet.** `.xmp` camera and creative profiles (Lightroom's newer
 camera-matching profiles for many Fujifilm bodies are only `.xmp`), HDR

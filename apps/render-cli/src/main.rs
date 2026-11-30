@@ -21,7 +21,7 @@ use photo_workflow_render_cli::{
     apply_camera_profile_dirs, apply_curve, apply_curve_splits, apply_lut, apply_lut_input,
     apply_preset_file, apply_profile, apply_vignette_style, apply_white_balance, parse_crop,
     parse_frame, parse_mask, parse_mask_component, parse_rotation, parse_spot, parse_straighten,
-    render_scaled_with, write_png,
+    profile_warning, render_scaled_with, write_png,
 };
 
 const RENDER_USAGE: &str = "\
@@ -103,10 +103,12 @@ Common options:
                        values, after the tone curve), f_log or f_log2
                        (Fujifilm log from the scene, instead of the curve)
       --profile P      Camera profile (#254): a .dcp file's path (read where
-                       it is, never copied), or a name such as Adobe
+                       it is, never copied; named by its file name if it
+                       has no ProfileName), or a name such as Adobe
                        Standard, found for the photo's camera in the
                        camera profile folders; off: none (PWL's own colour,
-                       the default)
+                       the default). Warns for a photo whose camera has
+                       none of it
       --camera-profiles DIRS
                        Search these colon-separated folders for camera
                        profiles instead of Camera Raw's and Lightroom
@@ -615,14 +617,9 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
     let started = Instant::now();
     write_png(&output, &rendered).map_err(|error| Failure::Render(error.to_string()))?;
     let encode = started.elapsed();
-    if let Some(choice) = edits.profile {
-        let camera = camera_profiles::camera_model(&rendered.make, &rendered.model);
-        if camera_profiles::resolve(choice, &camera).is_none() {
-            eprintln!(
-                "pwl: warning: no camera profile “{}” for the {camera}; rendered without it",
-                choice.name()
-            );
-        }
+    let camera = camera_profiles::camera_model(&rendered.make, &rendered.model);
+    if let Some(warning) = profile_warning(&edits, &camera) {
+        eprintln!("pwl: warning: {warning}");
     }
 
     if parsed.timings {
@@ -683,7 +680,16 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
             return;
         };
         match outcome {
-            ExportOutcome::Written(path) => println!("written {}", path.display()),
+            ExportOutcome::Written(path) => {
+                println!("written {}", path.display());
+                if let Some(warning) = progress
+                    .exported
+                    .as_ref()
+                    .and_then(|exported| profile_warning(&edits, &exported.camera))
+                {
+                    eprintln!("pwl: warning: {}: {warning}", progress.source.display());
+                }
+            }
             ExportOutcome::Skipped(path) => println!("skipped {} (exists)", path.display()),
             ExportOutcome::Failed(message) => {
                 eprintln!("pwl: {}: {message}", progress.source.display());

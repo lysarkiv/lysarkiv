@@ -1058,6 +1058,7 @@ dependencies = [
 name = "develop-pyramid"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "image-domain",
 ]
 

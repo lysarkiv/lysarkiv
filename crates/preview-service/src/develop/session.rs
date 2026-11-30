@@ -1429,10 +1429,13 @@ impl DevelopView {
     /// The camera profile `edits` choose (#254), resolved for the open
     /// photo's camera and bound to its camera matrix and the edits' white
     /// balance, as `render_core::profile_stage` binds it for a render.
+    /// Never waits: while the folders or the file are read in the
+    /// background the photo shows without it, and [`Self::rebind_profile`]
+    /// binds it once `camera_profiles::settled` moves.
     fn profile_stage(&self, edits: &EditParameters) -> Option<image_domain::ProfileStage> {
         let choice = edits.profile?;
         let opened = self.opened.as_ref()?;
-        camera_profiles::stage_for(
+        camera_profiles::try_stage_for(
             Some(choice),
             &camera_profiles::camera_model(&opened.metadata.make, &opened.metadata.model),
             opened.white_balance.camera_to_working(),
@@ -1442,8 +1445,23 @@ impl DevelopView {
         )
     }
 
+    /// Binds the camera profile (#254) again, now that the background has
+    /// resolved more (`camera_profiles::settled` moved): a new frame when
+    /// the stage changes.
+    pub fn rebind_profile(&mut self) {
+        if self.edits.profile.is_none() {
+            return;
+        }
+        let params = self.stage_params(self.edits);
+        if params != self.params {
+            self.params = params;
+            self.dirty = true;
+        }
+    }
+
     /// Whether the edits choose a camera profile that the open photo's
-    /// camera does not have (#254): it renders without one.
+    /// camera does not have (#254), or not yet resolved: it renders
+    /// without one.
     pub fn profile_missing(&self) -> bool {
         self.edits.profile.is_some()
             && self.opened.is_some()

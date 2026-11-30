@@ -1175,6 +1175,25 @@ mod tests {
             }
         }
         assert!(selected > 0, "the ranges fade some pixels");
+        // A camera profile (#254) maps the final pass's scene after the
+        // pixel its ranges read (`viewport_renderer::reference`'s
+        // `range_masks_read_the_pixel_before_the_camera_profile`), so it
+        // leaves the stage and the scene its ranges read as they are.
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", 1.0);
+        let profile: &'static image_domain::CameraProfile = Box::leak(Box::new(
+            image_domain::CameraProfile::new(parts).expect("valid"),
+        ));
+        let profiled = stages.with_profile(image_domain::ProfileStage::bind(
+            image_domain::ProfileRef(profile),
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [1.0, 1.0, 1.0],
+        ));
+        assert!(profiled.final_pass.profile.is_some());
+        assert_eq!(profiled.spatial, stages.spatial);
+        assert_eq!(
+            profiled.spatial.detail_fields(stored, orientation).scene,
+            detail.scene
+        );
         // Without a range the plane reads its input as it is.
         let plain = StageParams::from_edits(EditParameters {
             masks: LocalMasks::new([LocalMask {

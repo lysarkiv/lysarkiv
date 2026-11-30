@@ -892,6 +892,15 @@ impl DevelopController {
         self.schedule_compose();
     }
 
+    /// Binds the open photo's camera profile again (#254) once the
+    /// background has read the folders or the file, and draws it.
+    pub fn rebind_profile(&self) {
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            pool.rebind_current_profile();
+        }
+        self.schedule_compose();
+    }
+
     /// Starts timing a step to another photo (for the trace), before its
     /// edits are loaded.
     pub fn begin_step(&self) {

@@ -12,9 +12,10 @@
 //! [`image_domain::EditParameters`] is `Copy`. Interned profiles are capped
 //! ([`MAX_INTERNED_BYTES`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -55,7 +56,7 @@ pub struct Resolved {
 #[derive(Default)]
 struct Index {
     by_model: HashMap<String, Vec<ProfileEntry>>,
-    names: std::collections::HashSet<String>,
+    names: HashSet<String>,
     files: usize,
 }
 
@@ -68,6 +69,8 @@ struct Library {
     by_hash: HashMap<String, (ProfileRef, PathBuf)>,
     interned_bytes: usize,
     resolved: HashMap<(ProfileChoice, String), (Instant, Option<Resolved>)>,
+    /// Choices being resolved in the background for [`try_resolve`].
+    resolving: HashSet<(ProfileChoice, String)>,
     generation: u64,
 }
 
@@ -75,6 +78,11 @@ static LIBRARY: Mutex<Option<Library>> = Mutex::new(None);
 /// Held while the index is built, so a resolve waits for [`warm`]'s scan
 /// instead of scanning the folders again.
 static BUILDING: Mutex<()> = Mutex::new(());
+/// Counts what the background has settled (an index read, a choice
+/// resolved), so a caller of [`try_resolve`] knows when to ask again.
+static SETTLED: AtomicU64 = AtomicU64::new(0);
+/// Whether a [`refresh`] is reading the folders.
+static REFRESHING: AtomicBool = AtomicBool::new(false);
 
 fn library() -> MutexGuard<'static, Option<Library>> {
     LIBRARY.lock().unwrap_or_else(PoisonError::into_inner)
@@ -137,8 +145,10 @@ pub fn set_dirs(dirs: Vec<PathBuf>) {
         library.dirs = Some(dirs);
         library.index = None;
         library.resolved.clear();
+        library.resolving.clear();
         library.generation += 1;
     });
+    SETTLED.fetch_add(1, Ordering::Release);
 }
 
 /// The folders searched.
@@ -146,14 +156,34 @@ pub fn dirs() -> Vec<PathBuf> {
     with_library(|library| library.dirs.clone()).unwrap_or_else(default_dirs)
 }
 
-/// Forgets the index and every resolution, so new or removed files are
-/// seen.
+/// Reads the folders again on a background thread, so a profile
+/// installed (or removed) since is seen: the index in use answers until
+/// the new one is read, then every choice found missing is looked for
+/// again. Does nothing while a refresh is already reading.
 pub fn refresh() {
-    with_library(|library| {
-        library.index = None;
-        library.resolved.clear();
-        library.generation += 1;
-    });
+    if REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("camera-profiles-refresh".into())
+        .spawn(|| {
+            let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+            let (generation, dirs) =
+                with_library(|library| (library.generation, library.dirs.clone()));
+            let index = Arc::new(build(&dirs.unwrap_or_else(default_dirs)));
+            with_library(|library| {
+                if library.generation == generation {
+                    library.index = Some(index);
+                    library.resolved.retain(|_, (_, found)| found.is_some());
+                    library.generation += 1;
+                }
+            });
+            REFRESHING.store(false, Ordering::Release);
+            SETTLED.fetch_add(1, Ordering::Release);
+        });
+    if spawned.is_err() {
+        REFRESHING.store(false, Ordering::Release);
+    }
 }
 
 /// Builds the index on a background thread, so the first photo opened
@@ -163,11 +193,24 @@ pub fn warm() {
         .name("camera-profiles".into())
         .spawn(|| {
             index();
+            SETTLED.fetch_add(1, Ordering::Release);
         })
         .ok();
 }
 
+/// A counter that moves whenever the background settles something a
+/// [`try_resolve`] may now answer differently (the folders read, a
+/// choice resolved, the folders changed): the app re-binds its photos'
+/// profiles when it moves.
+pub fn settled() -> u64 {
+    SETTLED.load(Ordering::Acquire)
+}
+
 fn index() -> Arc<Index> {
+    // The index in use answers at once, also while a refresh reads.
+    if let Some(index) = with_library(|library| library.index.clone()) {
+        return index;
+    }
     let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
     let (cached, generation, dirs) = with_library(|library| {
         (
@@ -179,23 +222,26 @@ fn index() -> Arc<Index> {
     if let Some(index) = cached {
         return index;
     }
-    let dirs = dirs.unwrap_or_else(default_dirs);
-    let mut index = Index::default();
-    for dir in &dirs {
-        scan(dir, 0, &mut index);
-    }
-    for entries in index.by_model.values_mut() {
-        // Keep the first of a name per camera (the folders' order).
-        let mut seen = std::collections::HashSet::new();
-        entries.retain(|entry| seen.insert(entry.name.clone()));
-        entries.sort_by_key(|entry| sort_key(&entry.name));
-    }
-    let index = Arc::new(index);
+    let index = Arc::new(build(&dirs.unwrap_or_else(default_dirs)));
     with_library(|library| {
         if library.generation == generation {
             library.index = Some(Arc::clone(&index));
         }
     });
+    index
+}
+
+fn build(dirs: &[PathBuf]) -> Index {
+    let mut index = Index::default();
+    for dir in dirs {
+        scan(dir, 0, &mut index);
+    }
+    for entries in index.by_model.values_mut() {
+        // Keep the first of a name per camera (the folders' order).
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.name.clone()));
+        entries.sort_by_key(|entry| sort_key(&entry.name));
+    }
     index
 }
 
@@ -403,9 +449,83 @@ pub fn resolve(choice: ProfileChoice, camera_model: &str) -> Option<Resolved> {
     {
         return found;
     }
+    let generation = with_library(|library| library.generation);
     let found = resolve_uncached(choice, &model);
-    with_library(|library| library.resolved.insert(key, (now, found.clone())));
+    with_library(|library| {
+        if library.generation == generation {
+            library.resolved.insert(key, (now, found.clone()));
+        }
+    });
     found
+}
+
+/// What [`try_resolve`] knows of a choice for a camera.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lookup {
+    Resolved(Resolved),
+    /// The camera has no such profile.
+    Missing,
+    /// Not known yet: the folders are being read, or the file loaded, in
+    /// the background. Ask again when [`settled`] moves.
+    Pending,
+}
+
+/// [`resolve`] without waiting: what is known of `choice` for a camera
+/// now, never reading the folders or a file on the calling thread (the
+/// app's UI thread asks). What is not known is resolved in the
+/// background, and [`settled`] moves when it is. A choice found missing
+/// is looked for again in the background after [`MISSING_RECHECK`], and
+/// stays missing meanwhile.
+pub fn try_resolve(choice: ProfileChoice, camera_model: &str) -> Lookup {
+    let model = normalise_model(camera_model);
+    let key = (choice, model);
+    let now = Instant::now();
+    let (cached, ready) =
+        with_library(|library| (library.resolved.get(&key).cloned(), library.index.is_some()));
+    let answer = match cached {
+        Some((_, Some(found))) => return Lookup::Resolved(found),
+        Some((at, None)) if now.duration_since(at) < MISSING_RECHECK => return Lookup::Missing,
+        Some((_, None)) => Lookup::Missing,
+        None if ready && !choice.hash().is_empty() => {
+            // A file already loaded answers at once.
+            let known = with_library(|library| library.by_hash.get(choice.hash()).cloned());
+            match known {
+                Some((profile, path)) if normalise_model(profile.0.camera_model()) == key.1 => {
+                    let found = Resolved {
+                        profile,
+                        hash: choice.hash().to_owned(),
+                        path,
+                    };
+                    with_library(|library| {
+                        library.resolved.insert(key, (now, Some(found.clone())));
+                    });
+                    return Lookup::Resolved(found);
+                }
+                _ => Lookup::Pending,
+            }
+        }
+        None => Lookup::Pending,
+    };
+    resolve_in_background(key);
+    answer
+}
+
+fn resolve_in_background(key: (ProfileChoice, String)) {
+    let started = with_library(|library| library.resolving.insert(key.clone()));
+    if !started {
+        return;
+    }
+    let (choice, model) = key.clone();
+    let spawned = std::thread::Builder::new()
+        .name("camera-profile-resolve".into())
+        .spawn(move || {
+            resolve(choice, &model);
+            with_library(|library| library.resolving.remove(&(choice, model)));
+            SETTLED.fetch_add(1, Ordering::Release);
+        });
+    if spawned.is_err() {
+        with_library(|library| library.resolving.remove(&key));
+    }
 }
 
 fn resolve_uncached(choice: ProfileChoice, model: &str) -> Option<Resolved> {
@@ -458,6 +578,22 @@ pub fn stage_for(
 ) -> Option<ProfileStage> {
     let resolved = resolve(choice?, camera_model)?;
     ProfileStage::bind(resolved.profile, camera_to_working, multipliers)
+}
+
+/// [`stage_for`] without waiting ([`try_resolve`]): `None` also while the
+/// choice is being resolved in the background.
+pub fn try_stage_for(
+    choice: Option<ProfileChoice>,
+    camera_model: &str,
+    camera_to_working: [[f64; 3]; 3],
+    multipliers: [f32; 3],
+) -> Option<ProfileStage> {
+    match try_resolve(choice?, camera_model) {
+        Lookup::Resolved(resolved) => {
+            ProfileStage::bind(resolved.profile, camera_to_working, multipliers)
+        }
+        Lookup::Missing | Lookup::Pending => None,
+    }
 }
 
 #[cfg(test)]

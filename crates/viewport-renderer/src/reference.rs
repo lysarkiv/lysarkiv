@@ -115,8 +115,9 @@ pub struct PixelAt {
 /// display values last (Paint). The local masks (#198) at the stored point
 /// add their exposure after the photo's and their tone edits to the tone
 /// controls; the Masks tool's overlay tints the display values last. A
-/// camera profile's (#254) scene step follows the lens gain, so range
-/// masks read the profiled scene. With
+/// camera profile's (#254) scene step follows the lens gain; range masks
+/// read the exposed pixel before it, as the spatial stage's ranges and the
+/// colour range eyedropper do. With
 /// [`Vignettes::OFF`] the bytes are exactly [`final_pass_rgb8`]'s. The CPU
 /// twin of `tiled.wgsl`'s final pass.
 // The final pass's per-render parts, each passed as the GPU's uniforms are.
@@ -136,13 +137,16 @@ pub fn final_pass_at_rgb8(
         (Some(lens), Some(stored)) => lens.apply(linear, stored),
         _ => linear,
     };
+    let scene = linear.map(|channel| channel * exposure_scale);
     let linear = profile.map_or(linear, |profile| profile.scene(linear));
     let exposed = linear.map(|channel| channel * exposure_scale);
-    let scene = exposed;
     let local;
     let (exposed, tone) = match at.stored {
         Some(stored) if !vignettes.masks.is_empty() => {
-            let (exposed, adjusted) = vignettes.masks.apply(exposed, tone.adjustments(), stored);
+            let (exposed, adjusted) =
+                vignettes
+                    .masks
+                    .apply_reading(exposed, scene, tone.adjustments(), stored);
             local = tone.with_controls(&adjusted);
             (exposed, &local)
         }
@@ -255,6 +259,92 @@ pub fn render_reference(
 mod tests {
     use super::*;
     use image_domain::{DomainError, ExposureEv};
+
+    /// Range masks (#198 step 6) read the exposed pixel before the camera
+    /// profile (#254), as the spatial stage's ranges and the colour range
+    /// eyedropper do: a pixel a luminance range selects without the
+    /// profile is the one it selects with it, also where the profiled
+    /// pixel falls on the other side of the range.
+    #[test]
+    fn range_masks_read_the_pixel_before_the_camera_profile() {
+        use image_domain::{
+            CameraProfile, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, ProfileRef,
+        };
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", 2.0);
+        let profile: &'static CameraProfile =
+            Box::leak(Box::new(CameraProfile::new(parts).expect("valid")));
+        let stage = ProfileStage::bind(
+            ProfileRef(profile),
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [1.0, 1.0, 1.0],
+        )
+        .expect("binds");
+        let range = LocalShape::Luminance {
+            low: 30.0,
+            high: 60.0,
+            feather: 0.0,
+        };
+        let mask = LocalMask {
+            parts: LocalParts::NONE,
+            shape: range,
+            invert: false,
+            edits: LocalEdits {
+                exposure: 1.0,
+                ..LocalEdits::NONE
+            },
+        };
+        let stored = (8.0, 8.0);
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let fields = LocalMasks::new([mask]).fields(stored, identity);
+        let masked = Vignettes {
+            masks: fields,
+            ..Vignettes::OFF
+        };
+        let tone = image_domain::ToneAdjustments::default().prepare();
+        let at = PixelAt {
+            stored: Some((4.0, 4.0)),
+            frame: (4.0, 4.0),
+        };
+        let render = |rgb: [f32; 3], vignettes: &Vignettes| {
+            final_pass_at_rgb8(
+                rgb,
+                1.0,
+                &tone,
+                None,
+                None,
+                None,
+                vignettes,
+                at,
+                Some(&stage),
+            )
+        };
+        let (mut selected, mut unselected, mut crossing) = (0, 0, 0);
+        let tints = [
+            [1.1, 1.0, 0.85],
+            [1.8, 0.7, 0.3],
+            [0.3, 0.9, 1.6],
+            [0.5, 1.5, 0.4],
+        ];
+        for step in 0..256 {
+            let grey = 0.01 + (step / 4) as f32 * 0.015;
+            let rgb = tints[step % 4].map(|tint| grey * tint);
+            let plain = fields.at((4.0, 4.0), rgb).exposure > 0.0;
+            let profiled = fields.at((4.0, 4.0), stage.scene(rgb)).exposure > 0.0;
+            crossing += usize::from(plain != profiled);
+            let lifted = render(rgb, &masked) != render(rgb, &Vignettes::OFF);
+            assert_eq!(lifted, plain, "{rgb:?}");
+            if plain {
+                selected += 1;
+            } else {
+                unselected += 1;
+            }
+        }
+        assert!(selected > 0 && unselected > 0);
+        assert!(
+            crossing > 0,
+            "the profile moves some pixels across the range"
+        );
+    }
 
     #[test]
     fn srgb_transfer_pins_linear_and_nonlinear_branches() {

@@ -218,11 +218,22 @@ impl HsvTable {
     }
 }
 
+/// The sRGB encoding curve (IEC 61966-2-1), its power segment continued
+/// above 1.
 fn srgb_encode(value: f32) -> f32 {
     if value <= 0.003_130_8 {
         value * 12.92
     } else {
         1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The inverse of [`srgb_encode`], likewise continued above 1.
+fn srgb_decode(encoded: f32) -> f32 {
+    if encoded <= 0.040_45 {
+        encoded / 12.92
+    } else {
+        ((encoded + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -831,7 +842,19 @@ fn map_hsv(rgb: [f32; 3], first: &HsvTable, second: &HsvTable, weight: f32) -> [
     };
     let hue = hue + entry[0] * (6.0 / 360.0);
     let saturation = (saturation * entry[1]).min(saturation.max(1.0));
-    hsv_to_rgb(hue, saturation, high * entry[2])
+    hsv_to_rgb(hue, saturation, scale_value(first, high, entry[2]))
+}
+
+/// `value` times the table's value scale: in the sRGB-encoded value for a
+/// table with that encoding and more than one value division (the spec's
+/// steps 2, 4 and 5: encode, scale, decode), else linearly. The curve
+/// continues above 1, so scene headroom survives.
+fn scale_value(table: &HsvTable, value: f32, scale: f32) -> f32 {
+    if table.srgb_value && table.value > 1 {
+        srgb_decode(srgb_encode(value) * scale)
+    } else {
+        value * scale
+    }
 }
 
 /// Hexcone hue (in sixths, `0..6`) and saturation of a pixel whose largest
@@ -959,6 +982,37 @@ fn bradford(from: Chromaticity, to: Chromaticity) -> Option<[[f64; 3]; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_srgb_encoded_table_scales_the_encoded_value() {
+        let table = |srgb_value: bool| {
+            HsvTable::new([1, 2, 2], srgb_value, vec![[0.0, 1.0, 0.5]; 4], "test").expect("valid")
+        };
+        let (linear, encoded) = (table(false), table(true));
+        let grey = [0.2, 0.2, 0.2];
+        let scaled = map_hsv(grey, &linear, &linear, 1.0);
+        assert!(scaled.iter().all(|c| (c - 0.1).abs() < 1e-6), "{scaled:?}");
+        // Encode, scale, decode (DNG 1.7.1.0, ProfileHueSatMapEncoding and
+        // ProfileLookTableEncoding, steps 2, 4 and 5).
+        let expected = srgb_decode(srgb_encode(0.2) * 0.5);
+        assert!((expected - 0.1).abs() > 0.05, "the encodings differ");
+        let mapped = map_hsv(grey, &encoded, &encoded, 1.0);
+        assert!(
+            mapped.iter().all(|c| (c - expected).abs() < 1e-6),
+            "{mapped:?} vs {expected}"
+        );
+        // Above 1 the curve continues: headroom survives, still monotonic.
+        let bright = map_hsv([3.0, 3.0, 3.0], &encoded, &encoded, 1.0)[0];
+        assert!(bright > mapped[0] && bright < 3.0, "{bright}");
+        assert!((srgb_decode(srgb_encode(3.0)) - 3.0).abs() < 1e-4);
+        // A 2.5D table (one value division) scales linearly, whatever its tag.
+        let flat = HsvTable::new([1, 2, 1], true, vec![[0.0, 1.0, 0.5]; 2], "test").expect("valid");
+        let flat_mapped = map_hsv(grey, &flat, &flat, 1.0);
+        assert!(
+            flat_mapped.iter().all(|c| (c - 0.1).abs() < 1e-6),
+            "{flat_mapped:?}"
+        );
+    }
 
     const D65: Chromaticity = Chromaticity::new(0.3127, 0.3290);
     const SRGB_PRIMARIES: [Chromaticity; 3] = [

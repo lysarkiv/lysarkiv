@@ -106,12 +106,14 @@ fn unknown(name: &str, camera: &str, profiles: &[ProfileEntry]) -> String {
 
 /// Whether the photo's profile is missing for `camera`: chosen, but not
 /// installed for it (it renders without one). Not missing while the photo
-/// is not open or the folders are still being read.
+/// is not open or the folders or the file are still being read; never
+/// waits for them (`camera_profiles::try_resolve`).
 pub fn missing(profile: &ProfileAdjustments, camera: Option<&str>) -> bool {
     match (profile.choice(), camera) {
-        (Some(choice), Some(camera)) if camera_profiles::index_ready() => {
-            camera_profiles::resolve(choice, camera).is_none()
-        }
+        (Some(choice), Some(camera)) => matches!(
+            camera_profiles::try_resolve(choice, camera),
+            camera_profiles::Lookup::Missing
+        ),
         _ => false,
     }
 }
@@ -221,27 +223,44 @@ fn set_strings(
     }
 }
 
-/// Starts reading the profile folders in the background and, once they
-/// are read, refreshes the panel once (the menu lists nothing but "None"
-/// and the photo's own choice until then). Keep the timer for as long as
-/// the window.
+/// How often the folders are read again while the open photo's profile
+/// is missing, so installing it takes effect without a restart.
+const MISSING_REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Starts reading the profile folders in the background and keeps the
+/// open photo's profile in step with what the background reads: whenever
+/// `camera_profiles::settled` moves (the folders read, a file loaded) the
+/// photo's profile is bound again and the panel refreshed; while the
+/// photo's profile is missing the folders are read again every
+/// [`MISSING_REFRESH`]. The menu lists nothing but "None" and the
+/// photo's own choice until the folders are read. Keep the timer for as
+/// long as the window.
 pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
     camera_profiles::warm();
     let timer = Rc::new(slint::Timer::default());
-    let weak_timer = Rc::downgrade(&timer);
     let weak = Rc::downgrade(editor);
     let poll = std::time::Duration::from_millis(200);
+    let seen = std::cell::Cell::new(None);
+    let refreshed = std::cell::Cell::new(std::time::Instant::now());
     timer.start(slint::TimerMode::Repeated, poll, move || {
-        if !camera_profiles::index_ready() {
+        let Some(editor) = weak.upgrade() else {
             return;
+        };
+        let settled = camera_profiles::settled();
+        if seen.replace(Some(settled)) != Some(settled) {
+            editor.develop.rebind_profile();
+            if let Some(app) = editor.app.upgrade() {
+                editor.sync_ui(&app);
+            }
         }
-        if let Some(editor) = weak.upgrade()
-            && let Some(app) = editor.app.upgrade()
+        if refreshed.get().elapsed() >= MISSING_REFRESH
+            && missing(
+                editor.edits.borrow().profile(),
+                editor.develop.camera_model().as_deref(),
+            )
         {
-            editor.sync_ui(&app);
-        }
-        if let Some(timer) = weak_timer.upgrade() {
-            timer.stop();
+            refreshed.set(std::time::Instant::now());
+            camera_profiles::refresh();
         }
     });
     timer
@@ -279,12 +298,24 @@ mod tests {
         let camera = Some("Test Camera X1");
         assert!(camera_profiles::profiles_for("Test Camera X1").len() >= 2);
         assert!(camera_profiles::index_ready());
-        assert!(!missing(
+        // Never waits: missing once the background has looked.
+        let settles = |profile: &ProfileAdjustments, camera: Option<&str>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let choice = profile.choice().expect("chosen");
+            while camera_profiles::try_resolve(choice, camera.expect("camera"))
+                == camera_profiles::Lookup::Pending
+            {
+                assert!(std::time::Instant::now() < deadline, "still pending");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            missing(profile, camera)
+        };
+        assert!(!settles(
             &ProfileAdjustments::named("PWL Synthetic"),
             camera
         ));
-        assert!(missing(&ProfileAdjustments::named("Not Installed"), camera));
-        assert!(missing(
+        assert!(settles(&ProfileAdjustments::named("Not Installed"), camera));
+        assert!(settles(
             &ProfileAdjustments::named("PWL Synthetic"),
             Some("Other Camera")
         ));

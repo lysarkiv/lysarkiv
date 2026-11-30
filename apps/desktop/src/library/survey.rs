@@ -757,7 +757,16 @@ fn look_key(photo: &LibraryPhoto, source: &Source) -> String {
     match source {
         Source::Embedded { geometry, .. } => format!("embedded|{fingerprint}|{geometry:?}"),
         Source::Developed { settings, .. } => {
-            format!("developed|{fingerprint}|{}", settings.render_key())
+            let camera = photo.metadata.as_ref().map(|metadata| {
+                camera_profiles::camera_model(
+                    metadata.make.as_deref().unwrap_or(""),
+                    metadata.model.as_deref().unwrap_or(""),
+                )
+            });
+            format!(
+                "developed|{fingerprint}|{}",
+                settings.render_key_for(camera.as_deref())
+            )
         }
     }
 }

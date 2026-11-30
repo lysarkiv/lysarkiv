@@ -12,9 +12,10 @@ mod library;
 
 pub use dcp::{DcpError, DcpHeader, parse, read_header, write};
 pub use library::{
-    ENV_DIRS, LoadError, MAX_INTERNED_BYTES, MISSING_RECHECK, ProfileEntry, Resolved, camera_model,
-    default_dirs, dirs, has_profile_named, hash_of, index_ready, indexed_files, load,
-    normalise_model, profiles_for, refresh, resolve, set_dirs, stage_for, warm,
+    ENV_DIRS, LoadError, Lookup, MAX_INTERNED_BYTES, MISSING_RECHECK, ProfileEntry, Resolved,
+    camera_model, default_dirs, dirs, has_profile_named, hash_of, index_ready, indexed_files, load,
+    normalise_model, profiles_for, refresh, resolve, set_dirs, settled, stage_for, try_resolve,
+    try_stage_for, warm,
 };
 
 use image_domain::{HsvTable, ProfileCalibration, ProfileParts};
@@ -261,6 +262,42 @@ mod tests {
             )
             .is_none()
         );
+
+        // Without waiting: what is known now, the rest in the background.
+        assert!(matches!(
+            try_resolve(by_name, "PWL Test Camera"),
+            Lookup::Resolved(found) if found.hash == mine.hash
+        ));
+        let fresh = image_domain::ProfileChoice::new("PWL Fresh", "");
+        assert_eq!(try_resolve(fresh, "PWL Test Camera"), Lookup::Pending);
+        let settles = |want: fn(&Lookup) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let lookup = try_resolve(fresh, "PWL Test Camera");
+                if want(&lookup) {
+                    return lookup;
+                }
+                assert!(std::time::Instant::now() < deadline, "{lookup:?}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        settles(|lookup| *lookup == Lookup::Missing);
+        // Installed since: a refresh reads the folders again and finds it,
+        // while the index in use keeps answering.
+        std::fs::write(
+            nested.join("fresh.dcp"),
+            write(&synthetic_parts("PWL Fresh", "PWL Test Camera", 1.0)),
+        )
+        .expect("writes");
+        let before = settled();
+        refresh();
+        assert!(index_ready());
+        let found = settles(|lookup| matches!(lookup, Lookup::Resolved(_)));
+        assert!(settled() > before);
+        let Lookup::Resolved(found) = found else {
+            unreachable!()
+        };
+        assert_eq!(found.profile.0.name(), "PWL Fresh");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
