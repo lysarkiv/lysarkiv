@@ -104,6 +104,10 @@ impl ControlId {
 /// Develop panel sections, which are also the copy/paste and preset groups.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Section {
+    /// The camera profile (#254, [`Adjustments::profile`]): which DCP
+    /// gives the photo its colour. It travels by name, so each target
+    /// finds its own camera's file.
+    Profile,
     WhiteBalance,
     Light,
     /// Vibrance and saturation.
@@ -154,7 +158,8 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
+        Self::Profile,
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
@@ -173,6 +178,7 @@ impl Section {
 
     pub const fn id(self) -> &'static str {
         match self {
+            Self::Profile => "profile",
             Self::WhiteBalance => "white_balance",
             Self::Light => "light",
             Self::Color => "color",
@@ -192,6 +198,7 @@ impl Section {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Profile => "Profile",
             Self::WhiteBalance => "White Balance",
             Self::Light => "Light",
             Self::Color => "Colour",
@@ -226,6 +233,7 @@ impl Section {
             Self::BlackWhite => adjustments.black_white = Default::default(),
             Self::ToneCurve => adjustments.tone_curve = Default::default(),
             Self::Lut => adjustments.lut = Default::default(),
+            Self::Profile => adjustments.profile = Default::default(),
             Self::Spots => adjustments.spots.clear(),
             Self::Masks => adjustments.masks.clear(),
             Self::Effects => adjustments.effects.vignette_style = Default::default(),
@@ -247,6 +255,7 @@ impl Section {
                 Self::BlackWhite => adjustments.black_white.is_default(),
                 Self::ToneCurve => adjustments.tone_curve.is_default(),
                 Self::Lut => adjustments.lut.is_default(),
+                Self::Profile => adjustments.profile.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
                 Self::Masks => adjustments.masks.is_empty(),
                 Self::Effects => adjustments.effects.vignette_style == Default::default(),
@@ -277,6 +286,9 @@ impl Section {
             Self::ToneCurve => to.tone_curve = from.tone_curve.clone(),
             // A look travels whole: the LUT, its input and its strength.
             Self::Lut => to.lut = from.lut.clone(),
+            // The profile travels by name and file; each target resolves
+            // it for its own camera (#254).
+            Self::Profile => to.profile = from.profile.clone(),
             Self::Geometry => {
                 to.geometry = Geometry {
                     distortion: to.geometry.distortion,
@@ -305,6 +317,7 @@ impl Section {
             | Self::BlackWhite
             | Self::ToneCurve
             | Self::Lut
+            | Self::Profile
             | Self::Geometry
             | Self::Lens
             | Self::Spots
@@ -1377,6 +1390,7 @@ mod tests {
         assert_eq!(
             Section::ALL.map(Section::id),
             [
+                "profile",
                 "white_balance",
                 "light",
                 "color",

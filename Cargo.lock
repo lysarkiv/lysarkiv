@@ -1065,6 +1065,7 @@ dependencies = [
 name = "develop-settings"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "image-domain",
  "serde",
  "serde_json",
@@ -4188,6 +4189,7 @@ dependencies = [
 name = "preset-import"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "develop-settings",
  "image-domain",
  "raw-loader",

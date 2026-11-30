@@ -55,6 +55,7 @@ pub struct Resolved {
 #[derive(Default)]
 struct Index {
     by_model: HashMap<String, Vec<ProfileEntry>>,
+    names: std::collections::HashSet<String>,
     files: usize,
 }
 
@@ -251,6 +252,7 @@ fn scan(dir: &Path, depth: usize, index: &mut Index) {
             header.name
         };
         index.files += 1;
+        index.names.insert(name.clone());
         index
             .by_model
             .entry(normalise_model(&header.camera_model))
@@ -270,6 +272,18 @@ pub fn profiles_for(camera_model: &str) -> Vec<ProfileEntry> {
         .get(&normalise_model(camera_model))
         .cloned()
         .unwrap_or_default()
+}
+
+/// Whether a profile named `name` is in the folders for any camera, or
+/// was loaded from a file ([`load`]).
+pub fn has_profile_named(name: &str) -> bool {
+    let loaded = with_library(|library| {
+        library
+            .by_hash
+            .values()
+            .any(|(profile, _)| profile.0.name() == name)
+    });
+    loaded || index().names.contains(name)
 }
 
 /// How many profile files the index found.

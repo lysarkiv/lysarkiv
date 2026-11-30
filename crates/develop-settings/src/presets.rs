@@ -168,6 +168,7 @@ impl PresetGroup {
             Self::Exposure => "Exposure",
             Self::Tone => "Tone",
             Self::Section(section) => match section {
+                Section::Profile => "Profile",
                 Section::WhiteBalance => "WB",
                 Section::Light => "Light",
                 Section::Color => "Colour",
