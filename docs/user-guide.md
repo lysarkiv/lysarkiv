@@ -1082,13 +1082,13 @@ rest of the preset still applies).
   its Amount. What can fade, fades in proportion: every slider, the white
   balance (in mireds), a LUT's strength (a preset without a LUT fades the
   photo's out), and the Tone Curve, both its point curves (RGB, Red,
-  Green, Blue) and its splits. Black & White fades too: below 50 % the
-  colour fades to grey, and from 50 % the black & white mix grows to the
-  preset's. A post-crop vignette takes the style of whichever end gives
-  the most of it. Choices that cannot fade (the crop, Profile
-  Corrections, Spot Removal, Masks, and a LUT that replaces the photo's
-  other LUT) are the preset's at any Amount above 0; a line under the
-  slider names them, such as "Applied fully at any amount: Spot Removal".
+  Green, Blue) and its splits. A post-crop vignette takes the style of
+  whichever end gives the most of it. Choices that cannot fade (Black &
+  White, the crop, Profile Corrections, Spot Removal, Masks, and a LUT
+  that replaces the photo's other LUT) are the preset's at any Amount
+  above 0, so a black & white preset turns a colour photo grey even at
+  1 % (its mix sliders still fade); a line under the slider names them,
+  such as "Applied fully at any amount: Black & White".
 - **L** goes to the section (opening it, and the side panel, if needed)
   and puts the keys in its filter: type to filter the presets by name,
   **Up**/**Down** to preview them one by one, **Left**/**Right** to close

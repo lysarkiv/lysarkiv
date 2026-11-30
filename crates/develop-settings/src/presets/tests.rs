@@ -555,7 +555,7 @@ fn amount_fades_the_splits_in_order() {
 }
 
 #[test]
-fn black_and_white_fades_the_colour_out_then_the_mix_in() {
+fn black_and_white_switches_and_its_mix_blends() {
     let mut before = Adjustments::default();
     before.color.saturation = 20.0;
     let mut full = before.clone();
@@ -563,30 +563,14 @@ fn black_and_white_fades_the_colour_out_then_the_mix_in() {
     let at = |amount: f32| blend(&before, &full, amount, &no_resolve);
     assert_eq!(at(0.0), before);
     assert_eq!(at(100.0), full);
-    let quarter = at(25.0);
-    assert!(!quarter.black_white.enabled, "in colour below half way");
-    assert_eq!(quarter.color.saturation, -40.0, "half way to −100");
-    assert_eq!(quarter.black_white.red, 0.0, "the photo's (unused) mix");
     let one = at(1.0);
-    assert!(!one.black_white.enabled);
-    assert_eq!(one.color.saturation, 18.0);
+    assert!(one.black_white.enabled, "on at any Amount above 0");
+    assert_eq!(one.color.saturation, 20.0, "no pre-fade through Saturation");
     let half = at(50.0);
-    assert!(half.black_white.enabled, "black & white from half way");
-    assert_eq!(half.black_white.red, 0.0, "with the neutral mix");
-    assert_eq!(half.color.saturation, 20.0);
-    let three_quarters = at(75.0);
-    assert!(three_quarters.black_white.enabled);
-    assert_eq!(
-        three_quarters.black_white.red,
-        (full.black_white.red / 2.0).round()
-    );
-    // Turning it off runs the same way back.
-    let back = blend(&full, &before, 25.0, &no_resolve);
-    assert!(back.black_white.enabled);
-    assert_eq!(back.black_white.red, (full.black_white.red / 2.0).round());
-    let back = blend(&full, &before, 75.0, &no_resolve);
-    assert!(!back.black_white.enabled);
-    assert_eq!(back.color.saturation, -40.0);
+    assert!(half.black_white.enabled);
+    assert_eq!(half.black_white.red, (full.black_white.red / 2.0).round());
+    // Turning it off switches too.
+    assert!(!blend(&full, &before, 1.0, &no_resolve).black_white.enabled);
 }
 
 #[test]
@@ -621,7 +605,14 @@ fn switched_parts_name_what_does_not_fade() {
     black_white.black_white.enabled = true;
     black_white.light.contrast = 20.0;
     assert!(switched_parts(&photo, &curved).is_empty());
-    assert!(switched_parts(&photo, &black_white).is_empty());
+    assert_eq!(switched_parts(&photo, &black_white), ["Black & White"]);
+    assert_eq!(switched_parts(&black_white, &photo), ["Black & White"]);
+    let mut mixed = black_white.clone();
+    mixed.black_white.red = 30.0;
+    assert!(
+        switched_parts(&black_white, &mixed).is_empty(),
+        "the mix blends"
+    );
     let mut framed = curved.clone();
     framed.geometry.flip_horizontal = true;
     framed.geometry.profile_corrections = !photo.geometry.profile_corrections;

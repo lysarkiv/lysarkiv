@@ -1,7 +1,8 @@
 //! A preset's Amount (#256) fades its look in on the rendered pixels: the
 //! mean colour difference from the photo grows with the Amount, with no
 //! step at 1 %, for a look made of per-channel point curves (a VSCO-style
-//! preset) and for one that turns black & white on.
+//! preset). Black & white is a switch: on at any Amount above 0, which the
+//! Amount control says.
 //!
 //! The renders are the viewport's CPU reference final pass on a synthetic
 //! scene-linear chart, so no RAW fixture is needed. `--nocapture` prints
@@ -189,7 +190,7 @@ fn point_curves_fade_in_with_the_amount() {
 }
 
 #[test]
-fn black_and_white_fades_without_a_step() {
+fn black_and_white_switches_at_any_amount() {
     let mut before = Adjustments::default();
     before.color.saturation = 10.0;
     let mut full = before.clone();
@@ -198,20 +199,8 @@ fn black_and_white_fades_without_a_step() {
     let whole = measured[AMOUNTS.len() - 1];
     assert!(whole > 5.0, "the preset changes the chart ({whole})");
     assert!(
-        measured[1] < 0.05 * whole,
-        "1 % is close to the photo ({:.2} of {whole:.2})",
+        measured[1] > 0.8 * whole,
+        "grey at 1 % ({:.2} of {whole:.2})",
         measured[1]
     );
-    for (pair, amounts) in measured.windows(2).zip(AMOUNTS.windows(2)) {
-        let step = (pair[1] - pair[0]).abs();
-        let span = f64::from(amounts[1] - amounts[0]);
-        assert!(
-            step <= 0.03 * whole * span.max(1.0) + 1.0,
-            "{} → {} %: a step of {step:.2} (of {whole:.2})",
-            amounts[0],
-            amounts[1]
-        );
-    }
-    let back = measure("black & white turned off", &full, &before);
-    assert!(back[1] < 0.05 * back[AMOUNTS.len() - 1], "{back:?}");
 }

@@ -866,8 +866,8 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 }
 
 /// The line under the Amount (#256) names what a preset switches at any
-/// Amount above 0 rather than fading: shown for a preset with spots,
-/// hidden for one whose black & white and curves fade.
+/// Amount above 0 rather than fading: shown for a black & white preset,
+/// hidden for one whose curves fade.
 #[test]
 fn the_amount_names_what_switches_at_any_amount() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
@@ -901,48 +901,39 @@ fn the_amount_names_what_switches_at_any_amount() {
     app.set_controls_enabled(true);
     app.set_loading(false);
 
-    // A black & white look with a curve, and one that heals a spot.
+    // A black & white look, and a curves-only one in colour.
     run("develop.black_white", json!({ "enabled": true })).expect("mono");
+    run("develop.preset.save", json!({ "name": "Mono" })).expect("save");
+    run("develop.black_white", json!({ "enabled": false })).expect("colour");
     run(
         "develop.tone_curve.points",
         json!({ "channel": "red", "points": "0:0,64:40,255:255" }),
     )
     .expect("curve");
-    run("develop.preset.save", json!({ "name": "Mono" })).expect("save");
-    run("develop.black_white", json!({ "enabled": false })).expect("colour");
+    run("develop.preset.save", json!({ "name": "Curves" })).expect("save");
     run(
         "develop.tone_curve.points",
         json!({ "channel": "red", "points": "off" }),
     )
     .expect("straight");
-    run(
-        "develop.spot.add",
-        json!({ "x": 0.5, "y": 0.5, "source_x": 0.3, "source_y": 0.5 }),
-    )
-    .expect("spot");
-    run(
-        "develop.preset.save",
-        json!({ "name": "Healed", "groups": "spots" }),
-    )
-    .expect("save");
-    run("develop.spot.reset", Value::Null).expect("no spots");
     ui.render();
 
-    run("develop.preset.apply", json!({ "name": "Mono" })).expect("apply");
+    run("develop.preset.apply", json!({ "name": "Curves" })).expect("apply");
     run("develop.preset.amount", json!({ "amount": 1 })).expect("amount");
     ui.render();
     let faded = panel(&ui);
     assert_eq!(faded["amount"], 1.0);
-    assert_eq!(faded["amount_note"], "", "black & white and curves fade");
+    assert_eq!(faded["amount_note"], "", "curves fade");
     assert!(widgets::find(&app, "preset.amount.note").is_err());
     run("edit.undo", Value::Null).expect("undo");
 
-    run("develop.preset.apply", json!({ "name": "Healed" })).expect("apply");
+    run("develop.preset.apply", json!({ "name": "Mono" })).expect("apply");
+    run("develop.preset.amount", json!({ "amount": 1 })).expect("amount");
     ui.render();
     let switched = panel(&ui);
     assert_eq!(
         switched["amount_note"],
-        "Applied fully at any amount: Spot Removal"
+        "Applied fully at any amount: Black & White"
     );
     assert!(widgets::find(&app, "preset.amount.note").is_ok());
     ui.snapshot("presets-amount-note");

@@ -786,14 +786,15 @@ fn clamp_amount(amount: f32) -> f32 {
 ///   strength; a preset without a LUT fades the photo's out;
 /// - the Tone Curve's point curves and splits fade (#256,
 ///   [`blend_tone_curve`]);
-/// - turning black & white on fades the colour out, then the mix in
-///   ([`blend_black_white`]), and turning it off the reverse;
 /// - the post-crop vignette's style is that of the end with the larger
 ///   share of the blended vignette;
-/// - the other switches and choices (the crop, the profile corrections,
-///   spots and masks, a LUT that replaces the photo's) are the preset's at
-///   any Amount above 0: [`switched_parts`] names them for the Amount
-///   control.
+/// - the other switches and choices (black & white, the crop, the profile
+///   corrections, spots and masks, a LUT that replaces the photo's) are
+///   the preset's at any Amount above 0: [`switched_parts`] names them for
+///   the Amount control. Black & white's mix blends with the other
+///   controls; the conversion itself switches, because the renderer's tone
+///   controls and Colour Mixer act on the colour or the grey image, so no
+///   blend of the settings fades it without a step.
 ///
 /// 0 % is exactly `before` and 100 % exactly `full`.
 pub fn blend(
@@ -828,7 +829,6 @@ pub fn blend(
         a,
         &mut blended.tone_curve,
     );
-    blend_black_white(before, full, a, &mut blended);
     if before.effects.vignette_style != full.effects.vignette_style {
         let (from, to) = (before.effects.vignette.abs(), full.effects.vignette.abs());
         blended.effects.vignette_style = if a * to >= (1.0 - a) * from {
@@ -937,55 +937,6 @@ fn blend_tone_curve(
     }
 }
 
-/// Fades black & white in or out where the preset turns it on or off
-/// (#256), into `blended`, which holds the controls' linear blend. At share
-/// `t` of the way to the black & white end:
-///
-/// - below half way the photo stays in colour, with the mix the colour
-///   end keeps (it does nothing while off), and Saturation falls from its
-///   blend to −100 at half way, so the colour fades to grey;
-/// - from half way the conversion is on, its mix moving from the neutral
-///   one (plain luminance, the grey Saturation −100 gave) to the black &
-///   white end's.
-///
-/// Turning it off runs the same way back, from the photo's mix.
-fn blend_black_white(before: &Adjustments, full: &Adjustments, a: f32, blended: &mut Adjustments) {
-    if before.black_white.enabled == full.black_white.enabled {
-        return;
-    }
-    let (colour, grey, t) = if full.black_white.enabled {
-        (before, full, a)
-    } else {
-        (full, before, 1.0 - a)
-    };
-    let mix =
-        || controls_in(Section::BlackWhite).filter(|spec| spec.kind == ControlKind::BlackWhite);
-    if t < 0.5 {
-        blended.black_white.enabled = false;
-        for spec in mix() {
-            spec.store_raw(blended, spec.get(colour));
-        }
-        if let Some(saturation) = control(ControlId::SATURATION.as_str()) {
-            let value = saturation.get(blended);
-            if let Some(value) =
-                saturation.normalize(value + 2.0 * t * (saturation.minimum - value))
-            {
-                saturation.store_clamped(blended, value);
-            }
-        }
-    } else {
-        blended.black_white.enabled = true;
-        let share = 2.0 * t - 1.0;
-        for spec in mix() {
-            if let Some(value) =
-                spec.normalize(spec.default + share * (spec.get(grey) - spec.default))
-            {
-                spec.store_clamped(blended, value);
-            }
-        }
-    }
-}
-
 /// What applying a preset over `before` as `full` switches to the
 /// preset's at any Amount above 0 rather than fading (#256): the labels of
 /// the parts whose values differ, in panel order, for the note under the
@@ -1011,7 +962,6 @@ fn switches(section: Section, before: &Adjustments, full: &Adjustments) -> bool 
         | Section::Color
         | Section::ColorMixer
         | Section::ToneCurve
-        | Section::BlackWhite
         | Section::Detail
         | Section::Effects
         | Section::Calibration => false,
@@ -1022,7 +972,11 @@ fn switches(section: Section, before: &Adjustments, full: &Adjustments) -> bool 
                 && full.lut.id.is_some()
                 && (before.lut.id != full.lut.id || before.lut.input != full.lut.input)
         }
-        Section::Geometry | Section::Lens | Section::Spots | Section::Masks => true,
+        Section::BlackWhite
+        | Section::Geometry
+        | Section::Lens
+        | Section::Spots
+        | Section::Masks => true,
     }
 }
 
