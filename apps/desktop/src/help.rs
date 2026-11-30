@@ -83,6 +83,31 @@ pub fn pwl_path(exe: &Path) -> Option<PathBuf> {
     pwl.is_file().then_some(pwl)
 }
 
+/// Why a link to `pwl` would not last, when the app runs from somewhere
+/// that goes away: a copy macOS made of an app opened straight from its
+/// download (App Translocation, under `/private/var/folders`), or a disk
+/// image or another disk under `/Volumes` that is ejected.
+pub fn temporary_location(pwl: &Path) -> Option<String> {
+    const MOVE: &str =
+        "Move Photo Workflow Lab to Applications and open it from there, then Install.";
+    if pwl
+        .components()
+        .any(|part| part.as_os_str() == "AppTranslocation")
+    {
+        return Some(format!(
+            "Photo Workflow Lab is running from a temporary copy macOS made, so a link \
+             to its pwl would break when the app quits. {MOVE}"
+        ));
+    }
+    if pwl.starts_with("/Volumes") {
+        return Some(format!(
+            "Photo Workflow Lab is running from a disk image or another disk (/Volumes), \
+             so a link to its pwl would break when that is ejected. {MOVE}"
+        ));
+    }
+    None
+}
+
 /// `~/.local/bin`, where Install links pwl.
 pub fn default_link_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -131,6 +156,9 @@ pub fn link_state(pwl: &Path, dir: &Path) -> Link {
 /// Links `dir/pwl` to `pwl`, making `dir` when it is missing and
 /// replacing a link (never a file). Says what it did.
 pub fn install_link(pwl: &Path, dir: &Path) -> Result<String, String> {
+    if let Some(reason) = temporary_location(pwl) {
+        return Err(reason);
+    }
     let link = dir.join("pwl");
     match link_state(pwl, dir) {
         Link::Installed => {
@@ -338,7 +366,14 @@ pub fn install(app: &AppWindow, registry: &Registry) {
         || true,
         move |_, _| {
             if let Some(app) = weak.upgrade() {
-                app.global::<HelpState>().set_cli_open(false);
+                let state = app.global::<HelpState>();
+                let was_open = state.get_cli_open();
+                state.set_cli_open(false);
+                // The dialog's FocusScope is gone: the grid or the stage
+                // takes the keyboard again.
+                if was_open {
+                    app.invoke_focus_current();
+                }
             }
             Ok(())
         },
@@ -353,6 +388,13 @@ fn publish(app: &AppWindow, help: &Help, pwl: Option<&Path>) {
             .unwrap_or_default()
             .into(),
     );
+    // A link to an app that is about to go away is refused up front.
+    let temporary = pwl.and_then(temporary_location);
+    state.set_can_install(pwl.is_some() && temporary.is_none());
+    if let Some(reason) = &temporary {
+        state.set_install_status(reason.as_str().into());
+        state.set_install_failed(true);
+    }
     let Some(dir) = &help.link_dir else {
         state.set_link_path("~/.local/bin/pwl".into());
         state.set_path_note("".into());
@@ -369,7 +411,7 @@ fn publish(app: &AppWindow, help: &Help, pwl: Option<&Path>) {
     state.set_install_label(label.into());
     state.set_path_note(path_note(dir, std::env::var_os("PATH").as_deref()).into());
     // What is there already, until Install says what it did.
-    if let Some(pwl) = pwl {
+    if let Some(pwl) = pwl.filter(|_| temporary.is_none()) {
         let link = tilde(&dir.join("pwl"));
         let now = match link_state(pwl, dir) {
             Link::Missing => String::new(),
@@ -427,6 +469,7 @@ pub fn inspect(app: &AppWindow) -> Value {
             "pwl": text(state.get_pwl_path()),
             "link": text(state.get_link_path()),
             "install_label": state.get_install_label().to_string(),
+            "can_install": state.get_can_install(),
             "status": text(state.get_install_status()),
             "failed": state.get_install_failed(),
             "path_note": text(state.get_path_note()),
@@ -515,6 +558,49 @@ mod tests {
         let error = install_link(&pwl, &dir).unwrap_err();
         assert!(error.contains("not a link"), "{error}");
         assert_eq!(std::fs::read_to_string(dir.join("pwl")).unwrap(), "mine");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn install_refuses_an_app_that_runs_from_somewhere_temporary() {
+        let translocated = Path::new(
+            "/private/var/folders/ab/xyz/T/AppTranslocation/0A1B2C3D/d/Photo Workflow Lab.app/\
+             Contents/MacOS/pwl",
+        );
+        let reason = temporary_location(translocated).expect("a translocated copy");
+        assert!(reason.contains("temporary copy"), "{reason}");
+        assert!(
+            reason.contains("Move Photo Workflow Lab to Applications"),
+            "{reason}"
+        );
+
+        let image =
+            Path::new("/Volumes/Photo Workflow Lab/Photo Workflow Lab.app/Contents/MacOS/pwl");
+        let reason = temporary_location(image).expect("a disk image");
+        assert!(reason.contains("/Volumes"), "{reason}");
+        assert!(
+            reason.contains("Move Photo Workflow Lab to Applications"),
+            "{reason}"
+        );
+
+        for lasting in [
+            "/Applications/Photo Workflow Lab.app/Contents/MacOS/pwl",
+            "/Users/someone/Applications/Photo Workflow Lab.app/Contents/MacOS/pwl",
+            "/Users/someone/src/photo-workflow-lab/target/release/pwl",
+            "/VolumesExtra/pwl",
+        ] {
+            assert_eq!(temporary_location(Path::new(lasting)), None, "{lasting}");
+        }
+
+        // Install refuses before it writes anything.
+        let root = scratch("temporary");
+        let dir = root.join("bin");
+        let error = install_link(image, &dir).unwrap_err();
+        assert!(
+            error.contains("Move Photo Workflow Lab to Applications"),
+            "{error}"
+        );
+        assert!(!dir.exists(), "nothing is made");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -15,6 +15,9 @@ export global HelpState {
     // Where Install links it (~/.local/bin/pwl, shortened with ~).
     in property <string> link-path: "";
     in property <string> install-label: "Install in ~/.local/bin";
+    // False when there is no pwl, or the app runs from somewhere that goes
+    // away (a translocated copy, a disk image): the status says why.
+    in property <bool> can-install: false;
     // What Install did (or that the link is there), and whether that is a
     // failure.
     in property <string> install-status: "";
@@ -162,7 +165,7 @@ export component CliHelpDialog inherits Rectangle {
                     alignment: end;
                     DialogButton {
                         label: HelpState.install-label;
-                        enabled: HelpState.pwl-path != "";
+                        enabled: HelpState.can-install;
                         accessible-id: "help.cli.install";
                         clicked => { Commands.run("help.cli.install", ""); }
                     }

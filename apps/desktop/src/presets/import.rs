@@ -276,7 +276,13 @@ pub fn publish(app: &AppWindow, editor: &Editor) {
     let presets = editor.presets.borrow();
     let state = app.global::<PresetImportState>();
     let Some(review) = presets.import.as_ref() else {
-        state.set_open(false);
+        drop(presets);
+        if state.get_open() {
+            state.set_open(false);
+            // The review's FocusScope is gone: the grid or the stage takes
+            // the keyboard again.
+            app.invoke_focus_current();
+        }
         return;
     };
     let rows: Vec<PresetImportRow> = review.rows().into_iter().map(|(_, row)| row).collect();

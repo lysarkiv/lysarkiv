@@ -3,15 +3,17 @@
 //! Line Tool dialog, labelled and inside a 13" screen.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use slint::ComponentHandle;
+use slint::platform::Key;
 
-use super::{HEIGHT, Harness, WIDTH};
+use super::{HEIGHT, Harness, WIDTH, grid_ids, wait_for_grid};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
-use crate::{HelpState, install_library};
+use crate::{HelpState, PresetImportState, install_library};
 
 #[test]
 fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
@@ -84,6 +86,87 @@ fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
     }
     run("help.cli.close").expect("close");
     assert!(!state.get_cli_open());
+
+    drop(installed);
+    library.borrow_mut().shutdown();
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Closing the Command Line Tool dialog or the preset import review gives
+/// the keyboard back to the grid: an arrow moves the selection at once,
+/// without a click first.
+#[test]
+fn closing_the_help_dialogs_gives_the_keyboard_back() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let presets =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");
+    let workspace = std::env::temp_dir().join(format!("pwl255-help-focus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    ui.editor
+        .presets
+        .borrow_mut()
+        .set_root(Some(&workspace.join("user")));
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let app = ui.app.clone_strong();
+    let help = app.global::<HelpState>();
+    let review = app.global::<PresetImportState>();
+
+    run("library.open_folder", json!({ "path": fixtures })).expect("open folder");
+    wait_for_grid(&mut ui, &library, 3);
+    let ids = grid_ids(&library);
+    let selected = || library.borrow().selected_id().cloned();
+    ui.app.invoke_focus_current();
+    ui.press_key(Key::Home);
+    assert_eq!(selected().as_ref(), Some(&ids[0]));
+
+    // Esc in the dialog closes it; the next arrow is the grid's.
+    run("help.cli", Value::Null).expect("the dialog");
+    ui.render();
+    ui.press_key(Key::Escape);
+    assert!(!help.get_cli_open(), "Esc closes the dialog");
+    ui.render();
+    ui.press_key(Key::RightArrow);
+    assert_eq!(selected().as_ref(), Some(&ids[1]), "the arrow after Esc");
+
+    // Close (the button's command) too.
+    run("help.cli", Value::Null).expect("the dialog again");
+    ui.render();
+    run("help.cli.close", Value::Null).expect("close");
+    ui.render();
+    ui.press_key(Key::RightArrow);
+    assert_eq!(selected().as_ref(), Some(&ids[2]), "the arrow after Close");
+
+    // And the preset import review that Import Presets… opens.
+    run("preset_import.open", json!({ "path": presets })).expect("the review");
+    ui.render();
+    assert!(review.get_open());
+    ui.press_key(Key::Escape);
+    assert!(!review.get_open(), "Esc closes the review");
+    ui.render();
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(
+        selected().as_ref(),
+        Some(&ids[1]),
+        "the arrow after the review"
+    );
+
+    run("preset_import.open", json!({ "path": presets })).expect("the review again");
+    ui.render();
+    run("preset_import.close", Value::Null).expect("close the review");
+    ui.render();
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(selected().as_ref(), Some(&ids[0]), "the arrow after Cancel");
 
     drop(installed);
     library.borrow_mut().shutdown();
