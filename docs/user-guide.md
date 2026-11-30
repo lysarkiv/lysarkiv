@@ -1079,7 +1079,16 @@ rest of the preset still applies).
 - **Click** a preset to apply it, as one undo step. The **Amount** slider
   that appears under the list blends it in from 0 % to 100 %, amending
   that same step; collapsed, the section's heading names the preset and
-  its Amount.
+  its Amount. What can fade, fades in proportion: every slider, the white
+  balance (in mireds), a LUT's strength (a preset without a LUT fades the
+  photo's out), and the Tone Curve, both its point curves (RGB, Red,
+  Green, Blue) and its splits. Black & White fades too: below 50 % the
+  colour fades to grey, and from 50 % the black & white mix grows to the
+  preset's. A post-crop vignette takes the style of whichever end gives
+  the most of it. Choices that cannot fade (the crop, Profile
+  Corrections, Spot Removal, Masks, and a LUT that replaces the photo's
+  other LUT) are the preset's at any Amount above 0; a line under the
+  slider names them, such as "Applied fully at any amount: Spot Removal".
 - **L** goes to the section (opening it, and the side panel, if needed)
   and puts the keys in its filter: type to filter the presets by name,
   **Up**/**Down** to preview them one by one, **Left**/**Right** to close
