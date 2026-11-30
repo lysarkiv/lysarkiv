@@ -159,7 +159,6 @@ pub enum Section {
 
 impl Section {
     pub const ALL: [Self; 15] = [
-        Self::Profile,
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
@@ -172,6 +171,7 @@ impl Section {
         Self::Lens,
         Self::Effects,
         Self::Calibration,
+        Self::Profile,
         Self::Spots,
         Self::Masks,
     ];
@@ -1390,7 +1390,6 @@ mod tests {
         assert_eq!(
             Section::ALL.map(Section::id),
             [
-                "profile",
                 "white_balance",
                 "light",
                 "color",
@@ -1403,6 +1402,7 @@ mod tests {
                 "lens",
                 "effects",
                 "calibration",
+                "profile",
                 "spots",
                 "masks"
             ]

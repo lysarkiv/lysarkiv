@@ -1129,6 +1129,23 @@ impl Host {
             },
             "uptime_ms": inspect::ms(self.started.elapsed()),
         });
+        // The photo's camera profile (#254): name, file hash and whether it
+        // is missing for the photo's camera, null for none; and the profiles
+        // installed for its camera (name, file), null until it is open or
+        // while the folders are read. Outside `json!`, which nests too deep.
+        let camera = in_develop
+            .then(|| self.editor.develop.camera_model())
+            .flatten();
+        inspected["profile"] = if in_develop {
+            crate::camera_profile::inspect(self.editor.edits.borrow().profile(), camera.as_deref())
+        } else {
+            serde_json::Value::Null
+        };
+        inspected["camera_profiles"] = if in_develop {
+            crate::camera_profile::inspect_installed(camera.as_deref())
+        } else {
+            serde_json::Value::Null
+        };
         // The Colour Mixer (#249): the view (a band, or a channel across
         // the bands), the target tool, and the bands and Calibration
         // primaries changed. The sliders are in `controls`.

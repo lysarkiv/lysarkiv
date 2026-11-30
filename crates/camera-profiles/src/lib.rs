@@ -13,8 +13,8 @@ mod library;
 pub use dcp::{DcpError, DcpHeader, parse, read_header, write};
 pub use library::{
     ENV_DIRS, LoadError, MAX_INTERNED_BYTES, MISSING_RECHECK, ProfileEntry, Resolved, camera_model,
-    default_dirs, dirs, has_profile_named, hash_of, indexed_files, load, normalise_model,
-    profiles_for, refresh, resolve, set_dirs, stage_for, warm,
+    default_dirs, dirs, has_profile_named, hash_of, index_ready, indexed_files, load,
+    normalise_model, profiles_for, refresh, resolve, set_dirs, stage_for, warm,
 };
 
 use image_domain::{HsvTable, ProfileCalibration, ProfileParts};

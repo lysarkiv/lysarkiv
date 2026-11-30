@@ -212,13 +212,15 @@ impl PresetGroup {
     /// look (Tone, Colour, Colour Mixer, Tone Curve, Black & White, LUT,
     /// Detail, Effects, Calibration) but not what belongs to one photo, its
     /// light or its lens (White Balance, Exposure, Lens, Crop & Rotate, Spot
-    /// Removal, Masks). A new section follows
-    /// [`Section::copied_by_default`].
+    /// Removal, Masks), nor the camera Profile (#254): a preset saved from a
+    /// photo without one would otherwise take every photo's profile away
+    /// (an imported Lightroom preset that names one still sets it). A new
+    /// section follows [`Section::copied_by_default`].
     pub const fn saved_by_default(self) -> bool {
         match self {
             Self::Exposure => false,
             Self::Tone => true,
-            Self::Section(Section::WhiteBalance | Section::Lens) => false,
+            Self::Section(Section::WhiteBalance | Section::Lens | Section::Profile) => false,
             Self::Section(section) => section.copied_by_default(),
         }
     }

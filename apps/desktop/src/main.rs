@@ -1,5 +1,6 @@
 mod appearance;
 mod browse;
+mod camera_profile;
 mod colour_mixer;
 mod commands;
 mod compare;
@@ -381,6 +382,7 @@ fn run_window(
     crop::install_callbacks(&app, &editor);
     install_white_balance(&app, &editor);
     let timer = editor.develop.install(&app)?;
+    let profile_folders = camera_profile::watch_folders(&editor);
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
     let installed = install_library(&app, &library, &editor);
@@ -403,6 +405,7 @@ fn run_window(
     app.run()?;
     drop(control);
     timer.stop();
+    profile_folders.stop();
     installed.shutdown();
     library.borrow_mut().shutdown();
     editor.develop.shutdown();
@@ -880,6 +883,7 @@ impl Editor {
         app.global::<VignetteState>()
             .set_style_index(i32::try_from(index).unwrap_or_default());
         lut::sync(app, &edits, &self.luts.borrow());
+        camera_profile::sync(app, &edits, self.develop.camera_model().as_deref());
         tone_curve::sync(app, &edits);
         sync_lens(app, &edits, self.develop.lens_profiles());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());

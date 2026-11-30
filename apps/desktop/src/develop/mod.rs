@@ -1118,6 +1118,17 @@ impl DevelopController {
             .is_some_and(|opened| opened.chromatic_corrected)
     }
 
+    /// The open photo's camera as camera profiles name it (#254), e.g.
+    /// "Fujifilm GFX 50R"; `None` until it is open.
+    pub fn camera_model(&self) -> Option<String> {
+        let pool = self.pool.borrow();
+        let opened = pool.as_ref()?.current()?.opened()?;
+        Some(camera_profiles::camera_model(
+            &opened.metadata.make,
+            &opened.metadata.model,
+        ))
+    }
+
     /// The open photo's dynamic range setting (#174), whatever its process;
     /// `None` until it is open and for files that record none.
     pub fn dynamic_range(&self) -> Option<raw_loader::AsShotDynamicRange> {

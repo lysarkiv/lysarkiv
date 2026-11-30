@@ -373,6 +373,42 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     );
     registry.register(
         CommandSpec::new(
+            "develop.profile.set",
+            "Set Camera Profile",
+            "Chooses the photo's camera profile (#254), the DNG camera profile (.dcp) its \
+             colour starts from, as one step: by `name`, one installed for the photo's \
+             camera (`ui.inspect` lists them under `camera_profiles`), or by `path`, a \
+             .dcp file read where it is; a null `name` (or \"none\") for none, Photo \
+             Workflow Lab's own colour.",
+        )
+        .param(ParamSpec::optional(
+            "name",
+            ParamKind::Text,
+            "Profile name, e.g. \"Adobe Standard\"; null or \"none\" removes it.",
+        ))
+        .param(ParamSpec::optional(
+            "path",
+            ParamKind::Text,
+            "A .dcp file for the photo's camera.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let request = match (params.text("name"), params.text("path")) {
+                (_, Some(path)) => {
+                    crate::camera_profile::ProfileRequest::File(std::path::Path::new(path))
+                }
+                (Some("none"), None) => crate::camera_profile::ProfileRequest::None,
+                (Some(name), None) => crate::camera_profile::ProfileRequest::Named(name),
+                (None, None) if params.is_null("name") => {
+                    crate::camera_profile::ProfileRequest::None
+                }
+                (None, None) => return Err("pass a `name` or a `path`".into()),
+            };
+            crate::camera_profile::set(editor, request)
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "develop.pick_white_balance",
             "White Balance Picker",
             "Starts (or stops) the eyedropper: the next click on a neutral area sets the \

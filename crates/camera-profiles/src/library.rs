@@ -188,7 +188,7 @@ fn index() -> Arc<Index> {
         // Keep the first of a name per camera (the folders' order).
         let mut seen = std::collections::HashSet::new();
         entries.retain(|entry| seen.insert(entry.name.clone()));
-        entries.sort_by(|a, b| sort_key(&a.name).cmp(&sort_key(&b.name)));
+        entries.sort_by_key(|entry| sort_key(&entry.name));
     }
     let index = Arc::new(index);
     with_library(|library| {
@@ -284,6 +284,13 @@ pub fn has_profile_named(name: &str) -> bool {
             .any(|(profile, _)| profile.0.name() == name)
     });
     loaded || index().names.contains(name)
+}
+
+/// Whether the folders have been indexed, so [`profiles_for`] and
+/// [`resolve`] answer without scanning (the app's panel asks before it
+/// lists, and waits for [`warm`] otherwise).
+pub fn index_ready() -> bool {
+    with_library(|library| library.index.is_some())
 }
 
 /// How many profile files the index found.

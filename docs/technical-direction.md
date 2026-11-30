@@ -155,6 +155,7 @@ means does.
 | 18 | Lens ▸ Defringe (#173): `adjustments.lens.defringe_{purple,green}_{amount,hue_min,hue_max}`, amounts 0…20 (default 0, off) and hue ranges in degrees 0…360 (defaults purple 250–320, green 90–150; a range whose maximum is below its minimum wraps through 0°). See [Defringe](#defringe-axial-chromatic-aberration-173). Each value is omitted while at its default, so documents without it keep their shape, render key and pixels; no process bump, since amounts 0 run nothing under every process. It renders from process 6 (it is the spatial stage's pre-pass) and is disabled ("Needs process 6") before; it is an edit (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied and reset with Copy Settings' Lens. The bump makes older builds refuse a pasted Defringe they would drop on re-save. Migration 17 → 18 drops stray `lens.defringe_*` values (schema 17 ignored them) |
 | 19 | The Tone Curve (#248): `adjustments.tone_curve.{highlights, lights, darks, shadows}` (−100…100, default 0), `{shadow_split, midtone_split, highlight_split}` (percent, defaults 25, 50, 75; kept in 5…95 and at least 5 apart) and the point curves `{point, red, green, blue}`, each a list of `[input, output]` pairs in 0…255 (2…16 points, whole numbers, inputs strictly increasing; empty for the straight line). See [Tone Curve](#tone-curve-248). Each value is omitted while neutral and the group while all are, so documents without a curve keep their shape, render key and pixels; no process bump, since the identity is skipped under every process. It is an edit (`EditParameters.curves`, `render_key()` while not neutral, `edited_everywhere()`), copied, reset and saved in presets with its section (ticked by default). On read non-finite values fail the document, amounts are clamped, splits sanitised and points rounded, clamped, sorted, deduplicated and cut to 16 (a curve left with fewer than two points is straight). The bump makes older builds refuse a curve they would drop on re-save. Migration 18 → 19 drops a stray `adjustments.tone_curve` (schema 18 ignored it) |
 | 20 | Colour Mixer and Calibration (#249): `adjustments.color_mixer.{red,orange,yellow,green,aqua,blue,purple,magenta}_{hue,saturation,luminance}` and `adjustments.calibration.{red,green,blue}_{hue,saturation}` and `shadows_tint`, all −100…100, 0 neutral. See [Colour Mixer and Calibration](#colour-mixer-and-calibration-249). Each section is omitted while neutral, so documents keep their shape, render key and pixels; no process bump, since neutral values skip the stage under every process. They are edits (`EditParameters`, `render_key()` while not neutral, `edited_everywhere()`), copied and reset with Copy Settings' Colour (the mixer) and its new Calibration box, and presets carry them. The bump makes older builds refuse a document they would re-save without its colours. Migration 19 → 20 (after 18 → 19) drops a stray `color_mixer` or `calibration` |
+| 21 | Camera profiles (#254): `adjustments.profile.{name, hash}`, the DNG camera profile (`.dcp`) the photo's colour starts from: its ProfileName (up to 256 characters) and the SHA-256 of the file chosen (64 lower-case hex digits, or empty for "whichever file the camera has"). See [Camera profiles](#camera-profiles-254). Omitted while there is none (PWL's own colour, the default), so documents keep their shape, render key and pixels; no process bump, since no profile skips the stage under every process. It is an edit (`EditParameters.profile`, `render_key()` while chosen, plus whether it is missing), copied (ticked by default), reset and saved in presets (unticked by default, so a preset saved from a photo without one does not take every photo's profile away; an imported preset that names one sets it) with the new Profile section. On read a name is trimmed and bounded and a malformed hash dropped. The bump makes older builds refuse a profile they would drop on re-save. Migration 20 → 21 drops a stray `adjustments.profile` |
 
 ### Control registry
 
@@ -235,6 +236,7 @@ colour controls (#56) are such controls. Per control:
 | Temperature, tint, presets, Auto, eyedropper (#59) | Source calibration, every process. As Shot takes the unchanged develop path, so no process was added |
 | Contrast, highlights, shadows, whites, blacks (#56) | Final pass after exposure and before the process's base curve (none in processes 1–3, `BASE_V4` from process 4), every process. Skipped while all controls are 0, so no process was added |
 | Vibrance, saturation (#56) | Final pass, same place and rule as the tone controls |
+| Camera profile (#254) | Final pass: the matrices and HueSatMap after the lens vignetting gain and before exposure, the LookTable after the tone and colour controls, and the profile's tone curve (when it has one) in place of the process's base curve; every process. Skipped while no profile is chosen (or it is missing for the camera), so no process was added |
 
 So in process 4 or later, a tone control reshapes the scene-linear values the
 base curve then maps, and in processes 1–3 the same values go straight to the
@@ -555,6 +557,121 @@ previews against ours on DSCF1577 and DSCF1659, see the PR).
   heading (13" fit); Calibration is its own section, last (after
   Effects and the Tone Curve),
   collapsed by default.
+
+### Camera profiles (#254)
+
+A camera profile is the colour rendering Lightroom and Camera Raw start
+from: Adobe Standard, the camera-matching ones (Camera PROVIA/STANDARD …)
+and third-party packs such as VSCO's. They are DNG camera profiles,
+`.dcp` files, and PWL reads them **where they are installed**, never
+copying them (`crates/camera-profiles`): the user's and the system's Camera
+Raw profile folders and Lightroom Classic's own
+(`…/Adobe Lightroom Classic.app/Contents/Resources/CameraProfiles`), or the
+folders in `PWL_CAMERA_PROFILE_DIRS` (colon-separated; the control demo
+and tests point it at synthetic profiles). Everything follows Adobe's
+public DNG specification 1.7.1.0 (chapter 6, "Mapping Camera Color Space
+to CIE XYZ Space", and the profile tags), clean room: no other raw
+converter's or the DNG SDK's code.
+
+**Reading.** `camera_profiles::parse` reads the file's IFD (TIFF layout
+with the magic `0x4352`, "IIRC" or "MMCR"): UniqueCameraModel, ProfileName, CalibrationIlluminant1/2,
+ColorMatrix1/2, ForwardMatrix1/2, ProfileHueSatMapDims/Data1/Data2/
+Encoding, ProfileLookTableDims/Data/Encoding, ProfileToneCurve,
+BaselineExposureOffset, DefaultBlackRender, ProfileEmbedPolicy and
+ProfileCopyright, bounded (64 MB a file, a million entries a table, 8192
+curve points) and validated (finite, invertible matrices, increasing
+curve). Refused, with why: HDR profiles (ProfileDynamicRange 1), four-colour
+matrices, a third illuminant. Of the 6708 `.dcp` files on the development
+Mac (Lightroom's bundle and the VSCO packs) 6675 load; the other 33 are
+HDR or four-colour. The index reads only each file's header and IFD (name
+and camera, 1.6 s for all, once, in the background from launch); a
+profile's tables are read when a photo uses it, hashed and interned for
+the process (`EditParameters` is `Copy`, so it carries an interned
+`ProfileChoice` and the final pass an interned `ProfileRef`; capped at
+256 MB).
+
+**Choosing.** A photo stores the profile's **name** and the chosen file's
+**hash**. Per photo, the file with that hash wins if it is for the photo's
+camera (UniqueCameraModel against `camera_model(make, model)`, compared
+lower-case and alphanumeric only), else the camera's profile of that name,
+else none: the photo renders with PWL's own colour and the panel, the
+render key and `ui.inspect` say the profile is **missing**. So a choice
+travels by name to other cameras and in presets, as Lightroom's does.
+
+**Where it sits.** PWL develops white-balanced camera RGB to linear Rec.
+709 (D65) through its own camera matrix `M` (`raw_loader`, from the
+camera's colour matrix). The profile replaces that colour rendering in the
+final pass, so the cached source, linear and spatial stages are shared
+with and without one:
+
+```
+lens vignetting → profile: M⁻¹ → forward matrix (or colour matrix + Bradford) → ProPhoto → HueSatMap → Rec. 709, × 2^BaselineExposureOffset
+  → exposure → masks / vignette → calibration → black & white | colour mixer → tone controls
+  → profile: LookTable (ProPhoto) → ProfileToneCurve, else the base curve → sRGB → LUT → Tone Curve (#248)
+```
+
+1. **Matrices**, before exposure: the working pixel is taken back to
+   white-balanced camera RGB (`M⁻¹`), through the forward matrix
+   interpolated for the photo's white balance to XYZ D50 (or, without
+   forward matrices, the inverse colour matrix and a linear Bradford
+   adaptation to D50) and on to linear ProPhoto RGB: one 3×3 matrix
+   (`ProfileStage::input`), rows normalised so a neutral stays neutral.
+   The weight between the two calibrations is the spec's: the neutral's
+   xy found by iterating colour matrix → XYZ → xy → correlated colour
+   temperature, linear in inverse temperature between the illuminants.
+2. **HueSatMap** in ProPhoto, the two tables blended by the same weight,
+   trilinear in hexcone HSV (hue wrapping; value sRGB-encoded for the
+   index when ProfileHueSatMapEncoding is 1); back to Rec. 709 (linear
+   Bradford D50 → D65), times 2^BaselineExposureOffset. Scene values above
+   1 are kept (V is clamped for the lookup only), so highlight headroom
+   survives for the tone controls and the curve.
+3. **LookTable** after exposure and the tone and colour controls, where
+   the spec puts it ("after any exposure compensation … but before any
+   tone curve"), in ProPhoto.
+4. **ProfileToneCurve**, when the profile has one, replaces the process's
+   base curve (#55), applied the same hue-preserving way (largest and
+   smallest channel, the middle one following) in ProPhoto. Without one
+   (Adobe Standard has none) the base curve stays: it plays the part of a
+   converter's default curve, which the spec does not define.
+
+Range masks (#198) read the profiled scene. The LUT's log inputs (#81) see
+the profiled, adjusted pixel. The CPU reference (`viewport-renderer`
+`reference.rs`, `image_domain::ProfileStage`) and the GPU
+(`profile.wgsl`; the tables in one RGBA32F texture, 1024 texels wide, the
+constants in eight `vec4`s) are twins; `tiled_gpu.rs` checks them on a
+synthetic profile with a tone curve and two maps, without a curve and one
+map, and with a curve and no maps, at several exposures and with a LUT.
+No profile is bit-identical to before (no process bump, schema 21).
+
+**Measured** (private, `~/Desktop/pwl-quality-check/p254`): a separate
+implementation of steps 1–2 written from the spec reproduces
+`ProfileStage::scene` to four decimals on the GFX 50R's Adobe Standard.
+Against Lightroom's previews of DSCF1659 and DSCF1577 (Thomas's settings
+and VSCO preset, Adobe Standard, L*-matched) ΔE00 moves from 5.90 to 5.93
+and 9.07 to 9.37: Adobe Standard's scene colour is close to PWL's own, and
+the remaining gap is Lightroom's own default tone curve and process.
+
+**Lightroom and presets.** `CameraProfile` maps to the Profile section by
+name (#252's shared mapping): Mapped when a profile of that name is
+installed, Approximated (with a note) when not. "Embedded" and the legacy
+"ACR x.y" names are skipped (no `.dcp`); `Look` (Adobe Color and other
+creative `.xmp` profiles) is reported as the missing tool "Creative
+profiles (Look)". A preset's profile applies at any Amount above 0 (a
+choice, not a value to blend).
+
+**Front doors.** The Develop panel's **Profile** section (last, after
+Calibration, where Lightroom 6's Camera Calibration panel held the
+profile, so the 13-inch panel keeps its fit; collapsed by default, its
+heading names the photo's profile) lists
+"None" and the camera's profiles, Adobe Standard first, then the
+camera-matching ones, then the rest; `develop.profile.set {name | path}`
+and `ui.inspect`'s `profile` and `camera_profiles` drive and report it.
+`pwl render --profile NAME|FILE.dcp|off` and `--camera-profiles DIRS` do
+the same from the CLI.
+
+**Not yet.** `.xmp` camera and creative profiles (Lightroom's newer
+camera-matching profiles for many Fujifilm bodies are only `.xmp`), HDR
+profiles, the third illuminant.
 
 ### LUTs (#81)
 
@@ -1129,8 +1246,9 @@ Lightroom-field → PWL table. Highlights of the mapping:
   hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
   with why.
 
-**Missing tools** are reported, not built: camera profiles
-(`CameraProfile`, `Look`), colour grading and split toning
+**Missing tools** are reported, not built: creative profiles (`Look`;
+`CameraProfile` maps to the Profile section since #254, see [Camera
+profiles](#camera-profiles-254)), colour grading and split toning
 (`SplitToning*`, `ColorGrade*`), grain, dehaze, noise reduction, auto
 tone and manual chromatic aberration. The review and the CLI's report
 count the presets that use each, which is how the next tools for #175

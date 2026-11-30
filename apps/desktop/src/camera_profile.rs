@@ -1,0 +1,340 @@
+//! The Develop panel's Profile section (#254): the camera profiles
+//! installed for the open photo's camera (`.dcp` files, read where they
+//! are by the `camera-profiles` crate), the photo's choice and whether it
+//! is missing.
+//!
+//! A choice is stored by name and by the chosen file's hash
+//! ([`ProfileAdjustments`]), so it travels to other photos of the same
+//! camera, to other cameras by name, and to presets.
+
+use std::path::Path;
+use std::rc::Rc;
+
+use camera_profiles::ProfileEntry;
+use develop_settings::ProfileAdjustments;
+use slint::{ComponentHandle, Model, SharedString, VecModel};
+
+use crate::edits::EditController;
+use crate::{AppWindow, Editor, ProfileState};
+
+/// What `develop.profile.set` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileRequest<'a> {
+    /// No profile: PWL's own colour.
+    None,
+    /// The open photo's camera's profile of this name.
+    Named(&'a str),
+    /// The `.dcp` file at this path, read where it is.
+    File(&'a Path),
+}
+
+/// `develop.profile.set`: chooses the photo's camera profile (or none) as
+/// one step.
+pub fn set(editor: &Editor, request: ProfileRequest<'_>) -> Result<(), String> {
+    let camera = editor.develop.camera_model();
+    let (next, label) = resolve(request, camera.as_deref())?;
+    editor.finish_crop();
+    let change = editor.edits.borrow_mut().set_profile(next, &label);
+    editor.apply(Ok(change));
+    Ok(())
+}
+
+/// The photo's profile after `request` for a photo of `camera` (`None`
+/// until it is open), and the step's label.
+fn resolve(
+    request: ProfileRequest<'_>,
+    camera: Option<&str>,
+) -> Result<(ProfileAdjustments, String), String> {
+    match request {
+        ProfileRequest::None => Ok((ProfileAdjustments::default(), "No Profile".to_owned())),
+        ProfileRequest::Named(name) => {
+            let camera = camera.ok_or("no photo is open yet: its camera is not known")?;
+            let profiles = camera_profiles::profiles_for(camera);
+            let entry = profiles
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or_else(|| unknown(name, camera, &profiles))?;
+            chosen(entry.name.as_str(), &entry.path)
+        }
+        ProfileRequest::File(path) => {
+            let (_, profile) = camera_profiles::load(path)
+                .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+            let profile = profile.profile();
+            if let Some(camera) = camera
+                && camera_profiles::normalise_model(profile.camera_model())
+                    != camera_profiles::normalise_model(camera)
+            {
+                return Err(format!(
+                    "{} is a profile for the {}, not the {camera}",
+                    path.display(),
+                    profile.camera_model()
+                ));
+            }
+            let name = if profile.name().is_empty() {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                profile.name().to_owned()
+            };
+            chosen(&name, path)
+        }
+    }
+}
+
+/// The choice of the file at `path`, named `name`: its hash pins the file.
+fn chosen(name: &str, path: &Path) -> Result<(ProfileAdjustments, String), String> {
+    let (hash, _) = camera_profiles::load(path)
+        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+    Ok((
+        ProfileAdjustments::from_file(name, &hash),
+        format!("Profile: {name}"),
+    ))
+}
+
+fn unknown(name: &str, camera: &str, profiles: &[ProfileEntry]) -> String {
+    if profiles.is_empty() {
+        format!("no camera profile `{name}`: none is installed for the {camera}")
+    } else {
+        let known: Vec<&str> = profiles.iter().map(|entry| entry.name.as_str()).collect();
+        format!(
+            "no camera profile `{name}` for the {camera}; installed: {}",
+            known.join(", ")
+        )
+    }
+}
+
+/// Whether the photo's profile is missing for `camera`: chosen, but not
+/// installed for it (it renders without one). Not missing while the photo
+/// is not open or the folders are still being read.
+pub fn missing(profile: &ProfileAdjustments, camera: Option<&str>) -> bool {
+    match (profile.choice(), camera) {
+        (Some(choice), Some(camera)) if camera_profiles::index_ready() => {
+            camera_profiles::resolve(choice, camera).is_none()
+        }
+        _ => false,
+    }
+}
+
+/// The photo's profile for `ui.inspect`: null for none.
+pub fn inspect(profile: &ProfileAdjustments, camera: Option<&str>) -> serde_json::Value {
+    if profile.is_default() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({
+        "name": profile.name,
+        "hash": (!profile.hash.is_empty()).then_some(profile.hash.as_str()),
+        "missing": missing(profile, camera),
+    })
+}
+
+/// The profiles installed for the open photo's camera, for `ui.inspect`:
+/// name and file; null until the photo is open or while the folders are
+/// being read.
+pub fn inspect_installed(camera: Option<&str>) -> serde_json::Value {
+    match camera {
+        Some(camera) if camera_profiles::index_ready() => serde_json::Value::Array(
+            camera_profiles::profiles_for(camera)
+                .iter()
+                .map(|entry| {
+                    serde_json::json!({
+                        "name": entry.name,
+                        "path": entry.path.display().to_string(),
+                    })
+                })
+                .collect(),
+        ),
+        _ => serde_json::Value::Null,
+    }
+}
+
+/// One menu entry: its label and its `develop.profile.set` parameters.
+fn entry(label: &str, params: serde_json::Value) -> (SharedString, SharedString) {
+    (label.into(), params.to_string().into())
+}
+
+/// The section's menu, summary and warning for the photo's profile:
+/// "None", then the camera's profiles, plus the photo's own if the camera
+/// lacks it.
+pub fn sync(app: &AppWindow, edits: &EditController, camera: Option<&str>) {
+    let state = app.global::<ProfileState>();
+    state.set_heading(i32::try_from(heading_index()).unwrap_or_default());
+    let profile = edits.profile();
+    let ready = camera_profiles::index_ready();
+    let mut entries = vec![entry("None", serde_json::json!({ "name": null }))];
+    if let (Some(camera), true) = (camera, ready) {
+        for installed in camera_profiles::profiles_for(camera) {
+            entries.push(entry(
+                &installed.name,
+                serde_json::json!({ "name": installed.name }),
+            ));
+        }
+    }
+    let mut index = 0;
+    if !profile.is_default() {
+        index = match entries
+            .iter()
+            .skip(1)
+            .position(|(label, _)| label.as_str() == profile.name)
+        {
+            Some(found) => found + 1,
+            None => {
+                entries.push(entry(
+                    &profile.name,
+                    serde_json::json!({ "name": profile.name }),
+                ));
+                entries.len() - 1
+            }
+        };
+    }
+    let (names, params): (Vec<SharedString>, Vec<SharedString>) = entries.into_iter().unzip();
+    set_strings(&state.get_names(), &names, |model| state.set_names(model));
+    set_strings(&state.get_params(), &params, |model| {
+        state.set_params(model)
+    });
+    state.set_index(i32::try_from(index).unwrap_or_default());
+    state.set_has_profile(!profile.is_default());
+    state.set_summary(profile.name.as_str().into());
+    state.set_missing(missing(profile, camera));
+    state.set_loading(!ready);
+}
+
+/// The section's heading index in `LayoutState.collapsed`.
+fn heading_index() -> usize {
+    crate::edits::panel_headings()
+        .iter()
+        .position(|heading| heading.id == crate::edits::PROFILE_HEADING)
+        .unwrap_or_default()
+}
+
+/// Replaces a string model only when its contents change, so an open menu
+/// is not rebuilt under the pointer on every sync.
+fn set_strings(
+    current: &slint::ModelRc<SharedString>,
+    wanted: &[SharedString],
+    set: impl FnOnce(slint::ModelRc<SharedString>),
+) {
+    let same = current.row_count() == wanted.len()
+        && current.iter().zip(wanted).all(|(have, want)| have == *want);
+    if !same {
+        set(Rc::new(VecModel::from(wanted.to_vec())).into());
+    }
+}
+
+/// Starts reading the profile folders in the background and, once they
+/// are read, refreshes the panel once (the menu lists nothing but "None"
+/// and the photo's own choice until then). Keep the timer for as long as
+/// the window.
+pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
+    camera_profiles::warm();
+    let timer = Rc::new(slint::Timer::default());
+    let weak_timer = Rc::downgrade(&timer);
+    let weak = Rc::downgrade(editor);
+    let poll = std::time::Duration::from_millis(200);
+    timer.start(slint::TimerMode::Repeated, poll, move || {
+        if !camera_profiles::index_ready() {
+            return;
+        }
+        if let Some(editor) = weak.upgrade()
+            && let Some(app) = editor.app.upgrade()
+        {
+            editor.sync_ui(&app);
+        }
+        if let Some(timer) = weak_timer.upgrade() {
+            timer.stop();
+        }
+    });
+    timer
+}
+
+/// A folder of synthetic profiles for "Test Camera X1" ("PWL Synthetic",
+/// "PWL Synthetic Strong"), written once per test process and made the
+/// only profile folder, so tests never read the machine's installed ones.
+#[cfg(test)]
+pub fn synthetic_profiles_for_tests() -> &'static Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir =
+            std::env::temp_dir().join(format!("pwl254-desktop-profiles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("profiles folder");
+        for (name, file, strength) in [
+            ("PWL Synthetic", "synthetic.dcp", 1.0),
+            ("PWL Synthetic Strong", "strong.dcp", 2.0),
+        ] {
+            let parts = camera_profiles::synthetic_parts(name, "Test Camera X1", strength);
+            std::fs::write(dir.join(file), camera_profiles::write(&parts)).expect("profile");
+        }
+        camera_profiles::set_dirs(vec![dir.clone()]);
+        dir
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_is_missing_when_the_camera_has_none_of_its_name() {
+        synthetic_profiles_for_tests();
+        let camera = Some("Test Camera X1");
+        assert!(camera_profiles::profiles_for("Test Camera X1").len() >= 2);
+        assert!(camera_profiles::index_ready());
+        assert!(!missing(
+            &ProfileAdjustments::named("PWL Synthetic"),
+            camera
+        ));
+        assert!(missing(&ProfileAdjustments::named("Not Installed"), camera));
+        assert!(missing(
+            &ProfileAdjustments::named("PWL Synthetic"),
+            Some("Other Camera")
+        ));
+        let (chosen, _) = resolve(ProfileRequest::Named("PWL Synthetic Strong"), camera).unwrap();
+        assert_eq!(chosen.name, "PWL Synthetic Strong");
+        assert_eq!(chosen.hash.len(), 64);
+        let error = resolve(ProfileRequest::Named("Absent"), camera).unwrap_err();
+        assert!(error.contains("installed: PWL Synthetic"), "{error}");
+        assert_eq!(
+            inspect_installed(camera)
+                .as_array()
+                .map(|installed| installed.len()),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn none_needs_no_camera_and_a_name_needs_one() {
+        let (none, label) = resolve(ProfileRequest::None, None).unwrap();
+        assert!(none.is_default());
+        assert_eq!(label, "No Profile");
+        let error = resolve(ProfileRequest::Named("Adobe Standard"), None).unwrap_err();
+        assert!(error.contains("not known"), "{error}");
+    }
+
+    #[test]
+    fn a_profile_file_is_chosen_by_its_name_and_hash_and_must_fit_the_camera() {
+        let dir = std::env::temp_dir().join(format!("pwl254-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("synthetic.dcp");
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "Test Camera X1", 1.0);
+        std::fs::write(&path, camera_profiles::write(&parts)).unwrap();
+        let (chosen, label) =
+            resolve(ProfileRequest::File(&path), Some("TEST CAMERA X-1")).unwrap();
+        assert_eq!(chosen.name, "PWL Synthetic");
+        assert_eq!(chosen.hash.len(), 64);
+        assert_eq!(label, "Profile: PWL Synthetic");
+        let error = resolve(ProfileRequest::File(&path), Some("Other Camera")).unwrap_err();
+        assert!(error.contains("Test Camera X1"), "{error}");
+        assert!(resolve(ProfileRequest::File(&dir.join("absent.dcp")), None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_missing_without_a_choice_or_a_camera() {
+        assert!(!missing(&ProfileAdjustments::default(), Some("Any")));
+        assert!(!missing(&ProfileAdjustments::named("Adobe Standard"), None));
+        assert_eq!(
+            inspect(&ProfileAdjustments::default(), None),
+            serde_json::Value::Null
+        );
+    }
+}

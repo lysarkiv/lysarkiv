@@ -35,6 +35,7 @@ mod folder_checks;
 mod lightroom_checks;
 mod offline_checks;
 mod preset_checks;
+mod profile_checks;
 mod relink_checks;
 mod tone_curve_checks;
 mod volume_checks;
@@ -7611,7 +7612,8 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // scrolling, down to the Effects heading (#189; Transform, Lens and
     // Effects start collapsed, and the vignetting rows and the Colour
     // Mixer (#249) behind their disclosures; the collapsed Tone Curve
-    // (#248) and Calibration headings, Calibration last as in Lightroom,
+    // (#248), Calibration and Profile (#254) headings, Calibration last of
+    // the controls as in Lightroom,
     // scroll just beneath the filmstrip),
     // and with Presets collapsed too, so does Lens opened,
     // down to its own Vignetting Correction (#204; its Defringe (#173) and

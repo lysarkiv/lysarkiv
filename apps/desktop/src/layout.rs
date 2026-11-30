@@ -318,12 +318,15 @@ const LAYOUT_VERSION: u32 = 2;
 /// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
 /// Correction, Lens ▸ Defringe (#173) and the post-crop vignette's Detail
 /// (#189). The Colour Mixer and Calibration (#249) too, whose headings name
-/// the bands and primaries changed while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 11] = [
+/// the bands and primaries changed while collapsed. And the camera Profile
+/// (#254), last in the panel, whose heading names the photo's profile
+/// while collapsed.
+pub const COLLAPSED_BY_DEFAULT: [&str; 12] = [
     "lut",
     "color_mixer",
     "tone_curve",
     "calibration",
+    crate::edits::PROFILE_HEADING,
     "effects",
     "transform",
     "lens",

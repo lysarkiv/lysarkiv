@@ -3997,6 +3997,7 @@ dependencies = [
 name = "photo-workflow-desktop"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "catalog-sqlite",
  "develop-pyramid",
  "develop-settings",
@@ -6868,6 +6869,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "catalog-sqlite",
  "develop-settings",
  "image",
