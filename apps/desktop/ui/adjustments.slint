@@ -8,6 +8,7 @@ import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
+import { ToneCurveEditor, ToneCurveState } from "tone-curve.slint";
 
 export { ControlRow }
 
@@ -994,6 +995,19 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-role: text;
                                 accessible-id: "develop.calibration.summary";
                             }
+                            // A collapsed Tone Curve heading names its edited
+                            // curves (#248).
+                            if !expanded && row.id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
+                                horizontal-stretch: 1;
+                                text: ToneCurveState.summary;
+                                color: Palette.value-changed;
+                                font-size: Metrics.font-sm;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-id: "develop.tone_curve.summary";
+                            }
                             // A collapsed Effects heading names a changed vignette
                             // (#189), and a painted one's style (#197).
                             if !expanded && row.id == "effects.vignette" && !row.is-default: Text {
@@ -1068,6 +1082,13 @@ export component DevelopPanel inherits Rectangle {
                                     Commands.run("develop.section", "{\"section\":\"" + row.disclosure-id + "\"}");
                                 }
                             }
+                        }
+                        // The Tone Curve's editor (#248), above the parametric
+                        // curve's amounts.
+                        if expanded && row.id == "tone_curve.highlights": ToneCurveEditor {
+                            enabled: root.enabled;
+                            histogram: HistogramState.image;
+                            histogram-ready: HistogramState.ready;
                         }
                         if expanded && row.id == "white_balance.temperature": HorizontalLayout {
                             spacing: Metrics.space-sm;
@@ -1242,8 +1263,10 @@ export component DevelopPanel inherits Rectangle {
                         // The mix sliders show while the photo is black and white,
                         // so the panel still fits a 13" screen in colour.
                         // A sub-control shows while its disclosure is open (#172).
+                        // The parametric curve's amounts show under it alone.
                         if expanded && !row.filtered && (row.heading-id != "black_white" || BlackWhiteState.on)
                             && (row.heading-id != "lut" || LutState.has-lut)
+                            && (row.heading-id != "tone_curve" || ToneCurveState.channel == 0)
                             && (row.disclosure < 0 || (!row.hidden && !LayoutState.collapsed[row.disclosure])): ControlLine {
                             control: row;
                             enabled: root.enabled;

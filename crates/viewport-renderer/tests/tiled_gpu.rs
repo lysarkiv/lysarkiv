@@ -7,9 +7,9 @@ use image_domain::{
     ClarityLevel, ClaritySampling, ColourMixer, DefringeControls, FalloffPreview, LensDistortion,
     LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape,
     LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay,
-    PostCropVignette, PresenceControls, ProcessVersion, RangeScene, SharpeningControls, SourceMap,
-    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle,
-    Vignettes, Warp, radial_k1,
+    ParametricCurve, PointCurve, PostCropVignette, PresenceControls, ProcessVersion, RangeScene,
+    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
+    ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -179,6 +179,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -193,6 +194,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -207,6 +209,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -221,6 +224,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -238,6 +242,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([4.5, 3.0, 50.25, 39.75]),
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -252,6 +257,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -270,6 +276,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([3.5, 2.0, 52.25, 41.5]),
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -288,6 +295,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -306,6 +314,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -325,6 +334,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -344,6 +354,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([2.0, 1.5, 54.0, 42.5]),
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             },
         ),
@@ -511,6 +522,7 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let compose = |view: &ComposeView| {
@@ -568,6 +580,106 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
     }
 }
 
+/// A made-up preset (#248): every kind of curve at once.
+fn preset_curves() -> ToneCurves {
+    ToneCurves {
+        parametric: ParametricCurve {
+            highlights: 0.0,
+            lights: 12.0,
+            darks: -10.0,
+            shadows: -16.0,
+            splits: [20.0, 42.0, 72.0],
+        },
+        point: PointCurve::new(&[[0, 0], [34, 40], [125, 125], [255, 255]]).expect("point"),
+        red: PointCurve::new(&[[0, 0], [44, 24], [110, 116], [180, 198], [255, 255]]).expect("red"),
+        green: PointCurve::new(&[[0, 0], [44, 22], [117, 121], [174, 197], [255, 255]])
+            .expect("green"),
+        blue: PointCurve::new(&[[0, 0], [44, 26], [109, 119], [180, 202], [255, 255]])
+            .expect("blue"),
+    }
+}
+
+#[test]
+fn tone_curves_match_the_cpu_reference_after_the_lut() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let plain = ComposeView {
+        width: 48,
+        height: 12,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        curves: None,
+        vignettes: Vignettes::OFF,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let steep = ToneCurves {
+        point: PointCurve::new(&[[0, 40], [64, 20], [200, 250], [230, 255]]).expect("steep"),
+        ..ToneCurves::IDENTITY
+    };
+    let lut = Some(LookLut {
+        table: graded_lut(17),
+        input: LutInput::Display,
+        strength: 0.6,
+    });
+    for curves in [preset_curves(), steep] {
+        for (exposure_scale, tone_curve, lut) in [
+            (1.0, Some(ToneCurve::BASE_V4), None),
+            (0.3, Some(ToneCurve::BASE_V4), lut),
+            (3.0, None, None),
+        ] {
+            let without = ComposeView {
+                exposure_scale,
+                tone_curve,
+                lut,
+                ..plain
+            };
+            let view = ComposeView {
+                curves: Some(curves),
+                ..without
+            };
+            let expected = compose_reference(&view, &reference);
+            assert_close(
+                &compose(&view),
+                &expected,
+                &format!("{curves:?} x{exposure_scale}"),
+            );
+            assert_ne!(
+                expected,
+                compose_reference(&without, &reference),
+                "the curves change the frame"
+            );
+        }
+    }
+}
+
 #[test]
 fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
     let Some(compositor) = compositor() else {
@@ -605,6 +717,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let compose = |view: &ComposeView| {
@@ -1132,6 +1245,7 @@ fn local_masks_match_the_cpu_reference() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let compose = |view: &ComposeView| {
@@ -1296,6 +1410,7 @@ fn brush_layers_are_reused_and_replaced_correctly() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let edits = LocalEdits {
@@ -1400,6 +1515,7 @@ fn the_mask_overlay_matches_the_cpu_reference() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let compose = |view: &ComposeView| {
@@ -1565,6 +1681,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
             tone: ToneAdjustments::IDENTITY,
             clip: None,
             lut: None,
+            curves: None,
             vignettes: Vignettes::OFF,
         };
         let corrected = ComposeView {
@@ -1619,6 +1736,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let frame = compositor.compose_readable(&view, &draws).expect("compose");
@@ -1671,6 +1789,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                 },
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
@@ -1741,7 +1860,13 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
         ),
     ];
     for (colour_mixer, calibration) in cases {
-        for tone_curve in [None, Some(ToneCurve::BASE_V4)] {
+        // With the Tone Curve (#248) too, whose table follows the colour
+        // uniform in the frame.
+        for (tone_curve, curves) in [
+            (None, None),
+            (Some(ToneCurve::BASE_V4), None),
+            (Some(ToneCurve::BASE_V4), Some(preset_curves())),
+        ] {
             let view = ComposeView {
                 width: 48,
                 height: 12,
@@ -1755,6 +1880,7 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
                 },
                 clip: None,
                 lut: None,
+                curves,
                 vignettes: Vignettes::OFF,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
@@ -1943,6 +2069,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let plane_draw = TileDraw {
@@ -2036,6 +2163,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        curves: None,
         vignettes: Vignettes::OFF,
     };
     let frame = compositor

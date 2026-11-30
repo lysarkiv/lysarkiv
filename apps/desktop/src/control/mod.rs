@@ -1153,6 +1153,14 @@ impl Host {
         // The develop presets (#188): folders, presets, the last applied,
         // and the Develop panel's Presets section (`panel`).
         inspected["presets"] = crate::presets::inspect(app, &self.editor);
+        // The Tone Curve (#248): the shown channel, the target tool, the
+        // edited channels, splits and stored points; null outside Develop.
+        // The parametric amounts are in `controls`.
+        inspected["tone_curve"] = if in_develop {
+            crate::tone_curve::inspect(app, &self.editor.edits.borrow())
+        } else {
+            Value::Null
+        };
         // The open photo's masked local adjustments (#198), live, in the
         // as-shot frame: fractions of its width and height, radii
         // fractions of its long side; null outside Develop.

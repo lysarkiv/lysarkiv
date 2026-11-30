@@ -3,7 +3,9 @@
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
 //! perspective and distortion warp (and the guided-perspective solve), process
-//! version, the base tone curve, the tone controls, black & white, the Colour Mixer and Calibration (#249), 3D LUTs (#81), spot removal (#131), the spatial stage's detail
+//! version, the base tone curve, the tone controls, black & white, the
+//! Colour Mixer and Calibration (#249), the Tone Curve (#248), 3D LUTs (#81),
+//! spot removal (#131), the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
@@ -14,6 +16,7 @@ mod admission;
 mod black_white;
 mod brush;
 mod colour_mixer;
+mod curves;
 mod defringe;
 mod dimensions;
 mod error;
@@ -53,6 +56,10 @@ pub use colour_mixer::{
     COLOUR_MIXER_UNIFORM_LEN, COLOUR_UNIFORM_LEN, Calibration, ColourMixer, HUE_RESTORE_LIMIT,
     MIXER_HUE_REACH, MIXER_LUMINANCE_CHROMA, MIXER_LUMINANCE_STOPS, MIXER_MIN_SEGMENT,
     SHADOWS_TINT_STOPS, colour_uniform,
+};
+pub use curves::{
+    CURVE_TABLE_SIZE, CURVE_UNIFORM_LEN, CurveChannel, CurveTable, MAX_CURVE_POINTS,
+    ParametricCurve, PointCurve, ToneCurves,
 };
 pub use defringe::{
     DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,

@@ -42,7 +42,8 @@ use wgpu::util::DeviceExt;
 
 use image_domain::{
     ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut, Lut3d,
-    MAX_KERNEL_RADIUS, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, Vignettes,
+    MAX_KERNEL_RADIUS, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves,
+    Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -79,15 +80,20 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
 /// Masks tool's overlay (#198), then Calibration and the Colour Mixer
-/// (#249).
+/// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
+/// its table.
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
-        + image_domain::COLOUR_UNIFORM_LEN) as u64;
+        + image_domain::COLOUR_UNIFORM_LEN
+        + 4
+        + image_domain::CURVE_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// Where Calibration and the Colour Mixer (#249) start, in floats.
 const COLOUR_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
+/// Where the Tone Curve starts in the frame uniform, in floats.
+const CURVES_AT: usize = COLOUR_AT + image_domain::COLOUR_UNIFORM_LEN;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -211,6 +217,9 @@ pub struct ComposeView {
     /// The 3D LUT look (#81), the last step after the sRGB encoding; `None`
     /// (or a strength of 0) composes exactly as without one.
     pub lut: Option<LookLut>,
+    /// The Tone Curve (#248), on the display values after the LUT; `None`
+    /// composes exactly as without one.
+    pub curves: Option<ToneCurves>,
     /// Lens ▸ Vignetting (in the stored frame, before exposure) and the
     /// post-crop vignette (on screen: after exposure, #197, or, painted,
     /// after the LUT), #189, and the falloff view; [`Vignettes::OFF`] composes exactly as without them.
@@ -2288,7 +2297,14 @@ impl TiledCompositor {
         if let Some(overlay) = view.vignettes.overlay {
             frame[OVERLAY_AT..COLOUR_AT].copy_from_slice(&overlay.uniform());
         }
-        frame[COLOUR_AT..].copy_from_slice(&view.tone.colour_uniform());
+        frame[COLOUR_AT..CURVES_AT].copy_from_slice(&view.tone.colour_uniform());
+        if let Some(curves) = view.curves {
+            frame[CURVES_AT] = 1.0;
+            for (at, sample) in curves.table().samples().iter().enumerate() {
+                let at = CURVES_AT + 4 + 4 * at;
+                frame[at..at + 4].copy_from_slice(sample);
+            }
+        }
         // Brush masks (#198, step 5): each one's layer in the rasters.
         let mut brushes: Vec<(usize, RasterKey)> = view
             .vignettes
@@ -3148,6 +3164,7 @@ fn compose_reference_rows(
 ) -> Vec<u8> {
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
     let prepared = view.tone.prepare();
+    let curves = view.curves.map(|curves| curves.table());
     for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -3214,7 +3231,12 @@ fn compose_reference_rows(
                 if let Some(vignette) = view.vignettes.post_crop {
                     exposed = vignette.apply_exposed(exposed, centre);
                 }
-                let mut shown = display_rgb(tone.apply(exposed), view.tone_curve, view.lut);
+                let mut shown = display_rgb(
+                    tone.apply(exposed),
+                    view.tone_curve,
+                    view.lut,
+                    curves.as_ref(),
+                );
                 if let Some(vignette) = view.vignettes.post_crop {
                     shown = vignette.apply_display(shown, centre);
                 }
@@ -3363,6 +3385,7 @@ mod tests {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                curves: None,
                 vignettes: Vignettes::OFF,
             };
             let hash = fnv1a(&pinned_compose(&view));
@@ -3381,6 +3404,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: None,
             lut: None,
+            curves: None,
             vignettes: Vignettes::OFF,
         };
         let placement = DrawPlacement {
@@ -3420,6 +3444,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: Some([10.0, 2.5, 30.0, 12.0]),
             lut: None,
+            curves: None,
             vignettes: Vignettes::OFF,
         };
         let clipped = pinned_compose(&view);

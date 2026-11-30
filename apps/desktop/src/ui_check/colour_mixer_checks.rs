@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use serde_json::{Value, json};
+use slint::ComponentHandle;
 use slint::platform::Key;
 
 use super::{Harness, click_widget, scroll_panel_to};
@@ -360,6 +361,22 @@ fn a_target_drag_ended_early_leaves_nothing_behind() {
     left_nothing(&mut ui, "black & white", steps);
     run("develop.black_white", json!({ "enabled": false })).expect("colour");
     ui.render();
+
+    // The Tone Curve's target tool (#248) and this one take turns: arming
+    // either ends the other.
+    let curve = ui.app.global::<crate::ToneCurveState>();
+    run("develop.tone_curve.target", json!({ "armed": true })).expect("curve");
+    assert!(curve.get_targeting());
+    run("develop.color_mixer.target", json!({ "on": true })).expect("mixer");
+    assert!(ui.editor.mixer_targeting());
+    assert!(!curve.get_targeting(), "the mixer's tool ends the curve's");
+    run("develop.tone_curve.target", json!({ "armed": true })).expect("curve");
+    assert!(curve.get_targeting());
+    assert!(
+        !ui.editor.mixer_targeting(),
+        "the curve's tool ends the mixer's"
+    );
+    run("develop.tone_curve.target_cancel", json!({})).expect("cancel");
 
     // A drag still under way when another photo opens stays with neither.
     press(&ui);

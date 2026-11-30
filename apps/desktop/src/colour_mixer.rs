@@ -318,6 +318,7 @@ impl Editor {
         }
         if on {
             self.develop.set_picking(false);
+            self.set_curve_targeting(false);
         }
         self.show_mixer_change(ended);
     }

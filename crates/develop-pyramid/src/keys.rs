@@ -51,7 +51,7 @@ use image_domain::{
     EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits, LocalMasks,
     LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls, ProcessVersion,
     RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint,
-    ToneAdjustments, ToneCurve, Vignettes, WhiteBalance,
+    ToneAdjustments, ToneCurve, ToneCurves, Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -427,6 +427,10 @@ pub struct FinalParams {
     /// strength of 0, so either renders exactly as no LUT. It does not
     /// depend on the process: every process applies it the same way.
     pub lut: Option<LookLut>,
+    /// The Tone Curve (#248) on the display values after the LUT; `None`
+    /// at its identity, so it renders exactly as without one. Like the LUT
+    /// it does not depend on the process.
+    pub curves: Option<ToneCurves>,
     /// Lens ▸ Vignetting (#189), process 10's scene-linear gain in the
     /// developed frame before exposure; `None` before process 10 and at an
     /// amount of 0. Position-only, so it never keys a stage.
@@ -520,6 +524,7 @@ impl StageParams {
                     tone_curve: None,
                     tone: edits.tone,
                     lut: edits.lut.filter(LookLut::is_active),
+                    curves: edits.curves.active(),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
                     masks: final_masks(&edits),
@@ -538,6 +543,7 @@ impl StageParams {
                     tone_curve: Some(ToneCurve::BASE_V4),
                     tone: edits.tone,
                     lut: edits.lut.filter(LookLut::is_active),
+                    curves: edits.curves.active(),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
                     masks: final_masks(&edits),
@@ -559,6 +565,7 @@ impl StageParams {
                         tone_curve: Some(ToneCurve::BASE_V4),
                         tone: edits.tone,
                         lut: edits.lut.filter(LookLut::is_active),
+                        curves: edits.curves.active(),
                         lens_vignetting: None,
                         post_crop_vignette: post_crop_vignette(edits),
                         masks: final_masks(&edits),
@@ -590,6 +597,7 @@ impl StageParams {
                         tone_curve: Some(ToneCurve::BASE_V4),
                         tone: edits.tone,
                         lut: edits.lut.filter(LookLut::is_active),
+                        curves: edits.curves.active(),
                         lens_vignetting,
                         post_crop_vignette: post_crop_vignette(edits),
                         masks: final_masks(&edits),
@@ -614,6 +622,7 @@ impl StageParams {
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
             lut: None,
+            curves: None,
             lens_vignetting: None,
             post_crop_vignette: None,
             masks: LocalMasks::NONE,

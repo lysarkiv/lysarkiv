@@ -9,9 +9,10 @@ use std::fmt;
 use std::path::Path;
 
 use develop_settings::{
-    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, DevelopSettings, Geometry,
-    LutAdjustments, LutInput, Section, SettingsError, WhiteBalanceMode, luts,
+    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, CurveChannel, DevelopSettings,
+    Geometry, LutAdjustments, LutInput, Section, SettingsError, WhiteBalanceMode, luts,
 };
+use image_domain::MAX_CURVE_POINTS;
 use raw_loader::PixelRect;
 
 pub use render_core::export;
@@ -460,6 +461,59 @@ pub fn apply_vignette_style(settings: &mut DevelopSettings, name: &str) -> Resul
     Ok(())
 }
 
+/// Sets a Tone Curve point curve (#248) from `CHANNEL=X:Y,X:Y,…`:
+/// `CHANNEL` is `rgb` (the master curve), `red`, `green` or `blue`, and
+/// each point an input and output in `0..=255`, as Lightroom shows them.
+/// `CHANNEL=off` straightens it again.
+pub fn apply_curve(settings: &mut DevelopSettings, text: &str) -> Result<(), CliError> {
+    let invalid = || {
+        CliError::InvalidCurve(format!(
+            "expected --curve CHANNEL=X:Y,X:Y,… (2 to {MAX_CURVE_POINTS} points) with CHANNEL rgb, red, green or blue and X, Y in 0..255, got '{text}'"
+        ))
+    };
+    let (channel, points) = text.split_once('=').ok_or_else(invalid)?;
+    let channel = CurveChannel::from_id(channel.trim())
+        .filter(|channel| *channel != CurveChannel::Parametric)
+        .ok_or_else(invalid)?;
+    let points = develop_settings::parse_curve_points(points).ok_or_else(invalid)?;
+    settings
+        .adjustments
+        .tone_curve
+        .set_points(channel, &points)?;
+    Ok(())
+}
+
+/// Sets the parametric Tone Curve's splits (#248) from `S,M,H` in percent
+/// (Lightroom's 25,50,75 by default), each at least 5 apart.
+pub fn apply_curve_splits(settings: &mut DevelopSettings, text: &str) -> Result<(), CliError> {
+    let invalid = || {
+        CliError::InvalidCurve(format!(
+            "expected --curve-splits S,M,H in percent, increasing, 5..95 and at least 5 apart, got '{text}'"
+        ))
+    };
+    let values: Vec<f32> = text
+        .split(',')
+        .map(|part| part.trim().parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid())?;
+    let [shadow, midtone, highlight] = values[..] else {
+        return Err(invalid());
+    };
+    let gap = image_domain::ParametricCurve::SPLIT_GAP;
+    if !(image_domain::ParametricCurve::SPLIT_MIN <= shadow
+        && shadow + gap <= midtone
+        && midtone + gap <= highlight
+        && highlight <= image_domain::ParametricCurve::SPLIT_MAX)
+    {
+        return Err(invalid());
+    }
+    settings
+        .adjustments
+        .tone_curve
+        .set_splits([shadow, midtone, highlight]);
+    Ok(())
+}
+
 fn white_balance_name(mode: WhiteBalanceMode) -> String {
     mode.label().to_lowercase().replace(' ', "_")
 }
@@ -490,6 +544,7 @@ pub enum CliError {
     InvalidGeometry(String),
     InvalidSpot(String),
     InvalidMask(String),
+    InvalidCurve(String),
     Io {
         path: String,
         source: std::io::Error,
@@ -573,7 +628,8 @@ impl fmt::Display for CliError {
             }
             Self::InvalidGeometry(message)
             | Self::InvalidSpot(message)
-            | Self::InvalidMask(message) => formatter.write_str(message),
+            | Self::InvalidMask(message)
+            | Self::InvalidCurve(message) => formatter.write_str(message),
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
         }
@@ -597,6 +653,42 @@ impl From<png::EncodingError> for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curves_and_splits_are_parsed_in_lightrooms_units() {
+        let mut settings = DevelopSettings::default();
+        apply_curve(&mut settings, "rgb=0:0,34:40,125:125,255:255").expect("rgb");
+        apply_curve(&mut settings, "blue=0:0, 41:24 ,255:255").expect("blue");
+        apply_curve_splits(&mut settings, "20,42,72").expect("splits");
+        apply_assignment(&mut settings, "tone_curve.shadows=-20").expect("shadows");
+        let curve = &settings.adjustments.tone_curve;
+        assert_eq!(curve.point[1], [34.0, 40.0]);
+        assert_eq!(curve.blue, vec![[0.0, 0.0], [41.0, 24.0], [255.0, 255.0]]);
+        assert_eq!(curve.splits(), [20.0, 42.0, 72.0]);
+        assert_eq!(curve.shadows, -20.0);
+        assert_eq!(settings.adjustments.light.shadows, 0.0);
+        apply_curve(&mut settings, "blue=off").expect("off");
+        assert!(settings.adjustments.tone_curve.blue.is_empty());
+        for bad in [
+            "rgb",
+            "parametric=0:0,255:255",
+            "rgb=0:0",
+            "rgb=0:0,300:255",
+            "rgb=0,0,255,255",
+            "purple=0:0,255:255",
+        ] {
+            assert!(
+                matches!(
+                    apply_curve(&mut settings, bad),
+                    Err(CliError::InvalidCurve(_))
+                ),
+                "{bad}"
+            );
+        }
+        for bad in ["18,40", "40,18,70", "2,40,70", "18,20,70", "a,b,c"] {
+            assert!(apply_curve_splits(&mut settings, bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_lut_is_read_named_guessed_and_weakened_after_it() {

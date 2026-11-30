@@ -310,14 +310,19 @@ const LAYOUT_VERSION: u32 = 2;
 /// Effects heading added. Lens (#204), whose groups (Profile corrections,
 /// Distortion, Vignetting Correction) take a row each and whose heading
 /// names what is changed while collapsed; the crop tool shows its
-/// corrections too. And the disclosures: Presence's Detail (#172), which
+/// corrections too. The Tone Curve (#248), whose editor is taller than a
+/// slider row and whose heading names its edited curves while collapsed;
+/// it sits below Effects (with Calibration after it), so its heading
+/// scrolls beneath a 13" screen rather than Effects'. And the disclosures:
+/// Presence's Detail (#172), which
 /// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
 /// Correction, Lens ▸ Defringe (#173) and the post-crop vignette's Detail
 /// (#189). The Colour Mixer and Calibration (#249) too, whose headings name
 /// the bands and primaries changed while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 10] = [
+pub const COLLAPSED_BY_DEFAULT: [&str; 11] = [
     "lut",
     "color_mixer",
+    "tone_curve",
     "calibration",
     "effects",
     "transform",
@@ -922,7 +927,8 @@ pub fn install(
             "section",
             ParamKind::choice(&ids),
             "The heading: histogram, presets, white_balance, light, color, black_white, \
-             lut, sharpening, presence, transform, lens or all (lut starts collapsed).",
+             lut, sharpening, presence, transform, lens, effects, tone_curve or all (lut \
+             and tone_curve start collapsed).",
         ))
         .param(ParamSpec::optional(
             "expanded",

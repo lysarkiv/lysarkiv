@@ -27,6 +27,7 @@ mod settings_sync;
 mod spots;
 mod state;
 mod survey;
+mod tone_curve;
 #[cfg(test)]
 mod ui_check;
 mod window_chrome;
@@ -460,6 +461,8 @@ struct Editor {
     presets: RefCell<presets::PresetController>,
     /// The Colour Mixer's view and target tool (#249), for the app session.
     mixer: RefCell<colour_mixer::MixerUi>,
+    /// The Tone Curve editor's drag, on the plot or the photo (#248).
+    curve_tool: tone_curve::CurveTool,
 }
 
 type FramingListener = Box<dyn Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>)>;
@@ -512,6 +515,7 @@ impl Editor {
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             presets: RefCell::new(presets::PresetController::default()),
             mixer: RefCell::new(colour_mixer::MixerUi::default()),
+            curve_tool: tone_curve::CurveTool::default(),
         }
     }
 
@@ -876,6 +880,7 @@ impl Editor {
         app.global::<VignetteState>()
             .set_style_index(i32::try_from(index).unwrap_or_default());
         lut::sync(app, &edits, &self.luts.borrow());
+        tone_curve::sync(app, &edits);
         sync_lens(app, &edits, self.develop.lens_profiles());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());
         app.set_process_version(process_number(edits.process_version()));
@@ -1018,6 +1023,7 @@ fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     app.on_undo(move || handler.undo());
     let handler = Rc::clone(editor);
     app.on_redo(move || handler.redo());
+    tone_curve::install(app, editor);
     commands::install(app, &editor.commands);
     commands::develop::register(&editor.commands, app, editor);
     colour_mixer::install(app, editor);
@@ -1049,8 +1055,11 @@ fn install_white_balance(app: &AppWindow, editor: &Rc<Editor>) {
     state.on_toggle_picker(move || {
         let enabled = ui.upgrade().is_some_and(|app| app.get_controls_enabled());
         let picking = !handler.develop.is_picking() && enabled && !handler.develop.is_crop_mode();
-        if picking && handler.mixer_targeting() {
-            handler.set_mixer_target(false);
+        if picking {
+            handler.set_curve_targeting(false);
+            if handler.mixer_targeting() {
+                handler.set_mixer_target(false);
+            }
         }
         handler.develop.set_picking(picking);
         if let Some(app) = ui.upgrade()

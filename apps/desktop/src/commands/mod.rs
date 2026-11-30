@@ -26,6 +26,7 @@ pub mod output;
 pub mod previews;
 mod registry;
 pub mod relink;
+mod tone_curve;
 
 use std::rc::Rc;
 
@@ -383,6 +384,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "L", "develop.preset.focus", ""),
     key("develop", "Escape", "develop.color_mixer.target_cancel", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
+    key("develop", "Escape", "develop.tone_curve.target_cancel", ""),
     key("develop", "W", "develop.pick_white_balance", ""),
     key("develop", "Left", "nav.step", r#"{"delta":-1}"#),
     key("develop", "Right", "nav.step", r#"{"delta":1}"#),

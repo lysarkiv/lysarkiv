@@ -84,6 +84,30 @@ struct Frame {
     overlay_parts: array<vec4<f32>, 20>,
     // Calibration and the Colour Mixer (display.wgsl, #249)
     colour: Colour,
+    // The Tone Curve (#248, `image_domain::CurveTable`), on when
+    // curves_info.x is 1: 257 samples of the composed red, green and blue
+    // curves (and the master in w) at inputs 0, 1/256, …, 1
+    curves_info: vec4<f32>,
+    curves: array<vec4<f32>, 257>,
+}
+
+// One channel of the Tone Curve: the table's column `channel`,
+// interpolated linearly at `value` (`image_domain::CurveTable::apply`).
+fn curve_channel(value: f32, channel: i32) -> f32 {
+    let position = clamp(value, 0.0, 1.0) * 256.0;
+    let index = min(u32(floor(position)), 255u);
+    let low = frame.curves[index][channel];
+    let high = frame.curves[index + 1u][channel];
+    return low + (high - low) * (position - f32(index));
+}
+
+// The Tone Curve (#248) on encoded display values, after the LUT.
+fn tone_curves(encoded: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        curve_channel(encoded.r, 0),
+        curve_channel(encoded.g, 1),
+        curve_channel(encoded.b, 2),
+    );
 }
 
 // `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
@@ -434,6 +458,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let adjusted = adjust(mixed, tone_a, tone_b);
     let encoded = display(adjusted, frame.curve_a, frame.curve_b);
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
+    if frame.curves_info.x != 0.0 {
+        shown = tone_curves(shown);
+    }
     if frame.vignette_c.w != 0.0 && !vignetted_scene {
         shown = vignetted(shown, vignette_mask(input.position.xy));
     }

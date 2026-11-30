@@ -10,6 +10,7 @@ use crate::settings::{
     Adjustments, BlackWhiteAdjustments, DevelopSettings, LutAdjustments, WhiteBalanceAdjustments,
     sanitized_geometry,
 };
+use crate::tone_curve::ToneCurveAdjustments;
 use crate::transfer::{SettingsTransfer, guides_after};
 
 /// One photo's committed settings, its in-progress live preview, and its
@@ -164,6 +165,29 @@ impl EditDocument {
         self.live = self.committed.clone();
         self.live.adjustments.lut = lut;
         self.commit(label)
+    }
+
+    /// Replaces the live Tone Curve (#248: a point or split drag on the
+    /// curve) without recording history; [`Self::commit`] records it when
+    /// the drag ends. The amounts are clamped and the splits and points
+    /// sanitised, as loading would.
+    pub fn preview_tone_curve(&mut self, curve: ToneCurveAdjustments) -> Result<(), SettingsError> {
+        self.live.adjustments.tone_curve = sanitized_tone_curve(curve)?;
+        Ok(())
+    }
+
+    /// Replaces the Tone Curve (#248: a point added or removed, a channel
+    /// reset) as one committed step labelled `label`, discarding any
+    /// preview. Returns `false` when nothing changed.
+    pub fn set_tone_curve(
+        &mut self,
+        curve: ToneCurveAdjustments,
+        label: impl Into<String>,
+    ) -> Result<bool, SettingsError> {
+        let curve = sanitized_tone_curve(curve)?;
+        self.live = self.committed.clone();
+        self.live.adjustments.tone_curve = curve;
+        Ok(self.commit(label))
     }
 
     /// Sets the post-crop vignette's style (#197) as one committed step,
@@ -396,6 +420,30 @@ impl Default for EditDocument {
     }
 }
 
+/// The curve as a loaded document would hold it: amounts in range, splits
+/// in order, points sanitised.
+fn sanitized_tone_curve(
+    mut curve: ToneCurveAdjustments,
+) -> Result<ToneCurveAdjustments, SettingsError> {
+    for value in [
+        &mut curve.highlights,
+        &mut curve.lights,
+        &mut curve.darks,
+        &mut curve.shadows,
+    ] {
+        if !value.is_finite() {
+            return Err(SettingsError::NonFiniteValue {
+                control: "tone_curve",
+            });
+        }
+        *value = value.clamp(
+            image_domain::ParametricCurve::AMOUNT_MIN,
+            image_domain::ParametricCurve::AMOUNT_MAX,
+        );
+    }
+    curve.sanitized()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -459,6 +507,51 @@ pub(crate) mod tests {
         assert!(document.committed().adjustments.white_balance.is_as_shot());
         assert!(document.undo());
         assert_eq!(document.committed().adjustments.white_balance, daylight);
+    }
+
+    #[test]
+    fn a_curve_drag_is_one_step_and_set_tone_curve_skips_no_ops() {
+        use crate::CurveChannel;
+
+        let mut document = EditDocument::default();
+        let mut curve = ToneCurveAdjustments::default();
+        for y in [40.0, 45.0, 52.4] {
+            curve
+                .set_points(CurveChannel::Rgb, &[[0.0, 0.0], [36.0, y], [255.0, 255.0]])
+                .expect("finite");
+            document.preview_tone_curve(curve.clone()).expect("preview");
+        }
+        assert!(document.history().is_empty());
+        assert!(document.commit("Tone Curve"));
+        assert_eq!(
+            document.committed().adjustments.tone_curve.point,
+            vec![[0.0, 0.0], [36.0, 52.0], [255.0, 255.0]]
+        );
+
+        let committed = document.committed().adjustments.tone_curve.clone();
+        assert!(
+            !document
+                .set_tone_curve(committed, "Tone Curve")
+                .expect("set")
+        );
+        let mut wild = ToneCurveAdjustments {
+            darks: 250.0,
+            ..ToneCurveAdjustments::default()
+        };
+        wild.shadow_split = 90.0;
+        assert!(document.set_tone_curve(wild, "Tone Curve").expect("set"));
+        let curve = &document.committed().adjustments.tone_curve;
+        assert_eq!(curve.darks, 100.0);
+        assert!(curve.point.is_empty());
+        assert_eq!(curve.splits(), [45.0, 50.0, 75.0]);
+        let nan = ToneCurveAdjustments {
+            lights: f32::NAN,
+            ..ToneCurveAdjustments::default()
+        };
+        assert!(document.preview_tone_curve(nan).is_err());
+        assert_eq!(document.history().len(), 2);
+        assert!(document.reset_section(Section::ToneCurve));
+        assert!(document.committed().adjustments.tone_curve.is_default());
     }
 
     #[test]
@@ -631,6 +724,9 @@ pub(crate) mod tests {
         // A LUT (#81), every field off its default (the strength control's
         // maximum is its default, so the loop above leaves it there).
         adjustments.lut = lut();
+        // The Tone Curve's splits and points (#248); the loop above set
+        // its region amounts.
+        crate::tone_curve::tests::shape_like_preset(&mut adjustments.tone_curve);
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments,

@@ -15,6 +15,7 @@ use crate::error::SettingsError;
 use crate::guides::PerspectiveGuides;
 use crate::masks::{Mask, local_masks, rendered_masks, sanitized_masks};
 use crate::registry::CONTROLS;
+use crate::tone_curve::ToneCurveAdjustments;
 
 /// The serialization schema written by this build.
 ///
@@ -138,8 +139,17 @@ use crate::registry::CONTROLS;
 ///   `lens.defringe_*` is dropped); the defaults are not written, so
 ///   documents keep their shape (and their render keys).
 ///
-/// - 19: reserved for the tone curve (#248), which lands in a parallel
-///   lane; until then the 18 → 19 step only renumbers.
+/// - 19: adds the Tone Curve (#248), `adjustments.tone_curve`: the
+///   parametric curve's `highlights`, `lights`, `darks` and `shadows`
+///   (`-100..=100`) and its `shadow_split`, `midtone_split` and
+///   `highlight_split` (percent), and the point curves `point`, `red`,
+///   `green` and `blue` (`[input, output]` pairs in `0..=255`), in
+///   Lightroom's units (see [`ToneCurveAdjustments`]). It applies under
+///   every process, after the LUT. Older builds must not load these
+///   documents, since dropping the curve would change the picture. Schema
+///   18 documents migrate unchanged, without a curve (a stray `tone_curve`
+///   is dropped); the defaults are not written, so documents keep their
+///   shape (and their render keys).
 /// - 20: adds the Colour Mixer and Calibration (#249),
 ///   `adjustments.color_mixer.{red,orange,yellow,green,aqua,blue,purple,
 ///   magenta}_{hue,saturation,luminance}` and
@@ -210,6 +220,9 @@ pub struct Adjustments {
     /// The Colour Mixer (#249). Omitted while neutral.
     #[serde(skip_serializing_if = "ColorMixerAdjustments::is_default")]
     pub color_mixer: ColorMixerAdjustments,
+    /// The Tone Curve (#248). Omitted while it is the default.
+    #[serde(skip_serializing_if = "ToneCurveAdjustments::is_default")]
+    pub tone_curve: ToneCurveAdjustments,
     /// Black & white (#130). Omitted while off with a neutral mix.
     #[serde(skip_serializing_if = "BlackWhiteAdjustments::is_default")]
     pub black_white: BlackWhiteAdjustments,
@@ -1317,6 +1330,7 @@ impl DevelopSettings {
         .with_presence(self.adjustments.detail.presence())
         .with_spots(Spots::new(&self.adjustments.spots)?)
         .with_lut(self.adjustments.lut.look())
+        .with_curves(self.adjustments.tone_curve.curves())
         .with_lens_vignetting(self.adjustments.lens.vignetting())
         .with_defringe(self.adjustments.lens.defringe())
         .with_post_crop_vignette(self.adjustments.effects.vignette())
@@ -1375,6 +1389,7 @@ impl DevelopSettings {
         self.adjustments.spots = sanitized_spots(&self.adjustments.spots)?;
         self.adjustments.masks = sanitized_masks(&self.adjustments.masks);
         self.adjustments.lut = sanitized_lut(self.adjustments.lut)?;
+        self.adjustments.tone_curve = self.adjustments.tone_curve.sanitized()?;
         Ok(self)
     }
 }
@@ -1647,9 +1662,16 @@ fn migrate_17_to_18(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
-/// Schema 18 → 19 is reserved for the tone curve (#248), which lands in a
-/// parallel lane; until then it only renumbers.
+/// Schema 18 → 19 adds the Tone Curve (#248), none when absent. A stray
+/// `tone_curve` that schema 18 ignored is dropped rather than given
+/// meaning.
 fn migrate_18_to_19(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("tone_curve");
+    }
     value["schema_version"] = 19.into();
     value
 }
@@ -2416,6 +2438,98 @@ mod tests {
         assert_eq!(clamped.adjustments.color_mixer.aqua_hue, 100.0);
         assert_eq!(clamped.adjustments.color_mixer.green_luminance, -100.0);
         assert_eq!(clamped.adjustments.calibration.blue_saturation, 100.0);
+
+        // The chain 18 → 19 → 20 (#248 then #249): a schema 19 document's
+        // Tone Curve is kept, and only the stray mixer and calibration go;
+        // schema 18 had neither, so a stray curve goes too.
+        let curve_19 = r#"{"schema_version":19,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"tone_curve":{"shadows":-20.0},"color_mixer":{"red_hue":40},"calibration":{"red_hue":9}}}"#;
+        let migrated = DevelopSettings::decode(curve_19).expect("migrate 19");
+        assert_eq!(migrated.adjustments.tone_curve.shadows, -20.0);
+        assert!(migrated.adjustments.color_mixer.is_default());
+        assert!(migrated.adjustments.calibration.is_default());
+        assert_eq!(
+            migrated.encode(),
+            r#"{"schema_version":20,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"tone_curve":{"shadows":-20.0}}}"#
+        );
+        let curve_18 = curve_19.replace(r#""schema_version":19"#, r#""schema_version":18"#);
+        let migrated = DevelopSettings::decode(&curve_18).expect("migrate 18");
+        assert!(migrated.adjustments.tone_curve.is_default());
+        assert!(migrated.adjustments.color_mixer.is_default());
+        assert_eq!(
+            migrated.encode(),
+            r#"{"schema_version":20,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+        );
+    }
+
+    /// Schema 19 adds the Tone Curve (#248): written only when edited, in
+    /// Lightroom's units; it reaches the render parameters and moves the
+    /// render key; schema 18 documents load without one.
+    #[test]
+    fn the_tone_curve_round_trips_and_schema_18_has_none() {
+        use crate::CurveChannel;
+
+        let plain = DevelopSettings {
+            process_version: ProcessVersion::V13,
+            ..DevelopSettings::default()
+        };
+        let plain_encoded = plain.encode();
+        assert!(!plain_encoded.contains("tone_curve"), "{plain_encoded}");
+        assert!(
+            plain
+                .to_edit_parameters()
+                .expect("valid")
+                .curves
+                .is_identity()
+        );
+
+        let mut settings = plain.clone();
+        settings.adjustments.tone_curve = crate::tone_curve::tests::preset();
+        let encoded = settings.encode();
+        assert!(
+            encoded.contains(r#""tone_curve":{"lights":12.0,"darks":-10.0,"shadows":-16.0,"shadow_split":20.0,"midtone_split":42.0,"highlight_split":72.0,"point":[[0.0,0.0],[34.0, 40.0],[125.0, 125.0],[255.0,255.0]],"red":"#),
+            "{encoded}"
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        assert_ne!(decoded.render_key(), plain.render_key());
+        let curves = decoded.to_edit_parameters().expect("valid").curves;
+        assert_eq!(curves.parametric.splits, [20.0, 42.0, 72.0]);
+        assert_eq!(
+            curves.point_curve(CurveChannel::Blue).unwrap().points()[2],
+            [112, 122]
+        );
+        assert!(!curves.is_identity());
+
+        // Loading canonicalises: amounts clamped, splits ordered and apart,
+        // points rounded, sorted and deduplicated.
+        let loose = DevelopSettings::decode(
+            r#"{"schema_version":19,"adjustments":{"tone_curve":{"lights":300,"shadow_split":60,"midtone_split":40,"point":[[255,250.4],[0,0],[0,9],[40.6,50]]}}}"#,
+        )
+        .expect("loads");
+        let curve = &loose.adjustments.tone_curve;
+        assert_eq!(curve.lights, 100.0);
+        assert_eq!(curve.splits(), [35.0, 40.0, 75.0]);
+        assert_eq!(curve.point, vec![[0.0, 0.0], [41.0, 50.0], [255.0, 250.0]]);
+        assert!(matches!(
+            DevelopSettings::decode(
+                r#"{"schema_version":19,"adjustments":{"tone_curve":{"point":[[0,0],[1e40,2]]}}}"#
+            ),
+            Err(SettingsError::NonFiniteValue { .. })
+        ));
+
+        // Resetting the section returns the document to its plain shape.
+        crate::Section::ToneCurve.reset(&mut settings.adjustments);
+        assert_eq!(settings.encode(), plain_encoded);
+        assert_eq!(settings.render_key(), plain.render_key());
+
+        // Schema 18 had no curve: a stray one is dropped.
+        let schema_18 = r#"{"schema_version":18,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"tone_curve":{"shadows":-20}}}"#;
+        let migrated = DevelopSettings::decode(schema_18).expect("migrate");
+        assert!(migrated.adjustments.tone_curve.is_default());
+        assert_eq!(
+            migrated.encode(),
+            r#"{"schema_version":20,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+        );
     }
 
     /// Schema 16 widens the vignettes' amounts to ±200 (#204): a schema 15

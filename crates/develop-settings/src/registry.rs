@@ -34,6 +34,10 @@ impl ControlId {
     pub const BLACKS: Self = Self("light.blacks");
     pub const VIBRANCE: Self = Self("color.vibrance");
     pub const SATURATION: Self = Self("color.saturation");
+    pub const CURVE_HIGHLIGHTS: Self = Self("tone_curve.highlights");
+    pub const CURVE_LIGHTS: Self = Self("tone_curve.lights");
+    pub const CURVE_DARKS: Self = Self("tone_curve.darks");
+    pub const CURVE_SHADOWS: Self = Self("tone_curve.shadows");
     pub const BW_RED: Self = Self("black_white.red");
     pub const BW_ORANGE: Self = Self("black_white.orange");
     pub const BW_YELLOW: Self = Self("black_white.yellow");
@@ -107,6 +111,10 @@ pub enum Section {
     /// The Colour Mixer (#249, [`Adjustments::color_mixer`]): the eight
     /// hue bands' Hue, Saturation and Luminance.
     ColorMixer,
+    /// The Tone Curve (#248, [`Adjustments::tone_curve`]): the parametric
+    /// curve's four region amounts (controls), its splits and the point
+    /// curves (structured values, edited on the curve).
+    ToneCurve,
     /// Black & white (#130): whether the photo is converted, and the
     /// per-hue mix ([`Adjustments::black_white`]).
     BlackWhite,
@@ -146,11 +154,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
         Self::ColorMixer,
+        Self::ToneCurve,
         Self::BlackWhite,
         Self::Lut,
         Self::Detail,
@@ -168,6 +177,7 @@ impl Section {
             Self::Light => "light",
             Self::Color => "color",
             Self::ColorMixer => "color_mixer",
+            Self::ToneCurve => "tone_curve",
             Self::BlackWhite => "black_white",
             Self::Lut => "lut",
             Self::Detail => "detail",
@@ -186,6 +196,7 @@ impl Section {
             Self::Light => "Light",
             Self::Color => "Colour",
             Self::ColorMixer => "Colour Mixer",
+            Self::ToneCurve => "Tone Curve",
             Self::BlackWhite => "Black & White",
             Self::Lut => "LUT",
             Self::Detail => "Detail",
@@ -213,6 +224,7 @@ impl Section {
             }
             Self::Lens => adjustments.geometry.profile_corrections = true,
             Self::BlackWhite => adjustments.black_white = Default::default(),
+            Self::ToneCurve => adjustments.tone_curve = Default::default(),
             Self::Lut => adjustments.lut = Default::default(),
             Self::Spots => adjustments.spots.clear(),
             Self::Masks => adjustments.masks.clear(),
@@ -233,6 +245,7 @@ impl Section {
                 .is_default(),
                 Self::Lens => adjustments.geometry.profile_corrections,
                 Self::BlackWhite => adjustments.black_white.is_default(),
+                Self::ToneCurve => adjustments.tone_curve.is_default(),
                 Self::Lut => adjustments.lut.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
                 Self::Masks => adjustments.masks.is_empty(),
@@ -259,6 +272,9 @@ impl Section {
             Self::Effects => to.effects.vignette_style = from.effects.vignette_style,
             // Whether the photo is black and white travels with its mix.
             Self::BlackWhite => to.black_white = from.black_white.clone(),
+            // The curve travels whole: its splits and points with its
+            // amounts.
+            Self::ToneCurve => to.tone_curve = from.tone_curve.clone(),
             // A look travels whole: the LUT, its input and its strength.
             Self::Lut => to.lut = from.lut.clone(),
             Self::Geometry => {
@@ -287,6 +303,7 @@ impl Section {
             Self::WhiteBalance
             | Self::Effects
             | Self::BlackWhite
+            | Self::ToneCurve
             | Self::Lut
             | Self::Geometry
             | Self::Lens
@@ -439,6 +456,29 @@ macro_rules! calibration_control {
             kind: ControlKind::Value,
             getter: |adjustments| adjustments.calibration.$field,
             setter: |adjustments, value| adjustments.calibration.$field = value,
+        }
+    };
+}
+
+/// A Tone Curve region amount (#248): `-100..=100` in whole steps,
+/// neutral 0, stored in [`Adjustments::tone_curve`] and evaluated by
+/// `image_domain::ParametricCurve` on the display values.
+macro_rules! curve_control {
+    ($id:expr, $label:literal, $field:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::ToneCurve,
+            group: Section::ToneCurve.label(),
+            minimum: image_domain::ParametricCurve::AMOUNT_MIN,
+            maximum: image_domain::ParametricCurve::AMOUNT_MAX,
+            default: 0.0,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.tone_curve.$field,
+            setter: |adjustments, value| adjustments.tone_curve.$field = value,
         }
     };
 }
@@ -947,6 +987,14 @@ pub static CONTROLS: &[ControlSpec] = &[
         highlights,
         PERCENT
     ),
+    // The Tone Curve (#248) below Effects (Calibration, #249, after it): its heading
+    // would push Effects off a 13" screen with the histogram collapsed.
+    // Lightroom's order within it: the regions from the top of the curve
+    // down.
+    curve_control!(ControlId::CURVE_HIGHLIGHTS, "Curve Highlights", highlights),
+    curve_control!(ControlId::CURVE_LIGHTS, "Curve Lights", lights),
+    curve_control!(ControlId::CURVE_DARKS, "Curve Darks", darks),
+    curve_control!(ControlId::CURVE_SHADOWS, "Curve Shadows", shadows),
     calibration_control!("Shadows Tint", shadows_tint),
     calibration_control!("Red Primary Hue", red_hue),
     calibration_control!("Red Primary Saturation", red_saturation),
@@ -1333,6 +1381,7 @@ mod tests {
                 "light",
                 "color",
                 "color_mixer",
+                "tone_curve",
                 "black_white",
                 "lut",
                 "detail",
