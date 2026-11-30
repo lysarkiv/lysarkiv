@@ -681,6 +681,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-profiles"
+version = "0.1.0"
+dependencies = [
+ "image-domain",
+ "sha2",
+]
+
+[[package]]
 name = "catalog-sqlite"
 version = "0.1.0"
 dependencies = [
