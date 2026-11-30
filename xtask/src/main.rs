@@ -41,6 +41,16 @@ Commands:
   help-html [DIR]
       Render the User Guide as the bundle's offline help into DIR
       (target/help by default), to preview it without a bundle.
+  style-lab [--run] [all|export|measure|record] [--out DIR] [--size 13in|27in]
+      The style lab (#260): candidate fonts, sliders, buttons, focus,
+      icons, section rhythm, std widgets and motion for the Develop UI
+      (#158), as variants A, B and C, drawn by Slint from the app's theme.
+      By default measures the motion variants on a headless Develop bench
+      (feel.md, feel.json), exports every page in Graphite and Warm at the
+      13\" and 27\" window sizes at 2x with a contact sheet each, and
+      records the motion variants as mp4 (with ffmpeg), into
+      target/style-lab. --run opens the lab as a live window on the app's
+      renderer instead (1-8 pages, T theme, S saves a snapshot).
   control-demo [--no-build] [--keep-open] [--folder PATH] [--only offline|relink|lightroom-offline|presets-help]
       Launch the debug desktop app with its control channel (#30) in
       target/control-demo and walk through v0.1 as a person would: open the
@@ -65,6 +75,32 @@ Commands:
 The bundle is for local testing only; binary distribution is blocked until
 the Slint and rawler obligations in docs/legal/dependency-policy.md are met.";
 
+/// Runs the style lab (#260) in release mode with `arguments`.
+fn style_lab(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("xtask is not inside the workspace")?;
+    let status =
+        std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .current_dir(root)
+            .args([
+                "run",
+                "--release",
+                "--locked",
+                "-q",
+                "-p",
+                "photo-workflow-style-lab",
+                "--",
+            ])
+            .args(arguments)
+            .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("the style lab failed: {status}").into())
+    }
+}
+
 fn main() {
     if let Err(error) = run(std::env::args().skip(1).collect()) {
         eprintln!("xtask error: {error}");
@@ -79,6 +115,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some("bundle-mac") => bundle::run(bundle::Options::parse(arguments)?),
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
         Some("control") => control_demo::request(arguments),
+        Some("style-lab") => style_lab(arguments),
         Some("help-html") => {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()

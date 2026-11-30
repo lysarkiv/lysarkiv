@@ -1,0 +1,603 @@
+// The style lab's pages for how things look (#260): Font, Sliders,
+// Buttons and Focus. Each page sets A, B and C side by side, drawn with
+// real Develop labels and values from the control registry.
+
+import { Button } from "std-widgets.slint";
+import { Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { IconButton, ToolButton } from "../../desktop/ui/layout.slint";
+import { CropButton, FooterButton } from "../../desktop/ui/crop.slint";
+import { DialogButton } from "../../desktop/ui/settings-sync.slint";
+import { Caption, Group, LabControl, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
+import { LabButton, LabSwitch } from "lab-controls.slint";
+import { LabSectionHeading } from "lab-section.slint";
+import { LabSliderRow } from "lab-slider.slint";
+import { PhosphorRegular } from "@lab-icons";
+
+// A strip of the Develop panel, as wide as its controls.
+export component PanelSample inherits Rectangle {
+    width: Metrics.panel-width;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    border-radius: Metrics.radius-sm;
+    VerticalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-xs + Metrics.scroll-gutter;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: 0px;
+        @children
+    }
+}
+
+// A state's caption beside a slider row in that state.
+component StateRow inherits HorizontalLayout {
+    in property <string> state;
+    in property <int> variant;
+    in property <LabControl> control;
+    in property <bool> at-default: false;
+    in property <bool> enabled: true;
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    in property <int> focus-style: root.variant == 0 ? 0 : LabState.focus-style;
+    spacing: Metrics.space-sm;
+    Caption {
+        width: Metrics.control-label-width;
+        text: root.state;
+    }
+    PanelSample {
+        LabSliderRow {
+            variant: root.variant;
+            control: root.control;
+            at-default: root.at-default;
+            enabled: root.enabled;
+            show-hover: root.show-hover;
+            show-pressed: root.show-pressed;
+            show-focus: root.show-focus;
+            focus-style: root.focus-style;
+        }
+    }
+}
+
+// --- Font -----------------------------------------------------------------
+
+component FontSample inherits VerticalLayout {
+    in property <string> family;
+    in property <string> numeric;
+    in property <length> small;
+    in property <length> body;
+    in property <length> title;
+    in property <length> value-width: Metrics.control-value-width;
+    spacing: Metrics.space-md;
+
+    Group {
+        label: "Develop panel";
+        PanelSample {
+            LabSectionHeading {
+                text: "WHITE BALANCE";
+                family: root.family;
+            }
+            for control in LabData.white-balance: LabSliderRow {
+                variant: 0;
+                control: control;
+                label-family: root.family;
+                value-family: root.numeric;
+                label-size: root.body;
+                value-size: root.body;
+                value-width: root.value-width;
+            }
+            LabSectionHeading {
+                text: "LIGHT";
+                family: root.family;
+            }
+            for control in LabData.light: LabSliderRow {
+                variant: 0;
+                control: control;
+                label-family: root.family;
+                value-family: root.numeric;
+                label-size: root.body;
+                value-size: root.body;
+                value-width: root.value-width;
+            }
+        }
+    }
+    // Values one under the other, as a drag changes them: tabular figures
+    // keep the digits in columns, so a value never shuffles sideways.
+    Group {
+        label: "Values while dragging";
+        HorizontalLayout {
+            spacing: Metrics.space-lg;
+            alignment: start;
+            for column in [
+                [-1.11, 0.35, 1.08, 4.00, -0.47],
+                [3250, 4800, 5600, 11100, 7400],
+                [12, -8, 41, 0, -150],
+            ]: VerticalLayout {
+                property <string> control-id: column[1] > 1000 ? "white_balance.temperature" : column[4] < -100 ? "white_balance.tint" : "light.exposure";
+                for value in column: Text {
+                    width: Metrics.control-value-width * 1.4;
+                    text: LabData.format(parent.control-id, value);
+                    color: Palette.text;
+                    font-family: root.numeric;
+                    font-size: root.body;
+                    font-weight: Metrics.weight-strong;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+    }
+    Group {
+        label: "Text";
+        Text {
+            text: "Develop · DSCF4127.RAF";
+            color: Palette.text;
+            font-family: root.family;
+            font-size: root.title;
+            font-weight: Metrics.weight-strong;
+        }
+        Text {
+            text: "Copy Settings…   Paste Settings   Reset All   Auto Tone";
+            color: Palette.text;
+            font-family: root.family;
+            font-size: root.body;
+        }
+        Text {
+            text: "Process 12 · ISO 400 · 1/250 s · f/2.8 · 23 mm · 26 Apr 2026 18:42";
+            color: Palette.muted;
+            font-family: root.family;
+            font-size: root.small;
+        }
+        Text {
+            text: "The quick brown fox jumps over the lazy dog: 0123456789";
+            color: Palette.muted;
+            font-family: root.family;
+            font-size: root.small;
+        }
+    }
+}
+
+export component FontPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Font";
+        note: "The UI typeface and its sizes. Values use tabular figures in B and C, so digits line up and a dragged value keeps still.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Today: system font (Helvetica)";
+            note: "11 / 12 / 14 px; proportional figures, so values shift as they change.";
+            FontSample {
+                small: Metrics.font-sm;
+                body: Metrics.font-body;
+                title: Metrics.font-title;
+            }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Inter, same sizes";
+            note: "Inter 4.1 at 11 / 12 / 14 px; values in Inter's tabular figures, in a 60 px column (today 50 px).";
+            FontSample {
+                value-width: Metrics.lab-value-width-inter;
+                family: Metrics.lab-font-family;
+                numeric: Metrics.lab-font-numeric;
+                small: Metrics.font-sm;
+                body: Metrics.font-body;
+                title: Metrics.font-title;
+            }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Inter, one step larger";
+            note: "Inter 4.1 at 12 / 13 / 15 px; tabular values in a 66 px column. Easier to read; the track is shorter.";
+            FontSample {
+                value-width: Metrics.lab-value-width-roomy;
+                family: Metrics.lab-font-family;
+                numeric: Metrics.lab-font-numeric;
+                small: Metrics.lab-font-sm-roomy;
+                body: Metrics.lab-font-body-roomy;
+                title: Metrics.lab-font-title-roomy;
+            }
+        }
+    }
+}
+
+// --- Sliders --------------------------------------------------------------
+
+component SliderStates inherits VerticalLayout {
+    in property <int> variant;
+    spacing: Metrics.space-md;
+    Group {
+        label: "States (Exposure)";
+        StateRow {
+            state: "Default";
+            variant: root.variant;
+            control: LabData.light[0];
+            at-default: true;
+        }
+        StateRow {
+            state: "Changed";
+            variant: root.variant;
+            control: LabData.light[0];
+        }
+        StateRow {
+            state: "Hover";
+            variant: root.variant;
+            control: LabData.light[0];
+            show-hover: true;
+        }
+        StateRow {
+            state: "Pressed";
+            variant: root.variant;
+            control: LabData.light[0];
+            show-pressed: true;
+            show-hover: true;
+        }
+        StateRow {
+            state: "Focused";
+            variant: root.variant;
+            control: LabData.light[0];
+            show-focus: true;
+        }
+        StateRow {
+            state: "Disabled";
+            variant: root.variant;
+            control: LabData.light[0];
+            enabled: false;
+        }
+    }
+    Group {
+        label: "Tracks";
+        StateRow {
+            state: "Temp";
+            variant: root.variant;
+            control: LabData.white-balance[0];
+        }
+        StateRow {
+            state: "Tint";
+            variant: root.variant;
+            control: LabData.white-balance[1];
+        }
+        StateRow {
+            state: "Red Hue";
+            variant: root.variant;
+            control: LabData.red-hue;
+        }
+    }
+    Group {
+        label: "In the panel";
+        PanelSample {
+            LabSectionHeading { text: "LIGHT"; }
+            for control in LabData.light: LabSliderRow {
+                variant: root.variant;
+                control: control;
+            }
+            LabSectionHeading { text: "COLOUR"; }
+            for control in LabData.colour: LabSliderRow {
+                variant: root.variant;
+                control: control;
+            }
+        }
+    }
+}
+
+export component SlidersPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Sliders";
+        note: "The Develop slider in every state. Drag relative to where you press; double-click resets; Shift drags finely in the live lab.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Today";
+            note: "2 px track, 12 px knob, light fill from the default; the value turns the accent once changed; the knob is the accent while held or focused.";
+            SliderStates { variant: 0; }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Slim, neutral";
+            note: "10 px knob that grows to 12 under the pointer; track lightens on hover; neutral fill; the value goes from muted to white once changed. Temp, Tint and Hue on coloured tracks.";
+            SliderStates { variant: 1; }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Slim, muted accent";
+            note: "As B, but values always read in the label's colour and the fill (only while changed) is a muted accent that marks the change.";
+            SliderStates { variant: 2; }
+        }
+    }
+}
+
+// --- Buttons --------------------------------------------------------------
+
+// A cell of the state table, as wide as the widest button in it.
+component Cell inherits Rectangle {
+    width: Metrics.lab-state-cell-width;
+    height: Metrics.lab-icon-button-16;
+    @children
+}
+
+component StateHeader inherits Caption {
+    width: Metrics.lab-state-cell-width;
+    horizontal-alignment: left;
+}
+
+component ButtonGrid inherits VerticalLayout {
+    in property <int> variant;
+    spacing: Metrics.space-md;
+    Group {
+        label: "Compact (22 px), every state";
+        VerticalLayout {
+            spacing: Metrics.space-sm;
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: ""; }
+                StateHeader { text: "Default"; }
+                StateHeader { text: "Hover"; }
+                StateHeader { text: "Pressed"; }
+                StateHeader { text: "Focused"; }
+                StateHeader { text: "Disabled"; }
+                StateHeader { text: "On"; }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Primary"; }
+                Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; } }
+                Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; show-hover: true; } }
+                Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; show-pressed: true; } }
+                Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; show-focus: true; } }
+                Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; enabled: false; } }
+                Cell { Caption { text: "—"; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Secondary"; }
+                Cell { LabButton { variant: root.variant; text: "Reset"; } }
+                Cell { LabButton { variant: root.variant; text: "Reset"; show-hover: true; } }
+                Cell { LabButton { variant: root.variant; text: "Reset"; show-pressed: true; } }
+                Cell { LabButton { variant: root.variant; text: "Reset"; show-focus: true; } }
+                Cell { LabButton { variant: root.variant; text: "Reset"; enabled: false; } }
+                Cell { LabButton { variant: root.variant; text: "B&W"; checkable: true; checked: true; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Ghost"; }
+                Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; } }
+                Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; show-hover: true; } }
+                Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; show-pressed: true; } }
+                Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; show-focus: true; } }
+                Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; enabled: false; } }
+                Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Before"; checkable: true; checked: true; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Icon"; }
+                Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; } }
+                Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-hover: true; } }
+                Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-pressed: true; } }
+                Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-focus: true; } }
+                Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; enabled: false; } }
+                Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; checkable: true; checked: true; } }
+            }
+        }
+    }
+    Group {
+        label: "Regular (26 px)";
+        HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: start;
+            LabButton { variant: root.variant; kind: "primary"; text: "Done"; compact: false; }
+            LabButton { variant: root.variant; text: "Cancel"; compact: false; }
+            LabButton { variant: root.variant; kind: "ghost"; text: "Reset All"; compact: false; }
+            LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-u-up-left; icon-size: Metrics.lab-icon-20; text: "Undo"; }
+            LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-u-up-right; icon-size: Metrics.lab-icon-20; text: "Redo"; }
+        }
+    }
+    Group {
+        label: "In context: the crop panel's footer and a toolbar";
+        PanelSample {
+            VerticalLayout {
+                padding-top: Metrics.space-xs;
+                padding-bottom: Metrics.space-xs;
+                spacing: Metrics.space-sm;
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    alignment: start;
+                    LabButton { variant: root.variant; text: "Original"; checkable: true; checked: true; }
+                    LabButton { variant: root.variant; text: "3 : 2"; checkable: true; }
+                    LabButton { variant: root.variant; text: "1 : 1"; checkable: true; }
+                    LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-counter-clockwise; text: "Rotate left"; }
+                    LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.flip-horizontal; text: "Flip"; }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    LabButton { variant: root.variant; kind: "ghost"; text: "Reset"; compact: false; }
+                    LabButton { variant: root.variant; text: "Cancel"; compact: false; }
+                    LabButton { variant: root.variant; kind: "primary"; text: "Done"; compact: false; }
+                }
+            }
+        }
+    }
+}
+
+export component ButtonsPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Buttons";
+        note: "Today the app has six button components that differ in height, weight and states (top). A, B and C are one family for all of them: primary, secondary, ghost and icon, compact and regular.";
+    }
+    Rectangle {
+        background: Palette.panel;
+        border-radius: Metrics.radius-md;
+        border-width: Metrics.divider-width;
+        border-color: Palette.border;
+        HorizontalLayout {
+            padding: Metrics.space-md;
+            spacing: Metrics.space-lg;
+            alignment: start;
+            Group {
+                label: "Today: ToolButton";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    ToolButton { text: "Library"; }
+                    ToolButton { text: "Develop"; checked: true; }
+                    ToolButton { text: "Export"; enabled: false; }
+                }
+            }
+            Group {
+                label: "IconButton";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    IconButton { icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; }
+                    IconButton { icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; checked: true; }
+                }
+            }
+            Group {
+                label: "CropButton";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    CropButton { label: "Original"; active: true; }
+                    CropButton { label: "3 : 2"; }
+                }
+            }
+            Group {
+                label: "DialogButton";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    DialogButton { label: "Cancel"; }
+                    DialogButton { label: "Copy"; primary: true; }
+                    DialogButton { label: "Paste"; enabled: false; }
+                }
+            }
+            Group {
+                label: "FooterButton";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    FooterButton { width: Metrics.dialog-button-min-width * 1.3; label: "Cancel"; key: "esc"; }
+                    FooterButton { width: Metrics.dialog-button-min-width * 1.3; label: "Done"; key: "↩"; primary: true; }
+                }
+            }
+            Group {
+                label: "std Button (Fluent)";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    alignment: start;
+                    Button { text: "B&W"; checkable: true; vertical-stretch: 0; }
+                    Button { text: "B&W"; checkable: true; checked: true; vertical-stretch: 0; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Flat";
+            note: "Today's look made one family: raised fill, lighter on hover, darker on press; the selection grey when on.";
+            ButtonGrid { variant: 0; }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Outlined";
+            note: "Secondary buttons are an outline that fills on hover: quieter rows of buttons, primary still solid.";
+            ButtonGrid { variant: 1; }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Soft";
+            note: "Rounder (6 px) with medium-weight labels; settles slightly under a press.";
+            ButtonGrid { variant: 2; }
+        }
+    }
+}
+
+// --- Focus ----------------------------------------------------------------
+
+component FocusSample inherits VerticalLayout {
+    in property <int> style;
+    spacing: Metrics.space-md;
+    Group {
+        label: "Slider (Tab, then arrow keys)";
+        StateRow {
+            state: "Focused";
+            variant: root.style == 0 ? 0 : 1;
+            control: LabData.light[0];
+            show-focus: true;
+            focus-style: root.style;
+        }
+        StateRow {
+            state: "Not focused";
+            variant: root.style == 0 ? 0 : 1;
+            control: LabData.light[1];
+        }
+    }
+    Group {
+        label: "Buttons";
+        if root.style == 0: HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: start;
+            ToolButton { text: "Develop"; }
+            DialogButton { label: "Copy"; primary: true; }
+            Caption { text: "No focus shown"; }
+        }
+        if root.style != 0: HorizontalLayout {
+            spacing: Metrics.space-md;
+            alignment: start;
+            LabButton { kind: "primary"; text: "Export"; show-focus: true; focus-style: root.style; }
+            LabButton { text: "Reset"; show-focus: true; focus-style: root.style; }
+            LabButton { kind: "ghost"; text: "Cancel"; show-focus: true; focus-style: root.style; }
+            LabButton { kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-focus: true; focus-style: root.style; }
+        }
+    }
+    if root.style != 0: Group {
+        label: "Switch";
+        LabSwitch {
+            text: "Black & White";
+            checked: true;
+            show-focus: true;
+            focus-style: root.style;
+        }
+    }
+}
+
+export component FocusPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Focus";
+        note: "How keyboard focus shows. In B and C it appears only after Tab or an arrow key, never on a click (as macOS draws its focus ring), in the accent.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Today";
+            note: "A focused slider's knob turns the accent (also while dragged); buttons show no focus; std widgets draw Fluent's own.";
+            FocusSample { style: 0; }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Ring";
+            note: "A 2 px accent ring, 1 px clear of the control.";
+            FocusSample { style: 1; }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Glow";
+            note: "A 1 px accent edge with a soft 6 px glow.";
+            FocusSample { style: 2; }
+        }
+    }
+}

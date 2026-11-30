@@ -1,0 +1,475 @@
+// The style lab's pages for icons, rhythm, std widgets and motion (#260).
+
+import { Button, ComboBox } from "std-widgets.slint";
+import { Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { IconButton, ToolButton } from "../../desktop/ui/layout.slint";
+import { Dropdown } from "../../desktop/ui/dropdown.slint";
+import { Caption, Group, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
+import { LabButton, LabIcon, LabSwitch } from "lab-controls.slint";
+import { LabDevelopPanel, LabSection, LabSectionHeading } from "lab-section.slint";
+import { PanelSample } from "pages-look.slint";
+import { PhosphorIcons } from "@lab-icons";
+
+// --- Icons ----------------------------------------------------------------
+
+struct ToolIcon {
+    name: string,
+    label: string,
+}
+
+global Toolbar {
+    out property <[ToolIcon]> icons: [
+        { name: "squares-four", label: "Library" },
+        { name: "sliders-horizontal", label: "Develop" },
+        { name: "columns", label: "Compare" },
+        { name: "crop", label: "Crop" },
+        { name: "circle-half", label: "Masks" },
+        { name: "eyedropper", label: "White balance picker" },
+        { name: "arrow-u-up-left", label: "Undo" },
+        { name: "arrow-u-up-right", label: "Redo" },
+        { name: "magnifying-glass-plus", label: "Zoom" },
+        { name: "info", label: "Info" },
+        { name: "export", label: "Export" },
+        { name: "flag", label: "Pick" },
+        { name: "star", label: "Rating" },
+        { name: "x", label: "Reject" },
+    ];
+}
+
+component IconToolbar inherits HorizontalLayout {
+    in property <bool> light;
+    in property <length> size;
+    spacing: Metrics.outline-width;
+    alignment: start;
+    for tool[index] in Toolbar.icons: LabButton {
+        kind: "icon";
+        icon: PhosphorIcons.path(tool.name, root.light);
+        icon-size: root.size;
+        text: tool.label;
+        checkable: true;
+        checked: index == 1;
+    }
+}
+
+component IconSample inherits VerticalLayout {
+    in property <bool> light;
+    spacing: Metrics.space-md;
+    Group {
+        label: "Toolbar, 16 px";
+        IconToolbar { light: root.light; size: Metrics.lab-icon-16; }
+    }
+    Group {
+        label: "Toolbar, 20 px";
+        IconToolbar { light: root.light; size: Metrics.lab-icon-20; }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        alignment: start;
+        Group {
+            label: "Headings, 16 px";
+            PanelSample {
+                for section[index] in LabData.sections: VerticalLayout {
+                    if index < 8: LabSectionHeading {
+                        rhythm: 1;
+                        text: section.title;
+                        icon: section.icon;
+                        icon-light: root.light;
+                        expanded: index == 1;
+                    }
+                }
+            }
+        }
+        Group {
+            label: "Every icon, 20 px";
+            Rectangle {
+                property <int> columns: 4;
+                width: self.columns * (Metrics.lab-icon-20 + Metrics.space-sm);
+                height: ceil(PhosphorIcons.names.length / self.columns) * (Metrics.lab-icon-20 + Metrics.space-sm);
+                for name[index] in PhosphorIcons.names: LabIcon {
+                    x: mod(index, parent.columns) * (Metrics.lab-icon-20 + Metrics.space-sm);
+                    y: floor(index / parent.columns) * (Metrics.lab-icon-20 + Metrics.space-sm);
+                    icon: PhosphorIcons.path(name, root.light);
+                    size: Metrics.lab-icon-20;
+                    ink: Palette.text;
+                }
+            }
+        }
+    }
+}
+
+export component IconsPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Icons";
+        note: "Phosphor Icons (MIT): one icon set for the toolbars and, optionally, the section headings. Regular is a 1.5 px stroke at 24 px; Light is thinner.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Today: words, few icons";
+            note: "Text toolbars (Library, Loupe, Develop; Undo, Redo); the Masks button is the app's only drawn icon; headings carry no icons.";
+            Group {
+                label: "Toolbars";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    alignment: start;
+                    ToolButton { text: "Library"; }
+                    ToolButton { text: "Loupe"; }
+                    ToolButton { text: "Develop"; checked: true; }
+                    ToolButton { text: "Undo"; }
+                    ToolButton { text: "Redo"; }
+                    IconButton { icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; }
+                }
+            }
+            Group {
+                label: "Headings";
+                PanelSample {
+                    for section[index] in LabData.sections: VerticalLayout {
+                        if index < 8: LabSectionHeading {
+                            text: section.title;
+                            expanded: index == 1;
+                        }
+                    }
+                }
+            }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Phosphor Regular";
+            note: "Reads at a glance at 16 px; 20 px for the main toolbar. Headings get an icon each (optional, with rhythm B or C).";
+            IconSample { light: false; }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Phosphor Light";
+            note: "Finer, quieter strokes; better at 20 px than at 16 px, where it greys out against the panel.";
+            IconSample { light: true; }
+        }
+    }
+}
+
+// --- Sections -------------------------------------------------------------
+
+component RhythmSample inherits VerticalLayout {
+    in property <int> rhythm;
+    in property <length> panel-height;
+    spacing: Metrics.space-sm;
+    LabDevelopPanel {
+        rhythm: root.rhythm;
+        variant: 0;
+        height: root.panel-height;
+    }
+    Caption {
+        text: "Every slider section open: " + round(LabData.panel-height(root.rhythm) / 1px) + " px ("
+            + (root.rhythm == 0 ? "today" : "+" + round((LabData.panel-height(root.rhythm) - LabData.panel-height(0)) / 1px) + " px")
+            + "); the 13\" panel shows " + round(LabData.panel-budget / 1px) + " px at once.";
+        wrap: word-wrap;
+    }
+}
+
+export component SectionsPage inherits VerticalLayout {
+    // The panel mock is as tall as the Develop panel's controls on a 13"
+    // screen, so it shows what fits there without scrolling.
+    property <length> panel-height: min(Metrics.header-height + LabData.panel-budget, root.height - 220px);
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Section rhythm";
+        note: "How Develop's sections sit: heading height, caret, separators. Sliders are today's (A) so only the rhythm differs. White Balance, Light and Colour open; click a heading in the live lab.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Today: tight";
+            note: "19 px headings in small bold capitals, a triangle; sections follow without a gap.";
+            RhythmSample { rhythm: 0; panel-height: root.panel-height; }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Roomy, hairlines";
+            note: "26 px headings in tracked capitals, a caret (down when open, right when closed), a 6 px gap and a hairline between sections.";
+            RhythmSample { rhythm: 1; panel-height: root.panel-height; }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Banded";
+            note: "24 px raised bands for headings, in the text colour, 6 px apart: the sections read as blocks.";
+            RhythmSample { rhythm: 2; panel-height: root.panel-height; }
+        }
+    }
+}
+
+// --- Std widgets ----------------------------------------------------------
+
+component StdRow inherits HorizontalLayout {
+    in property <string> state;
+    spacing: Metrics.space-sm;
+    Caption {
+        width: Metrics.control-label-width;
+        text: root.state;
+    }
+    PanelSample {
+        HorizontalLayout {
+            padding-top: Metrics.space-xs;
+            padding-bottom: Metrics.space-xs;
+            spacing: Metrics.space-sm;
+            @children
+        }
+    }
+}
+
+export component StdPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Std widgets";
+        note: "Black & White's row is the one place the Develop panel uses Slint's std widgets, which draw in Fluent's blue (the system accent; the theme cannot reach it). B and C replace them with the app's own.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VariantCard {
+            letter: "A";
+            title: "Today: std Button and ComboBox";
+            note: "Fluent's checked button is blue and its ComboBox is Fluent's; neither follows Graphite or Warm.";
+            StdRow {
+                state: "Off";
+                Button { text: "Black & White"; checkable: true; }
+                ComboBox { horizontal-stretch: 1; min-width: 0px; model: LabData.filters; current-index: 0; }
+            }
+            StdRow {
+                state: "On";
+                Button { text: "Black & White"; checkable: true; checked: true; }
+                ComboBox { horizontal-stretch: 1; min-width: 0px; model: LabData.filters; current-index: 1; }
+            }
+            StdRow {
+                state: "Disabled";
+                Button { text: "Black & White"; checkable: true; enabled: false; }
+                ComboBox { horizontal-stretch: 1; min-width: 0px; model: LabData.filters; current-index: 0; enabled: false; }
+            }
+        }
+        VariantCard {
+            letter: "B";
+            title: "Toggle button and the app's Dropdown";
+            note: "A secondary button that turns the selection grey when on (Warm: the accent), and the Dropdown the crop panel already uses.";
+            StdRow {
+                state: "Off";
+                LabButton { text: "Black & White"; checkable: true; compact: false; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+            }
+            StdRow {
+                state: "On";
+                LabButton { text: "Black & White"; checkable: true; checked: true; compact: false; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[1]; }
+            }
+            StdRow {
+                state: "Hover";
+                LabButton { text: "Black & White"; checkable: true; show-hover: true; compact: false; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+            }
+            StdRow {
+                state: "Focused";
+                LabButton { text: "Black & White"; checkable: true; show-focus: true; compact: false; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+            }
+            StdRow {
+                state: "Disabled";
+                LabButton { text: "Black & White"; checkable: true; enabled: false; compact: false; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; enabled: false; }
+            }
+        }
+        VariantCard {
+            letter: "C";
+            title: "Switch and the app's Dropdown";
+            note: "An on/off switch, in the accent when on: reads as a setting rather than an action.";
+            StdRow {
+                state: "Off";
+                LabSwitch { text: "Black & White"; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+            }
+            StdRow {
+                state: "On";
+                LabSwitch { text: "Black & White"; checked: true; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[1]; }
+            }
+            StdRow {
+                state: "Hover";
+                LabSwitch { text: "Black & White"; show-hover: true; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+            }
+            StdRow {
+                state: "Focused";
+                LabSwitch { text: "Black & White"; show-focus: true; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+            }
+            StdRow {
+                state: "Disabled";
+                LabSwitch { text: "Black & White"; enabled: false; }
+                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; enabled: false; }
+            }
+        }
+    }
+}
+
+// --- Motion ---------------------------------------------------------------
+
+// Motion presets: A instant (today), B quick, C smooth.
+export global MotionPresets {
+    public function apply(preset: int) {
+        LabState.eased = preset != 0;
+        LabState.smooth-knob = preset == 2;
+        LabState.fine-adjust = preset != 0;
+        LabState.animated-expand = preset != 0;
+        LabState.scroll-adjust = preset == 0 ? 0 : preset;
+    }
+    pure public function active(preset: int) -> bool {
+        LabState.eased == (preset != 0) && LabState.smooth-knob == (preset == 2)
+            && LabState.fine-adjust == (preset != 0) && LabState.animated-expand == (preset != 0)
+            && LabState.scroll-adjust == (preset == 0 ? 0 : preset)
+    }
+}
+
+component Timing inherits HorizontalLayout {
+    in property <string> what;
+    in property <string> how;
+    spacing: Metrics.space-sm;
+    Text {
+        width: Metrics.control-label-width * 1.6;
+        text: root.what;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.how;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        wrap: word-wrap;
+    }
+}
+
+component MotionCard inherits VariantCard {
+    in property <int> preset;
+    in property <string> hover;
+    in property <string> knob;
+    in property <string> expand;
+    in property <string> fine;
+    in property <string> scroll;
+    Group {
+        label: "Timing";
+        Timing { what: "Hover, press"; how: root.hover; }
+        Timing { what: "Slider knob"; how: root.knob; }
+        Timing { what: "Open, close"; how: root.expand; }
+        Timing { what: "Shift-drag"; how: root.fine; }
+        Timing { what: "Two-finger scroll"; how: root.scroll; }
+    }
+    Group {
+        label: "Measured (headless, software renderer, 120 Hz drag)";
+        Text {
+            text: LabData.feel[root.preset];
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        LabButton {
+            text: MotionPresets.active(root.preset) ? "In use" : "Try " + root.letter;
+            checkable: true;
+            checked: MotionPresets.active(root.preset);
+            clicked => { MotionPresets.apply(root.preset); }
+        }
+    }
+}
+
+export component MotionPage inherits VerticalLayout {
+    alignment: start;
+    padding: Metrics.space-lg;
+    spacing: Metrics.space-md;
+    PageTitle {
+        title: "Motion and feel";
+        note: "How the controls move under the hand. Run `cargo xtask style-lab --run` to feel them; the recordings in the PR show each in motion. Mix your own below.";
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        MotionCard {
+            letter: "A";
+            title: "Instant (today)";
+            note: "Every change shows on the next frame; nothing animates.";
+            preset: 0;
+            hover: "instant";
+            knob: "follows the pointer exactly";
+            expand: "instant";
+            fine: "none (Alt previews the change)";
+            scroll: "scrolls the panel";
+        }
+        MotionCard {
+            letter: "B";
+            title: "Quick ease";
+            note: "Short eases on hover, press and sections; the knob stays exact.";
+            preset: 1;
+            hover: "100 ms hover, 80 ms press, ease-out";
+            knob: "follows the pointer exactly";
+            expand: "160 ms ease-in-out; caret changes over 120 ms";
+            fine: "Shift: one tenth the speed, no jump on press or release";
+            scroll: "adjusts the slider under the pointer, unless the panel scrolled in the last 400 ms";
+        }
+        MotionCard {
+            letter: "C";
+            title: "Smooth";
+            note: "As B, and the knob glides after the pointer; scroll adjusts only over a value.";
+            preset: 2;
+            hover: "100 ms hover, 80 ms press, ease-out";
+            knob: "trails the pointer by 50 ms and eases in under it";
+            expand: "160 ms ease-in-out; caret changes over 120 ms";
+            fine: "Shift: one tenth the speed, no jump on press or release";
+            scroll: "adjusts only over the value at a row's end; elsewhere scrolls the panel";
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        alignment: start;
+        Group {
+            label: "Try it";
+            PanelSample {
+                LabSection {
+                    rhythm: 1;
+                    variant: 1;
+                    first: true;
+                    section: LabData.sections[1];
+                }
+                LabSection {
+                    rhythm: 1;
+                    variant: 1;
+                    section: LabData.sections[2];
+                }
+            }
+        }
+        Group {
+            label: "Mix your own";
+            LabSwitch { text: "Ease hover and press"; checked <=> LabState.eased; }
+            LabSwitch { text: "Smooth the knob"; checked <=> LabState.smooth-knob; }
+            LabSwitch { text: "Shift drags finely"; checked <=> LabState.fine-adjust; }
+            LabSwitch { text: "Animate sections"; checked <=> LabState.animated-expand; }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { text: "Scroll"; width: Metrics.control-label-width; }
+                LabButton { text: "Scrolls panel"; checkable: true; checked: LabState.scroll-adjust == 0; clicked => { LabState.scroll-adjust = 0; } }
+                LabButton { text: "Over slider"; checkable: true; checked: LabState.scroll-adjust == 1; clicked => { LabState.scroll-adjust = 1; } }
+                LabButton { text: "Over value"; checkable: true; checked: LabState.scroll-adjust == 2; clicked => { LabState.scroll-adjust = 2; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { text: "Focus"; width: Metrics.control-label-width; }
+                LabButton { text: "Ring"; checkable: true; checked: LabState.focus-style == 1; clicked => { LabState.focus-style = 1; } }
+                LabButton { text: "Glow"; checkable: true; checked: LabState.focus-style == 2; clicked => { LabState.focus-style = 2; } }
+            }
+        }
+    }
+}

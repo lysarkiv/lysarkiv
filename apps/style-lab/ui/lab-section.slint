@@ -1,0 +1,270 @@
+// The style lab's section rhythm (#260): the Develop panel's headings and
+// how sections sit, in three variants:
+//   A  today: a 19 px heading, a small triangle, sections back to back;
+//   B  roomy: a 26 px heading in tracked capitals, a Phosphor caret and a
+//      hairline between sections;
+//   C  banded: a 24 px raised band per heading.
+// Sections open and close at once or grow (LabState.animated-expand); the
+// panel scrolls in a scroller of the lab's own, so two-finger scroll can
+// adjust a slider under the pointer (Slint's Flickable keeps trackpad
+// gestures for itself).
+
+import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
+import { LabControl, LabData, LabSectionData, LabState } from "lab-common.slint";
+import { LabIcon } from "lab-controls.slint";
+import { LabSliderRow } from "lab-slider.slint";
+import { PhosphorIcons, PhosphorRegular } from "@lab-icons";
+
+export component LabSectionHeading inherits Rectangle {
+    in property <int> rhythm: 0;
+    in property <string> text;
+    // A Phosphor icon's name beside the title, or "" for none.
+    in property <string> icon;
+    in property <bool> icon-light: false;
+    in property <length> icon-size: Metrics.lab-icon-16;
+    in-out property <bool> expanded: true;
+    in property <bool> show-hover: false;
+    in property <string> family: "";
+    callback toggled();
+
+    property <bool> hovered: touch.has-hover || root.show-hover;
+    property <color> ink: root.hovered || root.rhythm == 2 ? Palette.text : Palette.muted;
+
+    height: root.rhythm == 0 ? Metrics.section-heading-height
+        : root.rhythm == 1 ? Metrics.lab-heading-roomy : Metrics.lab-heading-band;
+    border-radius: root.rhythm == 2 ? Metrics.radius-sm : 0px;
+    background: root.rhythm != 2 ? transparent : root.hovered ? Palette.hover : Palette.raised;
+    animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.toggle(); }
+
+    function toggle() {
+        root.expanded = !root.expanded;
+        root.toggled();
+    }
+
+    HorizontalLayout {
+        padding-left: root.rhythm == 2 ? Metrics.space-sm : 0px;
+        padding-right: root.padding-left;
+        spacing: root.rhythm == 0 ? Metrics.space-xs : Metrics.space-sm;
+        // Today's triangle, swapped at once.
+        if root.rhythm == 0: Path {
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: Palette.muted;
+            commands: root.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        }
+        // A caret that turns: down and right cross-fade, which every
+        // renderer draws alike (the software renderer does not rotate a
+        // Path).
+        if root.rhythm != 0: Rectangle {
+            width: Metrics.lab-caret-size;
+            LabIcon {
+                y: (parent.height - self.height) / 2;
+                icon: PhosphorRegular.caret-down;
+                size: Metrics.lab-caret-size;
+                ink: root.ink;
+                opacity: root.expanded ? 1 : 0;
+                animate opacity { duration: LabState.chevron-duration; easing: Motion.lab-ease-chevron; }
+            }
+            LabIcon {
+                y: (parent.height - self.height) / 2;
+                icon: PhosphorRegular.caret-right;
+                size: Metrics.lab-caret-size;
+                ink: root.ink;
+                opacity: root.expanded ? 0 : 1;
+                animate opacity { duration: LabState.chevron-duration; easing: Motion.lab-ease-chevron; }
+            }
+        }
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            LabIcon {
+                icon: PhosphorIcons.path(root.icon, root.icon-light);
+                size: root.icon-size;
+                ink: root.ink;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.ink;
+            animate color { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+            font-family: root.family;
+            font-size: Metrics.font-sm;
+            font-weight: Metrics.weight-strong;
+            letter-spacing: root.rhythm == 1 ? Metrics.lab-heading-tracking : 0px;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+}
+
+// A section: its heading over its rows, which grow and shrink in a clip.
+export component LabSection inherits VerticalLayout {
+    in property <int> rhythm: 0;
+    in property <int> variant: 0;
+    in property <LabSectionData> section;
+    in property <bool> first: false;
+    in property <bool> icons: false;
+    in property <bool> icon-light: false;
+    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <string> label-family: "";
+    in property <string> value-family: "";
+    in property <length> label-size: Metrics.font-body;
+    in property <length> value-size: Metrics.font-body;
+    in-out property <bool> expanded: root.section.open;
+    // Where the heading is in the window, for the feel bench.
+    out property <length> heading-y: heading.absolute-position.y + heading.height / 2;
+
+    property <length> body: root.section.controls.length * Metrics.control-row-height;
+    padding-top: root.rhythm == 0 || root.first ? 0px : Metrics.lab-section-gap;
+    spacing: 0px;
+
+    if root.rhythm == 1 && !root.first: Rectangle {
+        height: Metrics.divider-width;
+        background: Palette.border;
+    }
+    heading := LabSectionHeading {
+        rhythm: root.rhythm;
+        text: root.section.title;
+        icon: root.icons ? root.section.icon : "";
+        icon-light: root.icon-light;
+        icon-size: root.icon-size;
+        family: root.label-family;
+        expanded <=> root.expanded;
+    }
+    Rectangle {
+        clip: true;
+        height: root.expanded ? root.body : 0px;
+        animate height { duration: LabState.expand-duration; easing: Motion.lab-ease-expand; }
+        VerticalLayout {
+            y: 0px;
+            height: root.body;
+            spacing: 0px;
+            for control in root.section.controls: LabSliderRow {
+                variant: root.variant;
+                control: control;
+                label-family: root.label-family;
+                value-family: root.value-family;
+                label-size: root.label-size;
+                value-size: root.value-size;
+            }
+        }
+    }
+}
+
+// A clipped column that scrolls with the wheel or two fingers; scrolling
+// stamps LabState.last-panel-scroll, so a slider that slides under the
+// pointer lets the scroll carry on.
+export component LabScroller inherits Rectangle {
+    in-out property <length> offset: 0px;
+    property <length> content-height: content.preferred-height;
+    property <length> limit: min(0px, root.height - root.content-height);
+    property <length> shown: max(root.limit, min(0px, root.offset));
+    clip: true;
+
+    TouchArea {
+        scroll-event(event) => {
+            if root.content-height <= root.height {
+                return reject;
+            }
+            let before = root.shown;
+            root.offset = max(root.limit, min(0px, root.shown + event.delta-y));
+            if root.offset != before {
+                LabState.last-panel-scroll = animation-tick();
+            }
+            accept
+        }
+    }
+    content := VerticalLayout {
+        y: root.shown;
+        width: root.width - Metrics.scroll-gutter;
+        height: max(root.height, self.preferred-height);
+        alignment: start;
+        @children
+    }
+    if root.content-height > root.height: Rectangle {
+        x: root.width - Metrics.scroll-thumb-width - Metrics.divider-width;
+        y: -root.shown / root.content-height * root.height;
+        width: Metrics.scroll-thumb-width;
+        height: max(Metrics.scroll-thumb-width * 3, root.height * root.height / root.content-height);
+        border-radius: self.width / 2;
+        background: Palette.scroll-thumb;
+    }
+}
+
+// A Develop panel mock: the panel's title bar over its sections, in one
+// rhythm and slider variant, Metrics.panel-width wide.
+export component LabDevelopPanel inherits Rectangle {
+    in property <int> rhythm: 0;
+    in property <int> variant: 0;
+    in property <bool> icons: false;
+    in property <bool> icon-light: false;
+    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <string> label-family: "";
+    in property <string> value-family: "";
+    in property <length> label-size: Metrics.font-body;
+    in property <length> value-size: Metrics.font-body;
+    in property <string> title: "DEVELOP";
+    in-out property <length> scroll-offset: 0px;
+
+    width: Metrics.panel-width;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    clip: true;
+
+    VerticalLayout {
+        Rectangle {
+            height: Metrics.header-height;
+            background: Palette.raised;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            HorizontalLayout {
+                padding-left: Metrics.space-md;
+                padding-right: Metrics.space-sm;
+                Text {
+                    text: root.title;
+                    color: Palette.text;
+                    font-family: root.label-family;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-strong;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        LabScroller {
+            vertical-stretch: 1;
+            offset <=> root.scroll-offset;
+            VerticalLayout {
+                padding-left: Metrics.space-md;
+                padding-right: Metrics.space-xs;
+                padding-top: Metrics.space-xs;
+                padding-bottom: Metrics.space-md;
+                spacing: 0px;
+                for section[index] in LabData.sections: LabSection {
+                    rhythm: root.rhythm;
+                    variant: root.variant;
+                    section: section;
+                    first: index == 0;
+                    icons: root.icons;
+                    icon-light: root.icon-light;
+                    icon-size: root.icon-size;
+                    label-family: root.label-family;
+                    value-family: root.value-family;
+                    label-size: root.label-size;
+                    value-size: root.value-size;
+                }
+            }
+        }
+    }
+}

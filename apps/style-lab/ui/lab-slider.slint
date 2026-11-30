@@ -1,0 +1,350 @@
+// The style lab's slider (#260) in three variants, fully interactive:
+//   A  today's DevelopSlider (develop-slider.slint), drawn the same way;
+//   B  a slim mid-grey track, a small knob that grows under the pointer,
+//      a neutral fill from the default and the default's tick;
+//   C  B's geometry with a muted accent fill, shown only while changed.
+// B and C draw Temp, Tint and Hue on coloured tracks. Every state can be
+// forced for the screenshots (`show-*`). Motion follows LabState: eased or
+// instant hover, an exact or smoothed knob, Shift's fine adjustment and
+// two-finger scroll-to-adjust.
+
+import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
+import { LabControl, LabData, LabState } from "lab-common.slint";
+
+export component LabSlider inherits Rectangle {
+    in property <int> variant: 1;
+    in property <string> track: "plain";
+    // A Hue track's colours, left to right (its band and neighbours).
+    in property <color> hue-start: Palette.mixer-magenta;
+    in property <color> hue-mid: Palette.mixer-red;
+    in property <color> hue-end: Palette.mixer-orange;
+    in property <float> minimum: -1;
+    in property <float> maximum: 1;
+    in property <float> default-value: 0;
+    in property <float> step: 0.1;
+    in-out property <float> value: 0;
+    in property <bool> enabled: true;
+    // Forced states for the screenshots.
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    // 0 today's (the knob in the accent), 1 a ring, 2 a glow.
+    in property <int> focus-style: root.variant == 0 ? 0 : LabState.focus-style;
+    callback changed(float);
+    callback released();
+    callback reset();
+
+    // The knob's centre, as drawn (smoothed or not), for the feel
+    // measurements.
+    out property <length> knob-centre: knob.x + knob.width / 2;
+    out property <bool> hovered: touch.has-hover || root.show-hover;
+    out property <bool> pressed: touch.pressed || root.show-pressed;
+    out property <bool> focused: (focus.has-focus && root.keyboard-focus) || root.show-focus;
+
+    property <bool> today: root.variant == 0;
+    property <bool> coloured: !root.today && root.track != "plain";
+    // Room for the largest knob at either end, so the track never moves.
+    property <length> reach: root.today ? Metrics.slider-handle-size : Metrics.lab-knob-large;
+    property <length> travel: max(1px, root.width - root.reach);
+    property <float> span: max(0.000001, root.maximum - root.minimum);
+    property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
+    property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
+    property <bool> changed-value: abs(root.value - root.default-value) > root.step / 1000;
+    // Where a drag is measured from: re-anchored when Shift changes.
+    property <float> anchor-value;
+    property <length> anchor-x;
+    property <bool> fine: false;
+    // Focus shows as a ring only when it came from the keyboard (Tab or
+    // an arrow key), as macOS does; a click clears it.
+    property <bool> keyboard-focus: false;
+    // Follows the value at once, or glides after it (LabState.smooth-knob);
+    // the fill follows the knob. The glide is an exponential follower
+    // stepped by a timer, not `animate`: an animated binding restarts
+    // from where it stands whenever its value changes, so while a drag
+    // changes it every frame it never moves at all (#260's measurements).
+    property <float> glide;
+    property <duration> glide-tick;
+    init => {
+        root.glide = root.fraction;
+    }
+    property <float> shown-fraction: LabState.smooth-knob ? root.glide : root.fraction;
+    glide-timer := Timer {
+        interval: Metrics.lab-motion-knob-step;
+        running: LabState.smooth-knob && abs(root.glide - root.fraction) > 0.0005;
+        triggered => {
+            // The time since the last step, at most two steps, so a glide
+            // that starts after a rest does not jump.
+            root.glide += (root.fraction - root.glide)
+                * (1 - pow(0.5, min(animation-tick() - root.glide-tick, 2 * Metrics.lab-motion-knob-step) / (Metrics.lab-motion-knob * 0.6931)));
+            root.glide-tick = animation-tick();
+            if abs(root.glide - root.fraction) <= 0.0005 {
+                root.glide = root.fraction;
+            }
+        }
+    }
+    changed fraction => {
+        if !LabState.smooth-knob {
+            root.glide = root.fraction;
+        } else if !glide-timer.running {
+            root.glide-tick = animation-tick() - Metrics.lab-motion-knob-step;
+        }
+    }
+    property <length> knob-size: root.today ? Metrics.slider-handle-size
+        : root.pressed || root.hovered ? Metrics.lab-knob-large : Metrics.lab-knob-small;
+
+    function bounded(candidate: float) -> float {
+        return max(root.minimum, min(root.maximum, candidate));
+    }
+    function set(candidate: float) {
+        root.value = root.bounded(candidate);
+        root.changed(root.value);
+    }
+    function speed() -> float {
+        return root.fine ? Metrics.lab-fine-factor : 1;
+    }
+
+    height: Metrics.slider-height;
+    accessible-role: slider;
+    accessible-enabled: root.enabled;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-increment => { root.set(root.value + root.step); }
+    accessible-action-decrement => { root.set(root.value - root.step); }
+
+    // The track: today's border grey, the slim variants' mid-grey (lighter
+    // under the pointer), or a coloured ramp.
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.reach / 2;
+        width: root.travel;
+        height: root.coloured ? Metrics.lab-track-coloured-height : Metrics.slider-track-height;
+        border-radius: self.height / 2;
+        opacity: root.enabled ? 1 : 0.4;
+        background: root.track == "temp" && root.coloured ? @linear-gradient(90deg, Palette.lab-temp-cool 0%, Palette.lab-temp-warm 100%)
+            : root.track == "tint" && root.coloured ? @linear-gradient(90deg, Palette.lab-tint-green 0%, Palette.lab-tint-magenta 100%)
+            : root.track == "hue" && root.coloured ? @linear-gradient(90deg, root.hue-start 0%, root.hue-mid 50%, root.hue-end 100%)
+            : !root.today && root.enabled && (root.hovered || root.pressed) ? Palette.lab-slider-track-hover
+            : Palette.slider-track;
+        animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+    }
+    // The fill from the default (none on a coloured track, nor in C at the
+    // default).
+    if !root.coloured: Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.reach / 2 + min(root.shown-fraction, root.default-fraction) * root.travel;
+        width: abs(root.shown-fraction - root.default-fraction) * root.travel;
+        height: Metrics.slider-track-height;
+        border-radius: self.height / 2;
+        background: !root.enabled ? Palette.faint
+            : root.today ? Palette.slider-fill
+            : root.variant == 2 ? Palette.lab-slider-fill-muted
+            : Palette.lab-slider-fill-neutral;
+    }
+    // The default's tick.
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.reach / 2 + root.default-fraction * root.travel - self.width / 2;
+        width: Metrics.slider-tick-width;
+        height: Metrics.slider-tick-height;
+        background: root.today ? Palette.muted : Palette.lab-slider-tick;
+        opacity: root.enabled ? 1 : 0.5;
+    }
+    // A keyboard focus ring around the knob.
+    if root.focused && root.enabled && root.focus-style == 1: Rectangle {
+        property <length> grow: Metrics.lab-focus-gap + Metrics.lab-focus-width;
+        x: knob.x - self.grow;
+        y: knob.y - self.grow;
+        width: knob.width + 2 * self.grow;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: Metrics.lab-focus-width;
+        border-color: Palette.lab-focus-ring;
+    }
+    knob := Rectangle {
+        x: root.reach / 2 + root.shown-fraction * root.travel - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.knob-size;
+        height: self.width;
+        border-radius: self.width / 2;
+        animate width { duration: LabState.press-duration; easing: Motion.lab-ease-press; }
+        background: !root.enabled ? Palette.faint
+            : root.today ? (root.pressed || focus.has-focus || root.show-focus ? Palette.slider-knob-active : Palette.text)
+            : root.pressed || root.hovered ? Palette.lab-slider-knob-hover : Palette.text;
+        animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+        border-width: root.focused && root.focus-style == 2 && root.enabled ? Metrics.divider-width : Metrics.outline-width;
+        border-color: root.focused && root.focus-style == 2 && root.enabled ? Palette.lab-focus-ring : Palette.background;
+        drop-shadow-blur: root.focused && root.focus-style == 2 && root.enabled ? Metrics.lab-focus-glow-blur : 0px;
+        drop-shadow-color: Palette.lab-focus-glow;
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => {
+            root.keyboard-focus = reason == FocusReason.tab-navigation;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: ew-resize;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.fine = LabState.fine-adjust && event.modifiers.shift;
+                    root.anchor-value = root.value;
+                    root.anchor-x = self.mouse-x;
+                    root.keyboard-focus = false;
+                    focus.focus();
+                }
+                if event.kind == PointerEventKind.move && self.pressed {
+                    // Shift pressed or let go mid-drag: carry on from here
+                    // at the new speed, so the value never jumps.
+                    if (LabState.fine-adjust && event.modifiers.shift) != root.fine {
+                        root.fine = LabState.fine-adjust && event.modifiers.shift;
+                        root.anchor-value = root.value;
+                        root.anchor-x = self.mouse-x;
+                    }
+                    root.set(root.anchor-value + (self.mouse-x - root.anchor-x) / root.travel * root.span * root.speed());
+                }
+                if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.released();
+                }
+            }
+            double-clicked => {
+                root.value = root.default-value;
+                root.reset();
+            }
+            // Two-finger scroll-to-adjust: up or right raises the value,
+            // unless the panel scrolled a moment ago (then it scrolls on).
+            scroll-event(event) => {
+                if LabState.scroll-adjust != 1 || animation-tick() - LabState.last-panel-scroll < Metrics.lab-scroll-latch {
+                    return reject;
+                }
+                let delta = abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : -event.delta-y;
+                let factor = LabState.fine-adjust && event.modifiers.shift ? Metrics.lab-fine-factor : 1;
+                root.set(root.value + delta * Metrics.lab-scroll-gain / root.travel * root.span * factor);
+                accept
+            }
+        }
+        key-pressed(event) => {
+            let nudge = LabState.fine-adjust && event.modifiers.shift ? root.step * Metrics.lab-fine-factor : root.step;
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.keyboard-focus = true;
+                root.set(root.value - nudge);
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.keyboard-focus = true;
+                root.set(root.value + nudge);
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.released();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Scroll-to-adjust from outside the slider (over its value): the row
+    // forwards it here.
+    public function scroll-adjust(delta: length, shift: bool) {
+        let factor = LabState.fine-adjust && shift ? Metrics.lab-fine-factor : 1;
+        root.set(root.value + delta * Metrics.lab-scroll-gain / root.travel * root.span * factor);
+    }
+}
+
+// A Develop row: label, slider, value. The label and value double-click to
+// reset. Fonts are parameters so the Font page can compare them.
+export component LabSliderRow inherits HorizontalLayout {
+    in property <int> variant: 1;
+    in property <LabControl> control;
+    in property <bool> enabled: true;
+    // Draw the control at its default rather than its value.
+    in property <bool> at-default: false;
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    // Fonts: "" is today's (no family set: Helvetica on macOS).
+    in property <string> label-family: "";
+    in property <string> value-family: "";
+    in property <length> label-size: Metrics.font-body;
+    in property <length> value-size: Metrics.font-body;
+    in property <int> value-weight: Metrics.weight-strong;
+    in property <length> row-height: Metrics.control-row-height;
+    in property <length> label-width: Metrics.control-label-width;
+    in property <length> value-width: Metrics.control-value-width;
+    in property <int> focus-style: root.variant == 0 ? 0 : LabState.focus-style;
+    out property <length> knob-centre: slider.knob-centre;
+    out property <float> current: slider.value;
+    // Where the slider is in the window, for the feel bench.
+    out property <length> slider-x: slider.absolute-position.x;
+    out property <length> slider-y: slider.absolute-position.y;
+    out property <length> slider-width: slider.width;
+    out property <length> slider-height: slider.height;
+
+    property <bool> changed-value: abs(slider.value - root.control.default-value) > root.control.step / 1000;
+    height: root.row-height;
+    spacing: Metrics.space-sm;
+
+    Text {
+        width: root.label-width;
+        text: root.control.label;
+        color: root.enabled ? Palette.text : Palette.faint;
+        font-family: root.label-family;
+        font-size: root.label-size;
+        vertical-alignment: center;
+        overflow: elide;
+        TouchArea {
+            enabled: root.enabled;
+            double-clicked => { slider.value = root.control.default-value; }
+        }
+    }
+    slider := LabSlider {
+        horizontal-stretch: 1;
+        y: (parent.height - self.height) / 2;
+        variant: root.variant;
+        track: root.control.track;
+        minimum: root.control.minimum;
+        maximum: root.control.maximum;
+        default-value: root.control.default-value;
+        step: root.control.step;
+        value: root.at-default ? root.control.default-value : root.control.value;
+        enabled: root.enabled;
+        show-hover: root.show-hover;
+        show-pressed: root.show-pressed;
+        show-focus: root.show-focus;
+        focus-style: root.focus-style;
+        accessible-label: root.control.label;
+        accessible-id: "lab.slider." + root.control.id;
+    }
+    Text {
+        width: root.value-width;
+        text: LabData.format(root.control.id, slider.value);
+        // A: muted at its default, the accent once changed (today).
+        // B: muted at its default, the text colour once changed.
+        // C: always the label's colour; the fill carries the change.
+        color: !root.enabled ? Palette.faint
+            : root.variant == 2 ? Palette.text
+            : !root.changed-value ? Palette.muted
+            : root.variant == 0 ? Palette.value-changed : Palette.text;
+        font-family: root.value-family;
+        font-size: root.value-size;
+        font-weight: root.value-weight;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        TouchArea {
+            enabled: root.enabled;
+            double-clicked => { slider.value = root.control.default-value; }
+            scroll-event(event) => {
+                if LabState.scroll-adjust != 2 || animation-tick() - LabState.last-panel-scroll < Metrics.lab-scroll-latch {
+                    return reject;
+                }
+                slider.scroll-adjust(abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : -event.delta-y, event.modifiers.shift);
+                accept
+            }
+        }
+    }
+}
