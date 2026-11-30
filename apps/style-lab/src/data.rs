@@ -21,7 +21,7 @@ const EDIT: &[(ControlId, f32)] = &[
     (ControlId::VIBRANCE, 14.0),
     (ControlId::MIXER_RED_HUE, 8.0),
     (ControlId::CLARITY, 10.0),
-    (ControlId::SHARPEN_AMOUNT, 40.0),
+    (ControlId::SHARPEN_AMOUNT, 60.0),
 ];
 
 /// The sections the panel mocks open, as a photo being edited would have.
