@@ -1316,6 +1316,16 @@ impl LibraryController {
     /// redo or reset): its thumbnail is framed (#87) or developed (#108)
     /// anew.
     /// `mosaic`, the photo's decoded RAW in Develop, saves decoding it again.
+    /// Camera profile resolution moved (#254): a profile was read, found
+    /// missing, installed or removed. Thumbnails and Survey's tiles key on
+    /// it, so they are asked for again.
+    pub fn profiles_settled(&mut self) {
+        self.update_tiles();
+        if !self.drain_survey() {
+            self.update_survey();
+        }
+    }
+
     pub fn set_settings(
         &mut self,
         photo: &PhotoId,

@@ -457,6 +457,9 @@ struct Editor {
     /// Told the open photo's committed settings after each change, so its
     /// thumbnail and stand-in follow its framing (#87) and look (#108).
     framing_listener: RefCell<Option<FramingListener>>,
+    /// Told when camera profile resolution moved (#254), so the Library's
+    /// thumbnails and Survey key on what each camera resolves to now.
+    profiles_listener: RefCell<Option<Box<dyn Fn()>>>,
     /// Every user action, for menus, keys and the control channel (#32).
     commands: Rc<commands::Registry>,
     /// The catalog's imported LUTs (#81).
@@ -516,6 +519,7 @@ impl Editor {
             guides: RefCell::new(guides::GuideSession::default()),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
+            profiles_listener: RefCell::new(None),
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             presets: RefCell::new(presets::PresetController::default()),
@@ -785,6 +789,17 @@ impl Editor {
         listener: impl Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>) + 'static,
     ) {
         *self.framing_listener.borrow_mut() = Some(Box::new(listener));
+    }
+
+    fn set_profiles_listener(&self, listener: impl Fn() + 'static) {
+        *self.profiles_listener.borrow_mut() = Some(Box::new(listener));
+    }
+
+    /// Tells the profiles listener that camera profile resolution moved.
+    fn profiles_settled(&self) {
+        if let Some(listener) = self.profiles_listener.borrow().as_ref() {
+            listener();
+        }
     }
 
     /// Tells the listener the open photo's committed settings, and its

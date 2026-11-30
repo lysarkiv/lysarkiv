@@ -892,11 +892,12 @@ impl DevelopController {
         self.schedule_compose();
     }
 
-    /// Binds the open photo's camera profile again (#254) once the
-    /// background has read the folders or the file, and draws it.
+    /// Binds the open photo's camera profile again (#254), and the compare
+    /// companion's, once the background has read the folders or the file,
+    /// and draws them.
     pub fn rebind_profile(&self) {
         if let Some(pool) = self.pool.borrow_mut().as_mut() {
-            pool.rebind_current_profile();
+            pool.rebind_visible_profiles();
         }
         self.schedule_compose();
     }

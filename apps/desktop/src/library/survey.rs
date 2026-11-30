@@ -37,7 +37,7 @@ use develop_settings::DevelopSettings;
 use image_domain::Geometry;
 use library_index::{
     DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, developed_key_at,
-    render_developed_at, shows_develop_edits,
+    photo_camera, render_developed_at, shows_develop_edits,
 };
 use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, StandinStore, load_standin_from};
 use render_core::{RenderControl, RenderError};
@@ -269,6 +269,8 @@ struct Job {
     need: u32,
     path: PathBuf,
     source: Source,
+    /// The photo's camera as camera profiles name it (#254).
+    camera: Option<String>,
 }
 
 impl Job {
@@ -534,13 +536,16 @@ fn render(
     fingerprint: Option<&str>,
     cancel: &AtomicBool,
 ) -> Outcome {
+    // On this worker the camera profile is resolved for good (#254), so
+    // the disk key names the profile file it renders with.
+    let render_key = settings.resolved_render_key_for(job.camera.as_deref());
     let cache = store.zip(fingerprint).map(|(store, fingerprint)| {
-        let key = developed_key_at(&job.photo, fingerprint, settings, job.bucket);
+        let key = developed_key_at(&job.photo, fingerprint, &render_key, job.bucket);
         (store, key, fingerprint)
     });
     if let Some((store, key, fingerprint)) = &cache
         && store.contains_developed(key)
-        && let Ok(pixels) = store.load(&developed_entry(key, fingerprint, settings))
+        && let Ok(pixels) = store.load(&developed_entry(key, fingerprint, &render_key))
     {
         let buffer =
             SharedPixelBuffer::clone_from_slice(&pixels.rgba8, pixels.width, pixels.height);
@@ -557,7 +562,10 @@ fn render(
         Err(RenderError::Cancelled) => return None,
         Err(error) => return Some((Err(error.to_string()), false)),
     };
-    let written = cache.is_some_and(|(store, key, _)| store.write_developed(&key, &image).is_ok());
+    // Not kept when the profile changed while rendering.
+    let still_keyed = settings.resolved_render_key_for(job.camera.as_deref()) == render_key;
+    let written = still_keyed
+        && cache.is_some_and(|(store, key, _)| store.write_developed(&key, &image).is_ok());
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(image.width(), image.height());
     for (pixel, rgb) in buffer.make_mut_slice().iter_mut().zip(image.pixels()) {
         *pixel = Rgba8Pixel::new(rgb[0], rgb[1], rgb[2], 255);
@@ -757,12 +765,7 @@ fn look_key(photo: &LibraryPhoto, source: &Source) -> String {
     match source {
         Source::Embedded { geometry, .. } => format!("embedded|{fingerprint}|{geometry:?}"),
         Source::Developed { settings, .. } => {
-            let camera = photo.metadata.as_ref().map(|metadata| {
-                camera_profiles::camera_model(
-                    metadata.make.as_deref().unwrap_or(""),
-                    metadata.model.as_deref().unwrap_or(""),
-                )
-            });
+            let camera = photo_camera(photo.metadata.as_ref());
             format!(
                 "developed|{fingerprint}|{}",
                 settings.render_key_for(camera.as_deref())
@@ -1148,6 +1151,7 @@ impl LibraryController {
                     need,
                     path: photo.path.clone(),
                     source: source.clone(),
+                    camera: photo_camera(photo.metadata.as_ref()),
                 };
                 if index == self.survey.current {
                     active_job = Some(job);

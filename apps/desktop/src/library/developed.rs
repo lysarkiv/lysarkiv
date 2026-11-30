@@ -30,7 +30,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::PhotoId;
-use develop_settings::DevelopSettings;
+use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
     DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, render_developed,
 };
@@ -57,6 +57,11 @@ pub struct RenderJob {
     pub path: PathBuf,
     pub fingerprint: String,
     pub settings: DevelopSettings,
+    /// The settings' render key with the camera profile resolved for
+    /// `camera` (#254), as in `cache_key`.
+    pub render_key: RenderKey,
+    /// The photo's camera as camera profiles name it.
+    pub camera: Option<String>,
     /// Not started before this, so a burst of changes renders once.
     pub not_before: Instant,
     /// Rendered even off screen: its settings just changed.
@@ -409,7 +414,7 @@ fn make(
         if !visible {
             return Outcome::Cached(None);
         }
-        let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.settings);
+        let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.render_key);
         if let Ok(pixels) = store.load(&entry) {
             let buffer =
                 SharedPixelBuffer::clone_from_slice(&pixels.rgba8, pixels.width, pixels.height);
@@ -437,20 +442,29 @@ fn make(
         Err(RenderError::Cancelled) => return Outcome::Cancelled,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    match store.write_developed(&job.cache_key, &image) {
-        // Shown as cached, so a relaunch shows the very same pixels.
-        Ok(_) => {
-            let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.settings);
-            if let Ok(pixels) = store.load(&entry) {
-                let buffer =
-                    SharedPixelBuffer::clone_from_slice(&pixels.rgba8, pixels.width, pixels.height);
-                return Outcome::Rendered(buffer);
+    // Rendered with the camera profile as resolved now (#254): when that
+    // is not the one the key names (installed or removed meanwhile), the
+    // image is shown but not kept under the key.
+    let still_keyed = job.settings.resolved_render_key_for(job.camera.as_deref()) == job.render_key;
+    if still_keyed {
+        match store.write_developed(&job.cache_key, &image) {
+            // Shown as cached, so a relaunch shows the very same pixels.
+            Ok(_) => {
+                let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.render_key);
+                if let Ok(pixels) = store.load(&entry) {
+                    let buffer = SharedPixelBuffer::clone_from_slice(
+                        &pixels.rgba8,
+                        pixels.width,
+                        pixels.height,
+                    );
+                    return Outcome::Rendered(buffer);
+                }
             }
+            Err(error) => eprintln!(
+                "library: could not cache the developed thumbnail of {}: {error}",
+                job.photo.as_str()
+            ),
         }
-        Err(error) => eprintln!(
-            "library: could not cache the developed thumbnail of {}: {error}",
-            job.photo.as_str()
-        ),
     }
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(image.width(), image.height());
     for (pixel, rgb) in buffer.make_mut_slice().iter_mut().zip(image.pixels()) {
@@ -489,6 +503,8 @@ mod tests {
             path: PathBuf::new(),
             fingerprint: String::new(),
             settings: DevelopSettings::default(),
+            render_key: DevelopSettings::default().render_key(),
+            camera: None,
             not_before,
             eager,
             mosaic: None,

@@ -599,8 +599,17 @@ render key and `ui.inspect` say the profile is **missing**. So a choice
 travels by name to other cameras and in presets, as Lightroom's does.
 `DevelopSettings::render_key_for(camera)` keys the resolution for the
 photo's camera: the resolved file's hash, `missing` or `pending`, so
-installing or changing the file is a new key (the survey's previews use
-it; `render_key()` keys the choice alone).
+installing or changing the file is a new key (`render_key()` keys the
+choice alone). "Pending" is no lasting identity, so what is kept on disk
+never uses it: the developed thumbnails, Survey's previews and the
+offline previews key on `resolved_render_key_for(camera)` on their worker
+threads (it waits for the resolution, as their render does) or, in the
+grid, on `settled_render_key_for(camera)`, which is `None` while pending:
+the tile keeps what it showed (else its framed embedded thumbnail) and is
+asked for again when resolution settles. The camera comes from the
+catalog's make and model (`library_index::photo_camera`). A render whose
+profile resolved differently by the time it finished (installed or
+removed meanwhile) is shown but not written under the key.
 
 **Never on the UI thread.** The index is read in the background from
 launch, and a profile's file is read, hashed and parsed in the background
@@ -608,11 +617,16 @@ too: `camera_profiles::try_resolve` (and `try_stage_for`, which the
 Develop view binds with) answers only what is known — resolved, missing
 or pending — and resolves the rest on a worker thread. The view renders
 without the profile while it is pending; when the background settles
-(`camera_profiles::settled` moves) the app binds it again and redraws.
-While the open photo's profile is missing the app reads the folders again
-every 10 s (`camera_profiles::refresh`, in the background, the old index
-answering meanwhile), so installing a profile takes effect without a
-restart. Exports and the CLI resolve on their own worker threads and may
+(`camera_profiles::settled` moves) the app binds the visible views again
+(the open photo and the compare companion, #57; a parked view binds when
+it is shown), redraws, and asks the grid and Survey again. Every 10 s the
+app checks the profile folders (`camera_profiles::refresh`: a `stat` of
+each folder read and of each profile file in use, in the background) and
+reads them again only when one changed, the old index answering
+meanwhile; then every choice resolved so far is resolved again in place,
+so installing, removing or replacing a profile (a Lightroom update) takes
+effect without a restart. A loaded file is reused only while its size and
+modification time are unchanged. Exports and the CLI resolve on their own worker threads and may
 wait.
 
 **Where it sits.** PWL develops white-balanced camera RGB to linear Rec.

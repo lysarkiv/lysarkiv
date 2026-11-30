@@ -223,16 +223,17 @@ fn set_strings(
     }
 }
 
-/// How often the folders are read again while the open photo's profile
-/// is missing, so installing it takes effect without a restart.
-const MISSING_REFRESH: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often the folders are checked for profiles installed, removed or
+/// replaced (a few hundred `stat`s; read again only when one changed), so
+/// installing a missing profile takes effect without a restart.
+const FOLDER_RECHECK: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Starts reading the profile folders in the background and keeps the
 /// open photo's profile in step with what the background reads: whenever
 /// `camera_profiles::settled` moves (the folders read, a file loaded) the
-/// photo's profile is bound again and the panel refreshed; while the
-/// photo's profile is missing the folders are read again every
-/// [`MISSING_REFRESH`]. The menu lists nothing but "None" and the
+/// photo's profile is bound again, the panel refreshed and the library's
+/// listener told (thumbnails and Survey key on the resolved profile); the
+/// folders are checked again every [`FOLDER_RECHECK`]. The menu lists nothing but "None" and the
 /// photo's own choice until the folders are read. Keep the timer for as
 /// long as the window.
 pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
@@ -252,13 +253,9 @@ pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
             if let Some(app) = editor.app.upgrade() {
                 editor.sync_ui(&app);
             }
+            editor.profiles_settled();
         }
-        if refreshed.get().elapsed() >= MISSING_REFRESH
-            && missing(
-                editor.edits.borrow().profile(),
-                editor.develop.camera_model().as_deref(),
-            )
-        {
+        if refreshed.get().elapsed() >= FOLDER_RECHECK {
             refreshed.set(std::time::Instant::now());
             camera_profiles::refresh();
         }

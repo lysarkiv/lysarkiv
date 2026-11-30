@@ -1240,6 +1240,11 @@ struct DocumentIn {
     guides: PerspectiveGuides,
 }
 
+/// [`RenderKeyInput::profile_file`] for a profile the camera does not have.
+const PROFILE_MISSING: &str = "missing";
+/// [`RenderKeyInput::profile_file`] for a profile not read yet.
+const PROFILE_PENDING: &str = "pending";
+
 #[derive(Serialize)]
 struct RenderKeyInput<'a> {
     process_version: u32,
@@ -1422,14 +1427,23 @@ impl DevelopSettings {
     }
 
     /// The photo's camera profile (#254) as resolved for `camera_model`,
-    /// for the render key: the resolved file's hash, `missing` or
-    /// `pending`. Never waits (`camera_profiles::try_resolve`).
-    fn profile_file(&self, camera_model: Option<&str>) -> Option<String> {
+    /// for the render key: the resolved file's hash, `missing` or (only
+    /// without `wait`) `pending`. Without `wait` it never blocks
+    /// (`camera_profiles::try_resolve`); with it, it reads the folders and
+    /// the file as needed (`camera_profiles::resolve`, worker threads).
+    fn profile_file(&self, camera_model: Option<&str>, wait: bool) -> Option<String> {
         let choice = self.adjustments.profile.choice()?;
-        Some(match camera_profiles::try_resolve(choice, camera_model?) {
+        let camera = camera_model?;
+        if wait {
+            return Some(match camera_profiles::resolve(choice, camera) {
+                Some(resolved) => resolved.hash,
+                None => PROFILE_MISSING.to_owned(),
+            });
+        }
+        Some(match camera_profiles::try_resolve(choice, camera) {
             camera_profiles::Lookup::Resolved(resolved) => resolved.hash,
-            camera_profiles::Lookup::Missing => "missing".to_owned(),
-            camera_profiles::Lookup::Pending => "pending".to_owned(),
+            camera_profiles::Lookup::Missing => PROFILE_MISSING.to_owned(),
+            camera_profiles::Lookup::Pending => PROFILE_PENDING.to_owned(),
         })
     }
 
@@ -1459,8 +1473,30 @@ impl DevelopSettings {
     /// [`Self::render_key`] for a photo of `camera_model`: the camera
     /// profile (#254) also counts as resolved for that camera, the file
     /// it renders with (by hash), or missing, or not read yet, so a
-    /// profile installed or changed since is a new key.
+    /// profile installed or changed since is a new key. Never waits; "not
+    /// read yet" is no lasting identity, so a key kept on disk must come
+    /// from [`Self::settled_render_key_for`] or
+    /// [`Self::resolved_render_key_for`].
     pub fn render_key_for(&self, camera_model: Option<&str>) -> RenderKey {
+        self.key_with(self.profile_file(camera_model, false))
+    }
+
+    /// [`Self::render_key_for`] once the photo's camera profile is
+    /// resolved (or missing) for `camera_model`; `None` while it is still
+    /// being read in the background. Never waits.
+    pub fn settled_render_key_for(&self, camera_model: Option<&str>) -> Option<RenderKey> {
+        let file = self.profile_file(camera_model, false);
+        (file.as_deref() != Some(PROFILE_PENDING)).then(|| self.key_with(file))
+    }
+
+    /// [`Self::render_key_for`] with the camera profile resolved, reading
+    /// the folders and the file if need be: for worker threads, which
+    /// render with that resolution anyway.
+    pub fn resolved_render_key_for(&self, camera_model: Option<&str>) -> RenderKey {
+        self.key_with(self.profile_file(camera_model, true))
+    }
+
+    fn key_with(&self, profile_file: Option<String>) -> RenderKey {
         let rendered;
         let adjustments = if self.adjustments.masks.is_empty() {
             &self.adjustments
@@ -1475,7 +1511,7 @@ impl DevelopSettings {
             process_version: self.process_version.number(),
             adjustments,
             lut_missing: self.lut_missing(),
-            profile_file: self.profile_file(camera_model),
+            profile_file,
         })
         .expect("develop settings contain only finite numbers and strings");
         RenderKey(Sha256::digest(canonical).into())
@@ -3375,7 +3411,7 @@ mod tests {
         };
         assert!(!plain.encode().contains("profile\""), "{}", plain.encode());
         assert_eq!(plain.to_edit_parameters().expect("valid").profile, None);
-        assert_eq!(plain.profile_file(Some("PWL Test Camera")), None);
+        assert_eq!(plain.profile_file(Some("PWL Test Camera"), false), None);
 
         let mut settings = plain.clone();
         settings.adjustments.profile =
@@ -3407,10 +3443,19 @@ mod tests {
         let settled = |settings: &DevelopSettings| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
-                let file = settings.profile_file(camera).expect("chosen");
-                if file != "pending" {
+                let file = settings.profile_file(camera, false).expect("chosen");
+                if file != PROFILE_PENDING {
+                    assert_eq!(
+                        settings.settled_render_key_for(camera),
+                        Some(settings.render_key_for(camera))
+                    );
+                    assert_eq!(
+                        settings.resolved_render_key_for(camera),
+                        settings.render_key_for(camera)
+                    );
                     return (file, settings.render_key_for(camera));
                 }
+                assert_eq!(settings.settled_render_key_for(camera), None);
                 assert!(std::time::Instant::now() < deadline, "still pending");
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }

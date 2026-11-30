@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use image_domain::{CameraProfile, ProfileChoice, ProfileRef, ProfileStage};
 use sha2::{Digest, Sha256};
@@ -58,14 +58,29 @@ struct Index {
     by_model: HashMap<String, Vec<ProfileEntry>>,
     names: HashSet<String>,
     files: usize,
+    /// Every folder read, with its modification time (`None` for one that
+    /// does not exist): adding, removing or replacing a profile changes
+    /// its folder's, so [`refresh`] reads again only when one changed.
+    folders: Vec<(PathBuf, Option<SystemTime>)>,
+}
+
+/// What says a file is the one loaded: its size and modification time.
+type Stamp = (u64, Option<SystemTime>);
+
+fn stamp_of(metadata: &fs::Metadata) -> Stamp {
+    (metadata.len(), metadata.modified().ok())
+}
+
+fn folder_stamp(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
 }
 
 #[derive(Default)]
 struct Library {
     dirs: Option<Vec<PathBuf>>,
     index: Option<Arc<Index>>,
-    /// Loaded files: path to hash.
-    loaded: HashMap<PathBuf, String>,
+    /// Loaded files: path to hash, and the file's stamp when it was read.
+    loaded: HashMap<PathBuf, (String, Stamp)>,
     by_hash: HashMap<String, (ProfileRef, PathBuf)>,
     interned_bytes: usize,
     resolved: HashMap<(ProfileChoice, String), (Instant, Option<Resolved>)>,
@@ -157,33 +172,74 @@ pub fn dirs() -> Vec<PathBuf> {
 }
 
 /// Reads the folders again on a background thread, so a profile
-/// installed (or removed) since is seen: the index in use answers until
-/// the new one is read, then every choice found missing is looked for
-/// again. Does nothing while a refresh is already reading.
+/// installed, removed or replaced since is seen, when any folder or any
+/// profile file in use changed (a few hundred `stat`s otherwise, so it is
+/// cheap to call every few seconds). The index in use answers until the new one is read; then
+/// every choice resolved so far is resolved again in place, without
+/// passing through "pending", and [`settled`] moves. Does nothing while a
+/// refresh is already reading, or before the first index.
 pub fn refresh() {
-    if REFRESHING.swap(true, Ordering::AcqRel) {
+    if !index_ready() || REFRESHING.swap(true, Ordering::AcqRel) {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("camera-profiles-refresh".into())
         .spawn(|| {
-            let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
-            let (generation, dirs) =
-                with_library(|library| (library.generation, library.dirs.clone()));
-            let index = Arc::new(build(&dirs.unwrap_or_else(default_dirs)));
-            with_library(|library| {
-                if library.generation == generation {
-                    library.index = Some(index);
-                    library.resolved.retain(|_, (_, found)| found.is_some());
-                    library.generation += 1;
-                }
-            });
+            refresh_now();
             REFRESHING.store(false, Ordering::Release);
-            SETTLED.fetch_add(1, Ordering::Release);
         });
     if spawned.is_err() {
         REFRESHING.store(false, Ordering::Release);
     }
+}
+
+fn refresh_now() {
+    let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (generation, dirs, current) = with_library(|library| {
+        (
+            library.generation,
+            library.dirs.clone(),
+            library.index.clone(),
+        )
+    });
+    let Some(current) = current else {
+        return;
+    };
+    let in_use = with_library(|library| {
+        library
+            .resolved
+            .values()
+            .filter_map(|(_, found)| found.as_ref())
+            .map(|found| (found.path.clone(), found.hash.clone()))
+            .collect::<Vec<_>>()
+    });
+    let changed = current
+        .folders
+        .iter()
+        .any(|(folder, stamp)| folder_stamp(folder) != *stamp)
+        || in_use.iter().any(|(path, hash)| !still_on_disk(path, hash));
+    if !changed {
+        return;
+    }
+    let index = Arc::new(build(&dirs.unwrap_or_else(default_dirs)));
+    let keys = with_library(|library| {
+        if library.generation != generation {
+            return None;
+        }
+        library.index = Some(index);
+        Some(library.resolved.keys().cloned().collect::<Vec<_>>())
+    });
+    for (choice, model) in keys.into_iter().flatten() {
+        let found = resolve_uncached(choice, &model);
+        with_library(|library| {
+            if library.generation == generation {
+                library
+                    .resolved
+                    .insert((choice, model), (Instant::now(), found));
+            }
+        });
+    }
+    SETTLED.fetch_add(1, Ordering::Release);
 }
 
 /// Builds the index on a background thread, so the first photo opened
@@ -259,6 +315,7 @@ fn sort_key(name: &str) -> (u8, String) {
 }
 
 fn scan(dir: &Path, depth: usize, index: &mut Index) {
+    index.folders.push((dir.to_owned(), folder_stamp(dir)));
     let Ok(read) = fs::read_dir(dir) else {
         return;
     };
@@ -380,8 +437,13 @@ pub fn hash_of(bytes: &[u8]) -> String {
 /// Reads, validates and interns the profile at `path` (where it is): its
 /// hash and the interned profile.
 pub fn load(path: &Path) -> Result<(String, ProfileRef), LoadError> {
+    let metadata = fs::metadata(path).map_err(DcpError::Io)?;
+    let stamp = stamp_of(&metadata);
     if let Some(found) = with_library(|library| {
-        let hash = library.loaded.get(path)?;
+        let (hash, loaded) = library.loaded.get(path)?;
+        if *loaded != stamp {
+            return None;
+        }
         library
             .by_hash
             .get(hash)
@@ -389,22 +451,30 @@ pub fn load(path: &Path) -> Result<(String, ProfileRef), LoadError> {
     }) {
         return Ok(found);
     }
-    let metadata = fs::metadata(path).map_err(DcpError::Io)?;
     if metadata.len() > MAX_DCP_BYTES {
         return Err(LoadError::Dcp(DcpError::TooLarge));
     }
     let bytes = fs::read(path).map_err(DcpError::Io)?;
     let hash = hash_of(&bytes);
-    if let Some(profile) = with_library(|library| library.by_hash.get(&hash).map(|found| found.0)) {
-        with_library(|library| library.loaded.insert(path.to_owned(), hash.clone()));
+    let remember = |library: &mut Library, hash: &str| {
+        library
+            .loaded
+            .insert(path.to_owned(), (hash.to_owned(), stamp));
+    };
+    if let Some(profile) = with_library(|library| {
+        let profile = library.by_hash.get(&hash).map(|found| found.0)?;
+        remember(library, &hash);
+        Some(profile)
+    }) {
         return Ok((hash, profile));
     }
     let profile = dcp::parse(&bytes)?;
     let size = interned_size(&profile);
     with_library(|library| {
         if let Some((known, _)) = library.by_hash.get(&hash) {
-            library.loaded.insert(path.to_owned(), hash.clone());
-            return Ok((hash.clone(), *known));
+            let known = *known;
+            remember(library, &hash);
+            return Ok((hash.clone(), known));
         }
         if library.interned_bytes + size > MAX_INTERNED_BYTES {
             return Err(LoadError::TooMuchInterned);
@@ -414,8 +484,22 @@ pub fn load(path: &Path) -> Result<(String, ProfileRef), LoadError> {
         library
             .by_hash
             .insert(hash.clone(), (interned, path.to_owned()));
-        library.loaded.insert(path.to_owned(), hash.clone());
+        remember(library, &hash);
         Ok((hash.clone(), interned))
+    })
+}
+
+/// Whether the file at `path` is still the one loaded with `hash`.
+fn still_on_disk(path: &Path, hash: &str) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let stamp = stamp_of(&metadata);
+    with_library(|library| {
+        library
+            .loaded
+            .get(path)
+            .is_some_and(|(loaded, at)| loaded == hash && *at == stamp)
     })
 }
 
@@ -533,6 +617,7 @@ fn resolve_uncached(choice: ProfileChoice, model: &str) -> Option<Resolved> {
         let known = with_library(|library| library.by_hash.get(choice.hash()).cloned());
         if let Some((profile, path)) = known
             && normalise_model(profile.0.camera_model()) == model
+            && still_on_disk(&path, choice.hash())
         {
             return Some(Resolved {
                 profile,

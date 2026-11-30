@@ -347,6 +347,10 @@ pub struct PreviewCandidate {
     pub pinned_under: [bool; 4],
     pub preview: Option<StoredPreview>,
     pub thumbnail: Option<CacheEntry>,
+    /// Its camera, once indexed: what its camera profile (#254) resolves
+    /// for, so its developed preview's key names the profile file.
+    pub make: Option<String>,
+    pub model: Option<String>,
 }
 
 /// A volume's previews and durable thumbnails.
@@ -619,7 +623,7 @@ impl Library {
                     r.source_fingerprint, r.edit_revision, r.store, r.created_unix_ms,
                     r.last_shown_unix_ms, r.stale,
                     t.cache_key, t.pipeline_version, t.origin, t.width, t.height, t.byte_size,
-                    t.source_fingerprint, t.edit_revision, t.store
+                    t.source_fingerprint, t.edit_revision, t.store, m.make, m.model
              FROM photos p
              JOIN folders f ON f.id = p.folder_id
              LEFT JOIN photo_metadata m ON m.photo_id = p.id
@@ -674,6 +678,8 @@ impl Library {
                 pinned_under,
                 preview,
                 thumbnail: entry_columns(row, PreviewKind::Thumbnail, 23, 31)?,
+                make: row.get(32)?,
+                model: row.get(33)?,
             });
         }
         Ok(candidates)

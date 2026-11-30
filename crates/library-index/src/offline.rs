@@ -40,13 +40,14 @@ use catalog_sqlite::{
     PhotoId, PreviewCandidate, PreviewNeed, PreviewOrigin, PreviewPolicy, PreviewRules,
     PreviewScope, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeState,
 };
-use develop_settings::DevelopSettings;
+use develop_settings::{DevelopSettings, RenderKey};
 use image::RgbImage;
 use raw_loader::{EmbeddedPreview, ExifOrientation, InspectOptions, RawDecoder};
 use render_core::{RenderControl, RenderError};
 
 use crate::developed::{
-    DevelopedSource, developed_key, developed_key_at, render_developed_at, shows_develop_edits,
+    DevelopedSource, camera_of, developed_key, developed_key_at, photo_camera, render_developed_at,
+    shows_develop_edits,
 };
 use crate::service::{Notify, ScanGate, set_utility_priority};
 use crate::thumbnail::{
@@ -146,6 +147,11 @@ pub(crate) fn write_embedded_preview(
     )
 }
 
+/// A candidate's camera as camera profiles name it (#254).
+fn candidate_camera(candidate: &PreviewCandidate) -> Option<String> {
+    camera_of(candidate.make.as_deref(), candidate.model.as_deref())
+}
+
 /// The preview a photo should have now: developed with its settings when
 /// they change its look, else from the embedded preview.
 #[derive(Clone, Debug, PartialEq)]
@@ -156,16 +162,31 @@ pub enum WantedPreview {
     Developed {
         key: String,
         settings: Box<DevelopSettings>,
+        /// The settings' render key with the camera profile resolved for
+        /// the photo's camera (#254).
+        render_key: RenderKey,
     },
 }
 
 impl WantedPreview {
-    pub fn of(photo: &PhotoId, fingerprint: &str, settings: Option<&DevelopSettings>) -> Self {
+    /// The preview of `photo` (its `camera` as [`crate::photo_camera`]
+    /// names it). Resolves its camera profile, reading the profile folders
+    /// if need be: call it off the UI thread.
+    pub fn of(
+        photo: &PhotoId,
+        fingerprint: &str,
+        settings: Option<&DevelopSettings>,
+        camera: Option<&str>,
+    ) -> Self {
         match settings.filter(|settings| shows_develop_edits(settings)) {
-            Some(settings) => Self::Developed {
-                key: developed_key_at(photo, fingerprint, settings, PREVIEW_LONG_EDGE),
-                settings: Box::new(settings.clone()),
-            },
+            Some(settings) => {
+                let render_key = settings.resolved_render_key_for(camera);
+                Self::Developed {
+                    key: developed_key_at(photo, fingerprint, &render_key, PREVIEW_LONG_EDGE),
+                    settings: Box::new(settings.clone()),
+                    render_key,
+                }
+            }
             None => Self::Embedded {
                 key: ThumbnailStore::preview_key(photo, fingerprint),
             },
@@ -538,7 +559,9 @@ impl OfflinePreviews {
             None
         };
         let current = photo.fingerprint.as_deref().is_some_and(|fingerprint| {
-            WantedPreview::of(&photo.id, fingerprint, settings.as_ref()).key() == entry.cache_key
+            let camera = photo_camera(photo.metadata.as_ref());
+            WantedPreview::of(&photo.id, fingerprint, settings.as_ref(), camera.as_deref()).key()
+                == entry.cache_key
         });
         Some(StoredView {
             file: self.store.entry_path(&entry),
@@ -609,6 +632,7 @@ impl Plan {
             &candidate.id,
             fingerprint,
             self.settings.get(&candidate.id),
+            candidate_camera(candidate).as_deref(),
         ))
     }
 }
@@ -814,7 +838,12 @@ impl Pass {
         } else {
             None
         };
-        let wanted = WantedPreview::of(&candidate.id, &fingerprint, settings.as_ref());
+        let wanted = WantedPreview::of(
+            &candidate.id,
+            &fingerprint,
+            settings.as_ref(),
+            candidate_camera(&candidate).as_deref(),
+        );
         let existing = candidate.preview.as_ref().map(|preview| &preview.entry);
         let current = existing.is_some_and(|entry| entry.cache_key == wanted.key());
         if current || candidate.need == PreviewNeed::Never {
@@ -930,7 +959,11 @@ impl Pass {
                     None,
                 )
             }
-            WantedPreview::Developed { key, settings } => {
+            WantedPreview::Developed {
+                key,
+                settings,
+                render_key,
+            } => {
                 let control = RenderControl {
                     workers: NonZeroUsize::new(2),
                     cancel: Some(&self.shared.cancel),
@@ -952,7 +985,7 @@ impl Pass {
                     &encoded,
                     PreviewOrigin::Developed,
                     fingerprint,
-                    Some(settings.render_key().to_string()),
+                    Some(render_key.to_string()),
                 )
             }
         }
@@ -1110,7 +1143,9 @@ impl Pass {
                 if !shows_develop_edits(settings) {
                     continue;
                 }
-                let key = developed_key(&candidate.id, fingerprint, settings);
+                let render_key =
+                    settings.resolved_render_key_for(candidate_camera(candidate).as_deref());
+                let key = developed_key(&candidate.id, fingerprint, &render_key);
                 let store = &self.config.store;
                 let (from, to) = match target {
                     Storage::Durable => (Storage::Cache, Storage::Durable),
@@ -1478,19 +1513,19 @@ mod tests {
     #[test]
     fn a_developed_preview_is_wanted_only_for_edits_beyond_framing() {
         let photo = PhotoId::from_catalog("a");
-        let plain = WantedPreview::of(&photo, "fp", None);
+        let plain = WantedPreview::of(&photo, "fp", None, None);
         assert!(!plain.developed());
         let mut framed = DevelopSettings::default();
         framed.adjustments.geometry.quarter_turns = 1;
-        assert_eq!(WantedPreview::of(&photo, "fp", Some(&framed)), plain);
+        assert_eq!(WantedPreview::of(&photo, "fp", Some(&framed), None), plain);
         let mut edited = DevelopSettings::default();
         edited.adjustments.light.exposure_ev = 0.5;
-        let developed = WantedPreview::of(&photo, "fp", Some(&edited));
+        let developed = WantedPreview::of(&photo, "fp", Some(&edited), None);
         assert!(developed.developed());
         assert_ne!(developed.key(), plain.key());
         assert_ne!(
             developed.key(),
-            WantedPreview::of(&photo, "fp2", Some(&edited)).key()
+            WantedPreview::of(&photo, "fp2", Some(&edited), None).key()
         );
     }
 

@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId};
-use develop_settings::DevelopSettings;
-use library_index::{developed_entry, developed_key, shows_develop_edits};
+use develop_settings::{DevelopSettings, RenderKey};
+use library_index::{developed_entry, developed_key, photo_camera, shows_develop_edits};
 use raw_loader::MosaicSource;
 
 use super::developed::{DevelopedRenderer, RenderJob};
@@ -37,7 +37,16 @@ enum Look {
     Developed {
         entry: CacheEntry,
         settings: Box<DevelopSettings>,
+        /// The settings' render key with the camera profile resolved for
+        /// `camera` (#254), as in the entry's key.
+        render_key: RenderKey,
+        camera: Option<String>,
     },
+    /// A developed thumbnail whose camera profile (#254) is still being
+    /// read in the background: its key is not known yet, so the tile
+    /// keeps what it showed (else the framed embedded thumbnail) until
+    /// profile resolution settles.
+    Pending { photo: PhotoId },
 }
 
 impl Look {
@@ -45,6 +54,7 @@ impl Look {
         match self {
             Self::Embedded { entry, frame } => image_key(entry, frame.as_ref()),
             Self::Developed { entry, .. } => image_key(entry, None),
+            Self::Pending { photo } => format!("pending:{}", photo.as_str()),
         }
     }
 }
@@ -116,10 +126,18 @@ impl Looks {
         if let (Some(settings), Some(fingerprint)) = (settings, &photo.fingerprint)
             && shows_develop_edits(settings)
         {
-            let key = developed_key(&photo.id, fingerprint, settings);
+            let camera = photo_camera(photo.metadata.as_ref());
+            let Some(render_key) = settings.settled_render_key_for(camera.as_deref()) else {
+                return Some(Look::Pending {
+                    photo: photo.id.clone(),
+                });
+            };
+            let key = developed_key(&photo.id, fingerprint, &render_key);
             return Some(Look::Developed {
-                entry: developed_entry(&key, fingerprint, settings),
+                entry: developed_entry(&key, fingerprint, &render_key),
                 settings: Box::new(settings.clone()),
+                render_key,
+                camera,
             });
         }
         self.embedded(photo)
@@ -173,19 +191,20 @@ impl Looks {
                     loader.request(photo.id.clone(), entry.clone(), *frame);
                 }
             }
-            Look::Developed { entry, settings } if !unreadable => {
+            Look::Developed { entry, .. } if !unreadable => {
                 if self.rendering.contains(&key) {
                     fall_back = true;
                     if let Some(renderer) = sources.renderer
                         && photo.availability == Availability::Online
                     {
-                        renderer.request(render_job(photo, entry, settings, &key, None));
+                        renderer.request(render_job(photo, &look, &key, None));
                     }
                 } else if let Some(loader) = sources.loader {
                     loader.request(photo.id.clone(), entry.clone(), None);
                 }
             }
             Look::Developed { .. } => {}
+            Look::Pending { .. } => fall_back = true,
         }
         if let Some(image) = self
             .shown
@@ -261,17 +280,17 @@ impl Looks {
         let Some(photo) = photo else {
             return;
         };
-        let Some(Look::Developed { entry, settings }) = self.look(photo) else {
+        let Some(look @ Look::Developed { .. }) = self.look(photo) else {
             return;
         };
-        if image_key(&entry, None) != key {
+        if look.key() != key {
             return;
         }
         self.rendering.insert(key.to_owned());
         if let Some(renderer) = renderer
             && photo.availability == Availability::Online
         {
-            renderer.request(render_job(photo, &entry, &settings, key, None));
+            renderer.request(render_job(photo, &look, key, None));
         }
     }
 
@@ -331,17 +350,19 @@ impl Looks {
             return;
         };
         match self.look(photo) {
-            Some(Look::Developed { entry, settings }) => {
-                let key = image_key(&entry, None);
+            Some(look @ Look::Developed { .. }) => {
+                let key = look.key();
                 if self.images.contains(&key) || photo.availability != Availability::Online {
                     return;
                 }
                 self.rendering.insert(key.clone());
                 let not_before = Instant::now() + delay;
-                let mut job = render_job(photo, &entry, &settings, &key, Some(not_before));
+                let mut job = render_job(photo, &look, &key, Some(not_before));
                 job.mosaic = mosaic;
                 renderer.request(job);
             }
+            // Asked for again once its profile is read (a tile update).
+            Some(Look::Pending { .. }) => {}
             _ => renderer.forget(&photo.id),
         }
     }
@@ -362,20 +383,31 @@ impl Looks {
     }
 }
 
+/// The job that makes `look`, a [`Look::Developed`].
 fn render_job(
     photo: &LibraryPhoto,
-    entry: &CacheEntry,
-    settings: &DevelopSettings,
+    look: &Look,
     key: &str,
     eager_after: Option<Instant>,
 ) -> RenderJob {
+    let Look::Developed {
+        entry,
+        settings,
+        render_key,
+        camera,
+    } = look
+    else {
+        unreachable!("only a developed look is rendered");
+    };
     RenderJob {
         photo: photo.id.clone(),
         key: key.to_owned(),
         cache_key: entry.cache_key.clone(),
         path: photo.path.clone(),
         fingerprint: entry.source_fingerprint.clone(),
-        settings: settings.clone(),
+        settings: (**settings).clone(),
+        render_key: *render_key,
+        camera: camera.clone(),
         not_before: eager_after.unwrap_or_else(Instant::now),
         eager: eager_after.is_some(),
         mosaic: None,

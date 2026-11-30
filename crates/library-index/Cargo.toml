@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The camera of a photo as camera profiles name it (#254), for the keys.
+camera-profiles = { path = "../camera-profiles" }
 catalog-sqlite = { path = "../catalog-sqlite" }
 # Developed thumbnails (#108): their settings and key, and the render.
 develop-settings = { path = "../develop-settings" }

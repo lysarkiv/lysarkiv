@@ -65,6 +65,20 @@ pub fn install_callbacks(
         });
     });
 
+    let controller = Rc::downgrade(library);
+    editor.set_profiles_listener(move || {
+        let Some(library) = controller.upgrade() else {
+            return;
+        };
+        if let Ok(mut library) = library.try_borrow_mut() {
+            library.profiles_settled();
+            return;
+        }
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            library.borrow_mut().profiles_settled();
+        });
+    });
+
     let controller = Rc::clone(library);
     state.on_wake(move || controller.borrow_mut().drain());
 

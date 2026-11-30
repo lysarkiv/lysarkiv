@@ -1023,10 +1023,12 @@ base curve. Every slider keeps working on top.
 The photo remembers the profile's name and file. If neither is installed
 on this Mac for the photo's camera (another computer, a profile removed),
 the photo shows with PWL's own colour and the section says **Missing**
-until it is installed again; PWL looks for it again every few seconds,
-so installing it takes effect without restarting. Right after a photo
-opens it may show for a moment without its profile while the file is
-read. Copy/paste, Sync and presets carry the
+until it is installed again; PWL checks the profile folders every few
+seconds, so installing, removing or updating a profile (a Lightroom
+update) takes effect without restarting, in Develop, in a comparison, in
+the grid's thumbnails, Survey and the offline previews. Right after a
+photo opens it may show for a moment without its profile while the file
+is read, and a thumbnail keeps its previous look until then. Copy/paste, Sync and presets carry the
 profile by name (**Profile** in their checklists), so it applies to other
 cameras that have a profile of the same name. A Lightroom preset's or
 catalog's **CameraProfile** maps here too; Lightroom's creative profiles
