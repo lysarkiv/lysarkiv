@@ -8,7 +8,8 @@ use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
     Adjustments, BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind,
     ControlSpec, EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion,
-    Section, SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    Section, SettingsError, SettingsTransfer, ToneCurveAdjustments, WhiteBalanceAdjustments,
+    WhiteBalanceMode, control,
     presets::{self, NotLatest, Preset, PresetApplication},
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint, VignetteStyle};
@@ -173,6 +174,10 @@ pub const GROUPS: [PanelGroup; 3] = [
 /// rows go in pairs under their colour so they fit beside the slider:
 /// "Purple", "Hue Min", "Hue Max", then "Green", "Hue Min", "Hue Max".
 fn short_label(spec: &ControlSpec) -> &'static str {
+    // The parametric curve's amounts (#248) sit beneath the curve.
+    if spec.section == Section::ToneCurve {
+        return spec.label.strip_prefix("Curve ").unwrap_or(spec.label);
+    }
     match spec.id {
         ControlId::DEFRINGE_PURPLE_AMOUNT => return "Purple",
         ControlId::DEFRINGE_GREEN_AMOUNT => return "Green",
@@ -793,11 +798,29 @@ impl EditController {
                 .filter(|spec| {
                     !matches!(
                         spec.section,
-                        Section::Geometry | Section::Lens | Section::Detail | Section::Effects
+                        Section::Geometry
+                            | Section::Lens
+                            | Section::Detail
+                            | Section::Effects
+                            | Section::ToneCurve
                     ) || !spec.is_default(adjustments)
                 })
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
+        // The Tone Curve's shape (#248): moved splits and edited point
+        // curves.
+        let curve = &adjustments.tone_curve;
+        if curve.splits() != image_domain::ParametricCurve::DEFAULT_SPLITS {
+            let [shadows, midtones, highlights] = curve.splits();
+            parts.push(format!(
+                "Curve Splits {shadows:.0}/{midtones:.0}/{highlights:.0}"
+            ));
+        }
+        for channel in image_domain::CurveChannel::ALL {
+            if !curve.points(channel).is_empty() && !curve.is_channel_identity(channel) {
+                parts.push(format!("Curve {}", channel.label()));
+            }
+        }
         if !adjustments.spots.is_empty() {
             parts.push(format!("Spots {}", adjustments.spots.len()));
         }
@@ -979,6 +1002,42 @@ impl EditController {
             document.cancel_preview();
             document.set_black_white(black_white, label)
         })
+    }
+
+    /// The photo's Tone Curve (#248), live.
+    pub fn tone_curve(&self) -> &ToneCurveAdjustments {
+        &self.document.live().adjustments.tone_curve
+    }
+
+    /// Live, unrecorded Tone Curve from a drag on the curve (a point or a
+    /// split), committed by [`Self::commit`].
+    pub fn preview_tone_curve(
+        &mut self,
+        curve: ToneCurveAdjustments,
+    ) -> Result<Change, SettingsError> {
+        let before = self.tone_curve().clone();
+        let dropped = self.drop_preset_preview();
+        self.document.preview_tone_curve(curve)?;
+        Ok(if *self.tone_curve() == before && !dropped {
+            Change::None
+        } else {
+            Change::Preview
+        })
+    }
+
+    /// Replaces the Tone Curve as one step labelled `label` (a point
+    /// removed, a channel reset, a command).
+    pub fn set_tone_curve(
+        &mut self,
+        curve: ToneCurveAdjustments,
+        label: &str,
+    ) -> Result<Change, SettingsError> {
+        let mut result = Ok(false);
+        let change = self.record(|document| {
+            result = document.set_tone_curve(curve, label);
+            matches!(result, Ok(true))
+        });
+        result.map(|_| change)
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -1439,6 +1498,7 @@ mod tests {
                 ("transform", "Transform"),
                 ("lens", "Lens"),
                 ("effects", "Effects"),
+                ("tone_curve", "Tone Curve"),
                 // The disclosures (#172, #189): no heading rows.
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),

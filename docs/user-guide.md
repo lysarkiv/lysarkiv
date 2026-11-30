@@ -861,6 +861,7 @@ catalog, so it survives a relaunch.
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
 | **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
+| **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, last in the panel; the heading names the edited curves). See [Tone Curve](#tone-curve). |
 
 **Previews while dragging.** Dragging any slider renders the photo live.
 Hold **Option** while dragging a Sharpening, Presence, Vignetting
@@ -970,6 +971,49 @@ after white balance, exposure and the tone sliders, in place of the base
 tone curve. **Strength** blends it in; 0 % is exactly no LUT. If the
 library file goes missing, the photo shows without the LUT and the section
 says so until the same file is imported again. No LUTs are bundled.
+
+### Tone Curve
+
+The Tone Curve shapes the finished picture's tones, after the Light
+sliders and any LUT, the way Lightroom's does, so a Lightroom or VSCO
+preset's curves can be typed in and look the same. It sits last in the
+panel and starts collapsed, so a 13" screen still shows every other
+section. Its tabs choose what the plot shows:
+
+- **Parametric**: four region sliders under the plot, **Highlights**,
+  **Lights**, **Darks** and **Shadows** (−100 to +100), each raising or
+  lowering its part of the curve smoothly. The three handles under the
+  plot are the splits between the regions (25 %, 50 % and 75 % of the
+  input by default); drag one to move it, double-click it to put it back.
+  Drag up or down on the plot to move the region beneath the pointer.
+- **RGB**, **R**, **G** and **B**: point curves. **RGB** applies to all
+  three channels (Lightroom's master curve); **R**, **G** and **B** to one
+  channel each, after RGB. Drag a point to move it (between its
+  neighbours); drag anywhere else on the plot to add a point on the line
+  at that input and move it; drag a point well off the plot, or
+  double-click it, to remove it. Double-click an end point to send it
+  back to its corner, and double-click the plot away from the points to
+  straighten the curve. A curve holds up to 16 points. While you drag,
+  the plot shows the point's input and output ("64 → 80").
+
+A tab with a dot is edited. The parametric curve applies first, then RGB,
+then the colour channels; all of them together are one curve per channel.
+Every press and drag is one undo step.
+
+**Target adjustment.** The button at the right of the tabs arms the
+target adjustment tool: drag up or down on the photo and the shown curve
+moves where the tone under the pointer falls (the region of the
+parametric curve, or a point of a point curve, added if none is near).
+On **R**, **G** and **B** it reads that channel; otherwise the
+brightness, each as it reaches the shown curve (after the curves before
+it). The point never leaves the plot. Hovering the photo marks the tone on the plot. **Esc** or the
+button ends it; it has no key of its own, and the white balance
+eyedropper ends it.
+
+Each curve is also a command (`develop.tone_curve.points`,
+`.splits`, `.reset`, `.channel` and `.target`), and the parametric amounts
+are ordinary settings (`tone_curve.highlights` and so on). Points are
+written `X:Y,X:Y` in 0–255, the numbers Lightroom's point curve shows.
 
 ### Presets
 
@@ -1270,7 +1314,7 @@ Where a key works:
 | **Enter** | Loupe | Grid | — | Pick the active side | — |
 | **D** | Develop | Develop | — | Develop the active side | Develop the active photo |
 | **G** | — | Grid | Grid | Grid | Grid |
-| **Esc** | Keep one photo selected | Grid | Grid (or cancel the white balance picker) | Grid | Grid |
+| **Esc** | Keep one photo selected | Grid | Grid (or cancel the white balance picker or the Tone Curve's target adjustment) | Grid | Grid |
 | **C** | Compare | Compare | Compare | Grid | — |
 | **N** | Survey | Survey | — | — | Grid |
 | **I** | Info | Info | — | — | — |

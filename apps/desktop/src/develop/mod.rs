@@ -1461,6 +1461,23 @@ impl DevelopController {
         pool.as_ref()?.current()?.framing()
     }
 
+    /// The Tone Curve's target adjustment tool (#248) on the open photo:
+    /// the display values (`0..=1`) around `screen` (physical viewport
+    /// pixels) as they enter the curve.
+    pub fn pick_tone(&self, screen: (f64, f64)) -> Result<[f32; 3], String> {
+        let pool = self.pool.borrow();
+        let view = pool
+            .as_ref()
+            .and_then(|pool| pool.current())
+            .ok_or("no photo is open")?;
+        view.pick_tone(screen).map_err(|error| match error {
+            preview_service::develop::PickError::Develop(error) => {
+                format!("reading the tone failed: {error}")
+            }
+            other => other.to_string(),
+        })
+    }
+
     /// The colour range eyedropper (#198 step 6) on the open photo: the
     /// working RGB around `as_shot` (fractions of the as-shot frame).
     pub fn pick_mask_colour(&self, as_shot: (f64, f64)) -> Result<[f32; 3], String> {

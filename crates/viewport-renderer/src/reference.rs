@@ -1,6 +1,6 @@
 use image_domain::{
-    Dimensions, EditParameters, LookLut, ProcessVersion, ToneAdjustments, ToneCurve, Vignettes,
-    WorkingLinearRgb,
+    CurveTable, Dimensions, EditParameters, LookLut, ProcessVersion, ToneAdjustments, ToneCurve,
+    Vignettes, WorkingLinearRgb,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -14,17 +14,19 @@ pub fn linear_to_srgb(value: f32) -> f32 {
 
 /// The final pass on one pixel: exposed, adjusted scene-linear RGB through
 /// the process's tone curve, if any, to 8-bit sRGB, then the LUT look
-/// (#81), if any. Without a curve, values are clipped by the display
-/// encoding alone (processes 1 to 3). Without a LUT, or at a strength of
-/// 0, the LUT step is skipped, so the bytes are exactly those of a render
-/// without one. This is the CPU twin of `display()` and `look()` in
-/// `display.wgsl`.
+/// (#81), if any, then the Tone Curve (#248), if any. Without a curve,
+/// values are clipped by the display encoding alone (processes 1 to 3).
+/// Without a LUT, or at a strength of 0, the LUT step is skipped, and
+/// without a Tone Curve table its step is, so the bytes are exactly those
+/// of a render without them. This is the CPU twin of `display()` and
+/// `look()` in `display.wgsl` and `tone_curves` in `tiled.wgsl`.
 pub fn display_rgb8(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
+    curves: Option<&CurveTable>,
 ) -> [u8; 3] {
-    display_rgb(adjusted, tone_curve, lut).map(quantize)
+    display_rgb(adjusted, tone_curve, lut, curves).map(quantize)
 }
 
 /// [`display_rgb8`] before the 8-bit quantisation: encoded sRGB in
@@ -33,12 +35,17 @@ pub fn display_rgb(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
+    curves: Option<&CurveTable>,
 ) -> [f32; 3] {
     let curved = tone_curve.map_or(adjusted, |curve| curve.apply(adjusted));
     let display = curved.map(linear_to_srgb);
-    match lut.filter(LookLut::is_active) {
+    let shown = match lut.filter(LookLut::is_active) {
         Some(lut) => lut.apply(display, adjusted, tone_curve),
         None => display,
+    };
+    match curves {
+        Some(table) => table.apply(shown),
+        None => shown,
     }
 }
 
@@ -49,7 +56,8 @@ pub fn quantize(value: f32) -> u8 {
 
 /// The final pass on one scene-linear pixel: `2^EV` exposure, the tone
 /// controls (#56) and black & white (#130), then [`display_rgb8`] (tone
-/// curve, sRGB and the LUT, #81). This is the per-pixel body of
+/// curve, sRGB, the LUT, #81, and the Tone Curve's table, #248, which
+/// callers sample once per render with `ToneCurves::table`). This is the per-pixel body of
 /// [`render_reference`] and the final pass of `render-core`'s export render,
 /// so the two agree exactly.
 pub fn final_pass_rgb8(
@@ -58,11 +66,13 @@ pub fn final_pass_rgb8(
     tone: &ToneAdjustments,
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
+    curves: Option<&CurveTable>,
 ) -> [u8; 3] {
     display_rgb8(
         tone.apply(linear.map(|channel| channel * exposure_scale)),
         tone_curve,
         lut,
+        curves,
     )
 }
 
@@ -83,12 +93,15 @@ pub struct PixelAt {
 /// controls; the Masks tool's overlay tints the display values last. With
 /// [`Vignettes::OFF`] the bytes are exactly [`final_pass_rgb8`]'s. The CPU
 /// twin of `tiled.wgsl`'s final pass.
+// The final pass's per-render parts, each passed as the GPU's uniforms are.
+#[allow(clippy::too_many_arguments)]
 pub fn final_pass_at_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
     tone: &ToneAdjustments,
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
+    curves: Option<&CurveTable>,
     vignettes: &Vignettes,
     at: PixelAt,
 ) -> [u8; 3] {
@@ -109,13 +122,13 @@ pub fn final_pass_at_rgb8(
     };
     let overlay = vignettes.overlay.zip(at.stored);
     match (vignettes.post_crop, overlay) {
-        (None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut),
+        (None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut, curves),
         (post_crop, overlay) => {
             let adjusted = match post_crop {
                 Some(vignette) => tone.apply(vignette.apply_exposed(exposed, at.frame)),
                 None => tone.apply(exposed),
             };
-            let mut shown = display_rgb(adjusted, tone_curve, lut);
+            let mut shown = display_rgb(adjusted, tone_curve, lut, curves);
             if let Some(vignette) = post_crop {
                 shown = vignette.apply_display(shown, at.frame);
             }
@@ -180,6 +193,7 @@ pub fn render_reference(
             ToneCurve::for_process(edits.process),
         ),
     };
+    let curves = edits.curves.active().map(|curves| curves.table());
     let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
 
     for y in 0..output.height() {
@@ -199,6 +213,7 @@ pub fn render_reference(
                 &tone,
                 tone_curve,
                 edits.lut,
+                curves.as_ref(),
             ));
             bytes.push(255);
         }
@@ -342,7 +357,12 @@ mod tests {
         );
         assert!(lamp.iter().max().unwrap_or(&0) - lamp.iter().min().unwrap_or(&0) <= 1);
         assert_eq!(
-            display_rgb8([0.18; 3], ToneCurve::for_process(ProcessVersion::V4), None),
+            display_rgb8(
+                [0.18; 3],
+                ToneCurve::for_process(ProcessVersion::V4),
+                None,
+                None
+            ),
             [157; 3]
         );
         Ok(())

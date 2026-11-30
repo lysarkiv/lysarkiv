@@ -296,6 +296,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: None,
             lut: None,
+            curves: None,
             vignettes: Vignettes::OFF,
         };
         let mut rgba8 = Vec::new();

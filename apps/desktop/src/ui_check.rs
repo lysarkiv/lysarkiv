@@ -35,6 +35,7 @@ mod lightroom_checks;
 mod offline_checks;
 mod preset_checks;
 mod relink_checks;
+mod tone_curve_checks;
 mod volume_checks;
 
 const WIDTH: u32 = 1120;

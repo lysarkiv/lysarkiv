@@ -1,0 +1,382 @@
+// The Tone Curve section's editor (#248): a channel selector (the
+// parametric curve, or the point curve of RGB, red, green or blue), the
+// curve over the dimmed histogram with its points, and under the
+// parametric curve its three splits. The parametric curve's four amounts
+// are ordinary registry rows beneath it. Rust (src/tone_curve.rs) owns the
+// curves: it draws `path`, places `points` and turns presses and drags
+// (in curve units, 0 to 255 from the bottom left) into edits.
+
+import { Metrics, Palette } from "theme.slint";
+import { HintAlign, IconButton } from "layout.slint";
+
+// A point of the shown curve, in curve units (0 to 255).
+export struct CurvePoint {
+    x: float,
+    y: float,
+}
+
+export global ToneCurveState {
+    // The channel shown: 0 Parametric, 1 RGB, 2 Red, 3 Green, 4 Blue. Kept
+    // from photo to photo; `select-channel` asks Rust to change it.
+    in-out property <int> channel: 0;
+    // Which channels change the photo, in the same order.
+    in property <[bool]> edited: [false, false, false, false, false];
+    // The shown point curve's points (none for the parametric curve).
+    in property <[CurvePoint]> points: [];
+    // The shown curve as SVG commands in a 255 x 255 box, y down.
+    in property <string> path: "M 0 255 L 255 0";
+    // The parametric curve's splits, in percent.
+    in property <[float]> splits: [25, 50, 75];
+    // The point being dragged, or -1.
+    in property <int> active: -1;
+    // The target tool's tone under the pointer (curve units), or -1.
+    in property <float> marker: -1;
+    // "123 → 140" while a point is dragged.
+    in property <string> readout: "";
+    // What the collapsed heading says is changed: "Parametric · RGB".
+    in property <string> summary: "";
+    // The shown curve in words, for the accessibility tree.
+    in property <string> description: "";
+    // The target adjustment tool is armed: a vertical drag on the photo
+    // moves the curve where the tone under the pointer falls. Two-way like
+    // WhiteBalanceState.picking (#113).
+    in-out property <bool> targeting: false;
+
+    callback select-channel(int);
+    // A press on the plot at x, y (curve units), with how near a point or
+    // the line must be to take it (curve units, across and up).
+    callback press(float, float, float, float);
+    callback drag(float, float);
+    callback release();
+    callback double-clicked(float, float, float, float);
+    // A split handle dragged to a percentage, let go, or double-clicked.
+    callback split-moved(int, float);
+    callback split-released();
+    callback split-reset(int);
+    callback toggle-target();
+    // The target tool on the photo, in physical viewport pixels.
+    callback target-down(float, float);
+    callback target-move(float, float, bool);
+    callback target-up();
+    callback target-exit();
+}
+
+component ChannelTab inherits Rectangle {
+    in property <string> text;
+    in property <string> name;
+    in property <int> index;
+    in property <bool> enabled: true;
+    in property <color> ink: Palette.text;
+    property <bool> current: ToneCurveState.channel == root.index;
+    property <bool> edited: ToneCurveState.edited[root.index];
+
+    height: Metrics.tool-button-height;
+    min-width: label.preferred-width + 2 * Metrics.space-sm;
+    horizontal-stretch: 0;
+    border-radius: Metrics.radius-sm;
+    background: root.current ? Palette.selected
+        : touch.has-hover && root.enabled ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-description: root.edited ? "Edited" : "";
+    accessible-checkable: true;
+    accessible-checked: root.current;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            ToneCurveState.select-channel(root.index);
+        }
+    }
+
+    label := Text {
+        text: root.text;
+        color: !root.enabled ? Palette.faint : root.current ? Palette.on-selected : root.ink;
+        font-size: Metrics.font-sm;
+        font-weight: Metrics.weight-strong;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // Edited channels carry a dot, as changed values are coloured.
+    if root.edited: Rectangle {
+        width: Metrics.spinner-dot-size;
+        height: Metrics.spinner-dot-size;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - Metrics.toolbar-spacing / 2;
+        border-radius: self.width / 2;
+        background: Palette.value-changed;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { ToneCurveState.select-channel(root.index); }
+    }
+}
+
+export component ToneCurveEditor inherits VerticalLayout {
+    in property <bool> enabled: true;
+    in property <image> histogram;
+    in property <bool> histogram-ready: false;
+
+    spacing: Metrics.space-xs;
+    padding-bottom: Metrics.space-xs;
+
+    HorizontalLayout {
+        spacing: Metrics.toolbar-spacing;
+        ChannelTab {
+            text: "Parametric";
+            name: "Parametric Curve";
+            index: 0;
+            enabled: root.enabled;
+            accessible-id: "develop.tone_curve.parametric";
+        }
+        ChannelTab {
+            text: "RGB";
+            name: "RGB Point Curve";
+            index: 1;
+            enabled: root.enabled;
+            accessible-id: "develop.tone_curve.rgb";
+        }
+        ChannelTab {
+            text: "R";
+            name: "Red Point Curve";
+            index: 2;
+            enabled: root.enabled;
+            ink: Palette.curve-red;
+            accessible-id: "develop.tone_curve.red";
+        }
+        ChannelTab {
+            text: "G";
+            name: "Green Point Curve";
+            index: 3;
+            enabled: root.enabled;
+            ink: Palette.curve-green;
+            accessible-id: "develop.tone_curve.green";
+        }
+        ChannelTab {
+            text: "B";
+            name: "Blue Point Curve";
+            index: 4;
+            enabled: root.enabled;
+            ink: Palette.curve-blue;
+            accessible-id: "develop.tone_curve.blue";
+        }
+        Rectangle { horizontal-stretch: 1; }
+        // The target adjustment tool: a circle with arrows up and down.
+        IconButton {
+            icon: "M 8 1 L 8 5 M 8 11 L 8 15 M 6 3 L 8 1 L 10 3 M 6 13 L 8 15 L 10 13";
+            icon-fill: "M 5.5 8 A 2.5 2.5 0 1 1 10.5 8 A 2.5 2.5 0 1 1 5.5 8";
+            enabled: root.enabled;
+            checkable: true;
+            checked: ToneCurveState.targeting;
+            accessible-label: "Target Adjustment";
+            accessible-description: "Drag up or down on the photo to move the curve where that tone falls (Esc ends)";
+            accessible-id: "develop.tone_curve.target";
+            hint: "Drag up or down on the photo to adjust";
+            hint-align: HintAlign.end;
+            clicked => { ToneCurveState.toggle-target(); }
+        }
+    }
+
+    plot := Rectangle {
+        property <length> inset: Metrics.curve-inset;
+        property <length> inner-width: self.width - 2 * self.inset;
+        property <length> inner-height: self.height - 2 * self.inset;
+        property <color> ink: ToneCurveState.channel == 2 ? Palette.curve-red
+            : ToneCurveState.channel == 3 ? Palette.curve-green
+            : ToneCurveState.channel == 4 ? Palette.curve-blue : Palette.curve-line;
+
+        height: Metrics.curve-height;
+        background: Palette.curve-background;
+        border-radius: Metrics.radius-sm;
+        accessible-role: image;
+        accessible-label: "Tone Curve";
+        accessible-description: ToneCurveState.description;
+        accessible-id: "develop.tone_curve.plot";
+
+        // Curve units from a position in the plot, and back.
+        function curve-x(x: length) -> float {
+            return (x - self.inset) / max(1px, self.inner-width) * 255;
+        }
+        function curve-y(y: length) -> float {
+            return (1 - (y - self.inset) / max(1px, self.inner-height)) * 255;
+        }
+
+        Image {
+            x: plot.inset;
+            y: plot.inset;
+            width: plot.inner-width;
+            height: plot.inner-height;
+            source: root.histogram;
+            image-fit: fill;
+            opacity: Metrics.curve-histogram-opacity;
+            visible: root.histogram-ready;
+            accessible-role: none;
+        }
+        // Quarters under a point curve; the splits under the parametric
+        // curve.
+        for quarter in [0.25, 0.5, 0.75]: Rectangle {
+            visible: ToneCurveState.channel != 0;
+            x: plot.inset + quarter * plot.inner-width;
+            y: plot.inset;
+            width: Metrics.divider-width;
+            height: plot.inner-height;
+            background: Palette.curve-grid;
+        }
+        for quarter in [0.25, 0.5, 0.75]: Rectangle {
+            x: plot.inset;
+            y: plot.inset + quarter * plot.inner-height;
+            width: plot.inner-width;
+            height: Metrics.divider-width;
+            background: Palette.curve-grid;
+        }
+        for split in ToneCurveState.splits: Rectangle {
+            visible: ToneCurveState.channel == 0;
+            x: plot.inset + split / 100 * plot.inner-width;
+            y: plot.inset;
+            width: Metrics.divider-width;
+            height: plot.inner-height;
+            background: Palette.curve-grid;
+        }
+        Path {
+            x: plot.inset;
+            y: plot.inset;
+            width: plot.inner-width;
+            height: plot.inner-height;
+            viewbox-width: 255;
+            viewbox-height: 255;
+            fit: fill;
+            commands: "M 0 255 L 255 0";
+            stroke: Palette.curve-reference;
+            stroke-width: Metrics.divider-width;
+        }
+        Path {
+            x: plot.inset;
+            y: plot.inset;
+            width: plot.inner-width;
+            height: plot.inner-height;
+            viewbox-width: 255;
+            viewbox-height: 255;
+            fit: fill;
+            commands: ToneCurveState.path;
+            stroke: plot.ink;
+            stroke-width: Metrics.curve-line-width;
+        }
+        if ToneCurveState.marker >= 0: Rectangle {
+            x: plot.inset + ToneCurveState.marker / 255 * plot.inner-width;
+            y: plot.inset;
+            width: Metrics.divider-width;
+            height: plot.inner-height;
+            background: Palette.curve-marker;
+        }
+        for point[index] in ToneCurveState.points: Rectangle {
+            x: plot.inset + point.x / 255 * plot.inner-width - self.width / 2;
+            y: plot.inset + (1 - point.y / 255) * plot.inner-height - self.height / 2;
+            width: Metrics.curve-point-size;
+            height: Metrics.curve-point-size;
+            border-radius: Metrics.outline-width;
+            border-width: Metrics.outline-width;
+            border-color: Palette.curve-point-outline;
+            background: index == ToneCurveState.active ? Palette.curve-point-active : Palette.curve-point;
+        }
+        if ToneCurveState.readout != "": Text {
+            x: plot.inset + Metrics.space-xs;
+            y: plot.inset;
+            text: ToneCurveState.readout;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            accessible-role: text;
+            accessible-id: "develop.tone_curve.readout";
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: crosshair;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    ToneCurveState.press(plot.curve-x(self.mouse-x), plot.curve-y(self.mouse-y),
+                        Metrics.curve-grab / max(1px, plot.inner-width) * 255,
+                        Metrics.curve-grab / max(1px, plot.inner-height) * 255);
+                } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                    || event.kind == PointerEventKind.cancel) {
+                    ToneCurveState.release();
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    ToneCurveState.drag(plot.curve-x(self.mouse-x), plot.curve-y(self.mouse-y));
+                }
+            }
+            double-clicked => {
+                ToneCurveState.double-clicked(plot.curve-x(self.mouse-x), plot.curve-y(self.mouse-y),
+                    Metrics.curve-grab / max(1px, plot.inner-width) * 255,
+                    Metrics.curve-grab / max(1px, plot.inner-height) * 255);
+            }
+        }
+    }
+
+    // The parametric curve's splits: Shadows | Darks, Darks | Lights and
+    // Lights | Highlights. A drag moves the nearest; a double-click resets
+    // it.
+    if ToneCurveState.channel == 0: strip := Rectangle {
+        property <length> inset: Metrics.curve-inset;
+        property <length> inner-width: self.width - 2 * self.inset;
+        property <int> dragged: -1;
+
+        height: Metrics.curve-split-height;
+        accessible-role: groupbox;
+        accessible-label: "Tone Curve Splits";
+        accessible-description: "Shadows | Darks " + round(ToneCurveState.splits[0]) + " %, Darks | Lights "
+            + round(ToneCurveState.splits[1]) + " %, Lights | Highlights " + round(ToneCurveState.splits[2]) + " %";
+        accessible-id: "develop.tone_curve.splits";
+
+        function percent(x: length) -> float {
+            return (x - self.inset) / max(1px, self.inner-width) * 100;
+        }
+        function nearest(x: length) -> int {
+            if (abs(self.percent(x) - ToneCurveState.splits[0]) <= abs(self.percent(x) - ToneCurveState.splits[1])) {
+                return 0;
+            }
+            if (abs(self.percent(x) - ToneCurveState.splits[1]) <= abs(self.percent(x) - ToneCurveState.splits[2])) {
+                return 1;
+            }
+            return 2;
+        }
+
+        Rectangle {
+            x: strip.inset;
+            y: (parent.height - self.height) / 2;
+            width: strip.inner-width;
+            height: Metrics.divider-width;
+            background: Palette.curve-grid;
+        }
+        for split[index] in ToneCurveState.splits: Path {
+            x: strip.inset + split / 100 * strip.inner-width - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            width: Metrics.curve-split-handle;
+            height: Metrics.curve-split-handle;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 5 0 L 10 10 L 0 10 Z";
+            fill: index == strip.dragged ? Palette.curve-point-active : Palette.curve-point;
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: ew-resize;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    strip.dragged = strip.nearest(self.mouse-x);
+                } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                    || event.kind == PointerEventKind.cancel) {
+                    if (strip.dragged >= 0) {
+                        strip.dragged = -1;
+                        ToneCurveState.split-released();
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed && strip.dragged >= 0) {
+                    ToneCurveState.split-moved(strip.dragged, strip.percent(self.mouse-x));
+                }
+            }
+            double-clicked => { ToneCurveState.split-reset(strip.nearest(self.mouse-x)); }
+        }
+    }
+}

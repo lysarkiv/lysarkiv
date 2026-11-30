@@ -1,5 +1,6 @@
 //! Exposure adjustment and the edit parameters applied to a frame.
 
+use crate::curves::ToneCurves;
 use crate::defringe::DefringeControls;
 use crate::error::DomainError;
 use crate::geometry::Geometry;
@@ -75,6 +76,10 @@ pub struct EditParameters {
     /// strength of 0) renders exactly as before LUTs existed, under every
     /// process.
     pub lut: Option<LookLut>,
+    /// The Tone Curve (#248): parametric and point curves on the display
+    /// values, after the LUT, under every process; the identity is skipped,
+    /// an exact no-op.
+    pub curves: ToneCurves,
     /// Lens ▸ Vignetting (#189): applied by process 10 and later only, so
     /// earlier processes ignore it; at an amount of 0 it is an exact no-op.
     pub lens_vignetting: LensVignetting,
@@ -111,6 +116,7 @@ impl EditParameters {
             presence: PresenceControls::DEFAULT,
             spots: Spots::NONE,
             lut: None,
+            curves: ToneCurves::IDENTITY,
             lens_vignetting: LensVignetting::OFF,
             defringe: DefringeControls::OFF,
             post_crop_vignette: PostCropVignette::OFF,
@@ -151,6 +157,11 @@ impl EditParameters {
 
     pub const fn with_lut(mut self, lut: Option<LookLut>) -> Self {
         self.lut = lut;
+        self
+    }
+
+    pub const fn with_curves(mut self, curves: ToneCurves) -> Self {
+        self.curves = curves;
         self
     }
 

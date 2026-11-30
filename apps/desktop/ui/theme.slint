@@ -139,6 +139,21 @@ export global Palette {
     // A pane splitter's line (#160): hovered, and while dragged or focused.
     out property <color> splitter-hover: self.muted;
     out property <color> splitter-active: self.accent;
+
+    // The Tone Curve editor (#248): its grid and straight-line reference,
+    // the curve, its points (the grabbed one in the accent) and the
+    // channel curves' colours. The histogram behind it is dimmed.
+    out property <color> curve-background: self.histogram-background;
+    out property <color> curve-grid: self.border;
+    out property <color> curve-reference: self.faint;
+    out property <color> curve-line: self.text;
+    out property <color> curve-point: self.text;
+    out property <color> curve-point-active: self.accent;
+    out property <color> curve-point-outline: self.background;
+    out property <color> curve-red: self.label-red;
+    out property <color> curve-green: self.label-green;
+    out property <color> curve-blue: self.label-blue;
+    out property <color> curve-marker: self.accent;
 }
 
 export global Metrics {
@@ -445,6 +460,20 @@ export global Metrics {
     out property <length> clipping-target-size: 16px;
     out property <length> clipping-triangle-size: 10px;
     out property <length> clipping-target-margin: 2px;
+
+    // The Tone Curve editor (#248), in a collapsed-by-default section: a
+    // plot shorter than it is wide, so the open section and its sliders
+    // fit a 13" screen's panel; the plot's inset so the end points show
+    // whole; its points and line; the split strip under the parametric
+    // curve; and how near a press must be to grab a point or the line.
+    out property <length> curve-height: 150px;
+    out property <length> curve-inset: 5px;
+    out property <length> curve-point-size: 7px;
+    out property <length> curve-line-width: 1.5px;
+    out property <length> curve-split-height: 12px;
+    out property <length> curve-split-handle: 9px;
+    out property <length> curve-grab: 8px;
+    out property <float> curve-histogram-opacity: 0.35;
 
     // The Develop panel's section headings and slider rows (a row holds a
     // 24px slider): compact, so with Presence (#128), the histogram heading

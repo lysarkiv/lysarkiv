@@ -23,6 +23,7 @@ mod masks;
 pub mod presets;
 mod registry;
 mod settings;
+mod tone_curve;
 mod transfer;
 
 pub use document::EditDocument;
@@ -30,7 +31,8 @@ pub use error::SettingsError;
 pub use guides::{GuideBase, PerspectiveGuide, PerspectiveGuides};
 pub use history::{Amended, DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
 pub use image_domain::{
-    BlackWhiteFilter, CropRect, Geometry, GuideAxis, LutInput, ProcessVersion, Spot, SpotMode,
+    BlackWhiteFilter, CropRect, CurveChannel, Geometry, GuideAxis, LutInput, ProcessVersion, Spot,
+    SpotMode,
 };
 pub use masks::{
     MASK_AMOUNT, MASK_EDITS, MASK_POINT_REACH, MAX_MASK_NAME, MAX_MASK_RADIUS, MIN_MASK_RADIUS,
@@ -42,5 +44,9 @@ pub use settings::{
     Adjustments, BlackWhiteAdjustments, ColorAdjustments, DetailAdjustments, DevelopSettings,
     EffectsAdjustments, LensAdjustments, LightAdjustments, LutAdjustments, RenderKey,
     SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments, WhiteBalanceMode,
+};
+pub use tone_curve::{
+    CurvePoints, IDENTITY_POINTS, ToneCurveAdjustments, format_curve_points, parse_curve_points,
+    sanitized_points,
 };
 pub use transfer::SettingsTransfer;
