@@ -41,9 +41,9 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    CameraProfile, ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut,
-    Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap, SpatialKernel, ToneAdjustments,
-    ToneCurve, ToneCurves, Vignettes,
+    CameraProfile, ClarityBase, ClarityPlacement, DefringeKernel, GrainPlan, LocalDetail,
+    LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap,
+    SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -81,14 +81,15 @@ const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
 /// Masks tool's overlay (#198), then Calibration and the Colour Mixer
 /// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
-/// its table, then the camera profile (#254).
+/// its table, then the camera profile (#254), then film grain (#265).
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
         + image_domain::COLOUR_UNIFORM_LEN
         + 4
         + image_domain::CURVE_UNIFORM_LEN
-        + image_domain::PROFILE_UNIFORM_LEN) as u64;
+        + image_domain::PROFILE_UNIFORM_LEN
+        + image_domain::GRAIN_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// Where Calibration and the Colour Mixer (#249) start, in floats.
@@ -97,6 +98,8 @@ const COLOUR_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
 const CURVES_AT: usize = COLOUR_AT + image_domain::COLOUR_UNIFORM_LEN;
 /// Where the camera profile (#254) starts in the frame uniform, in floats.
 const PROFILE_AT: usize = CURVES_AT + 4 + image_domain::CURVE_UNIFORM_LEN;
+/// Where film grain (#265) starts in the frame uniform, in floats.
+const GRAIN_AT: usize = PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN;
 /// Camera profiles' tables (#254) kept on the GPU, by profile.
 const PROFILE_TEXTURES: usize = 2;
 /// LUT tables (#81) kept on the GPU, by table.
@@ -287,6 +290,13 @@ impl ComposeView {
                     .scale_at((x0 + (x1 - x0) * u, y0 + (y1 - y0) * v))
             })
             .fold(0.0_f64, f64::max)
+    }
+
+    /// The grain (#265) for this view's pixels: one footprint for the
+    /// frame, [`Self::stored_per_screen`], so the shader and the CPU twin
+    /// agree and a pan never changes it.
+    pub fn grain_plan(&self) -> Option<GrainPlan> {
+        self.vignettes.grain_plan(self.stored_per_screen())
     }
 
     /// The shader's frame map: the affine rows, then the warp's homography,
@@ -2360,6 +2370,10 @@ impl TiledCompositor {
             frame[PROFILE_AT..PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN]
                 .copy_from_slice(&profile.uniform());
         }
+        if let Some(grain) = view.grain_plan() {
+            frame[GRAIN_AT..GRAIN_AT + image_domain::GRAIN_UNIFORM_LEN]
+                .copy_from_slice(&grain.uniform());
+        }
         let profile_view = view
             .profile
             .map(|profile| self.profile_view(profile.profile.profile()));
@@ -3263,6 +3277,7 @@ fn compose_reference_rows(
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
     let prepared = view.tone.prepare();
     let curves = view.curves.map(|curves| curves.table());
+    let grain = view.grain_plan();
     for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -3344,6 +3359,9 @@ fn compose_reference_rows(
                 );
                 if let Some(vignette) = view.vignettes.post_crop {
                     shown = vignette.apply_display(shown, centre);
+                }
+                if let (Some(grain), Some(stored)) = (&grain, stored) {
+                    shown = grain.apply(shown, stored);
                 }
                 if let (Some(overlay), Some(stored)) = (view.vignettes.overlay, stored) {
                     shown = overlay.apply(shown, stored, scene);

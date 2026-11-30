@@ -597,6 +597,35 @@ fn the_vignette_takes_the_style_of_its_larger_share() {
     assert_eq!(style(50.0), VignetteStyle::Paint);
 }
 
+/// Film grain (#265) fades in and out by its Amount alone: the grain that
+/// shows keeps its Size and Roughness; between two grains every control
+/// blends.
+#[test]
+fn grain_fades_by_its_amount_and_keeps_its_character() {
+    let before = Adjustments::default();
+    let mut full = before.clone();
+    full.effects.grain_amount = 40.0;
+    full.effects.grain_size = 75.0;
+    full.effects.grain_roughness = 10.0;
+    let half = blend(&before, &full, 50.0, &no_resolve).effects.grain();
+    assert_eq!(
+        (half.amount, half.size, half.roughness),
+        (20.0, 75.0, 10.0),
+        "a preset's grain fades in"
+    );
+    let half = blend(&full, &before, 50.0, &no_resolve).effects.grain();
+    assert_eq!(
+        (half.amount, half.size, half.roughness),
+        (20.0, 75.0, 10.0),
+        "the photo's grain fades out"
+    );
+    let mut grained = before.clone();
+    grained.effects.grain_amount = 20.0;
+    let half = blend(&grained, &full, 50.0, &no_resolve).effects.grain();
+    assert_eq!((half.amount, half.size, half.roughness), (30.0, 50.0, 30.0));
+    assert!(switched_parts(&before, &full).is_empty());
+}
+
 #[test]
 fn switched_parts_name_what_does_not_fade() {
     let photo = Adjustments::default();

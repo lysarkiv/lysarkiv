@@ -84,7 +84,7 @@ fn the_dry_run_names_groups_and_writes_nothing() {
         vec![
             ("Synthetic Pack", "Synthetic Fade", &Action::Import),
             ("Synthetic Pack", "Synthetic Film", &Action::Import),
-            ("Synthetic Pack", "Synthetic Grain", &Action::Empty),
+            ("Synthetic Pack", "Synthetic Haze", &Action::Empty),
             (
                 "Synthetic Camera Raw Pack",
                 "Synthetic Film",
@@ -106,14 +106,14 @@ fn the_dry_run_names_groups_and_writes_nothing() {
         .into_iter()
         .map(|usage| (usage.tool, usage.presets))
         .collect();
-    assert_eq!(tools, vec![(Tool::ColourGrading, 1), (Tool::Grain, 1)]);
+    assert_eq!(tools, vec![(Tool::ColourGrading, 1), (Tool::Dehaze, 1)]);
     let text = report(&plan, true);
     assert!(
         text.contains("4 presets found, 3 to import into 2 groups"),
         "{text}"
     );
     assert!(
-        text.contains("Synthetic Grain [lrtemplate] nothing to import"),
+        text.contains("Synthetic Haze [lrtemplate] nothing to import"),
         "{text}"
     );
     assert!(

@@ -1177,6 +1177,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
         (f64::from(stored.width()), f64::from(stored.height())),
         exif,
         Some([0.0, 0.0, f64::from(fw), f64::from(fh)]),
+        source.metadata().grain_seed(),
     );
     let mut worst = 0_u8;
     for y in 0..window.height {
@@ -1214,6 +1215,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
                     stored: to_stored.apply(frame),
                     frame,
                 },
+                None,
                 None,
             );
             let at = ((y * window.width + x) * 3) as usize;
@@ -2429,6 +2431,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
         (width, height),
         Orientation::NORMAL,
         Some([0.0, 0.0, width, height]),
+        source.metadata().grain_seed(),
     );
     assert!(vignettes.lens.is_some() && vignettes.post_crop.is_some());
     let tone = final_pass.tone.prepare();
@@ -2452,6 +2455,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
                     stored: Some(point),
                     frame: point,
                 },
+                None,
                 None,
             )
         })
@@ -2487,6 +2491,148 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
             "row {y}"
         );
     }
+}
+
+/// Film grain (#265): a 1:1 crop is the CPU twin's final pass with the
+/// grain planned for one stored pixel per output pixel, which is the plan
+/// the Develop view's 1:1 uses too, so 1:1 shows the export's grain. The
+/// grain is anchored in the developed frame (a window shows the same
+/// pixels), is the same in every process (it comes from the raw's
+/// content), and an Amount of 0 is exactly no grain whatever Size and
+/// Roughness say.
+#[test]
+fn grain_at_one_to_one_equals_the_cpu_twin_and_is_anchored() {
+    use viewport_renderer::{PixelAt, final_pass_at_rgb8};
+    let Some(path) = fixture(PEF) else { return };
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.light.exposure_ev = 0.5;
+    settings.adjustments.effects.grain_amount = 60.0;
+    settings.adjustments.effects.grain_size = 40.0;
+    settings.adjustments.effects.grain_roughness = 70.0;
+    let process = settings.process_version;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let stored = source.developed_dimensions();
+    let crop = PixelRect::new(40, 30, 360, 240);
+    let developed = develop_with_spatial(&source, crop, process, None);
+    let request = |settings: &DevelopSettings, crop| RenderRequest {
+        crop: Some(crop),
+        apply_orientation: false,
+        ..RenderRequest::for_settings(settings).expect("settings")
+    };
+    let rendered = render_ok(&path, &request(&settings, crop));
+    let final_pass =
+        develop_pyramid::StageParams::from_edits(request(&settings, crop).edits).final_pass;
+    let (width, height) = (f64::from(stored.width()), f64::from(stored.height()));
+    let seed = source.metadata().grain_seed();
+    let vignettes = final_pass.vignettes(
+        (width, height),
+        Orientation::NORMAL,
+        Some([0.0, 0.0, width, height]),
+        seed,
+    );
+    let grain = vignettes.grain_plan(1.0).expect("grain");
+    let tone = final_pass.tone.prepare();
+    let expected: Vec<u8> = developed
+        .iter()
+        .enumerate()
+        .flat_map(|(index, linear)| {
+            let point = (
+                f64::from(crop.x) + (index % crop.width as usize) as f64 + 0.5,
+                f64::from(crop.y) + (index / crop.width as usize) as f64 + 0.5,
+            );
+            final_pass_at_rgb8(
+                *linear,
+                final_pass.exposure_scale,
+                &tone,
+                final_pass.tone_curve,
+                final_pass.lut,
+                None,
+                &vignettes,
+                PixelAt {
+                    stored: Some(point),
+                    frame: point,
+                },
+                None,
+                Some(&grain),
+            )
+        })
+        .collect();
+    assert!(
+        rendered.rgb == expected,
+        "render-core differs from the twin"
+    );
+
+    // Without grain, and with Size and Roughness but no Amount: the same
+    // pixels, and different from the grained ones by about the grain.
+    let mut plain = settings.clone();
+    plain.adjustments.effects = Default::default();
+    let plain = render_ok(&path, &request(&plain, crop));
+    let mut no_amount = settings.clone();
+    no_amount.adjustments.effects.grain_amount = 0.0;
+    assert!(render_ok(&path, &request(&no_amount, crop)).rgb == plain.rgb);
+    let differences: Vec<f64> = rendered
+        .rgb
+        .iter()
+        .zip(&plain.rgb)
+        .map(|(a, b)| f64::from(*a) - f64::from(*b))
+        .collect();
+    let rms = (differences.iter().map(|d| d * d).sum::<f64>() / differences.len() as f64).sqrt();
+    assert!((2.0..20.0).contains(&rms), "grain RMS {rms} levels");
+
+    // A window of it, rendered on its own, is the same pixels.
+    let window = PixelRect::new(crop.x + 50, crop.y + 20, 120, 90);
+    let inner = render_ok(&path, &request(&settings, window));
+    for y in 0..window.height as usize {
+        let from = ((y + 20) * crop.width as usize + 50) * 3;
+        let at = y * window.width as usize * 3;
+        let row = window.width as usize * 3;
+        assert!(
+            inner.rgb[at..at + row] == rendered.rgb[from..from + row],
+            "row {y}"
+        );
+    }
+
+    // The seed is the raw's content: the same on every decode.
+    let again = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    assert_eq!(again.metadata().grain_seed(), seed);
+}
+
+/// Grain at a reduced export size is the 1:1 grain filtered for the larger
+/// pixels: weaker (about the RMS of the 1:1 grain averaged over each
+/// output pixel), never stronger, and still there.
+#[test]
+fn grain_is_resolution_aware_in_reduced_exports() {
+    let Some(path) = fixture(PEF) else { return };
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.light.exposure_ev = 0.5;
+    let rms_at = |settings: &DevelopSettings, long_edge| {
+        let render = |amount| {
+            let mut settings = settings.clone();
+            settings.adjustments.effects.grain_amount = amount;
+            render_ok(
+                &path,
+                &RenderRequest {
+                    long_edge,
+                    ..RenderRequest::for_settings(&settings).expect("settings")
+                },
+            )
+            .rgb
+        };
+        let (grained, plain) = (render(80.0), render(0.0));
+        let sum: f64 = grained
+            .iter()
+            .zip(&plain)
+            .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
+            .sum();
+        (sum / grained.len() as f64).sqrt()
+    };
+    let full = rms_at(&settings, None);
+    let half = rms_at(&settings, Some(1936));
+    let small = rms_at(&settings, Some(600));
+    assert!(full > half && half > small, "{full} {half} {small}");
+    assert!(small > 0.3, "the grain still shows at 600 px: {small}");
 }
 
 /// Lens ▸ Vignetting (#189) brightens the corners of the K10D, which has

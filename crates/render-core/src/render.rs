@@ -526,7 +526,7 @@ impl OutputPlan {
     /// correction over the developed frame (its offset in the as-shot,
     /// EXIF-oriented frame) and the post-crop vignette over the whole framed
     /// photo, so a crop of the output shows the same pixels as the full
-    /// render does there.
+    /// render does there, and the photo's grain (#265).
     fn vignettes(&self, source: &StripSource<'_>, final_pass: &FinalParams) -> Vignettes {
         let stored = source.stored_dimensions();
         final_pass.vignettes(
@@ -538,6 +538,7 @@ impl OutputPlan {
                 f64::from(self.frame.width()),
                 f64::from(self.frame.height()),
             ]),
+            source.source.metadata().grain_seed(),
         )
     }
 
@@ -618,6 +619,20 @@ struct RowStore {
 struct SpatialPass<'a> {
     kernel: Option<&'a SpatialKernel>,
     plane: &'a SpatialPlane,
+}
+
+/// Plane pixels per output pixel of `to_stored`: for a warp, the most on a
+/// grid over the output, as the Develop view measures its screen pixels
+/// (`ComposeView::stored_per_screen`).
+fn stored_per_output(to_stored: &SourceMap, output: Dimensions) -> f64 {
+    let (width, height) = (f64::from(output.width()), f64::from(output.height()));
+    match to_stored {
+        SourceMap::Affine(_) => to_stored.scale_at((0.0, 0.0)),
+        SourceMap::Warp(_) => (0..=4)
+            .flat_map(|j| (0..=4).map(move |i| (f64::from(i) / 4.0, f64::from(j) / 4.0)))
+            .map(|(u, v)| to_stored.scale_at((width * u, height * v)))
+            .fold(0.0_f64, f64::max),
+    }
 }
 
 /// Develops `plan.develop` in parallel strips, area-averages it to a plane
@@ -711,6 +726,9 @@ fn develop_to_rgb8(
         f64::from(plan.region.height) / f64::from(shown.height()),
     );
     let curves = final_pass.curves.map(|curves| curves.table());
+    // The grain (#265) for output pixels of `shown_step` plane pixels.
+    let grain =
+        vignettes.grain_plan((shown_step.0 * shown_step.1).sqrt() * f64::from(source.factor()));
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
         let displayed =
@@ -750,6 +768,7 @@ fn develop_to_rgb8(
                             .apply((f64::from(u) + 0.5, f64::from(v) + 0.5)),
                     },
                     final_pass.profile.as_ref(),
+                    grain.as_ref(),
                 )
             })
             .collect();
@@ -1223,6 +1242,9 @@ fn develop_rotated_to_rgb8(
     let vignettes = plan.vignettes(source, &final_pass);
     let no_vignettes = vignettes == Vignettes::OFF;
     let curves = final_pass.curves.map(|curves| curves.table());
+    // The grain (#265) for output pixels of the densest part of the map.
+    let grain =
+        vignettes.grain_plan(stored_per_output(&to_stored, output) * f64::from(source.factor()));
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
@@ -1260,6 +1282,7 @@ fn develop_rotated_to_rgb8(
                         frame: plan.to_frame.apply(centre),
                     },
                     final_pass.profile.as_ref(),
+                    grain.as_ref(),
                 )
             })
             .collect();

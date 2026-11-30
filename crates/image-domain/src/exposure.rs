@@ -4,6 +4,7 @@ use crate::curves::ToneCurves;
 use crate::defringe::DefringeControls;
 use crate::error::DomainError;
 use crate::geometry::Geometry;
+use crate::grain::Grain;
 use crate::local::LocalMasks;
 use crate::lut::LookLut;
 use crate::process::ProcessVersion;
@@ -93,6 +94,10 @@ pub struct EditParameters {
     /// exposure offset before the tone controls, or (Paint) the last step;
     /// off at an amount of 0.
     pub post_crop_vignette: PostCropVignette,
+    /// Effects ▸ Grain (#265): a luminance offset on the display values
+    /// after the Tone Curve and the painted vignette, under every process,
+    /// seeded by the photo; off (an exact no-op) at an Amount of 0.
+    pub grain: Grain,
     /// Masked local adjustments (#198), placed in the as-shot frame and
     /// evaluated in the final pass under every process; no masks (or none
     /// with an edit) is an exact no-op.
@@ -127,6 +132,7 @@ impl EditParameters {
             lens_vignetting: LensVignetting::OFF,
             defringe: DefringeControls::OFF,
             post_crop_vignette: PostCropVignette::OFF,
+            grain: Grain::OFF,
             masks: LocalMasks::NONE,
             profile: None,
         }
@@ -190,6 +196,11 @@ impl EditParameters {
 
     pub const fn with_post_crop_vignette(mut self, vignette: PostCropVignette) -> Self {
         self.post_crop_vignette = vignette;
+        self
+    }
+
+    pub const fn with_grain(mut self, grain: Grain) -> Self {
+        self.grain = grain;
         self
     }
 

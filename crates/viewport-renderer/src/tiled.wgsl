@@ -16,7 +16,8 @@
 // Masked local adjustments (#198) add a local exposure before the post-crop
 // vignette and their tone edits to the tone controls, per pixel. A camera
 // profile (#254, profile.wgsl, prepended) maps the scene before exposure and
-// adds its look and tone curve to the display step.
+// adds its look and tone curve to the display step. Film grain (#265) is
+// last before the Masks tool's overlay, on the encoded values.
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -94,6 +95,69 @@ struct Frame {
     // The camera profile (#254, `image_domain::ProfileStage::uniform`, in
     // profile.wgsl), on when profile[0].x is 1
     profile: array<vec4<f32>, 8>,
+    // Film grain (#265, `image_domain::GrainPlan::uniform`): four lattices
+    // of [pitch, weight, seed low, seed high], then [strength, lattices];
+    // off when grain[4].y is 0
+    grain: array<vec4<f32>, 5>,
+}
+
+// Film grain (#265): the port of `image_domain::GrainPlan`. MurmurHash3's
+// 32-bit finaliser (public domain).
+fn grain_mix(input: u32) -> u32 {
+    var hash = input;
+    hash = hash ^ (hash >> 16u);
+    hash = hash * 0x85ebca6bu;
+    hash = hash ^ (hash >> 13u);
+    hash = hash * 0xc2b2ae35u;
+    return hash ^ (hash >> 16u);
+}
+
+// The lattice value at node (x, y): uniform in [-1, 1), exact in f32.
+fn grain_value(x: i32, y: i32, seed: u32) -> f32 {
+    let hash = grain_mix(seed ^ (bitcast<u32>(x) * 0x8da6b343u) ^ (bitcast<u32>(y) * 0xd8163841u));
+    return f32(hash >> 8u) * (2.0 / 16777216.0) - 1.0;
+}
+
+// The quadratic B-spline's weights of the nodes before, at and after the
+// nearest one.
+fn grain_weights(t: f32) -> vec3<f32> {
+    let centre = t - 0.5;
+    return vec3<f32>((1.0 - t) * (1.0 - t) * 0.5, 0.75 - centre * centre, t * t * 0.5);
+}
+
+// One lattice's smoothed, unit-variance value noise at a stored point.
+fn grain_lattice(stored: vec2<f32>, pitch: f32, seed: u32) -> f32 {
+    let shifted = stored / pitch + vec2<f32>(0.5);
+    let node = floor(shifted);
+    let t = shifted - node;
+    let x = i32(node.x);
+    let y = i32(node.y);
+    let wx = grain_weights(t.x);
+    let wy = grain_weights(t.y);
+    var sum = 0.0;
+    for (var row = 0; row < 3; row = row + 1) {
+        var along = 0.0;
+        for (var column = 0; column < 3; column = column + 1) {
+            along = along + wx[column] * grain_value(x + column - 1, y + row - 1, seed);
+        }
+        sum = sum + wy[row] * along;
+    }
+    return sum * 1.7320508 / sqrt(dot(wx, wx) * dot(wy, wy));
+}
+
+// The grain on encoded display values: one offset on every channel, at
+// full strength on mid grey and fading towards black and white.
+fn grain(shown: vec3<f32>, stored: vec2<f32>) -> vec3<f32> {
+    let count = u32(frame.grain[4].y);
+    var noise = 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let lattice = frame.grain[i];
+        let seed = u32(lattice.z) | (u32(lattice.w) << 16u);
+        noise = noise + lattice.y * grain_lattice(stored, lattice.x, seed);
+    }
+    let luma = clamp(dot(shown, LUMINANCE), 0.0, 1.0);
+    let offset = frame.grain[4].x * sqrt(max(4.0 * luma * (1.0 - luma), 0.0)) * noise;
+    return clamp(shown + vec3<f32>(offset), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // One channel of the Tone Curve: the table's column `channel`,
@@ -483,6 +547,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     if frame.vignette_c.w != 0.0 && !vignetted_scene {
         shown = vignetted(shown, vignette_mask(input.position.xy));
+    }
+    if frame.grain[4].y != 0.0 {
+        shown = grain(shown, stored_at(input.position.xy));
     }
     if frame.overlay_tint.w != 0.0 {
         let weight = overlay_weight(stored_at(input.position.xy), scene) * frame.overlay_tint.w;

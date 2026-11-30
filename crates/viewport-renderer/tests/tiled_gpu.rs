@@ -5,12 +5,12 @@ use half::f16;
 use image_domain::{
     BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, Calibration, CameraProfile,
     ClarityBase, ClarityLevel, ClaritySampling, ColourMixer, DefringeControls, FalloffPreview,
-    LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalParts,
-    LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay,
-    ParametricCurve, PointCurve, PostCropVignette, PresenceControls, ProcessVersion, ProfileRef,
-    ProfileStage, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp,
-    radial_k1,
+    Grain, LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks,
+    LocalParts, LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode,
+    MaskOverlay, ParametricCurve, PointCurve, PostCropVignette, PresenceControls, ProcessVersion,
+    ProfileRef, ProfileStage, RangeScene, SharpeningControls, SourceMap, SpatialKernel,
+    SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle,
+    Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -935,6 +935,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
                 masks: MaskFields::NONE,
                 preview: FalloffPreview::Off,
                 overlay: None,
+                grain: None,
             };
             for vignettes in [
                 field,
@@ -969,6 +970,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         masks: LocalMasks::NONE.fields(stored, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         preview: FalloffPreview::Off,
         overlay: None,
+        grain: Grain::OFF.field(7),
     };
     assert_eq!(off, Vignettes::OFF);
     assert_eq!(
@@ -2163,6 +2165,97 @@ fn gpu_composition_matches_the_cpu_reference() {
                     );
             }
             assert!(changed, "{what}: tone case {index} changes the frame");
+        }
+    }
+}
+
+/// Film grain (#265) of every size and roughness, in every view (minified,
+/// 1:1, magnified, rotated, straightened, warped), on the GPU as on the CPU,
+/// and with the Paint vignette and a tone curve under it.
+#[test]
+fn film_grain_matches_the_cpu_reference_in_every_view() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (plane, tiles) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    let mut draws = vec![TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+        correction: None,
+    }];
+    let mut reference = vec![plane.reference()];
+    for (tile, gpu) in tiles.iter().zip(&gpu_tiles) {
+        draws.push(TileDraw {
+            plane: gpu,
+            placement: tile.placement,
+            correction: None,
+        });
+        reference.push(tile.reference());
+    }
+    let grains = [
+        Grain {
+            amount: 25.0,
+            ..Grain::OFF
+        },
+        Grain {
+            amount: 100.0,
+            size: 0.0,
+            roughness: 0.0,
+        },
+        Grain {
+            amount: 60.0,
+            size: 100.0,
+            roughness: 100.0,
+        },
+        Grain {
+            amount: 80.0,
+            size: 55.0,
+            roughness: 20.0,
+        },
+    ];
+    let paint = PostCropVignette {
+        amount: -40.0,
+        style: VignetteStyle::Paint,
+        ..PostCropVignette::OFF
+    };
+    for (what, view) in views() {
+        let plain = ComposeView {
+            tone_curve: Some(ToneCurve::BASE_V4),
+            ..view
+        };
+        let without = compose_reference(&plain, &reference);
+        for (index, grain) in grains.into_iter().enumerate() {
+            for seed in [0, 0x9e37_79b9] {
+                let vignettes = Vignettes {
+                    grain: grain.field(seed),
+                    ..Vignettes::OFF
+                };
+                for vignettes in [
+                    vignettes,
+                    Vignettes {
+                        post_crop: paint.field([0.0, 0.0, 64.0, 48.0]),
+                        ..vignettes
+                    },
+                ] {
+                    let grained = ComposeView { vignettes, ..plain };
+                    let frame = compositor
+                        .compose_readable(&grained, &draws)
+                        .expect("compose");
+                    let actual = compositor.read_rgba8(&frame).expect("readback");
+                    let expected = compose_reference(&grained, &reference);
+                    assert_close(
+                        &actual,
+                        &expected,
+                        &format!("{what}, grain {index}, seed {seed:#x}"),
+                    );
+                    if vignettes.post_crop.is_none() {
+                        assert_ne!(expected, without, "{what}: grain {index} shows");
+                    }
+                }
+            }
         }
     }
 }

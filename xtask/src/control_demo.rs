@@ -5051,9 +5051,9 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
             ),
         ),
         (
-            "Synthetic Pack/Synthetic Grain.lrtemplate",
+            "Synthetic Pack/Synthetic Haze.lrtemplate",
             include_str!(
-                "../../crates/preset-import/tests/fixtures/Synthetic Pack/Synthetic Grain.lrtemplate"
+                "../../crates/preset-import/tests/fixtures/Synthetic Pack/Synthetic Haze.lrtemplate"
             ),
         ),
         (
@@ -5103,7 +5103,7 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
     check(
         done["inspect"]["presets"]["import"].is_null()
             && imported.iter().all(|path| path.is_file())
-            && !group.join("Synthetic Grain.json").exists(),
+            && !group.join("Synthetic Haze.json").exists(),
         "Import writes the presets that set something PWL has",
     )?;
     client.execute("library.undo", json!({}))?;

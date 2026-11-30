@@ -123,6 +123,7 @@ impl RawDecoder {
             in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
             embedded_lens: Box::new(crate::raf::embedded_lens_data(source.buf())),
             dynamic_range: crate::raf::as_shot_dynamic_range(source.buf()),
+            fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),
         };
 
@@ -132,6 +133,44 @@ impl RawDecoder {
             chromatic_corrected: false,
         })
     }
+}
+
+/// Mosaic samples [`fingerprint`] reads, spread evenly over the mosaic.
+const FINGERPRINT_SAMPLES: usize = 4096;
+
+/// The photo's content identity (#265, [`CameraMetadata::fingerprint`]):
+/// FNV-1a over the camera's names, the mosaic's size and
+/// [`FINGERPRINT_SAMPLES`] samples of the decoded mosaic, read before any
+/// correction changes it.
+fn fingerprint(raw: &RawImage) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(PRIME);
+        }
+    };
+    feed(raw.clean_make.as_bytes());
+    feed(&[0]);
+    feed(raw.clean_model.as_bytes());
+    feed(&[0]);
+    feed(&(raw.width as u64).to_le_bytes());
+    feed(&(raw.height as u64).to_le_bytes());
+    match &raw.data {
+        rawler::rawimage::RawImageData::Integer(samples) => {
+            let stride = (samples.len() / FINGERPRINT_SAMPLES).max(1);
+            for sample in samples.iter().step_by(stride) {
+                feed(&sample.to_le_bytes());
+            }
+        }
+        rawler::rawimage::RawImageData::Float(samples) => {
+            let stride = (samples.len() / FINGERPRINT_SAMPLES).max(1);
+            for sample in samples.iter().step_by(stride) {
+                feed(&sample.to_bits().to_le_bytes());
+            }
+        }
+    }
+    hash
 }
 
 /// Rejects every extension except `.pef` and `.raf` (case-insensitive)

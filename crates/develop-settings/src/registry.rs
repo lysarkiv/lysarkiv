@@ -75,6 +75,10 @@ impl ControlId {
     pub const VIGNETTE_ROUNDNESS: Self = Self("effects.vignette_roundness");
     pub const VIGNETTE_FEATHER: Self = Self("effects.vignette_feather");
     pub const VIGNETTE_HIGHLIGHTS: Self = Self("effects.vignette_highlights");
+    /// Effects ▸ Grain (#265).
+    pub const GRAIN_AMOUNT: Self = Self("effects.grain_amount");
+    pub const GRAIN_SIZE: Self = Self("effects.grain_size");
+    pub const GRAIN_ROUGHNESS: Self = Self("effects.grain_roughness");
     /// The Colour Mixer's first control (#249): its rows are
     /// `color_mixer.{band}_{hue|saturation|luminance}`.
     pub const MIXER_RED_HUE: Self = Self("color_mixer.red_hue");
@@ -674,6 +678,27 @@ macro_rules! vignette_control {
     };
 }
 
+/// Effects ▸ Grain's controls (#265).
+macro_rules! grain_control {
+    ($id:expr, $label:literal, $field:ident, $default:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Effects,
+            group: "Effects",
+            minimum: PERCENT.0,
+            maximum: PERCENT.1,
+            default: image_domain::Grain::OFF.$default,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.effects.$field,
+            setter: |adjustments, value| adjustments.effects.$field = value,
+        }
+    };
+}
+
 const PERCENT: (f32, f32) = (0.0, 100.0);
 const SIGNED: (f32, f32) = (-100.0, 100.0);
 /// The vignettes' amounts reach ±200 (#204): ±4 EV, 2 EV per 100 as before.
@@ -1000,6 +1025,19 @@ pub static CONTROLS: &[ControlSpec] = &[
         highlights,
         PERCENT
     ),
+    grain_control!(
+        ControlId::GRAIN_AMOUNT,
+        "Grain Amount",
+        grain_amount,
+        amount
+    ),
+    grain_control!(ControlId::GRAIN_SIZE, "Grain Size", grain_size, size),
+    grain_control!(
+        ControlId::GRAIN_ROUGHNESS,
+        "Grain Roughness",
+        grain_roughness,
+        roughness
+    ),
     // The Tone Curve (#248) below Effects (Calibration, #249, after it): its heading
     // would push Effects off a 13" screen with the histogram collapsed.
     // Lightroom's order within it: the regions from the top of the curve
@@ -1076,6 +1114,11 @@ impl ControlSpec {
     /// Whether this is one of Lens ▸ Vignetting Correction's controls (#189).
     pub fn is_lens_vignetting(&self) -> bool {
         self.id.as_str().starts_with("lens.vignetting")
+    }
+
+    /// Whether this is one of Effects ▸ Grain's controls (#265).
+    pub fn is_grain(&self) -> bool {
+        self.id.as_str().starts_with("effects.grain")
     }
 
     /// Whether this is one of Lens ▸ Defringe's controls (#173).
@@ -1649,6 +1692,63 @@ mod tests {
         assert_eq!(radius.format(0.0), "0.5 px");
     }
 
+    /// Effects ▸ Grain (#265): three controls in their own group after the
+    /// post-crop vignette, for every process, with Lightroom's ranges and
+    /// defaults. Each reaches the render (Size and Roughness once there is
+    /// an amount) and travels, resets and copies with Effects.
+    #[test]
+    fn grain_controls_reach_the_render_with_effects() {
+        let grain = [
+            ("effects.grain_amount", "Grain Amount", 0.0),
+            ("effects.grain_size", "Grain Size", 25.0),
+            ("effects.grain_roughness", "Grain Roughness", 50.0),
+        ];
+        assert_eq!(
+            controls_in(Section::Effects)
+                .filter(|spec| spec.is_grain())
+                .map(|spec| {
+                    assert_eq!((spec.minimum, spec.maximum), (0.0, 100.0));
+                    assert_eq!(spec.format(25.4), "25");
+                    (spec.id.as_str(), spec.label, spec.default)
+                })
+                .collect::<Vec<_>>(),
+            grain
+        );
+        let last_vignette = CONTROLS
+            .iter()
+            .position(|spec| spec.id == ControlId::VIGNETTE_HIGHLIGHTS);
+        let first_grain = CONTROLS
+            .iter()
+            .position(|spec| spec.id == ControlId::GRAIN_AMOUNT);
+        assert_eq!(first_grain, last_vignette.map(|at| at + 1));
+        assert_eq!(
+            DevelopSettings::default()
+                .to_edit_parameters()
+                .expect("edits")
+                .grain,
+            image_domain::Grain::OFF
+        );
+        for (id, _, _) in grain {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(spec.minimum_process(), ProcessVersion::V1, "{id}");
+            let mut settings = DevelopSettings::default();
+            settings.adjustments.effects.grain_amount = 10.0;
+            let before = settings.to_edit_parameters().expect("edits").grain;
+            spec.set(&mut settings.adjustments, 80.0).expect("set");
+            let after = settings.to_edit_parameters().expect("edits").grain;
+            assert!(
+                after.is_active() && after != before,
+                "{id} reaches the render"
+            );
+            assert!(!Section::Effects.is_default(&settings.adjustments));
+            let mut copied = Adjustments::default();
+            Section::Effects.copy(&settings.adjustments, &mut copied);
+            assert_eq!(spec.get(&copied), 80.0, "{id} travels with Effects");
+            Section::Effects.reset(&mut settings.adjustments);
+            assert!(settings.adjustments.effects.is_default());
+        }
+    }
+
     /// Lens ▸ Vignetting (#189) is process 10's, in the Lens section; the
     /// post-crop vignette applies to every process, in Effects. Each control
     /// reaches the render and travels, resets and copies with its own
@@ -1745,6 +1845,7 @@ mod tests {
         );
         assert_eq!(
             controls_in(Section::Effects)
+                .filter(|spec| !spec.is_grain())
                 .map(|spec| (
                     spec.id.as_str(),
                     spec.label,

@@ -316,12 +316,12 @@ const LAYOUT_VERSION: u32 = 2;
 /// scrolls beneath a 13" screen rather than Effects'. And the disclosures:
 /// Presence's Detail (#172), which
 /// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
-/// Correction, Lens ▸ Defringe (#173) and the post-crop vignette's Detail
-/// (#189). The Colour Mixer and Calibration (#249) too, whose headings name
+/// Correction, Lens ▸ Defringe (#173), the post-crop vignette's Detail
+/// (#189) and Effects ▸ Grain (#265). The Colour Mixer and Calibration (#249) too, whose headings name
 /// the bands and primaries changed while collapsed. And the camera Profile
 /// (#254), last in the panel, whose heading names the photo's profile
 /// while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 12] = [
+pub const COLLAPSED_BY_DEFAULT: [&str; 13] = [
     "lut",
     "color_mixer",
     "tone_curve",
@@ -334,6 +334,7 @@ pub const COLLAPSED_BY_DEFAULT: [&str; 12] = [
     crate::edits::LENS_VIGNETTING,
     crate::edits::LENS_DEFRINGE,
     crate::edits::EFFECTS_DETAIL,
+    crate::edits::EFFECTS_GRAIN,
 ];
 
 /// A name the layout file cannot keep on its line.
