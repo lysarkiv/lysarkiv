@@ -169,6 +169,10 @@ export global Palette {
     out property <color> curve-green: self.label-green;
     out property <color> curve-blue: self.label-blue;
     out property <color> curve-marker: self.accent;
+    // The parametric region a drag moves or the pointer is over, and its
+    // "Lights +23" label (#253).
+    out property <color> curve-region: self.text.with-alpha(0.07);
+    out property <color> curve-label-background: self.curve-background.with-alpha(0.85);
 }
 
 export global Metrics {
@@ -490,6 +494,8 @@ export global Metrics {
     out property <length> curve-height: 150px;
     out property <length> curve-inset: 5px;
     out property <length> curve-point-size: 7px;
+    // The handle on the curve where a parametric drag took it (#253).
+    out property <length> curve-handle-size: 9px;
     out property <length> curve-line-width: 1.5px;
     out property <length> curve-split-height: 12px;
     out property <length> curve-split-handle: 9px;

@@ -71,6 +71,9 @@ struct Harness {
     app: AppWindow,
     editor: Rc<Editor>,
     pixels: Vec<PremultipliedRgbaColor>,
+    /// The window in physical pixels: `WIDTH` by `HEIGHT` until
+    /// [`Self::set_scale`].
+    size: (u32, u32),
     snapshot_prefix: Option<PathBuf>,
 }
 
@@ -144,6 +147,7 @@ impl Harness {
             app,
             editor,
             pixels: vec![PremultipliedRgbaColor::default(); (WIDTH * HEIGHT) as usize],
+            size: (WIDTH, HEIGHT),
             snapshot_prefix: std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT").map(PathBuf::from),
         };
         harness.render();
@@ -154,13 +158,31 @@ impl Harness {
         slint::platform::update_timers_and_animations();
         self.window.request_redraw();
         let pixels = &mut self.pixels;
+        let stride = self.size.0 as usize;
         self.window.draw_if_needed(|renderer| {
-            renderer.render(pixels, WIDTH as usize);
+            renderer.render(pixels, stride);
         });
     }
 
+    /// Shows the window at `scale` physical pixels per logical one (2 for
+    /// a Retina screen), keeping its logical `WIDTH` by `HEIGHT`.
+    fn set_scale(&mut self, scale: f32) {
+        self.dispatch(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        let size = (
+            (WIDTH as f32 * scale).round() as u32,
+            (HEIGHT as f32 * scale).round() as u32,
+        );
+        self.window.set_size(PhysicalSize::new(size.0, size.1));
+        self.size = size;
+        self.pixels = vec![PremultipliedRgbaColor::default(); (size.0 * size.1) as usize];
+        self.render();
+    }
+
+    /// The colour at physical pixel `x`, `y`.
     fn pixel(&self, x: u32, y: u32) -> (u8, u8, u8) {
-        let pixel = self.pixels[(y * WIDTH + x) as usize];
+        let pixel = self.pixels[(y * self.size.0 + x) as usize];
         (pixel.red, pixel.green, pixel.blue)
     }
 
@@ -301,7 +323,7 @@ impl Harness {
             return;
         };
         let path = PathBuf::from(format!("{}-{stage}.bmp", prefix.display()));
-        write_bmp(&path, &self.pixels).expect("snapshot");
+        write_bmp(&path, &self.pixels, self.size).expect("snapshot");
     }
 }
 
@@ -379,24 +401,28 @@ fn close(a: (f64, f64), b: (f64, f64), tolerance: f64) -> bool {
     (a.0 - b.0).abs() <= tolerance && (a.1 - b.1).abs() <= tolerance
 }
 
-fn write_bmp(path: &Path, pixels: &[PremultipliedRgbaColor]) -> std::io::Result<()> {
-    let row = (WIDTH * 3).next_multiple_of(4);
-    let size = 54 + row * HEIGHT;
+fn write_bmp(
+    path: &Path,
+    pixels: &[PremultipliedRgbaColor],
+    (width, height): (u32, u32),
+) -> std::io::Result<()> {
+    let row = (width * 3).next_multiple_of(4);
+    let size = 54 + row * height;
     let mut bytes = Vec::with_capacity(size as usize);
     bytes.extend_from_slice(b"BM");
     bytes.extend_from_slice(&size.to_le_bytes());
     bytes.extend_from_slice(&[0; 4]);
     bytes.extend_from_slice(&54u32.to_le_bytes());
     bytes.extend_from_slice(&40u32.to_le_bytes());
-    bytes.extend_from_slice(&(WIDTH as i32).to_le_bytes());
-    bytes.extend_from_slice(&(HEIGHT as i32).to_le_bytes());
+    bytes.extend_from_slice(&(width as i32).to_le_bytes());
+    bytes.extend_from_slice(&(height as i32).to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&24u16.to_le_bytes());
     bytes.extend_from_slice(&[0; 24]);
-    for y in (0..HEIGHT).rev() {
+    for y in (0..height).rev() {
         let start = bytes.len();
-        for x in 0..WIDTH {
-            let pixel = pixels[(y * WIDTH + x) as usize];
+        for x in 0..width {
+            let pixel = pixels[(y * width + x) as usize];
             bytes.extend_from_slice(&[pixel.blue, pixel.green, pixel.red]);
         }
         bytes.resize(start + row as usize, 0);
