@@ -115,6 +115,47 @@ export global Palette {
     out property <color> slider-knob-active: self.accent;
     out property <color> value-changed: self.accent;
 
+    // Style lab candidates (#260, for #158): the variants the style lab
+    // (apps/style-lab) shows. Unused by the app until a variant is chosen
+    // and rolled out; then they move to the roles above.
+    // A pressed control, and a stronger border (outlined buttons).
+    out property <color> lab-pressed: self.warm ? #3b342b : #363636;
+    out property <color> lab-border-strong: self.warm ? #4f463a : #474747;
+    // A primary button while hovered and pressed.
+    out property <color> lab-accent-hover: self.warm ? #f5b665 : #a8c5ff;
+    out property <color> lab-accent-pressed: self.warm ? #dc9238 : #7a9fe8;
+    // A ghost button's hover and press wash over any surface.
+    out property <color> lab-ghost-hover: self.text.with-alpha(0.08);
+    out property <color> lab-ghost-pressed: self.text.with-alpha(0.15);
+    // The keyboard focus ring, and the soft glow of the glow variant.
+    out property <color> lab-focus-ring: self.accent;
+    out property <color> lab-focus-glow: self.accent.with-alpha(0.4);
+    // Slim sliders: the track while hovered, a neutral fill from the
+    // default, a muted accent fill (only while changed), the knob while
+    // hovered, and the default's tick.
+    out property <color> lab-slider-track-hover: self.warm ? #6e6356 : #6a6a6a;
+    out property <color> lab-slider-fill-neutral: self.warm ? #cbbfae : #bdbdbd;
+    out property <color> lab-slider-fill-muted: self.warm ? #b98a4f : #7d94c2;
+    out property <color> lab-slider-knob-hover: self.warm ? #fff8ec : #ffffff;
+    out property <color> lab-slider-tick: self.muted;
+    // Coloured tracks for Temp (cool to warm) and Tint (green to
+    // magenta), muted like the Colour Mixer's swatches; a band's Hue track
+    // runs between its neighbours' mixer colours. The same in both themes.
+    out property <color> lab-temp-cool: #5b82c9;
+    out property <color> lab-temp-warm: #d9b24e;
+    out property <color> lab-tint-green: #62ad66;
+    out property <color> lab-tint-magenta: #bb64b4;
+    // A switch's track off and on, and its knob.
+    out property <color> lab-switch-off: self.lab-border-strong;
+    out property <color> lab-switch-on: self.accent-fill;
+    out property <color> lab-switch-knob: self.text;
+    // The style lab's own chrome: a variant's letter badge, and the
+    // pointer drawn into its recordings (a real pointer is not captured).
+    out property <color> lab-badge: self.selected;
+    out property <color> lab-on-badge: self.on-selected;
+    out property <color> lab-pointer: #ffffff;
+    out property <color> lab-pointer-outline: #000000;
+
     // The Develop panel's histogram (#144), drawn by Rust
     // (src/develop/histogram.rs): the red, green and blue areas, added
     // together where two overlap, grey where all three do, and the
@@ -385,6 +426,81 @@ export global Metrics {
     // The default's tick across the track.
     out property <length> slider-tick-width: 1px;
     out property <length> slider-tick-height: 8px;
+
+    // Style lab candidates (#260, for #158), like Palette's lab-* tokens:
+    // unused by the app until a variant is rolled out.
+    // Slim sliders: the knob at rest, hovered or pressed, and a coloured
+    // track's height (Temp, Tint, Hue).
+    out property <length> lab-knob-small: 10px;
+    out property <length> lab-knob-large: 12px;
+    out property <length> lab-track-coloured-height: 3px;
+    // Keyboard focus: the ring's width and its gap from the control, and
+    // the glow variant's blur.
+    out property <length> lab-focus-width: 2px;
+    out property <length> lab-focus-gap: 1px;
+    out property <length> lab-focus-glow-blur: 6px;
+    // One button family: compact (toolbars) and regular (dialogs, rows),
+    // the soft variant's radius, and a medium label weight.
+    out property <length> lab-button-compact: 22px;
+    out property <length> lab-button-regular: 26px;
+    out property <length> lab-button-soft-radius: 6px;
+    out property <int> lab-weight-medium: 500;
+    // Type: the bundled Inter (assets/fonts/inter), its tabular-figure
+    // copy for value columns, a roomier scale, and uppercase headings'
+    // tracking.
+    out property <string> lab-font-family: "Inter";
+    out property <string> lab-font-numeric: "Inter Num";
+    out property <length> lab-font-sm-roomy: 12px;
+    out property <length> lab-font-body-roomy: 13px;
+    out property <length> lab-font-title-roomy: 15px;
+    // Inter's figures are wider than Helvetica's: the value column needs
+    // these to show "+0.35 EV" whole (at 12 and 13 px).
+    out property <length> lab-value-width-inter: 60px;
+    out property <length> lab-value-width-roomy: 66px;
+    out property <length> lab-heading-tracking: 0.6px;
+    // Phosphor icons (assets/icons/phosphor) at 16 and 20 pt, and the
+    // square buttons that hold them.
+    out property <length> lab-icon-16: 16px;
+    out property <length> lab-icon-20: 20px;
+    out property <length> lab-icon-button-16: 24px;
+    // The button page's state table: a state's column, and the row
+    // captions' (three variants side by side fit 1440 px).
+    out property <length> lab-state-cell-width: 56px;
+    out property <length> lab-state-label-width: 56px;
+    out property <length> lab-icon-button-20: 28px;
+    // Section rhythm: a roomier heading and the gap above it, and a
+    // banded heading.
+    out property <length> lab-heading-roomy: 26px;
+    out property <length> lab-section-gap: 6px;
+    out property <length> lab-heading-band: 24px;
+    out property <length> lab-caret-size: 12px;
+    // The pointer drawn into the lab's recordings.
+    out property <length> lab-pointer-width: 14px;
+    // The recording's caption beside the bench's panel.
+    out property <length> lab-bench-caption-width: 200px;
+    out property <length> lab-pointer-height: 20px;
+    // A switch (the B&W toggle variant).
+    out property <length> lab-switch-width: 26px;
+    out property <length> lab-switch-height: 14px;
+    out property <length> lab-switch-knob: 10px;
+    // Motion (easings in the Motion global below): hover and press
+    // transitions, a smoothed knob, a section's expand and collapse and its
+    // chevron's turn. Instant variants use 0ms.
+    out property <duration> lab-motion-hover: 100ms;
+    out property <duration> lab-motion-press: 80ms;
+    // The smoothed knob's time constant (it trails a steady drag by this
+    // long), stepped at 120 Hz.
+    out property <duration> lab-motion-knob: 50ms;
+    out property <duration> lab-motion-knob-step: 8ms;
+    out property <duration> lab-motion-expand: 160ms;
+    out property <duration> lab-motion-chevron: 120ms;
+    // Feel: Shift's fine adjustment while dragging (a tenth of the
+    // speed); scroll-to-adjust's gain (value travel per scrolled point, as
+    // a share of a knob drag) and how long after the panel scrolled a
+    // slider under the pointer still lets the panel have the scroll.
+    out property <float> lab-fine-factor: 0.1;
+    out property <float> lab-scroll-gain: 0.5;
+    out property <duration> lab-scroll-latch: 400ms;
     // How far the Alt/Option-drag hint sits above its slider, and an icon
     // button's hover hint above its button.
     out property <length> hint-offset: 2px;
@@ -528,4 +644,14 @@ export global Metrics {
     out property <length> mixer-swatch-gap: 2px;
     out property <length> mixer-swatch-ring: 2px;
     out property <length> mixer-edited-mark: 2px;
+}
+
+// Style lab candidates (#260): the easings of the lab's motion tokens
+// (Metrics.lab-motion-*). Not part of the Rust API (Slint cannot pass an
+// easing to Rust), and unused by the app until a variant is rolled out.
+export global Motion {
+    out property <easing> lab-ease-hover: ease-out;
+    out property <easing> lab-ease-press: ease-out;
+    out property <easing> lab-ease-expand: ease-in-out;
+    out property <easing> lab-ease-chevron: ease-out;
 }

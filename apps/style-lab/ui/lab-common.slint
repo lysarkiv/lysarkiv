@@ -1,0 +1,203 @@
+// The style lab's shared state and chrome (#260): which page shows, the
+// motion variants, the Develop controls it draws (filled from the Rust
+// control registry), and the cards that label each variant A, B, C.
+// Colours and sizes come from the app's theme only.
+
+import { Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { DropdownItem } from "../../desktop/ui/dropdown.slint";
+
+// A Develop control as the registry describes it, with a value to show.
+// `track` is "plain", "temp", "tint" or "hue" (a band's Hue).
+export struct LabControl {
+    id: string,
+    label: string,
+    minimum: float,
+    maximum: float,
+    step: float,
+    default-value: float,
+    value: float,
+    track: string,
+}
+
+// A Develop section: its heading (upper case, as the panel shows it), a
+// Phosphor icon's name for the icon variants, and its controls.
+export struct LabSectionData {
+    title: string,
+    icon: string,
+    open: bool,
+    controls: [LabControl],
+}
+
+export global LabData {
+    in property <[LabControl]> white-balance;
+    in property <[LabControl]> light;
+    in property <[LabControl]> colour;
+    // Colour Mixer ▸ Red ▸ Hue, for the coloured Hue track.
+    in property <LabControl> red-hue;
+    // Black & White's filters, as the ComboBox lists them.
+    in property <[string]> filters;
+    in property <[DropdownItem]> filter-items;
+    // The feel measurements per motion variant (A, B, C), one line each.
+    in property <[string]> feel;
+    // The Develop panel's sections in order, White Balance to Calibration;
+    // the panel mocks open the first few.
+    in property <[LabSectionData]> sections;
+    // The registry's format: "+0.35 EV", "5600 K".
+    pure callback format(string, float) -> string;
+    // The registry's slider sections and rows, for each rhythm's height
+    // with every section open, and the 13" panel's room for them.
+    in property <int> section-count;
+    in property <int> row-count;
+    // The 13" window (1440×891, the fit check's) less the app's header, the
+    // panel's title bar, the open histogram, the collapsed Presets heading
+    // and the scroll view's padding: as adjustments.slint lays them out.
+    out property <length> panel-budget: 891px - 2 * Metrics.header-height
+        - (2 * Metrics.space-xs + Metrics.section-heading-height + Metrics.histogram-height)
+        - (Metrics.space-xs + Metrics.section-heading-height + Metrics.space-md);
+    pure public function heading-cost(rhythm: int) -> length {
+        if rhythm == 1 {
+            return Metrics.lab-heading-roomy + Metrics.lab-section-gap + Metrics.divider-width;
+        }
+        if rhythm == 2 {
+            return Metrics.lab-heading-band + Metrics.lab-section-gap;
+        }
+        Metrics.section-heading-height
+    }
+    pure public function panel-height(rhythm: int) -> length {
+        self.section-count * self.heading-cost(rhythm) + self.row-count * Metrics.control-row-height
+    }
+}
+
+// Which page shows and how the lab behaves. Live mode (`--run`) shows the
+// page tabs and motion switches; the export draws each page as Thomas
+// would see it.
+export global LabState {
+    in-out property <int> page: 0;
+    in property <bool> live: false;
+    in property <string> size-label: "13\" · 1440×891 @2x";
+    // Motion variants (#260's feel part), switched live.
+    // Hover and press transitions: instant (false) or eased.
+    in-out property <bool> eased: true;
+    // The knob follows the pointer exactly (false) or glides after it.
+    in-out property <bool> smooth-knob: false;
+    // Shift slows a drag to Metrics.lab-fine-factor.
+    in-out property <bool> fine-adjust: true;
+    // Sections open and close at once (false) or grow.
+    in-out property <bool> animated-expand: true;
+    // Two-finger scroll over a slider: 0 scrolls the panel, 1 adjusts the
+    // slider under the pointer, 2 adjusts only over its value.
+    in-out property <int> scroll-adjust: 1;
+    // The focus ring style for the slim sliders and new buttons: 1 ring,
+    // 2 glow.
+    in-out property <int> focus-style: 1;
+    // When the panel under the pointer last scrolled (animation-tick()),
+    // so a slider that slides under a scrolling pointer lets it scroll on.
+    in-out property <duration> last-panel-scroll: -10s;
+    // The pointer drawn into recordings, in window coordinates.
+    in property <bool> pointer-visible: false;
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+
+    out property <duration> hover-duration: self.eased ? Metrics.lab-motion-hover : 0ms;
+    out property <duration> press-duration: self.eased ? Metrics.lab-motion-press : 0ms;
+    out property <duration> expand-duration: self.animated-expand ? Metrics.lab-motion-expand : 0ms;
+    out property <duration> chevron-duration: self.animated-expand ? Metrics.lab-motion-chevron : 0ms;
+}
+
+// A variant's letter.
+export component VariantBadge inherits Rectangle {
+    in property <string> letter;
+    width: Metrics.lab-button-compact;
+    height: Metrics.lab-button-compact;
+    border-radius: Metrics.radius-sm;
+    background: Palette.lab-badge;
+    Text {
+        text: root.letter;
+        color: Palette.lab-on-badge;
+        font-size: Metrics.font-title;
+        font-weight: Metrics.weight-strong;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A variant: its letter, name and a line on what differs, over its
+// content.
+export component VariantCard inherits Rectangle {
+    in property <string> letter;
+    in property <string> title;
+    in property <string> note;
+    horizontal-stretch: 1;
+    border-radius: Metrics.radius-md;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    accessible-role: groupbox;
+    accessible-label: root.letter + ": " + root.title;
+
+    VerticalLayout {
+        padding: Metrics.space-md;
+        spacing: Metrics.space-sm;
+        alignment: start;
+        HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: start;
+            VariantBadge { letter: root.letter; }
+            Text {
+                text: root.title;
+                color: Palette.text;
+                font-size: Metrics.font-title;
+                font-weight: Metrics.weight-strong;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.note;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+// A page's title and what to look at.
+export component PageTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: Metrics.space-xs;
+    alignment: start;
+    Text {
+        text: root.title;
+        color: Palette.text;
+        font-size: Metrics.lab-font-title-roomy;
+        font-weight: Metrics.weight-strong;
+    }
+    Text {
+        text: root.note;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        wrap: word-wrap;
+    }
+}
+
+// A small caption over a group of samples ("Hover", "Pressed").
+export component Caption inherits Text {
+    color: Palette.faint;
+    font-size: Metrics.font-sm;
+    vertical-alignment: center;
+}
+
+// A labelled subgroup inside a card.
+export component Group inherits VerticalLayout {
+    in property <string> label;
+    spacing: Metrics.space-xs;
+    alignment: start;
+    Text {
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        font-weight: Metrics.weight-strong;
+    }
+    @children
+}

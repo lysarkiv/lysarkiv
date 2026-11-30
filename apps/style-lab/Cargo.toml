@@ -1,0 +1,30 @@
+[package]
+name = "photo-workflow-style-lab"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# The style lab (#260): a gallery of candidate component styles for the
+# Develop UI overhaul (#158), drawn by Slint from the app's own theme.
+# `cargo xtask style-lab` exports it to PNGs (headless, through Slint's
+# software renderer) with feel measurements and recordings; `--run`
+# opens it as a live window on the app's renderer (femtovg on wgpu).
+
+[[bin]]
+name = "pwl-style-lab"
+path = "src/main.rs"
+
+[dependencies]
+# Real labels, ranges, defaults and value formats from the control
+# registry.
+develop-settings = { path = "../../crates/develop-settings" }
+png.workspace = true
+# `--run` selects the app's renderer (femtovg on wgpu) as the app does.
+slint-render-bridge = { path = "../../crates/slint-render-bridge" }
+# The headless export draws through the software renderer, already in the
+# graph (the desktop app's headless checks use it).
+slint = { workspace = true, features = ["renderer-software"] }
+
+[build-dependencies]
+slint-build.workspace = true

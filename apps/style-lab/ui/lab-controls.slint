@@ -1,0 +1,261 @@
+// The style lab's button family, icon and switch (#260). One component for
+// primary, secondary, ghost and icon buttons in three looks:
+//   A  flat: filled surfaces that lighten on hover and darken on press;
+//   B  outlined: a quiet outline that fills on hover;
+//   C  soft: rounder and a touch springier (it settles on press).
+// Every state can be forced for the screenshots (`show-*`); hover and press
+// ease or not per LabState.eased. Keyboard: Tab focuses (a ring shows),
+// Space or Return presses.
+
+import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
+import { LabState } from "lab-common.slint";
+
+// A Phosphor icon (256-unit path commands), filled in `ink`.
+export component LabIcon inherits Path {
+    in property <string> icon;
+    in property <length> size: Metrics.lab-icon-16;
+    in property <color> ink: Palette.text;
+    width: root.size;
+    height: root.size;
+    viewbox-width: 256;
+    viewbox-height: 256;
+    commands: root.icon;
+    fill: root.ink;
+    animate fill { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+}
+
+export component LabButton inherits Rectangle {
+    in property <int> variant: 0;
+    // "primary", "secondary", "ghost" or "icon".
+    in property <string> kind: "secondary";
+    in property <string> text;
+    in property <string> icon;
+    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <bool> compact: true;
+    in property <bool> checkable: false;
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    // 1 a ring, 2 a glow.
+    in property <int> focus-style: LabState.focus-style;
+    callback clicked();
+
+    property <bool> hovered: (touch.has-hover || root.show-hover) && root.enabled;
+    property <bool> down: (touch.pressed || root.show-pressed || root.key-down) && root.enabled;
+    property <bool> focused: ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled;
+    property <bool> keyboard-focus: false;
+    property <bool> key-down: false;
+    property <bool> primary: root.kind == "primary";
+    property <bool> ghost: root.kind == "ghost" || root.kind == "icon";
+    property <bool> square: root.kind == "icon";
+    property <length> side: !root.square ? (root.compact ? Metrics.lab-button-compact : Metrics.lab-button-regular)
+        : root.icon-size > Metrics.lab-icon-16 ? Metrics.lab-icon-button-20 : Metrics.lab-icon-button-16;
+
+    property <brush> fill: !root.enabled ? (root.primary ? Palette.accent-fill.with-alpha(0.35) : root.ghost || root.variant == 1 ? transparent : Palette.raised)
+        : root.primary ? (root.down ? Palette.lab-accent-pressed : root.hovered ? Palette.lab-accent-hover : Palette.accent-fill)
+        : root.checked ? (root.down ? Palette.lab-pressed : Palette.selected)
+        : root.ghost ? (root.down ? Palette.lab-ghost-pressed : root.hovered ? Palette.lab-ghost-hover : transparent)
+        : root.down ? Palette.lab-pressed
+        : root.hovered ? Palette.hover
+        : root.variant == 1 ? transparent : Palette.raised;
+    property <color> ink: !root.enabled ? Palette.faint
+        : root.primary ? Palette.on-accent
+        : root.checked ? Palette.on-selected
+        : root.ghost && !root.hovered && !root.down ? Palette.muted
+        : Palette.text;
+
+    function activate() {
+        if root.checkable {
+            root.checked = !root.checked;
+        }
+        root.clicked();
+    }
+
+    width: root.square ? root.side : max(label.preferred-width + (root.icon != "" ? root.icon-size + Metrics.space-xs : 0px)
+        + 2 * (root.compact ? Metrics.space-sm : Metrics.space-md), root.compact ? 0px : Metrics.dialog-button-min-width);
+    height: root.side;
+    border-radius: root.variant == 2 ? Metrics.lab-button-soft-radius : Metrics.radius-sm;
+    background: root.fill;
+    // (The duration must not read a local property: Slint 1.17 drops it when
+    // the background folds to a constant, then panics.)
+    animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+    border-width: root.variant == 1 && !root.primary && !root.ghost && !root.checked ? Metrics.divider-width : 0px;
+    border-color: root.hovered ? Palette.muted : Palette.lab-border-strong;
+    // C settles a little under the finger.
+    transform-scale: root.variant == 2 && root.down ? 0.96 : 1;
+    animate transform-scale { duration: LabState.press-duration; easing: Motion.lab-ease-press; }
+    drop-shadow-blur: root.focused && root.focus-style == 2 ? Metrics.lab-focus-glow-blur : 0px;
+    drop-shadow-color: Palette.lab-focus-glow;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if root.enabled {
+            root.activate();
+        }
+    }
+
+    // The ring sits outside the button, clear of its edge.
+    if root.focused && root.focus-style == 1: Rectangle {
+        property <length> grow: Metrics.lab-focus-gap + Metrics.lab-focus-width;
+        x: -self.grow;
+        y: -self.grow;
+        width: parent.width + 2 * self.grow;
+        height: parent.height + 2 * self.grow;
+        border-radius: parent.border-radius + self.grow;
+        border-width: Metrics.lab-focus-width;
+        border-color: Palette.lab-focus-ring;
+    }
+    if root.focused && root.focus-style == 2: Rectangle {
+        border-radius: parent.border-radius;
+        border-width: Metrics.divider-width;
+        border-color: Palette.lab-focus-ring;
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: Metrics.space-xs;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            LabIcon {
+                icon: root.icon;
+                size: root.icon-size;
+                ink: root.ink;
+            }
+        }
+        label := Text {
+            visible: root.text != "" && !root.square;
+            width: root.square ? 0px : self.preferred-width;
+            text: root.square ? "" : root.text;
+            color: root.ink;
+            animate color { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+            font-size: root.compact ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.primary || root.variant == 0 ? Metrics.weight-strong : Metrics.lab-weight-medium;
+            vertical-alignment: center;
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.key-down = true;
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if (event.text == " " || event.text == Key.Return) && root.key-down {
+                root.key-down = false;
+                root.activate();
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.activate(); }
+        }
+    }
+}
+
+// An on/off switch (a B&W toggle variant): its label, then the switch.
+export component LabSwitch inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    in property <int> focus-style: LabState.focus-style;
+    callback toggled(bool);
+
+    property <bool> hovered: (touch.has-hover || root.show-hover) && root.enabled;
+    property <bool> down: (touch.pressed || root.show-pressed) && root.enabled;
+    property <bool> focused: ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled;
+    property <bool> keyboard-focus: false;
+
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    height: Metrics.lab-button-regular;
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.toggle();
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.text;
+            color: root.enabled ? (root.hovered ? Palette.text : Palette.muted) : Palette.faint;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            animate color { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+        }
+        VerticalLayout {
+            alignment: center;
+            track := Rectangle {
+                width: Metrics.lab-switch-width;
+                height: Metrics.lab-switch-height;
+                border-radius: self.height / 2;
+                opacity: root.enabled ? 1 : 0.4;
+                background: root.checked ? (root.down ? Palette.lab-accent-pressed : root.hovered ? Palette.lab-accent-hover : Palette.lab-switch-on)
+                    : root.down ? Palette.lab-pressed : root.hovered ? Palette.muted : Palette.lab-switch-off;
+                animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+                drop-shadow-blur: root.focused && root.focus-style == 2 ? Metrics.lab-focus-glow-blur : 0px;
+                drop-shadow-color: Palette.lab-focus-glow;
+                if root.focused && root.focus-style == 1: Rectangle {
+                    property <length> grow: Metrics.lab-focus-gap + Metrics.lab-focus-width;
+                    x: -self.grow;
+                    y: -self.grow;
+                    width: parent.width + 2 * self.grow;
+                    height: parent.height + 2 * self.grow;
+                    border-radius: self.height / 2;
+                    border-width: Metrics.lab-focus-width;
+                    border-color: Palette.lab-focus-ring;
+                }
+                Rectangle {
+                    property <length> inset: (parent.height - Metrics.lab-switch-knob) / 2;
+                    x: root.checked ? parent.width - self.width - self.inset : self.inset;
+                    animate x { duration: LabState.press-duration; easing: Motion.lab-ease-press; }
+                    y: self.inset;
+                    width: Metrics.lab-switch-knob;
+                    height: Metrics.lab-switch-knob;
+                    border-radius: self.width / 2;
+                    background: root.checked ? Palette.on-accent : Palette.lab-switch-knob;
+                }
+            }
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.toggle(); }
+        }
+    }
+}

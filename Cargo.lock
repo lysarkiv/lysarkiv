@@ -4043,6 +4043,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "photo-workflow-style-lab"
+version = "0.1.0"
+dependencies = [
+ "develop-settings",
+ "png",
+ "slint",
+ "slint-build",
+ "slint-render-bridge",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

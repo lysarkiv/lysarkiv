@@ -1,0 +1,291 @@
+// The style lab (#260): a gallery of candidate component styles for the
+// Develop UI overhaul (#158), A / B / C per component, drawn by Slint from
+// the app's own theme (apps/desktop/ui/theme.slint) and its components.
+// `cargo xtask style-lab` exports each page to PNGs; `--run` opens this
+// window live, every control interactive.
+//
+// Keys: 1–8 choose a page, T switches Graphite and Warm (no modifiers, so
+// nothing needs Alt on a Danish keyboard).
+
+import "../../../assets/fonts/inter/Inter-Regular.ttf";
+import "../../../assets/fonts/inter/Inter-Medium.ttf";
+import "../../../assets/fonts/inter/Inter-SemiBold.ttf";
+import "../../../assets/fonts/inter/InterNum-Regular.ttf";
+import "../../../assets/fonts/inter/InterNum-Medium.ttf";
+import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
+
+import { Palette as StdPalette } from "std-widgets.slint";
+import { Appearance, Metrics, Palette, Theme } from "../../desktop/ui/theme.slint";
+import { DropdownItem } from "../../desktop/ui/dropdown.slint";
+import { LabControl, LabData, LabSectionData, LabState } from "lab-common.slint";
+import { LabButton } from "lab-controls.slint";
+import { LabSection, LabSectionHeading } from "lab-section.slint";
+import { LabSliderRow } from "lab-slider.slint";
+import { ButtonsPage, FocusPage, FontPage, SlidersPage } from "pages-look.slint";
+import { IconsPage, MotionPage, MotionPresets, SectionsPage, StdPage } from "pages-more.slint";
+
+export { Appearance, DropdownItem, LabControl, LabData, LabSectionData, LabState, MotionPresets, Theme }
+
+// The pointer drawn into recordings: an arrow, tip at (x, y).
+component RecordedPointer inherits Path {
+    width: Metrics.lab-pointer-width;
+    height: Metrics.lab-pointer-height;
+    viewbox-width: 14;
+    viewbox-height: 20;
+    commands: "M 1 1 L 1 16 L 5 12 L 8 19 L 10 18 L 7 11 L 12 11 Z";
+    fill: Palette.lab-pointer;
+    stroke: Palette.lab-pointer-outline;
+    stroke-width: 1px;
+}
+
+export component StyleLab inherits Window {
+    // S in the live lab saves what the window shows (the GPU renderer's
+    // frame) next to the export.
+    callback snapshot();
+    property <[string]> pages: ["Font", "Sliders", "Buttons", "Focus", "Icons", "Sections", "Std widgets", "Motion"];
+
+    title: "Style lab (#260)";
+    preferred-width: 1440px;
+    preferred-height: 891px;
+    background: Palette.background;
+    init => {
+        StdPalette.color-scheme = ColorScheme.dark;
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt {
+                return reject;
+            }
+            if event.text == "1" {
+                LabState.page = 0;
+                return accept;
+            }
+            if event.text == "2" {
+                LabState.page = 1;
+                return accept;
+            }
+            if event.text == "3" {
+                LabState.page = 2;
+                return accept;
+            }
+            if event.text == "4" {
+                LabState.page = 3;
+                return accept;
+            }
+            if event.text == "5" {
+                LabState.page = 4;
+                return accept;
+            }
+            if event.text == "6" {
+                LabState.page = 5;
+                return accept;
+            }
+            if event.text == "7" {
+                LabState.page = 6;
+                return accept;
+            }
+            if event.text == "8" {
+                LabState.page = 7;
+                return accept;
+            }
+            if (event.text == "s" || event.text == "S") && LabState.live {
+                root.snapshot();
+                return accept;
+            }
+            if event.text == "t" || event.text == "T" {
+                Appearance.theme = Appearance.theme == Theme.graphite ? Theme.warm : Theme.graphite;
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            Rectangle {
+                height: Metrics.header-height;
+                background: Palette.raised;
+                border-width: Metrics.divider-width;
+                border-color: Palette.border;
+                HorizontalLayout {
+                    padding-left: Metrics.space-md;
+                    padding-right: Metrics.space-md;
+                    spacing: Metrics.space-sm;
+                    Text {
+                        text: "STYLE LAB · #260";
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        font-weight: Metrics.weight-strong;
+                        vertical-alignment: center;
+                    }
+                    for page[index] in root.pages: VerticalLayout {
+                        alignment: center;
+                        LabButton {
+                            kind: "ghost";
+                            text: (index + 1) + "  " + page;
+                            checkable: true;
+                            checked: LabState.page == index;
+                            clicked => { LabState.page = index; }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: (Appearance.theme == Theme.graphite ? "Graphite" : "Warm") + " · " + LabState.size-label
+                            + (LabState.live ? "  ·  T switches theme" : "");
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                if LabState.page == 0: FontPage { }
+                if LabState.page == 1: SlidersPage { }
+                if LabState.page == 2: ButtonsPage { }
+                if LabState.page == 3: FocusPage { }
+                if LabState.page == 4: IconsPage { }
+                if LabState.page == 5: SectionsPage { }
+                if LabState.page == 6: StdPage { }
+                if LabState.page == 7: MotionPage { }
+            }
+        }
+    }
+
+    if LabState.pointer-visible: RecordedPointer {
+        x: LabState.pointer-x - 1px;
+        y: LabState.pointer-y - 1px;
+    }
+}
+
+// The feel bench: a Develop panel at the right of a 13" window, as in the
+// app, for the frame-time and knob measurements and the recordings. Its
+// motion follows LabState (set per variant from Rust).
+export component LabBench inherits Window {
+    in property <int> variant: 0;
+    // What the recording is doing ("Drag", "Shift-drag", …).
+    in property <string> step;
+    out property <length> caption-x: caption.absolute-position.x;
+    out property <length> probe-x: probe.slider-x;
+    out property <length> probe-y: probe.slider-y;
+    out property <length> probe-width: probe.slider-width;
+    out property <length> probe-height: probe.slider-height;
+    out property <length> knob-x: probe.slider-x + probe.knob-centre;
+    out property <float> probe-value: probe.current;
+    out property <length> heading-y: colour.heading-y;
+    out property <length> panel-x: panel.absolute-position.x;
+    out property <bool> colour-open: colour.expanded;
+
+    title: "Style lab bench (#260)";
+    width: 1440px;
+    height: 891px;
+    background: Palette.background;
+    init => { StdPalette.color-scheme = ColorScheme.dark; }
+
+    HorizontalLayout {
+        // Where the photo would be.
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Palette.surround;
+            // The variant and what the recording does, beside the panel,
+            // where the recording's crop includes it.
+            caption := VerticalLayout {
+                x: parent.width - Metrics.lab-bench-caption-width;
+                y: Metrics.space-lg;
+                width: Metrics.lab-bench-caption-width - Metrics.space-md;
+                spacing: Metrics.space-xs;
+                Text {
+                    text: ["A", "B", "C"][root.variant] + "  ·  " + ["Instant", "Quick ease", "Smooth"][root.variant];
+                    color: Palette.text;
+                    font-size: Metrics.lab-font-title-roomy;
+                    font-weight: Metrics.weight-strong;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    text: root.step;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    horizontal-alignment: right;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        panel := Rectangle {
+            width: Metrics.panel-width;
+            background: Palette.panel;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            VerticalLayout {
+                Rectangle {
+                    height: Metrics.header-height;
+                    background: Palette.raised;
+                    HorizontalLayout {
+                        padding-left: Metrics.space-md;
+                        padding-right: Metrics.space-sm;
+                        spacing: Metrics.space-xs;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "DEVELOP";
+                            color: Palette.text;
+                            font-size: Metrics.font-body;
+                            font-weight: Metrics.weight-strong;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            LabButton { variant: root.variant; text: "Undo"; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            LabButton { variant: root.variant; text: "Redo"; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    padding-left: Metrics.space-md;
+                    padding-right: Metrics.space-xs + Metrics.scroll-gutter;
+                    padding-top: Metrics.space-xs;
+                    spacing: 0px;
+                    alignment: start;
+                    LabSection {
+                        rhythm: root.variant;
+                        variant: root.variant;
+                        first: true;
+                        section: LabData.sections[0];
+                    }
+                    LabSectionHeading {
+                        rhythm: root.variant;
+                        text: LabData.sections[1].title;
+                    }
+                    probe := LabSliderRow {
+                        variant: root.variant;
+                        control: LabData.light[0];
+                    }
+                    for control[index] in LabData.light: VerticalLayout {
+                        if index > 0: LabSliderRow {
+                            variant: root.variant;
+                            control: control;
+                        }
+                    }
+                    colour := LabSection {
+                        rhythm: root.variant;
+                        variant: root.variant;
+                        section: LabData.sections[2];
+                    }
+                    for section[index] in LabData.sections: VerticalLayout {
+                        if index > 2 && index < 8: LabSection {
+                            rhythm: root.variant;
+                            variant: root.variant;
+                            section: section;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if LabState.pointer-visible: RecordedPointer {
+        x: LabState.pointer-x - 1px;
+        y: LabState.pointer-y - 1px;
+    }
+}
