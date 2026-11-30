@@ -624,6 +624,20 @@ impl DevelopPool {
         }
     }
 
+    /// Binds the visible views' camera profiles again (#254), the current
+    /// photo's and the compare companion's (#57), once the background has
+    /// resolved more; parked views bind theirs when they are shown.
+    pub fn rebind_visible_profiles(&mut self) {
+        for entry in [&mut self.current, &mut self.companion]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(view) = &mut entry.view {
+                view.rebind_profile();
+            }
+        }
+    }
+
     /// Whether `path` under `edits` has a parked view with its draft on
     /// the GPU.
     pub fn is_prefetched(&self, path: &Path, edits: &EditParameters) -> bool {

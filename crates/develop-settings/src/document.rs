@@ -7,8 +7,8 @@ use crate::guides::PerspectiveGuides;
 use crate::history::{Amended, EditHistory};
 use crate::registry::{ControlSpec, Section};
 use crate::settings::{
-    Adjustments, BlackWhiteAdjustments, DevelopSettings, LutAdjustments, WhiteBalanceAdjustments,
-    sanitized_geometry,
+    Adjustments, BlackWhiteAdjustments, DevelopSettings, LutAdjustments, ProfileAdjustments,
+    WhiteBalanceAdjustments, sanitized_geometry,
 };
 use crate::tone_curve::ToneCurveAdjustments;
 use crate::transfer::{SettingsTransfer, guides_after};
@@ -164,6 +164,14 @@ impl EditDocument {
     pub fn set_lut(&mut self, lut: LutAdjustments, label: impl Into<String>) -> bool {
         self.live = self.committed.clone();
         self.live.adjustments.lut = lut;
+        self.commit(label)
+    }
+
+    /// Chooses the camera profile (#254), or none, as one committed step
+    /// labelled `label`. Returns `false` when nothing changed.
+    pub fn set_profile(&mut self, profile: ProfileAdjustments, label: impl Into<String>) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.profile = profile.canonical();
         self.commit(label)
     }
 
@@ -724,6 +732,8 @@ pub(crate) mod tests {
         // A LUT (#81), every field off its default (the strength control's
         // maximum is its default, so the loop above leaves it there).
         adjustments.lut = lut();
+        // A camera profile (#254), chosen from a file.
+        adjustments.profile = profile();
         // The Tone Curve's splits and points (#248); the loop above set
         // its region amounts.
         crate::tone_curve::tests::shape_like_preset(&mut adjustments.tone_curve);
@@ -734,6 +744,11 @@ pub(crate) mod tests {
             // that Reset All drops, so the fixture has them.
             guides: guides(),
         }
+    }
+
+    /// A camera profile chosen from a file, both fields set.
+    pub(crate) fn profile() -> crate::ProfileAdjustments {
+        crate::ProfileAdjustments::from_file("PWL Synthetic", &"cd".repeat(32))
     }
 
     /// A LUT reference, every field off its default.

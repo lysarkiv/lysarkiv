@@ -7,6 +7,7 @@ use crate::geometry::Geometry;
 use crate::local::LocalMasks;
 use crate::lut::LookLut;
 use crate::process::ProcessVersion;
+use crate::profile::ProfileChoice;
 use crate::spatial::{PresenceControls, SharpeningControls};
 use crate::spots::Spots;
 use crate::tone_adjustments::ToneAdjustments;
@@ -96,6 +97,12 @@ pub struct EditParameters {
     /// evaluated in the final pass under every process; no masks (or none
     /// with an edit) is an exact no-op.
     pub masks: LocalMasks,
+    /// The camera profile (#254) the photo's settings choose; resolved for
+    /// the photo's camera and bound to its camera matrix and white balance
+    /// where the final pass is planned
+    /// (`develop_pyramid::StageParams::with_profile`). `None` renders
+    /// exactly as before profiles existed, under every process.
+    pub profile: Option<ProfileChoice>,
 }
 
 impl EditParameters {
@@ -121,6 +128,7 @@ impl EditParameters {
             defringe: DefringeControls::OFF,
             post_crop_vignette: PostCropVignette::OFF,
             masks: LocalMasks::NONE,
+            profile: None,
         }
     }
 
@@ -157,6 +165,11 @@ impl EditParameters {
 
     pub const fn with_lut(mut self, lut: Option<LookLut>) -> Self {
         self.lut = lut;
+        self
+    }
+
+    pub const fn with_profile(mut self, profile: Option<ProfileChoice>) -> Self {
+        self.profile = profile;
         self
     }
 

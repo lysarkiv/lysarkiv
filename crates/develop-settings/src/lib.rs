@@ -42,8 +42,8 @@ pub use masks::{
 pub use registry::{CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in};
 pub use settings::{
     Adjustments, BlackWhiteAdjustments, ColorAdjustments, DetailAdjustments, DevelopSettings,
-    EffectsAdjustments, LensAdjustments, LightAdjustments, LutAdjustments, RenderKey,
-    SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments, WhiteBalanceMode,
+    EffectsAdjustments, LensAdjustments, LightAdjustments, LutAdjustments, ProfileAdjustments,
+    RenderKey, SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 pub use tone_curve::{
     CurvePoints, IDENTITY_POINTS, ToneCurveAdjustments, format_curve_points, parse_curve_points,

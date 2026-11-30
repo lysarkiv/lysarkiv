@@ -13,7 +13,7 @@ import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
 import { MaskComponentItem, MaskItem, MaskPin, MaskState } from "masks.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
-import { BlackWhiteState, ColourMixerState, ControlRow, DetailPreview, DevelopPanel, DynamicRangeState, HistogramState, LensState, LutState, VignetteState, WhiteBalanceState } from "adjustments.slint";
+import { BlackWhiteState, ColourMixerState, ControlRow, DetailPreview, DevelopPanel, DynamicRangeState, HistogramState, LensState, LutState, ProfileState, VignetteState, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
@@ -34,7 +34,7 @@ import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;

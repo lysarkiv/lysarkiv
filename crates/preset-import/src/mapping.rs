@@ -20,8 +20,8 @@ use std::fmt;
 
 use develop_settings::presets::Preset;
 use develop_settings::{
-    Adjustments, ControlSpec, CurveChannel, Section, WhiteBalanceAdjustments, WhiteBalanceMode,
-    control, sanitized_points,
+    Adjustments, ControlSpec, CurveChannel, ProfileAdjustments, Section, WhiteBalanceAdjustments,
+    WhiteBalanceMode, control, sanitized_points,
 };
 use image_domain::{TemperatureTint, VignetteStyle};
 
@@ -30,7 +30,10 @@ use crate::fields::{FieldValue, LightroomSettings, format_number};
 /// A develop tool PWL does not have yet, which a field needs.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Tool {
-    CameraProfiles,
+    /// Lightroom's creative and "raw" profiles (`Look`, e.g. Adobe Color):
+    /// XMP looks on top of a camera profile. DCP camera profiles
+    /// (`CameraProfile`) are carried (#254).
+    CreativeProfiles,
     ColourGrading,
     Grain,
     Dehaze,
@@ -42,7 +45,7 @@ pub enum Tool {
 impl Tool {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::CameraProfiles => "Camera profiles",
+            Self::CreativeProfiles => "Creative profiles (Look)",
             Self::ColourGrading => "Colour grading / split toning",
             Self::Grain => "Grain",
             Self::Dehaze => "Dehaze",
@@ -532,7 +535,8 @@ impl Builder<'_> {
                 None => Outcome::Skipped(Skip::Unsupported("not true or false")),
             },
             "PostCropVignetteStyle" => self.vignette_style(value),
-            "CameraProfile" | "Look" => Outcome::Skipped(Skip::MissingTool(Tool::CameraProfiles)),
+            "CameraProfile" => self.camera_profile(value),
+            "Look" => Outcome::Skipped(Skip::MissingTool(Tool::CreativeProfiles)),
             _ => self.unmapped(field, value),
         }
     }
@@ -714,6 +718,42 @@ impl Builder<'_> {
         }
     }
 
+    /// `CameraProfile` (#254): a DCP by name ("Adobe Standard", a
+    /// camera-matching or a third-party profile), which each photo finds
+    /// for its own camera. "Embedded" (the file's own) and Lightroom's
+    /// built-in legacy profiles ("ACR 4.4") are no DCP file.
+    fn camera_profile(&mut self, value: &FieldValue) -> Outcome {
+        let Some(name) = value
+            .as_text()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return Outcome::Skipped(Skip::Unsupported("not a profile name"));
+        };
+        if name == "Embedded" {
+            return Outcome::Skipped(Skip::Unsupported(
+                "the file's embedded profile, which PWL does not read",
+            ));
+        }
+        if is_legacy_acr(name) {
+            return Outcome::Skipped(Skip::Unsupported(
+                "a profile built into Lightroom, not a DCP file",
+            ));
+        }
+        self.source.profile = ProfileAdjustments::named(name);
+        self.part(Section::Profile);
+        let to = format!("{} ▸ {name}", Section::Profile.label());
+        if camera_profiles::has_profile_named(name) {
+            Outcome::Mapped { to }
+        } else {
+            Outcome::Approximated {
+                to,
+                note: "no DCP of this name is installed; photos render without it until one is"
+                    .to_owned(),
+            }
+        }
+    }
+
     /// A field with no PWL control: neutral, or skipped and why.
     fn unmapped(&self, field: &str, value: &FieldValue) -> Outcome {
         let neutral_number = |neutral: f64| value.as_number().is_some_and(|v| v == neutral);
@@ -891,6 +931,13 @@ impl Builder<'_> {
             fields: self.fields,
         }
     }
+}
+
+/// Lightroom's built-in legacy profiles: "ACR 2.4", "ACR 4.4" and so on.
+fn is_legacy_acr(name: &str) -> bool {
+    name.strip_prefix("ACR ").is_some_and(|version| {
+        !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+    })
 }
 
 /// `HueAdjustmentRed` → `color_mixer.red_hue`, `GrayMixerAqua` →

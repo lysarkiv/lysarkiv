@@ -628,6 +628,18 @@ fn switched_parts_name_what_does_not_fade() {
     let mut other = photo.clone();
     other.lut = LutAdjustments::with_lut("cd".repeat(32), "Old", crate::LutInput::Display);
     assert_eq!(switched_parts(&other, &looked), ["LUT"]);
+    // A camera profile (#254) is a choice: the preset's at any Amount.
+    let mut profiled = photo.clone();
+    profiled.profile = crate::ProfileAdjustments::named("Adobe Standard");
+    assert_eq!(switched_parts(&photo, &profiled), ["Profile"]);
+    assert_eq!(
+        blend(&photo, &profiled, 1.0, &|_| None).profile,
+        profiled.profile
+    );
+    assert_eq!(
+        blend(&profiled, &photo, 1.0, &|_| None).profile,
+        photo.profile
+    );
 }
 
 #[test]

@@ -141,6 +141,9 @@ pub struct Exported {
     pub bytes: usize,
     pub render: Timings,
     pub encode: Duration,
+    /// The photo's camera as camera profiles (#254) are matched to it
+    /// (`camera_profiles::camera_model`).
+    pub camera: String,
 }
 
 /// Renders `source` with `edits`, encodes it and places it at `destination`
@@ -260,6 +263,7 @@ pub(crate) fn export_reserving(
         bytes: bytes.len(),
         render: rendered.timings,
         encode,
+        camera: camera_profiles::camera_model(&rendered.make, &rendered.model),
     })
 }
 

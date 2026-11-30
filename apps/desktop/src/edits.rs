@@ -458,10 +458,12 @@ fn heading_of(spec: &ControlSpec) -> PanelHeading {
 /// The Presets section's heading (#188): first in the scrolling content,
 /// so second here; ui/adjustments.slint places the section.
 pub const PRESETS_HEADING: &str = "presets";
+/// The Profile section's heading id (#254), after Calibration.
+pub const PROFILE_HEADING: &str = "profile";
 
 /// The Develop panel's headings, in order: the histogram (#144) and the
 /// presets (#188), which have no controls, then the controls' sections and
-/// groups.
+/// groups, then the camera profile (#254), whose menu is no control.
 pub fn panel_headings() -> Vec<PanelHeading> {
     let mut headings = vec![
         PanelHeading {
@@ -479,6 +481,10 @@ pub fn panel_headings() -> Vec<PanelHeading> {
             headings.push(heading);
         }
     }
+    headings.push(PanelHeading {
+        id: PROFILE_HEADING.to_owned(),
+        label: "Profile",
+    });
     headings.extend(DISCLOSURES.iter().map(|disclosure| PanelHeading {
         id: disclosure.id.to_owned(),
         label: disclosure.label,
@@ -938,6 +944,23 @@ impl EditController {
         self.record(|document| {
             document.cancel_preview();
             document.set_lut(lut, label)
+        })
+    }
+
+    /// The camera profile (#254); default for none.
+    pub fn profile(&self) -> &develop_settings::ProfileAdjustments {
+        &self.document.live().adjustments.profile
+    }
+
+    /// Chooses the camera profile, or none, as one step labelled `label`.
+    pub fn set_profile(
+        &mut self,
+        profile: develop_settings::ProfileAdjustments,
+        label: &str,
+    ) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_profile(profile, label)
         })
     }
 
@@ -1558,6 +1581,7 @@ mod tests {
                 ("effects", "Effects"),
                 ("tone_curve", "Tone Curve"),
                 ("calibration", "Calibration"),
+                ("profile", "Profile"),
                 // The disclosures (#172, #189): no heading rows.
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),

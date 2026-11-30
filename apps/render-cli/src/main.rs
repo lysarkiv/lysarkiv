@@ -18,10 +18,10 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_curve, apply_curve_splits, apply_lut, apply_lut_input, apply_preset_file,
-    apply_vignette_style, apply_white_balance, parse_crop, parse_frame, parse_mask,
-    parse_mask_component, parse_rotation, parse_spot, parse_straighten, render_scaled_with,
-    write_png,
+    apply_camera_profile_dirs, apply_curve, apply_curve_splits, apply_lut, apply_lut_input,
+    apply_preset_file, apply_profile, apply_vignette_style, apply_white_balance, parse_crop,
+    parse_frame, parse_mask, parse_mask_component, parse_rotation, parse_spot, parse_straighten,
+    profile_warning, render_scaled_with, write_png,
 };
 
 const RENDER_USAGE: &str = "\
@@ -102,6 +102,17 @@ Common options:
       --lut-input I    What the LUT expects: display (sRGB / Rec. 709
                        values, after the tone curve), f_log or f_log2
                        (Fujifilm log from the scene, instead of the curve)
+      --profile P      Camera profile (#254): a .dcp file's path (read where
+                       it is, never copied; named by its file name if it
+                       has no ProfileName), or a name such as Adobe
+                       Standard, found for the photo's camera in the
+                       camera profile folders; off: none (PWL's own colour,
+                       the default). Warns for a photo whose camera has
+                       none of it
+      --camera-profiles DIRS
+                       Search these colon-separated folders for camera
+                       profiles instead of Camera Raw's and Lightroom
+                       Classic's (also PWL_CAMERA_PROFILE_DIRS)
       --process N      Develop as process version N (default: the latest)
       --size N         Fit inside N pixels on the long edge, averaging in
                        scene-linear light; never upscales. `export` also
@@ -379,6 +390,11 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                 apply_lut_input(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
+            (_, "--profile") => {
+                apply_profile(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--camera-profiles") => apply_camera_profile_dirs(&value(argument)?),
             (_, "--frame") => {
                 let frame = parse_frame(&value(argument)?).map_err(|e| usage(e.to_string()))?;
                 parsed.settings.adjustments.geometry.crop = Some(frame);
@@ -601,6 +617,10 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
     let started = Instant::now();
     write_png(&output, &rendered).map_err(|error| Failure::Render(error.to_string()))?;
     let encode = started.elapsed();
+    let camera = camera_profiles::camera_model(&rendered.make, &rendered.model);
+    if let Some(warning) = profile_warning(&edits, &camera) {
+        eprintln!("pwl: warning: {warning}");
+    }
 
     if parsed.timings {
         let t = rendered.timings;
@@ -660,7 +680,16 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
             return;
         };
         match outcome {
-            ExportOutcome::Written(path) => println!("written {}", path.display()),
+            ExportOutcome::Written(path) => {
+                println!("written {}", path.display());
+                if let Some(warning) = progress
+                    .exported
+                    .as_ref()
+                    .and_then(|exported| profile_warning(&edits, &exported.camera))
+                {
+                    eprintln!("pwl: warning: {}: {warning}", progress.source.display());
+                }
+            }
             ExportOutcome::Skipped(path) => println!("skipped {} (exists)", path.display()),
             ExportOutcome::Failed(message) => {
                 eprintln!("pwl: {}: {message}", progress.source.display());

@@ -264,6 +264,27 @@ export global BlackWhiteState {
     in-out property <int> filter-index: 0;
 }
 
+// The Profile section (#254): the camera profile (a DNG camera profile,
+// `.dcp`, read where it is installed) the photo's colour starts from, or
+// None for PWL's own. Its heading index is set from Rust, after Presets.
+export global ProfileState {
+    in property <int> heading: 2;
+    // "None" first, then the camera's profiles (Adobe Standard, the
+    // camera-matching ones, then the rest), and the photo's own choice if
+    // the camera lacks it; each entry's `develop.profile.set` parameters.
+    in property <[string]> names: ["None"];
+    in property <[string]> params: ["{\"name\":null}"];
+    in-out property <int> index: 0;
+    // The photo has a profile; it is not installed for its camera (it
+    // shows without one until it is).
+    in property <bool> has-profile: false;
+    in property <bool> missing: false;
+    // Collapsed, the heading names the photo's profile.
+    in property <string> summary: "";
+    // The folders are still being read (shortly after launch).
+    in property <bool> loading: false;
+}
+
 // The LUT section (#81): the catalog's imported LUTs and the photo's
 // choice and input encoding. Its strength is an ordinary registry row,
 // shown only with a LUT.
@@ -713,6 +734,66 @@ component LensProfileCheck inherits HintedCheckBox {
     toggled => {
         Commands.run("develop.lens.profile", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
         LensState.checked = LensState.on;
+    }
+}
+
+// The Profile section (#254): its heading (naming the photo's profile
+// while collapsed) and, expanded, the profile menu.
+component ProfileSection inherits VerticalLayout {
+    in property <bool> enabled;
+    property <bool> expanded: !LayoutState.collapsed[ProfileState.heading];
+    spacing: 0px;
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        SectionHeading {
+            horizontal-stretch: 1;
+            text: "PROFILE";
+            expanded: root.expanded;
+            accessible-id: "develop.section.profile";
+            toggled => { Commands.run("develop.section", "{\"section\":\"profile\"}"); }
+        }
+        if !root.expanded && ProfileState.has-profile: Text {
+            horizontal-stretch: 1;
+            text: ProfileState.missing ? "Missing" : ProfileState.summary;
+            color: ProfileState.missing ? Palette.danger : Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: ProfileState.missing ? "Missing: " + ProfileState.summary : ProfileState.summary;
+            accessible-id: "develop.profile.summary";
+        }
+    }
+    if root.expanded: HorizontalLayout {
+        spacing: Metrics.space-sm;
+        padding-bottom: Metrics.space-xs;
+        height: Metrics.widget-row-height + Metrics.space-xs;
+        ComboBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            enabled: root.enabled;
+            accessible-label: "Camera Profile";
+            accessible-id: "develop.profile.choice";
+            accessible-description: ProfileState.loading
+                ? "Reading the installed camera profiles"
+                : "The camera profile the photo's colour starts from; None for Photo Workflow Lab's own";
+            model: ProfileState.names;
+            current-index <=> ProfileState.index;
+            selected => {
+                if (self.current-index < ProfileState.params.length) {
+                    Commands.run("develop.profile.set", ProfileState.params[self.current-index]);
+                }
+            }
+        }
+    }
+    if root.expanded && ProfileState.missing: Text {
+        text: "This profile is not installed for the photo's camera, so the photo shows without it. Install it (in Camera Raw's profile folder) to restore it.";
+        color: Palette.danger;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-id: "develop.profile.missing";
     }
 }
 
@@ -1276,6 +1357,13 @@ export component DevelopPanel inherits Rectangle {
                             control-released(id) => { root.control-released(id); }
                             control-reset(id) => { root.control-reset(id); }
                         }
+                    }
+
+                    // The camera profile (#254), last and collapsed at first,
+                    // where Lightroom 6's Camera Calibration panel held it,
+                    // so the 13" panel keeps its fit.
+                    ProfileSection {
+                        enabled: root.enabled;
                     }
 
                     Rectangle { height: Metrics.space-sm; }

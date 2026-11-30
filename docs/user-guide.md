@@ -864,6 +864,7 @@ catalog, so it survives a relaunch.
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
 | **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, below Effects; the heading names the edited curves). See [Tone Curve](#tone-curve). |
 | **Calibration** | **Shadows** ▸ **Tint**, then the **Red**, **Green** and **Blue Primary** ▸ **Hue** and **Saturation** (collapsed at first; the heading says which are changed, such as "Shadows, Blue"). See [Calibration](#colour-mixer-and-calibration). |
+| **Profile** | The camera profile the photo's colour starts from, such as Adobe Standard (last, collapsed at first; the heading names the profile). See [Camera profiles](#camera-profiles). |
 
 **Colour Mixer and Calibration.** These match looks made with HSL and
 calibration sliders, such as Lightroom or VSCO presets.
@@ -1003,6 +1004,41 @@ heading) to fit every control.
 its as-shot defaults under its own process version, keeping the crop, with
 a **Before** badge. Any edit returns to *after*.
 
+### Camera profiles
+
+The **Profile** section chooses a DNG camera profile (`.dcp`) for the
+photo: **Adobe Standard**, the camera-matching profiles (such as Camera
+PROVIA/STANDARD) and third-party packs installed for Lightroom or Camera
+Raw. PWL reads them where Lightroom keeps them (your and the system's
+Camera Raw profile folders and Lightroom Classic's own) and never copies
+them. The menu lists **None** and the profiles made for the photo's
+camera; the list fills in a moment after launch, once the folders have
+been read. **None** (the default) is PWL's own colour.
+
+A profile changes the photo's starting colour: its colour matrices and
+hue/saturation map act before Exposure, its look table after the tone
+and colour sliders, and its tone curve, if it has one, replaces PWL's
+base curve. Every slider keeps working on top.
+
+The photo remembers the profile's name and file. If neither is installed
+on this Mac for the photo's camera (another computer, a profile removed),
+the photo shows with PWL's own colour and the section says **Missing**
+until it is installed again; PWL checks the profile folders every few
+seconds, so installing, removing or updating a profile (a Lightroom
+update) takes effect without restarting, in Develop, in a comparison, in
+the grid's thumbnails, Survey and the offline previews. Right after a
+photo opens it may show for a moment without its profile while the file
+is read, and a thumbnail keeps its previous look until then. Copy/paste, Sync and presets carry the
+profile by name (**Profile** in their checklists), so it applies to other
+cameras that have a profile of the same name. A Lightroom preset's or
+catalog's **CameraProfile** maps here too; Lightroom's creative profiles
+(**Look**, `.xmp`) and its `.xmp` camera profiles are not supported yet.
+
+From the command line, `pwl render --profile "Adobe Standard"` (or a
+`.dcp` path, or `off`; `pwl export` takes the same) chooses one, and
+`--camera-profiles DIRS` reads profiles from other folders. Both warn
+for a photo whose camera has no such profile.
+
 ### LUTs
 
 **Import…** copies a `.cube` LUT into the catalog's LUT library, by content
@@ -1093,12 +1129,12 @@ rest of the preset still applies).
   photo's out), and the Tone Curve, both its point curves (RGB, Red,
   Green, Blue) and its splits. A post-crop vignette takes the style of
   whichever end gives the most of it. Choices that cannot fade (Black &
-  White, the crop, Profile Corrections, Spot Removal, Masks, and a LUT
-  that replaces the photo's other LUT) are the preset's at any Amount
-  above 0, so a black & white preset turns a colour photo grey even at
-  1 % (its mix sliders still fade); a line under the slider names them,
-  such as "Applied fully at any amount above 0: Black & White", and stays
-  at 0 % so it warns you before you drag.
+  White, the camera Profile, the crop, Profile Corrections, Spot Removal,
+  Masks, and a LUT that replaces the photo's other LUT) are the preset's
+  at any Amount above 0, so a black & white preset turns a colour photo
+  grey even at 1 % (its mix sliders still fade); a line under the slider
+  names them, such as "Applied fully at any amount above 0: Black &
+  White", and stays at 0 % so it warns you before you drag.
 - **L** goes to the section (opening it, and the side panel, if needed)
   and puts the keys in its filter: type to filter the presets by name,
   **Up**/**Down** to preview them one by one, **Left**/**Right** to close
@@ -1110,8 +1146,8 @@ rest of the preset still applies).
   name, a group (or **New Group…**) and the groups of settings to save.
   The look (Tone, Colour, Black & White, LUT, Detail, Effects) is ticked;
   White Balance, Exposure, Lens, Crop, Spot Removal and Masks, which belong
-  to one photo, are not. A name already in the group asks before
-  replacing.
+  to one photo, are not, nor is Profile (tick it to save the camera
+  profile). A name already in the group asks before replacing.
 - A preset's **⋯** button at the end of its row (or a right-click) has **Rename**, **Move to Group…**,
   **Update from Current Settings…** (saves the photo's settings into the
   same groups it had), **Duplicate**, **Export…** and **Delete…**.
@@ -1157,7 +1193,7 @@ why at the top of the review.
   have yet, a per-photo value such as a crop or a lens profile), or
   **neutral** (a tool PWL lacks, left at the value that changes nothing).
 - **Missing tools**: the tools PWL does not have yet that the presets use,
-  and how many presets use each (camera profiles, grain, colour grading
+  and how many presets use each (creative profiles, grain, colour grading
   and split toning, dehaze, noise reduction, …).
 - **Into group** puts every preset in one group of your choosing instead.
 

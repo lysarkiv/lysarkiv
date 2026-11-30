@@ -478,3 +478,63 @@ fn an_edit_made_offline_makes_the_preview_stale_until_the_share_is_back() {
     assert!(!view.current);
     assert_eq!(previews.status().volume(setup.volume()).unwrap().stale, 1);
 }
+
+/// A camera profile (#254) installed after a photo's developed offline
+/// preview was made makes it out of date, by the photo's own camera: the
+/// pass makes a new one keyed on the installed file.
+#[test]
+fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
+    let profiles =
+        std::env::temp_dir().join(format!("pwl254-offline-profiles-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&profiles);
+    fs::create_dir_all(&profiles).unwrap();
+    camera_profiles::set_dirs(vec![profiles.clone()]);
+    let setup = Setup::new("profile");
+    let photo = &setup.photos[0];
+    let camera = library_index::photo_camera(photo.metadata.as_ref()).expect("the camera");
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.light.exposure_ev = 0.5;
+    settings.adjustments.profile = develop_settings::ProfileAdjustments::named("PWL Offline");
+    let without = settings.resolved_render_key_for(Some(&camera));
+    let document = EditDocument::new(settings.clone(), EditHistory::new(50));
+    EditCatalog::open(&setup.catalog())
+        .unwrap()
+        .save(&photo.id, &document)
+        .unwrap();
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    let missing = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("developed preview");
+    assert_eq!(missing.entry.origin, PreviewOrigin::Developed);
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+
+    let parts = camera_profiles::synthetic_parts("PWL Offline", &camera, 1.0);
+    fs::write(profiles.join("offline.dcp"), camera_profiles::write(&parts)).unwrap();
+    let deadline = std::time::Instant::now() + SETTLE;
+    while settings
+        .settled_render_key_for(Some(&camera))
+        .is_none_or(|key| key == without)
+    {
+        assert!(std::time::Instant::now() < deadline, "never resolved");
+        camera_profiles::refresh();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !previews.stored_view(&photo.path).expect("view").current,
+        "keyed on the photo's camera"
+    );
+    settle(&previews);
+    let installed = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("developed preview");
+    assert_ne!(installed.entry.cache_key, missing.entry.cache_key);
+    assert_ne!(installed.entry.edit_revision, missing.entry.edit_revision);
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+    let _ = fs::remove_dir_all(&profiles);
+}

@@ -169,6 +169,7 @@ impl PresetGroup {
             Self::Exposure => "Exposure",
             Self::Tone => "Tone",
             Self::Section(section) => match section {
+                Section::Profile => "Profile",
                 Section::WhiteBalance => "WB",
                 Section::Light => "Light",
                 Section::Color => "Colour",
@@ -212,13 +213,15 @@ impl PresetGroup {
     /// look (Tone, Colour, Colour Mixer, Tone Curve, Black & White, LUT,
     /// Detail, Effects, Calibration) but not what belongs to one photo, its
     /// light or its lens (White Balance, Exposure, Lens, Crop & Rotate, Spot
-    /// Removal, Masks). A new section follows
-    /// [`Section::copied_by_default`].
+    /// Removal, Masks), nor the camera Profile (#254): a preset saved from a
+    /// photo without one would otherwise take every photo's profile away
+    /// (an imported Lightroom preset that names one still sets it). A new
+    /// section follows [`Section::copied_by_default`].
     pub const fn saved_by_default(self) -> bool {
         match self {
             Self::Exposure => false,
             Self::Tone => true,
-            Self::Section(Section::WhiteBalance | Section::Lens) => false,
+            Self::Section(Section::WhiteBalance | Section::Lens | Section::Profile) => false,
             Self::Section(section) => section.copied_by_default(),
         }
     }
@@ -788,8 +791,9 @@ fn clamp_amount(amount: f32) -> f32 {
 ///   [`blend_tone_curve`]);
 /// - the post-crop vignette's style is that of the end with the larger
 ///   share of the blended vignette;
-/// - the other switches and choices (black & white, the crop, the profile
-///   corrections, spots and masks, a LUT that replaces the photo's) are
+/// - the other switches and choices (black & white, the camera profile
+///   (#254), the crop, the profile corrections, spots and masks, a LUT
+///   that replaces the photo's) are
 ///   the preset's at any Amount above 0: [`switched_parts`] names them for
 ///   the Amount control. Black & white's mix blends with the other
 ///   controls; the conversion itself switches, because the renderer's tone
@@ -973,6 +977,7 @@ fn switches(section: Section, before: &Adjustments, full: &Adjustments) -> bool 
                 && (before.lut.id != full.lut.id || before.lut.input != full.lut.input)
         }
         Section::BlackWhite
+        | Section::Profile
         | Section::Geometry
         | Section::Lens
         | Section::Spots
