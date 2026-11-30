@@ -341,6 +341,18 @@ fn tone_curve_editor_drags_points_regions_and_splits_one_step_each() {
 /// as one step, and hovering marks that tone on the plot.
 #[test]
 fn the_target_tool_moves_the_curve_where_the_photo_tone_falls() {
+    // The window and the Develop controller together outgrow a test
+    // thread's 2 MB stack in a debug build.
+    let check = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(target_tool_check)
+        .expect("thread");
+    if let Err(panic) = check.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn target_tool_check() {
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -458,6 +470,9 @@ fn on_pixel(at: LogicalPosition, scale: f32) -> LogicalPosition {
 #[test]
 fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
     const SCALE: f32 = 2.0;
+    // Half of Metrics.curve-grab: how far (points) a press on the plot
+    // moves before a region's drag begins.
+    const DEAD_ZONE: f32 = 4.0;
     let workspace =
         std::env::temp_dir().join(format!("pwl253-tone-curve-retina-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -522,7 +537,9 @@ fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
         let pointer = from_plot(&ui, at)[1];
         let curve = curve(&ui);
         let reached = curve.curves().parametric.evaluate(grabbed / 255.0) * 255.0;
-        if curve.lights < 100.0 {
+        if from.y - at.y <= DEAD_ZONE {
+            assert_eq!(curve.lights, 0.0, "step {step}: within the dead zone");
+        } else if curve.lights < 100.0 {
             assert!(
                 (reached - pointer).abs() <= 1.0,
                 "step {step}: the curve at {grabbed} is {reached}, the pointer {pointer}"
@@ -536,7 +553,7 @@ fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
         assert!((state.get_handle_y() - reached).abs() < 0.01);
         assert_eq!(state.get_region(), 2);
     }
-    assert!(followed >= 20, "followed {followed} steps");
+    assert!(followed >= 16, "followed {followed} steps");
     assert_eq!(curve(&ui).lights, 100.0, "past its range");
     // Back down into range, it follows again.
     let at = on_pixel(LogicalPosition::new(from.x + 16.0, from.y - 22.0), SCALE);
@@ -584,6 +601,66 @@ fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
     ui.wait(1_000);
     assert_eq!(ui.steps().0, start + 2);
 
+    // A press in the plot's inset at the bottom left, where the curve is
+    // pinned at black: the grab moves in to where Shadows still bends the
+    // curve, and the drag moves the curve there with the pointer instead
+    // of snapping Shadows to a limit.
+    let from = on_pixel(on_plot(&ui, [-2.0, 2.0]), SCALE);
+    let to = on_pixel(on_plot(&ui, [-2.0, 12.0]), SCALE);
+    ui.press(from.x, from.y);
+    assert_eq!(state.get_region(), 0, "Shadows");
+    let grabbed = state.get_handle_x();
+    assert!((grabbed - 63.75 / 8.0).abs() < 0.01, "grabbed {grabbed}");
+    for step in 1..=4 {
+        ui.wait(16);
+        let t = step as f32 / 4.0;
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: on_pixel(
+                LogicalPosition::new(from.x, from.y + (to.y - from.y) * t),
+                SCALE,
+            ),
+        });
+    }
+    let shadows = curve(&ui).shadows;
+    assert!(shadows > 0.0 && shadows < 100.0, "shadows {shadows}");
+    let reached = curve(&ui).curves().parametric.evaluate(grabbed / 255.0) * 255.0;
+    let pointer = from_plot(&ui, to)[1];
+    assert!((reached - pointer).abs() <= 1.0, "{reached} {pointer}");
+    ui.release(to.x, to.y);
+    ui.wait(1_000);
+    assert_eq!(ui.steps().0, start + 3);
+    assert_eq!(ui.app.get_undo_label(), "Undo Curve Shadows");
+
+    // A click with a point of jitter, away from the curve, changes
+    // nothing; so a double-click's reset undoes to the curve as it was.
+    let before = curve(&ui);
+    let at = on_pixel(on_plot(&ui, [215.0, 90.0]), SCALE);
+    ui.press(at.x, at.y);
+    for (dx, dy) in [(1.0, 0.0), (1.0, -1.0), (0.0, 1.0)] {
+        ui.wait(8);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.x + dx, at.y + dy),
+        });
+    }
+    assert_eq!(curve(&ui), before, "the jitter moves nothing");
+    ui.release(at.x, at.y + 1.0);
+    ui.wait(1_000);
+    ui.render();
+    assert_eq!(curve(&ui), before);
+    assert_eq!(ui.steps(), (start + 3, start + 3), "and leaves no step");
+    double_click(&mut ui, LogicalPosition::new(at.x + 1.0, at.y - 1.0));
+    assert!(curve(&ui).is_channel_identity(CurveChannel::Parametric));
+    assert_eq!(ui.steps().0, start + 4);
+    assert_eq!(ui.app.get_undo_label(), "Undo Reset Tone Curve Parametric");
+    ui.editor.undo();
+    ui.render();
+    assert_eq!(
+        curve(&ui),
+        before,
+        "undo returns the curve before the reset"
+    );
+    assert_eq!(ui.steps().0, start + 3);
+
     // The RGB point curve: a drag away from the line (past a curve unit,
     // so a double-click adds nothing) adds the point under the pointer and
     // moves it one to one, on no grid.
@@ -616,7 +693,7 @@ fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
     ui.release(at.x, at.y);
     ui.wait(1_000);
     ui.render();
-    assert_eq!(ui.steps().0, start + 3);
+    assert_eq!(ui.steps().0, start + 4);
     assert_eq!(ui.app.get_undo_label(), "Undo Tone Curve RGB");
 
     // Taking that point again moves it with the pointer, by as much.
@@ -641,7 +718,7 @@ fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
     }
     ui.release(from.x, from.y);
     ui.wait(1_000);
-    assert_eq!(ui.steps().0, start + 4);
+    assert_eq!(ui.steps().0, start + 5);
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);

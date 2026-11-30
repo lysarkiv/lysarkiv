@@ -1029,7 +1029,10 @@ section. Its tabs choose what the plot shows:
   input by default); drag one to move it, double-click it to put it back.
   Drag on the plot to move the region beneath the pointer: the curve at
   the input where you pressed follows the pointer up and down, as far as
-  that region can bend it (a region bends most at its centre). While you
+  that region can bend it (a region bends most at its centre). The ends
+  of the curve are pinned at black and white, so a press right at either
+  end takes the curve a little way in, where the region can still bend
+  it. A click without a drag changes nothing. While you
   hover or drag, the region is shaded and named with its amount
   ("Lights +23"), and a dot marks where you took the curve.
 - **RGB**, **R**, **G** and **B**: point curves. **RGB** applies to all
