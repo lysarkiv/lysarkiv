@@ -1152,6 +1152,7 @@ impl DevelopView {
             final_pass.tone_curve,
             final_pass.lut,
             None,
+            None,
             profile,
         )
         .map(|value| value.clamp(0.0, 1.0)))
@@ -2579,6 +2580,7 @@ impl DevelopView {
             clip: self.output_clip(),
             lut: self.params.final_pass.lut,
             curves: self.params.final_pass.curves,
+            grading: self.params.final_pass.grading,
             vignettes: self.vignettes(),
             profile: self.params.final_pass.profile,
         };
@@ -2878,6 +2880,7 @@ mod tests {
             clip: Some([100.0, 0.0, 5000.0, 2880.0]),
             lut: None,
             curves: None,
+            grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
         };

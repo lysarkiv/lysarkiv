@@ -4,13 +4,13 @@
 use half::f16;
 use image_domain::{
     BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, Calibration, CameraProfile,
-    ClarityBase, ClarityLevel, ClaritySampling, ColourMixer, DefringeControls, FalloffPreview,
-    LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalParts,
-    LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay,
-    ParametricCurve, PointCurve, PostCropVignette, PresenceControls, ProcessVersion, ProfileRef,
-    ProfileStage, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp,
-    radial_k1,
+    ClarityBase, ClarityLevel, ClaritySampling, ColourGrading, ColourMixer, DefringeControls,
+    FalloffPreview, GradeRange, LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask,
+    LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS,
+    MaskFields, MaskMode, MaskOverlay, ParametricCurve, PointCurve, PostCropVignette,
+    PresenceControls, ProcessVersion, ProfileRef, ProfileStage, RangeScene, SharpeningControls,
+    SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve,
+    ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -181,6 +181,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -197,6 +198,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -213,6 +215,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -229,6 +232,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -248,6 +252,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: Some([4.5, 3.0, 50.25, 39.75]),
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -264,6 +269,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -284,6 +290,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: Some([3.5, 2.0, 52.25, 41.5]),
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -304,6 +311,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -324,6 +332,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -345,6 +354,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -366,6 +376,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 clip: Some([2.0, 1.5, 54.0, 42.5]),
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             },
@@ -535,6 +546,7 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -662,6 +674,7 @@ fn camera_profiles_match_the_cpu_reference() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -795,6 +808,7 @@ fn tone_curves_match_the_cpu_reference_after_the_lut() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -825,6 +839,7 @@ fn tone_curves_match_the_cpu_reference_after_the_lut() {
             };
             let view = ComposeView {
                 curves: Some(curves),
+                grading: None,
                 ..without
             };
             let expected = compose_reference(&view, &reference);
@@ -837,6 +852,122 @@ fn tone_curves_match_the_cpu_reference_after_the_lut() {
                 expected,
                 compose_reference(&without, &reference),
                 "the curves change the frame"
+            );
+        }
+    }
+}
+
+#[test]
+fn colour_grading_matches_the_cpu_reference_after_the_tone_curve() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let plain = ComposeView {
+        width: 48,
+        height: 12,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        curves: None,
+        grading: None,
+        vignettes: Vignettes::OFF,
+        profile: None,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let split = ColourGrading {
+        shadows: GradeRange {
+            hue: 210.0,
+            saturation: 40.0,
+            luminance: 0.0,
+        },
+        highlights: GradeRange {
+            hue: 45.0,
+            saturation: 30.0,
+            luminance: 0.0,
+        },
+        balance: -20.0,
+        ..ColourGrading::NEUTRAL
+    };
+    let three_way = ColourGrading {
+        midtones: GradeRange {
+            hue: 330.0,
+            saturation: 60.0,
+            luminance: -35.0,
+        },
+        global: GradeRange {
+            hue: 120.0,
+            saturation: 15.0,
+            luminance: 20.0,
+        },
+        shadows: GradeRange {
+            hue: 0.0,
+            saturation: 0.0,
+            luminance: 70.0,
+        },
+        highlights: GradeRange {
+            hue: 359.0,
+            saturation: 100.0,
+            luminance: -100.0,
+        },
+        blending: 100.0,
+        balance: 80.0,
+    };
+    let hard = ColourGrading {
+        blending: 0.0,
+        ..split
+    };
+    for grading in [split, three_way, hard] {
+        for (exposure_scale, tone_curve, curves) in [
+            (1.0, Some(ToneCurve::BASE_V4), None),
+            (0.3, Some(ToneCurve::BASE_V4), Some(preset_curves())),
+            (3.0, None, None),
+        ] {
+            let without = ComposeView {
+                exposure_scale,
+                tone_curve,
+                curves,
+                ..plain
+            };
+            let view = ComposeView {
+                grading: Some(grading),
+                ..without
+            };
+            let expected = compose_reference(&view, &reference);
+            assert_close(
+                &compose(&view),
+                &expected,
+                &format!("{grading:?} x{exposure_scale}"),
+            );
+            assert_ne!(
+                expected,
+                compose_reference(&without, &reference),
+                "the grade changes the frame"
             );
         }
     }
@@ -880,6 +1011,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -1409,6 +1541,7 @@ fn local_masks_match_the_cpu_reference() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -1575,6 +1708,7 @@ fn brush_layers_are_reused_and_replaced_correctly() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -1681,6 +1815,7 @@ fn the_mask_overlay_matches_the_cpu_reference() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -1848,6 +1983,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
             clip: None,
             lut: None,
             curves: None,
+            grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
         };
@@ -1904,6 +2040,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -1958,6 +2095,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             };
@@ -2050,6 +2188,7 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
                 clip: None,
                 lut: None,
                 curves,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             };
@@ -2240,6 +2379,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };
@@ -2335,6 +2475,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
     };

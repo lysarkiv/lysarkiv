@@ -16,7 +16,8 @@
 // Masked local adjustments (#198) add a local exposure before the post-crop
 // vignette and their tone edits to the tone controls, per pixel. A camera
 // profile (#254, profile.wgsl, prepended) maps the scene before exposure and
-// adds its look and tone curve to the display step.
+// adds its look and tone curve to the display step. The Tone Curve (#248)
+// and Colour Grading (#267) follow on the display values.
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -94,6 +95,9 @@ struct Frame {
     // The camera profile (#254, `image_domain::ProfileStage::uniform`, in
     // profile.wgsl), on when profile[0].x is 1
     profile: array<vec4<f32>, 8>,
+    // Colour Grading (#267, `image_domain::PreparedGrading::uniform`), on
+    // when grading[3].w is 1
+    grading: array<vec4<f32>, 4>,
 }
 
 // One channel of the Tone Curve: the table's column `channel`,
@@ -113,6 +117,51 @@ fn tone_curves(encoded: vec3<f32>) -> vec3<f32> {
         curve_channel(encoded.g, 1),
         curve_channel(encoded.b, 2),
     );
+}
+
+// `image_domain::GRADE_DARK_FADE` and `GRADE_LIGHT_FADE`, and the
+// inverse OKLab matrices (rows) of `image_domain::PreparedGrading::apply`.
+const GRADE_DARK_FADE: f32 = 0.3;
+const GRADE_LIGHT_FADE: f32 = 0.1;
+const LAB_CONES_0: vec3<f32> = vec3<f32>(1.0, 0.39633778, 0.21580376);
+const LAB_CONES_1: vec3<f32> = vec3<f32>(1.0, -0.105561346, -0.06385417);
+const LAB_CONES_2: vec3<f32> = vec3<f32>(1.0, -0.08948418, -1.2914855);
+const CONES_LINEAR_0: vec3<f32> = vec3<f32>(4.0767417, -3.3077116, 0.23096994);
+const CONES_LINEAR_1: vec3<f32> = vec3<f32>(-1.268438, 2.6097574, -0.3413194);
+const CONES_LINEAR_2: vec3<f32> = vec3<f32>(-0.0041960863, -0.7034186, 1.7076147);
+
+// Colour Grading (#267) on encoded display values, after the Tone Curve
+// (`image_domain::PreparedGrading::apply`): the ranges' OKLab tints and
+// lightness moves, weighted by the tonal masks.
+fn grade(encoded: vec3<f32>) -> vec3<f32> {
+    let lab = oklab(srgb_to_linear(encoded));
+    let shape = frame.grading[3];
+    let l = clamp(lab.x, 0.0, 1.0);
+    var t: f32;
+    if l < shape.x {
+        t = 0.5 * l / shape.x;
+    } else {
+        t = 0.5 + 0.5 * (l - shape.x) / (1.0 - shape.x);
+    }
+    let highlights = smoothstep(0.5 - shape.y, 0.5 + shape.y, t);
+    let midtones = 1.0 - smoothstep(0.0, shape.z, abs(t - 0.5));
+    let shadows = 1.0 - highlights;
+    let tint = frame.grading[0].xy * shadows + frame.grading[0].zw * midtones
+        + frame.grading[1].xy * highlights + frame.grading[1].zw;
+    let lift = dot(frame.grading[2], vec4<f32>(shadows, midtones, highlights, 1.0));
+    let fade = smoothstep(0.0, GRADE_DARK_FADE, l) * smoothstep(0.0, GRADE_LIGHT_FADE, 1.0 - l);
+    let graded = vec3<f32>(lab.x + lift * 4.0 * l * (1.0 - l), lab.yz + tint * fade);
+    let roots = vec3<f32>(
+        dot(LAB_CONES_0, graded),
+        dot(LAB_CONES_1, graded),
+        dot(LAB_CONES_2, graded),
+    );
+    let cones = roots * roots * roots;
+    return linear_to_srgb(vec3<f32>(
+        dot(CONES_LINEAR_0, cones),
+        dot(CONES_LINEAR_1, cones),
+        dot(CONES_LINEAR_2, cones),
+    ));
 }
 
 // `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
@@ -480,6 +529,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
     if frame.curves_info.x != 0.0 {
         shown = tone_curves(shown);
+    }
+    if frame.grading[3].w != 0.0 {
+        shown = grade(shown);
     }
     if frame.vignette_c.w != 0.0 && !vignetted_scene {
         shown = vignetted(shown, vignette_mask(input.position.xy));

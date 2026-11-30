@@ -297,6 +297,7 @@ mod tests {
             clip: None,
             lut: None,
             curves: None,
+            grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
         };

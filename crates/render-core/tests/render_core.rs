@@ -1209,6 +1209,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
                 stages.final_pass.tone_curve,
                 stages.final_pass.lut,
                 None,
+                None,
                 &vignettes,
                 PixelAt {
                     stored: to_stored.apply(frame),
@@ -2446,6 +2447,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
                 &tone,
                 final_pass.tone_curve,
                 final_pass.lut,
+                None,
                 None,
                 &vignettes,
                 PixelAt {

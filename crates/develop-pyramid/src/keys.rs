@@ -48,10 +48,11 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits, LocalMasks,
-    LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls, ProcessVersion,
-    ProfileStage, RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview,
-    TemperatureTint, ToneAdjustments, ToneCurve, ToneCurves, Vignettes, WhiteBalance,
+    ColourGrading, EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits,
+    LocalMasks, LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls,
+    ProcessVersion, ProfileStage, RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook,
+    SpatialPreview, TemperatureTint, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
+    WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -431,6 +432,10 @@ pub struct FinalParams {
     /// at its identity, so it renders exactly as without one. Like the LUT
     /// it does not depend on the process.
     pub curves: Option<ToneCurves>,
+    /// Colour Grading (#267) on the display values after the Tone Curve;
+    /// `None` at its identity, so it renders exactly as without one. It
+    /// does not depend on the process.
+    pub grading: Option<ColourGrading>,
     /// Lens ▸ Vignetting (#189), process 10's scene-linear gain in the
     /// developed frame before exposure; `None` before process 10 and at an
     /// amount of 0. Position-only, so it never keys a stage.
@@ -532,6 +537,7 @@ impl StageParams {
                     tone: edits.tone,
                     lut: edits.lut.filter(LookLut::is_active),
                     curves: edits.curves.active(),
+                    grading: edits.grading.active(),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
                     masks: final_masks(&edits),
@@ -552,6 +558,7 @@ impl StageParams {
                     tone: edits.tone,
                     lut: edits.lut.filter(LookLut::is_active),
                     curves: edits.curves.active(),
+                    grading: edits.grading.active(),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
                     masks: final_masks(&edits),
@@ -575,6 +582,7 @@ impl StageParams {
                         tone: edits.tone,
                         lut: edits.lut.filter(LookLut::is_active),
                         curves: edits.curves.active(),
+                        grading: edits.grading.active(),
                         lens_vignetting: None,
                         post_crop_vignette: post_crop_vignette(edits),
                         masks: final_masks(&edits),
@@ -608,6 +616,7 @@ impl StageParams {
                         tone: edits.tone,
                         lut: edits.lut.filter(LookLut::is_active),
                         curves: edits.curves.active(),
+                        grading: edits.grading.active(),
                         lens_vignetting,
                         post_crop_vignette: post_crop_vignette(edits),
                         masks: final_masks(&edits),
@@ -634,6 +643,7 @@ impl StageParams {
             tone: ToneAdjustments::IDENTITY,
             lut: None,
             curves: None,
+            grading: None,
             lens_vignetting: None,
             post_crop_vignette: None,
             masks: LocalMasks::NONE,
@@ -767,6 +777,25 @@ mod tests {
                 edits(process).final_pass.tone_curve,
                 ToneCurve::for_process(process)
             );
+        }
+    }
+
+    #[test]
+    fn colour_grading_is_final_pass_only_and_off_at_its_identity() {
+        let mut grading = ColourGrading::NEUTRAL;
+        grading.balance = 40.0;
+        grading.shadows.hue = 220.0;
+        for process in ProcessVersion::ALL {
+            let edits = EditParameters::with_process(process, ExposureEv::new(0.0).expect("ev"));
+            // Hue and balance alone change nothing, so the stage is off.
+            let off = StageParams::from_edits(edits.with_grading(grading));
+            assert_eq!(off.final_pass.grading, None);
+            grading.shadows.saturation = 30.0;
+            let on = StageParams::from_edits(edits.with_grading(grading));
+            assert_eq!(on.final_pass.grading, Some(grading));
+            assert_eq!(off.linear_key(source()), on.linear_key(source()));
+            assert_eq!(off.spatial_key(source()), on.spatial_key(source()));
+            grading.shadows.saturation = 0.0;
         }
     }
 

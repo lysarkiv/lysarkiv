@@ -711,6 +711,7 @@ fn develop_to_rgb8(
         f64::from(plan.region.height) / f64::from(shown.height()),
     );
     let curves = final_pass.curves.map(|curves| curves.table());
+    let grading = final_pass.grading.map(|grading| grading.prepare());
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
         let displayed =
@@ -727,6 +728,7 @@ fn develop_to_rgb8(
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
+                        grading.as_ref(),
                         final_pass.profile.as_ref(),
                     );
                 }
@@ -742,6 +744,7 @@ fn develop_to_rgb8(
                     final_pass.tone_curve,
                     final_pass.lut,
                     curves.as_ref(),
+                    grading.as_ref(),
                     &vignettes,
                     PixelAt {
                         stored: Some(stored),
@@ -1223,6 +1226,7 @@ fn develop_rotated_to_rgb8(
     let vignettes = plan.vignettes(source, &final_pass);
     let no_vignettes = vignettes == Vignettes::OFF;
     let curves = final_pass.curves.map(|curves| curves.table());
+    let grading = final_pass.grading.map(|grading| grading.prepare());
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
@@ -1241,6 +1245,7 @@ fn develop_rotated_to_rgb8(
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
+                        grading.as_ref(),
                         final_pass.profile.as_ref(),
                     );
                 }
@@ -1252,6 +1257,7 @@ fn develop_rotated_to_rgb8(
                     final_pass.tone_curve,
                     final_pass.lut,
                     curves.as_ref(),
+                    grading.as_ref(),
                     &vignettes,
                     PixelAt {
                         stored: to_stored

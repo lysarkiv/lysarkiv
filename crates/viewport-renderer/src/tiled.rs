@@ -41,9 +41,9 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    CameraProfile, ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut,
-    Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap, SpatialKernel, ToneAdjustments,
-    ToneCurve, ToneCurves, Vignettes,
+    CameraProfile, ClarityBase, ClarityPlacement, ColourGrading, DefringeKernel, LocalDetail,
+    LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap,
+    SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -81,14 +81,15 @@ const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
 /// Masks tool's overlay (#198), then Calibration and the Colour Mixer
 /// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
-/// its table, then the camera profile (#254).
+/// its table, then the camera profile (#254), then Colour Grading (#267).
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
         + image_domain::COLOUR_UNIFORM_LEN
         + 4
         + image_domain::CURVE_UNIFORM_LEN
-        + image_domain::PROFILE_UNIFORM_LEN) as u64;
+        + image_domain::PROFILE_UNIFORM_LEN
+        + image_domain::GRADING_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// Where Calibration and the Colour Mixer (#249) start, in floats.
@@ -97,6 +98,8 @@ const COLOUR_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
 const CURVES_AT: usize = COLOUR_AT + image_domain::COLOUR_UNIFORM_LEN;
 /// Where the camera profile (#254) starts in the frame uniform, in floats.
 const PROFILE_AT: usize = CURVES_AT + 4 + image_domain::CURVE_UNIFORM_LEN;
+/// Where Colour Grading (#267) starts in the frame uniform, in floats.
+const GRADING_AT: usize = PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN;
 /// Camera profiles' tables (#254) kept on the GPU, by profile.
 const PROFILE_TEXTURES: usize = 2;
 /// LUT tables (#81) kept on the GPU, by table.
@@ -225,6 +228,9 @@ pub struct ComposeView {
     /// The Tone Curve (#248), on the display values after the LUT; `None`
     /// composes exactly as without one.
     pub curves: Option<ToneCurves>,
+    /// Colour Grading (#267), on the display values after the Tone Curve;
+    /// `None` composes exactly as without it.
+    pub grading: Option<ColourGrading>,
     /// Lens ▸ Vignetting (in the stored frame, before exposure) and the
     /// post-crop vignette (on screen: after exposure, #197, or, painted,
     /// after the LUT), #189, and the falloff view; [`Vignettes::OFF`] composes exactly as without them.
@@ -2360,6 +2366,10 @@ impl TiledCompositor {
             frame[PROFILE_AT..PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN]
                 .copy_from_slice(&profile.uniform());
         }
+        if let Some(grading) = view.grading {
+            frame[GRADING_AT..GRADING_AT + image_domain::GRADING_UNIFORM_LEN]
+                .copy_from_slice(&grading.prepare().uniform());
+        }
         let profile_view = view
             .profile
             .map(|profile| self.profile_view(profile.profile.profile()));
@@ -3263,6 +3273,7 @@ fn compose_reference_rows(
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
     let prepared = view.tone.prepare();
     let curves = view.curves.map(|curves| curves.table());
+    let grading = view.grading.map(|grading| grading.prepare());
     for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -3340,6 +3351,7 @@ fn compose_reference_rows(
                     view.tone_curve,
                     view.lut,
                     curves.as_ref(),
+                    grading.as_ref(),
                     view.profile.as_ref(),
                 );
                 if let Some(vignette) = view.vignettes.post_crop {
@@ -3491,6 +3503,7 @@ mod tests {
                 clip: None,
                 lut: None,
                 curves: None,
+                grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
             };
@@ -3511,6 +3524,7 @@ mod tests {
             clip: None,
             lut: None,
             curves: None,
+            grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
         };
@@ -3552,6 +3566,7 @@ mod tests {
             clip: Some([10.0, 2.5, 30.0, 12.0]),
             lut: None,
             curves: None,
+            grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
         };
