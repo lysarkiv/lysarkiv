@@ -257,10 +257,10 @@ impl PreparedGrading {
         let weights = [ws, wm, wh, 1.0];
         let mut step = [0.0_f32; 2];
         let mut lift = 0.0_f32;
-        for range in 0..4 {
-            step[0] += self.tints[range][0] * weights[range];
-            step[1] += self.tints[range][1] * weights[range];
-            lift += self.lightness[range] * weights[range];
+        for ((tint, lightness), weight) in self.tints.iter().zip(self.lightness).zip(weights) {
+            step[0] += tint[0] * weight;
+            step[1] += tint[1] * weight;
+            lift += lightness * weight;
         }
         let lc = l.clamp(0.0, 1.0);
         let fade =

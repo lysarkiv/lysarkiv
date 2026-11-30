@@ -88,6 +88,8 @@ pub fn quantize(value: f32) -> u8 {
 /// [`render_reference`] and the final pass of `render-core`'s export render,
 /// so the two agree exactly. `tone` is prepared once per render
 /// ([`image_domain::ToneAdjustments::prepare`]), not per pixel.
+// The final pass's per-render parts, each passed as the GPU's uniforms are.
+#[allow(clippy::too_many_arguments)]
 pub fn final_pass_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
