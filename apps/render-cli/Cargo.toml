@@ -9,6 +9,7 @@ name = "pwl"
 path = "src/main.rs"
 
 [dependencies]
+camera-profiles = { path = "../../crates/camera-profiles" }
 develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
 png.workspace = true

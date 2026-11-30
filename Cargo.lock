@@ -4029,6 +4029,7 @@ dependencies = [
 name = "photo-workflow-render-cli"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "develop-settings",
  "image",
  "image-domain",

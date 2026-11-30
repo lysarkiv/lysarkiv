@@ -10,7 +10,8 @@ use std::path::Path;
 
 use develop_settings::{
     BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, CurveChannel, DevelopSettings,
-    Geometry, LutAdjustments, LutInput, Section, SettingsError, WhiteBalanceMode, luts,
+    Geometry, LutAdjustments, LutInput, ProfileAdjustments, Section, SettingsError,
+    WhiteBalanceMode, luts,
 };
 use image_domain::MAX_CURVE_POINTS;
 use raw_loader::PixelRect;
@@ -125,6 +126,43 @@ pub fn apply_lut(settings: &mut DevelopSettings, path: &str) -> Result<(), CliEr
     let input = LutInput::guess(&name);
     settings.adjustments.lut = LutAdjustments::with_lut(id, name, input);
     Ok(())
+}
+
+/// Chooses the camera profile (#254): `off` for none, a `.dcp` file's
+/// path (read, never copied; it renders photos of the camera it is for,
+/// recorded by name and SHA-256), or a profile's name ("Adobe Standard"),
+/// which each photo finds for its own camera in the camera profile folders.
+pub fn apply_profile(settings: &mut DevelopSettings, choice: &str) -> Result<(), CliError> {
+    let choice = choice.trim();
+    if choice == "off" {
+        settings.adjustments.profile = ProfileAdjustments::default();
+        return Ok(());
+    }
+    let path = Path::new(choice);
+    let is_file = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dcp"));
+    if is_file {
+        let (hash, profile) = camera_profiles::load(path).map_err(|error| CliError::Profile {
+            what: path.display().to_string(),
+            reason: error.to_string(),
+        })?;
+        settings.adjustments.profile = ProfileAdjustments::from_file(profile.0.name(), &hash);
+    } else if choice.is_empty() {
+        return Err(CliError::Profile {
+            what: String::new(),
+            reason: "no profile named".to_owned(),
+        });
+    } else {
+        settings.adjustments.profile = ProfileAdjustments::named(choice);
+    }
+    Ok(())
+}
+
+/// Searches the colon-separated folders `dirs` for camera profiles
+/// instead of the defaults (#254).
+pub fn apply_camera_profile_dirs(dirs: &str) {
+    camera_profiles::set_dirs(std::env::split_paths(dirs).collect());
 }
 
 /// Sets what the LUT expects (#81): `display`, `f_log` or `f_log2`.
@@ -561,6 +599,11 @@ pub enum CliError {
         path: String,
         reason: String,
     },
+    /// A camera profile (#254) that cannot be used.
+    Profile {
+        what: String,
+        reason: String,
+    },
     InvalidAssignment(String),
     OutOfRange {
         control: &'static str,
@@ -641,6 +684,9 @@ impl fmt::Display for CliError {
             }
             Self::NeedsLut(what) => write!(formatter, "{what} needs a --lut before it"),
             Self::Lut { path, reason } => write!(formatter, "cannot use the LUT {path}: {reason}"),
+            Self::Profile { what, reason } => {
+                write!(formatter, "cannot use the camera profile {what}: {reason}")
+            }
             Self::InvalidAssignment(text) => {
                 write!(formatter, "expected KEY=NUMBER, got '{text}'")
             }
@@ -767,6 +813,7 @@ mod tests {
             apply_curve(&mut typed, curve).expect(curve);
         }
         apply_curve_splits(&mut typed, "20,45,80").expect("splits");
+        apply_profile(&mut typed, "Adobe Standard").expect("profile");
 
         for file in [
             "Synthetic Pack/Synthetic Film.lrtemplate",
@@ -831,6 +878,41 @@ mod tests {
         for bad in ["18,40", "40,18,70", "2,40,70", "18,20,70", "a,b,c"] {
             assert!(apply_curve_splits(&mut settings, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_profile_is_chosen_by_file_or_name_and_off_removes_it() {
+        let dir = std::env::temp_dir().join(format!("pwl-cli-profile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let bytes = camera_profiles::write(&camera_profiles::synthetic_parts(
+            "PWL Synthetic",
+            "PWL Test Camera",
+            1.0,
+        ));
+        let path = dir.join("synthetic.dcp");
+        std::fs::write(&path, &bytes).expect("writes");
+        let mut settings = DevelopSettings::default();
+        apply_profile(&mut settings, path.to_str().expect("utf-8")).expect("file");
+        assert_eq!(
+            settings.adjustments.profile,
+            ProfileAdjustments::from_file("PWL Synthetic", &camera_profiles::hash_of(&bytes))
+        );
+        apply_profile(&mut settings, "Adobe Standard").expect("name");
+        assert_eq!(
+            settings.adjustments.profile,
+            ProfileAdjustments::named("Adobe Standard")
+        );
+        apply_profile(&mut settings, "off").expect("off");
+        assert!(settings.adjustments.profile.is_default());
+        std::fs::write(dir.join("bad.dcp"), b"not a profile").expect("writes");
+        let error =
+            apply_profile(&mut settings, dir.join("bad.dcp").to_str().expect("utf-8")).unwrap_err();
+        assert!(
+            error.to_string().contains("cannot use the camera profile"),
+            "{error}"
+        );
+        assert!(apply_profile(&mut settings, " ").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
