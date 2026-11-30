@@ -29,6 +29,14 @@ export global ToneCurveState {
     in property <[float]> splits: [25, 50, 75];
     // The point being dragged, or -1.
     in property <int> active: -1;
+    // The parametric regions' labels, Shadows to Highlights: "Lights +23".
+    in property <[string]> region-labels: ["Shadows 0", "Darks 0", "Lights 0", "Highlights 0"];
+    // The parametric region a drag (on the plot or the photo) moves, 0
+    // Shadows to 3 Highlights, or -1; and the grabbed point on the curve
+    // (curve units), or -1, where the handle shows (#253).
+    in property <int> region: -1;
+    in property <float> handle-x: -1;
+    in property <float> handle-y: -1;
     // The target tool's tone under the pointer (curve units), or -1.
     in property <float> marker: -1;
     // "123 → 140" while a point is dragged.
@@ -199,6 +207,37 @@ export component ToneCurveEditor inherits VerticalLayout {
         function curve-y(y: length) -> float {
             return (1 - (y - self.inset) / max(1px, self.inner-height)) * 255;
         }
+        // The parametric region of an input (curve units), as Rust's
+        // `region_at`, and a region's edges in percent.
+        function region-of(x: float) -> int {
+            if (x / 255 * 100 < ToneCurveState.splits[0]) {
+                return 0;
+            }
+            if (x / 255 * 100 < ToneCurveState.splits[1]) {
+                return 1;
+            }
+            if (x / 255 * 100 < ToneCurveState.splits[2]) {
+                return 2;
+            }
+            return 3;
+        }
+        function edge(index: int) -> float {
+            if (index <= 0) {
+                return 0;
+            }
+            if (index >= 4) {
+                return 100;
+            }
+            return ToneCurveState.splits[index - 1];
+        }
+        // The region shown: the one dragged, else the one under the
+        // pointer, or under the target tool on the photo.
+        property <int> shown-region: ToneCurveState.channel != 0 || !root.enabled ? -1
+            : ToneCurveState.region >= 0 ? ToneCurveState.region
+            : touch.has-hover ? self.region-of(self.curve-x(touch.mouse-x))
+            : ToneCurveState.marker >= 0 ? self.region-of(ToneCurveState.marker) : -1;
+        property <length> region-left: self.inset + self.edge(self.shown-region) / 100 * self.inner-width;
+        property <length> region-width: (self.edge(self.shown-region + 1) - self.edge(self.shown-region)) / 100 * self.inner-width;
 
         Image {
             x: plot.inset;
@@ -210,6 +249,14 @@ export component ToneCurveEditor inherits VerticalLayout {
             opacity: Metrics.curve-histogram-opacity;
             visible: root.histogram-ready;
             accessible-role: none;
+        }
+        // The parametric region shown, shaded between its splits.
+        if plot.shown-region >= 0: Rectangle {
+            x: plot.region-left;
+            y: plot.inset;
+            width: plot.region-width;
+            height: plot.inner-height;
+            background: Palette.curve-region;
         }
         // Quarters under a point curve; the splits under the parametric
         // curve.
@@ -276,6 +323,36 @@ export component ToneCurveEditor inherits VerticalLayout {
             border-width: Metrics.outline-width;
             border-color: Palette.curve-point-outline;
             background: index == ToneCurveState.active ? Palette.curve-point-active : Palette.curve-point;
+        }
+        // The grabbed point of a region's drag: the curve passes through
+        // the pointer here while the region has range.
+        if ToneCurveState.handle-x >= 0: Rectangle {
+            x: plot.inset + ToneCurveState.handle-x / 255 * plot.inner-width - self.width / 2;
+            y: plot.inset + (1 - ToneCurveState.handle-y / 255) * plot.inner-height - self.height / 2;
+            width: Metrics.curve-handle-size;
+            height: Metrics.curve-handle-size;
+            border-radius: self.width / 2;
+            border-width: Metrics.outline-width;
+            border-color: Palette.curve-point-outline;
+            background: Palette.curve-point-active;
+        }
+        // "Lights +23" over the region shown.
+        if plot.shown-region >= 0: Rectangle {
+            property <length> wanted: plot.region-left + (plot.region-width - self.width) / 2;
+            x: max(plot.inset, min(plot.width - plot.inset - self.width, self.wanted));
+            y: plot.inset + Metrics.toolbar-spacing / 2;
+            width: region-label.preferred-width + 2 * Metrics.space-xs;
+            height: region-label.preferred-height;
+            border-radius: Metrics.radius-sm;
+            background: Palette.curve-label-background;
+            region-label := Text {
+                text: ToneCurveState.region-labels[plot.shown-region];
+                color: ToneCurveState.region >= 0 ? Palette.text : Palette.muted;
+                font-size: Metrics.font-sm;
+                horizontal-alignment: center;
+                accessible-role: text;
+                accessible-id: "develop.tone_curve.region";
+            }
         }
         if ToneCurveState.readout != "": Text {
             x: plot.inset + Metrics.space-xs;
