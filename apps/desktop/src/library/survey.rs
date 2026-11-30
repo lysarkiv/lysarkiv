@@ -411,8 +411,12 @@ impl SurveyLoader {
     }
 }
 
-impl Drop for SurveyLoader {
-    fn drop(&mut self) {
+impl SurveyLoader {
+    /// Closes the queue, cancels the renders and hands the threads over
+    /// without waiting (#234), as [`super::developed::DevelopedRenderer`]
+    /// does: the only write, the cached preview, is atomic and refused once
+    /// the app is quitting.
+    fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
         {
             let mut queue = self.queue();
             queue.closed = true;
@@ -422,9 +426,14 @@ impl Drop for SurveyLoader {
             }
         }
         self.shared.ready.notify_all();
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        std::mem::take(&mut self.threads)
+    }
+}
+
+impl Drop for SurveyLoader {
+    /// Returns at once; see [`Self::stop_threads`].
+    fn drop(&mut self) {
+        self.stop_threads();
     }
 }
 
@@ -772,8 +781,12 @@ impl Survey {
         self.loader.as_ref().is_none_or(SurveyLoader::is_idle)
     }
 
-    pub fn shutdown(&mut self) {
-        self.loader.take();
+    /// Stops the loader and hands its threads over without waiting.
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
+        self.loader
+            .take()
+            .map(|mut loader| loader.stop_threads())
+            .unwrap_or_default()
     }
 }
 
@@ -1305,6 +1318,46 @@ impl LibraryController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A decode that cannot be interrupted (#234): dropping the loader
+    /// cancels it and returns without waiting.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_loader_does_not_wait_for_a_stuck_decode() {
+        use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
+        let workspace =
+            std::env::temp_dir().join(format!("pwl-survey-stuck-{}", std::process::id()));
+        let stuck = StuckFile::at(workspace.join("stuck.RAF"));
+        let loader = SurveyLoader::new(None, None, None);
+        loader.request(vec![Job {
+            photo: PhotoId::from_catalog("stuck"),
+            look: "developed|stuck".to_owned(),
+            bucket: 512,
+            need: 512,
+            path: stuck.path.clone(),
+            source: Source::Developed {
+                settings: DevelopSettings::default(),
+                fingerprint: "stuck".to_owned(),
+            },
+            camera: None,
+        }]);
+        settle(|| !loader.queue().in_flight.is_empty());
+        let shared = Arc::clone(&loader.shared);
+        let took = time_drop(loader);
+        drop(stuck);
+        let took = took.expect("dropping the loader waited for the decode");
+        assert!(took < DROP_BOUND, "{took:?}");
+        let queue = shared.queue.lock().unwrap();
+        assert!(queue.closed);
+        assert!(
+            queue
+                .in_flight
+                .iter()
+                .all(|(_, cancel)| cancel.load(Ordering::Relaxed))
+        );
+        drop(queue);
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
 
     /// Survey's disk key (#254) names the profile file the photo's own
     /// camera resolves to: installing it renders the tile again.

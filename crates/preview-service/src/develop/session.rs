@@ -2837,6 +2837,12 @@ impl DevelopView {
     pub fn shutdown(self) {
         self.service.shutdown();
     }
+
+    /// Stops the background threads and hands them over without waiting
+    /// ([`DevelopService::stop_threads`]).
+    pub fn stop_threads(self) -> Vec<std::thread::JoinHandle<()>> {
+        self.service.stop_threads()
+    }
 }
 
 #[cfg(test)]

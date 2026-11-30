@@ -24,6 +24,7 @@ mod memory;
 mod motion;
 mod open_files;
 mod presets;
+mod quit;
 mod ruler;
 mod settings_sync;
 mod spots;
@@ -324,8 +325,16 @@ struct Installed {
 
 impl Installed {
     fn shutdown(&self) {
-        self.export.borrow_mut().shutdown();
+        quit::join(self.stop_threads());
+    }
+
+    /// Stops the export (see [`export::ExportController::stop_threads`]).
+    /// A Lightroom import under way is waited for: the user started it,
+    /// and it records its result in one go.
+    fn stop_threads(&self) -> quit::Threads {
+        let threads = self.export.borrow_mut().stop_threads();
         self.lightroom.borrow_mut().shutdown();
+        threads
     }
 }
 
@@ -405,12 +414,26 @@ fn run_window(
 
     window_chrome::check_when_shown(&app);
     app.run()?;
+    let mut quitting = quit::Timer::start();
     drop(control);
     timer.stop();
     profile_folders.stop();
-    installed.shutdown();
-    library.borrow_mut().shutdown();
-    editor.develop.shutdown();
+    quitting.step("ui");
+    let mut threads = installed.stop_threads();
+    threads.extend(library.borrow_mut().stop_threads());
+    threads.extend(editor.develop.stop_threads());
+    quitting.step("stop");
+    let left = quit::wait_until(threads, std::time::Instant::now() + quit::GRACE);
+    quitting.step("wait");
+    if !left.is_empty() {
+        eprintln!("quit: left {} running: {}", left.len(), left.join(", "));
+    }
+    let writing = render_core::writes::WRITES.close(quit::WRITE_GRACE);
+    quitting.step("writes");
+    if writing > 0 {
+        eprintln!("quit: {writing} file writes still under way");
+    }
+    eprintln!("{}", quitting.summary());
     if let Some(error) = editor.fatal_error.borrow_mut().take() {
         return Err(error.into());
     }

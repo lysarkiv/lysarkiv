@@ -204,17 +204,25 @@ impl ThumbnailLoader {
     }
 }
 
-impl Drop for ThumbnailLoader {
-    fn drop(&mut self) {
+impl ThumbnailLoader {
+    /// Closes the queue and hands the threads over without waiting (#234).
+    /// They only read cached files, so they may be left running: each
+    /// stops after the file it is reading.
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
         {
             let mut queue = self.shared.queue.lock().expect("thumbnail queue");
             queue.closed = true;
             queue.requests.clear();
         }
         self.shared.ready.notify_all();
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        std::mem::take(&mut self.threads)
+    }
+}
+
+impl Drop for ThumbnailLoader {
+    /// Returns at once; see [`Self::stop_threads`].
+    fn drop(&mut self) {
+        self.stop_threads();
     }
 }
 
@@ -239,6 +247,9 @@ fn decode_loop(
             }
         };
         let loaded = store.load(&request.entry);
+        if shared.queue.lock().expect("thumbnail queue").closed {
+            return;
+        }
         let missing = loaded
             .as_ref()
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
@@ -290,6 +301,27 @@ mod tests {
             source_fingerprint: String::new(),
             edit_revision: None,
         }
+    }
+
+    /// A cached file that cannot be read (#234): dropping the loader
+    /// returns without waiting, and the worker sends nothing after.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_loader_does_not_wait_for_a_stuck_read() {
+        use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
+        let workspace =
+            std::env::temp_dir().join(format!("pwl-thumbnails-stuck-{}", std::process::id()));
+        let store = ThumbnailStore::new(&workspace);
+        let key = "cd".repeat(32);
+        let stuck = StuckFile::at(store.path(&key));
+        let loader = ThumbnailLoader::new(store, 1, None);
+        loader.request(PhotoId::from_catalog("stuck"), entry(&key), None);
+        settle(|| loader.shared.queue.lock().unwrap().in_flight > 0);
+        let took = time_drop(loader);
+        drop(stuck);
+        let took = took.expect("dropping the loader waited for the read");
+        assert!(took < DROP_BOUND, "{took:?}");
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 
     #[test]

@@ -383,7 +383,7 @@ pub struct OfflinePreviews {
     store: ThumbnailStore,
     catalog_path: PathBuf,
     lookup: Mutex<Option<(Library, EditCatalog)>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl OfflinePreviews {
@@ -414,7 +414,7 @@ impl OfflinePreviews {
             store,
             catalog_path,
             lookup: Mutex::new(None),
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
     }
 
@@ -596,11 +596,26 @@ impl OfflinePreviews {
     }
 }
 
-impl Drop for OfflinePreviews {
-    fn drop(&mut self) {
+impl OfflinePreviews {
+    /// Stops the pass and hands its thread over without waiting (#234): a
+    /// render stops at its next check, previews are written atomically and
+    /// recorded in single statements.
+    /// Shared, so it takes `&self`; the thread is handed over once.
+    pub fn stop_threads(&self) -> Vec<JoinHandle<()>> {
         self.shared.cancel.store(true, Ordering::Release);
         self.request(|requests| requests.stop = true);
-        if let Some(thread) = self.thread.take() {
+        self.thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .into_iter()
+            .collect()
+    }
+}
+
+impl Drop for OfflinePreviews {
+    fn drop(&mut self) {
+        for thread in self.stop_threads() {
             let _ = thread.join();
         }
     }

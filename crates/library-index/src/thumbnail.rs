@@ -464,7 +464,13 @@ pub fn orient(stored: &RgbImage, orientation: ExifOrientation) -> RgbImage {
     })
 }
 
+/// Writes `bytes` to a temporary file and renames it to `path`. Skipped,
+/// with an [`io::ErrorKind::Interrupted`] error, once the app is quitting
+/// (#234); a write already started finishes before the process exits.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _writing = render_core::writes::WRITES
+        .enter()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "the app is quitting"))?;
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("cache path has no parent"))?;

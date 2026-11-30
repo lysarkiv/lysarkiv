@@ -43,6 +43,7 @@ mod render;
 mod spots;
 
 pub mod export;
+pub mod writes;
 
 pub use develop_settings::DevelopSettings;
 pub use geometry::{displayed_coordinate, fit_dimensions};

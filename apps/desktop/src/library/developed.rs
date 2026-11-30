@@ -298,8 +298,13 @@ impl DevelopedRenderer {
     }
 }
 
-impl Drop for DevelopedRenderer {
-    fn drop(&mut self) {
+impl DevelopedRenderer {
+    /// Closes the queue, cancels the renders and hands the threads over
+    /// without waiting (#234). A render stops at its next check (a decode
+    /// between its stages); the one write, the cached thumbnail, is atomic
+    /// and refused once the app is quitting
+    /// ([`render_core::writes::WRITES`]).
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
         {
             let mut queue = self.queue();
             queue.closed = true;
@@ -309,9 +314,14 @@ impl Drop for DevelopedRenderer {
             }
         }
         self.shared.ready.notify_all();
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        std::mem::take(&mut self.threads)
+    }
+}
+
+impl Drop for DevelopedRenderer {
+    /// Returns at once; see [`Self::stop_threads`].
+    fn drop(&mut self) {
+        self.stop_threads();
     }
 }
 
@@ -567,5 +577,37 @@ mod tests {
         };
         queue.forget(&PhotoId::from_catalog("b"));
         assert!(queue.in_flight[1].cancel.load(Ordering::Relaxed));
+    }
+
+    /// A decode that cannot be interrupted (#234): dropping the renderer
+    /// cancels it and returns without waiting.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_renderer_does_not_wait_for_a_stuck_decode() {
+        use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
+        let workspace =
+            std::env::temp_dir().join(format!("pwl-developed-stuck-{}", std::process::id()));
+        let stuck = StuckFile::at(workspace.join("stuck.RAF"));
+        let renderer = DevelopedRenderer::new(ThumbnailStore::new(&workspace.join("cache")), None);
+        renderer.set_visible([PhotoId::from_catalog("stuck")].into());
+        let mut stuck_job = job("stuck", "stuck-1", true, Instant::now());
+        stuck_job.path = stuck.path.clone();
+        renderer.request(stuck_job);
+        settle(|| !renderer.queue().in_flight.is_empty());
+        let shared = Arc::clone(&renderer.shared);
+        let took = time_drop(renderer);
+        drop(stuck);
+        let took = took.expect("dropping the renderer waited for the decode");
+        assert!(took < DROP_BOUND, "{took:?}");
+        let queue = shared.queue.lock().unwrap();
+        assert!(queue.closed);
+        assert!(
+            queue
+                .in_flight
+                .iter()
+                .all(|flight| flight.cancel.load(Ordering::Relaxed))
+        );
+        drop(queue);
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 }
