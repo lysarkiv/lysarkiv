@@ -41,9 +41,9 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut, Lut3d,
-    MAX_KERNEL_RADIUS, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves,
-    Vignettes,
+    CameraProfile, ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut,
+    Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap, SpatialKernel, ToneAdjustments,
+    ToneCurve, ToneCurves, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -81,19 +81,24 @@ const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
 /// Masks tool's overlay (#198), then Calibration and the Colour Mixer
 /// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
-/// its table.
+/// its table, then the camera profile (#254).
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
         + image_domain::COLOUR_UNIFORM_LEN
         + 4
-        + image_domain::CURVE_UNIFORM_LEN) as u64;
+        + image_domain::CURVE_UNIFORM_LEN
+        + image_domain::PROFILE_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// Where Calibration and the Colour Mixer (#249) start, in floats.
 const COLOUR_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
 /// Where the Tone Curve starts in the frame uniform, in floats.
 const CURVES_AT: usize = COLOUR_AT + image_domain::COLOUR_UNIFORM_LEN;
+/// Where the camera profile (#254) starts in the frame uniform, in floats.
+const PROFILE_AT: usize = CURVES_AT + 4 + image_domain::CURVE_UNIFORM_LEN;
+/// Camera profiles' tables (#254) kept on the GPU, by profile.
+const PROFILE_TEXTURES: usize = 2;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -224,6 +229,10 @@ pub struct ComposeView {
     /// post-crop vignette (on screen: after exposure, #197, or, painted,
     /// after the LUT), #189, and the falloff view; [`Vignettes::OFF`] composes exactly as without them.
     pub vignettes: Vignettes,
+    /// The camera profile (#254), bound to the photo: on the scene before
+    /// exposure and in the display step (`profile.wgsl`); `None` composes
+    /// exactly as without one.
+    pub profile: Option<ProfileStage>,
 }
 
 impl ComposeView {
@@ -544,6 +553,11 @@ pub struct TiledCompositor {
     /// their interned table (tables live for the process, so an address
     /// names one table).
     luts: Mutex<Vec<(usize, wgpu::TextureView)>>,
+    /// Bound while a frame has no camera profile (#254).
+    no_profile: wgpu::TextureView,
+    /// The camera profiles' tables uploaded (#254), most recent last, by
+    /// the address of their interned profile.
+    profiles: Mutex<Vec<(usize, wgpu::TextureView)>>,
 }
 
 struct HistogramPipeline {
@@ -775,6 +789,16 @@ impl TiledCompositor {
                     count: None,
                 },
                 brush_entry(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let linear_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -809,6 +833,7 @@ impl TiledCompositor {
             concat!(
                 include_str!("display.wgsl"),
                 include_str!("mask.wgsl"),
+                include_str!("profile.wgsl"),
                 include_str!("tiled.wgsl")
             ),
             &frame_layout,
@@ -940,6 +965,7 @@ impl TiledCompositor {
         let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
         let no_lut = lut_texture(&device, &queue, 2, &[[0.0; 4]; 8]);
         let no_brush = brush_layers::placeholder(&device);
+        let no_profile = profile_texture(&device, &queue, &[[0.0; 4]]);
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
         let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
@@ -1007,7 +1033,32 @@ impl TiledCompositor {
             no_brush,
             brush_layers: Mutex::new(None),
             luts: Mutex::new(Vec::new()),
+            no_profile,
+            profiles: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The view of `profile`'s tables on the GPU, uploaded on first use
+    /// (#254).
+    fn profile_view(&self, profile: &'static CameraProfile) -> wgpu::TextureView {
+        let address = std::ptr::from_ref(profile) as usize;
+        let mut profiles = self.profiles.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = profiles.iter().position(|(known, _)| *known == address) {
+            let entry = profiles.remove(index);
+            let view = entry.1.clone();
+            profiles.push(entry);
+            return view;
+        }
+        let mut texels = profile.texels();
+        if texels.is_empty() {
+            texels.push([0.0; 4]);
+        }
+        let view = profile_texture(&self.device, &self.queue, &texels);
+        if profiles.len() >= PROFILE_TEXTURES {
+            profiles.remove(0);
+        }
+        profiles.push((address, view.clone()));
+        view
     }
 
     /// The view of `table` on the GPU, uploaded on first use (#81).
@@ -2305,6 +2356,13 @@ impl TiledCompositor {
                 frame[at..at + 4].copy_from_slice(sample);
             }
         }
+        if let Some(profile) = &view.profile {
+            frame[PROFILE_AT..PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN]
+                .copy_from_slice(&profile.uniform());
+        }
+        let profile_view = view
+            .profile
+            .map(|profile| self.profile_view(profile.profile.profile()));
         // Brush masks (#198, step 5): each one's layer in the rasters.
         let mut brushes: Vec<(usize, RasterKey)> = view
             .vignettes
@@ -2409,6 +2467,12 @@ impl TiledCompositor {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&brush_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(
+                        profile_view.as_ref().unwrap_or(&self.no_profile),
+                    ),
                 },
             ],
         });
@@ -2580,6 +2644,40 @@ impl TiledCompositor {
             .map(|_| ())
             .map_err(|error| RenderError::Poll(error.to_string()))
     }
+}
+
+/// A camera profile's tables (#254) as an RGBA32F 2D texture,
+/// `PROFILE_TEXTURE_WIDTH` texels a row (the last row padded).
+fn profile_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texels: &[[f32; 4]],
+) -> wgpu::TextureView {
+    let width = texels.len().min(image_domain::PROFILE_TEXTURE_WIDTH);
+    let height = texels.len().div_ceil(width);
+    let mut padded = texels.to_vec();
+    padded.resize(width * height, [0.0; 4]);
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("camera profile"),
+                size: wgpu::Extent3d {
+                    width: width as u32,
+                    height: height as u32,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            cast_slice(&padded),
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// An RG32F texture of a Clarity base's cells (#128).
@@ -3220,6 +3318,9 @@ fn compose_reference_rows(
                 if let (Some(lens), Some(stored)) = (view.vignettes.lens, stored) {
                     linear = lens.apply(linear, stored);
                 }
+                if let Some(profile) = &view.profile {
+                    linear = profile.scene(linear);
+                }
                 let mut exposed = linear.map(|channel| channel * view.exposure_scale);
                 let scene = exposed;
                 let mut tone = prepared;
@@ -3236,6 +3337,7 @@ fn compose_reference_rows(
                     view.tone_curve,
                     view.lut,
                     curves.as_ref(),
+                    view.profile.as_ref(),
                 );
                 if let Some(vignette) = view.vignettes.post_crop {
                     shown = vignette.apply_display(shown, centre);
@@ -3387,6 +3489,7 @@ mod tests {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             };
             let hash = fnv1a(&pinned_compose(&view));
             assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
@@ -3406,6 +3509,7 @@ mod tests {
             lut: None,
             curves: None,
             vignettes: Vignettes::OFF,
+            profile: None,
         };
         let placement = DrawPlacement {
             level_scale: 0.5,
@@ -3446,6 +3550,7 @@ mod tests {
             lut: None,
             curves: None,
             vignettes: Vignettes::OFF,
+            profile: None,
         };
         let clipped = pinned_compose(&view);
         let full = pinned_compose(&ComposeView { clip: None, ..view });

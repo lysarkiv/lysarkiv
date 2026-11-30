@@ -1214,6 +1214,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
                     stored: to_stored.apply(frame),
                     frame,
                 },
+                None,
             );
             let at = ((y * window.width + x) * 3) as usize;
             for (got, want) in rendered.rgb[at..at + 3].iter().zip(expected) {
@@ -2451,6 +2452,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
                     stored: Some(point),
                     frame: point,
                 },
+                None,
             )
         })
         .collect();

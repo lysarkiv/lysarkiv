@@ -14,7 +14,9 @@
 // exposure (#189) and the post-crop vignette (mask.wgsl, prepended): an
 // exposure offset after exposure (#197), or, in its Paint style, last.
 // Masked local adjustments (#198) add a local exposure before the post-crop
-// vignette and their tone edits to the tone controls, per pixel.
+// vignette and their tone edits to the tone controls, per pixel. A camera
+// profile (#254, profile.wgsl, prepended) maps the scene before exposure and
+// adds its look and tone curve to the display step.
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -89,6 +91,9 @@ struct Frame {
     // curves (and the master in w) at inputs 0, 1/256, …, 1
     curves_info: vec4<f32>,
     curves: array<vec4<f32>, 257>,
+    // The camera profile (#254, `image_domain::ProfileStage::uniform`, in
+    // profile.wgsl), on when profile[0].x is 1
+    profile: array<vec4<f32>, 8>,
 }
 
 // One channel of the Tone Curve: the table's column `channel`,
@@ -157,6 +162,11 @@ var lut_table: texture_3d<f32>;
 // their uniform names; a 1×1 placeholder while there is none.
 @group(0) @binding(3)
 var brush_rasters: texture_2d_array<f32>;
+
+// The camera profile's tables (#254, profile.wgsl); a 1×1 placeholder
+// while there is none.
+@group(0) @binding(4)
+var profile_table: texture_2d<f32>;
 
 @group(1) @binding(0)
 var plane: texture_2d<f32>;
@@ -384,6 +394,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if frame.lens_c.w != 0.0 {
         linear = linear * exp2(frame.lens_c.z * lens_falloff(stored_at(input.position.xy)));
     }
+    let profiled = frame.profile[0].x != 0.0;
+    if profiled {
+        linear = profile_scene(linear);
+    }
     var exposed = linear * frame.final_pass.x;
     // What range masks read (step 6): the exposed pixel before any local
     // edit.
@@ -455,8 +469,13 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let calibrated = calibrate(exposed, frame.colour);
     let grey = black_white(calibrated, frame.bw_a, frame.bw_b, frame.bw_c);
     let mixed = colour_mix(grey, frame.colour);
-    let adjusted = adjust(mixed, tone_a, tone_b);
-    let encoded = display(adjusted, frame.curve_a, frame.curve_b);
+    var adjusted = adjust(mixed, tone_a, tone_b);
+    var encoded: vec3<f32>;
+    if profiled {
+        encoded = profile_display(adjusted, &adjusted);
+    } else {
+        encoded = display(adjusted, frame.curve_a, frame.curve_b);
+    }
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
     if frame.curves_info.x != 0.0 {
         shown = tone_curves(shown);

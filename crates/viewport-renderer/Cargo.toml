@@ -14,3 +14,6 @@ half.workspace = true
 image-domain = { path = "../image-domain" }
 pollster.workspace = true
 wgpu.workspace = true
+
+[dev-dependencies]
+camera-profiles = { path = "../camera-profiles" }

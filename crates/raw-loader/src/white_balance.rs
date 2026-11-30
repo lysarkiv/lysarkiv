@@ -84,6 +84,18 @@ impl CameraWhiteBalance {
         self.as_shot
     }
 
+    /// The matrix development takes white-balanced camera RGB to working
+    /// RGB with; a camera profile (#254) is bound to it.
+    pub fn camera_to_working(&self) -> [[f64; 3]; 3] {
+        self.camera_to_working
+    }
+
+    /// The multipliers that develop `white_balance`: [`Self::multipliers`],
+    /// or the as-shot ones where those develop.
+    pub fn developed_multipliers(&self, white_balance: WhiteBalance) -> [f32; 3] {
+        self.multipliers(white_balance).unwrap_or(self.as_shot)
+    }
+
     /// The multipliers that develop `white_balance`, or `None` for
     /// [`WhiteBalance::AsShot`], which develops with the as-shot multipliers
     /// unchanged (as does Auto when the photo gave no estimate).

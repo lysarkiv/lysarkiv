@@ -71,6 +71,9 @@ struct Library {
 }
 
 static LIBRARY: Mutex<Option<Library>> = Mutex::new(None);
+/// Held while the index is built, so a resolve waits for [`warm`]'s scan
+/// instead of scanning the folders again.
+static BUILDING: Mutex<()> = Mutex::new(());
 
 fn library() -> MutexGuard<'static, Option<Library>> {
     LIBRARY.lock().unwrap_or_else(PoisonError::into_inner)
@@ -164,6 +167,7 @@ pub fn warm() {
 }
 
 fn index() -> Arc<Index> {
+    let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
     let (cached, generation, dirs) = with_library(|library| {
         (
             library.index.clone(),
