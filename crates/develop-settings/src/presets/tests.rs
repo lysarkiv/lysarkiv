@@ -431,6 +431,217 @@ fn amount_interpolates_white_balance_in_mireds() {
     );
 }
 
+fn curved() -> (Adjustments, Adjustments) {
+    let before = Adjustments::default();
+    let mut full = before.clone();
+    full.tone_curve = crate::tone_curve::tests::preset();
+    (before, full)
+}
+
+/// How far `channel`'s blended curve is from the curve at `share` of the
+/// way from `before`'s to `full`'s, in code values, at every input.
+fn curve_error(
+    blended: &Adjustments,
+    before: &Adjustments,
+    full: &Adjustments,
+    channel: CurveChannel,
+    share: f32,
+) -> f32 {
+    let curve = |adjustments: &Adjustments| {
+        *adjustments
+            .tone_curve
+            .curves()
+            .point_curve(channel)
+            .expect("a point curve")
+    };
+    let (blended, before, full) = (curve(blended), curve(before), curve(full));
+    (0..=255)
+        .map(|x| {
+            let x = x as f32 / 255.0;
+            let (from, to) = (before.evaluate(x), full.evaluate(x));
+            (255.0 * (blended.evaluate(x) - from - share * (to - from))).abs()
+        })
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn amount_fades_the_point_curves() {
+    let (before, full) = curved();
+    assert_eq!(blend(&before, &full, 0.0, &no_resolve), before);
+    assert_eq!(blend(&before, &full, 100.0, &no_resolve), full);
+    let half = blend(&before, &full, 50.0, &no_resolve);
+    // The union of both ends' inputs; outputs half way, rounded.
+    assert_eq!(
+        half.tone_curve.points(CurveChannel::Red),
+        &[
+            [0.0, 0.0],
+            [41.0, 32.0],
+            [113.0, 116.0],
+            [177.0, 189.0],
+            [255.0, 255.0]
+        ]
+    );
+    for amount in [1.0, 10.0, 25.0, 50.0, 75.0, 99.0] {
+        let blended = blend(&before, &full, amount, &no_resolve);
+        for channel in POINT_CHANNELS {
+            let error = curve_error(&blended, &before, &full, channel, amount / 100.0);
+            assert!(error <= 1.0, "{amount} % {channel:?}: off by {error}");
+        }
+    }
+    // 1 % is within rounding of the photo's straight line.
+    let one = blend(&before, &full, 1.0, &no_resolve);
+    assert!(one.tone_curve.is_channel_identity(CurveChannel::Red));
+    assert!(one.tone_curve.points(CurveChannel::Red).is_empty());
+    // And the other way: a preset that straightens a curve fades it out.
+    let back = blend(&full, &before, 25.0, &no_resolve);
+    for channel in POINT_CHANNELS {
+        let error = curve_error(&back, &full, &before, channel, 0.25);
+        assert!(error <= 1.0, "{channel:?}: off by {error}");
+    }
+}
+
+#[test]
+fn point_curves_with_many_points_fade_through_sixteen_samples() {
+    let mut before = Adjustments::default();
+    let mut full = before.clone();
+    let wave = |phase: f32| -> Vec<[f32; 2]> {
+        (0..12)
+            .map(|index| {
+                let x = 5.0 + 11.0 * phase + 20.0 * index as f32;
+                [x, x + 8.0 * (x / 30.0 + phase).sin()]
+            })
+            .collect()
+    };
+    before
+        .tone_curve
+        .set_points(CurveChannel::Green, &wave(0.0))
+        .unwrap();
+    full.tone_curve
+        .set_points(CurveChannel::Green, &wave(1.0))
+        .unwrap();
+    let half = blend(&before, &full, 50.0, &no_resolve);
+    let points = half.tone_curve.points(CurveChannel::Green);
+    assert_eq!(points.len(), MAX_CURVE_POINTS);
+    assert_eq!(points[0][0], 0.0);
+    assert_eq!(points[1][0], 17.0);
+    assert_eq!(points[MAX_CURVE_POINTS - 1][0], 255.0);
+    let error = curve_error(&half, &before, &full, CurveChannel::Green, 0.5);
+    assert!(error <= 3.0, "off by {error}");
+}
+
+#[test]
+fn amount_fades_the_splits_in_order() {
+    let mut before = Adjustments::default();
+    before.tone_curve.set_splits([5.0, 10.0, 15.0]);
+    before.tone_curve.shadows = 30.0;
+    let mut full = before.clone();
+    full.tone_curve.set_splits([85.0, 90.0, 95.0]);
+    for amount in 0..=100 {
+        let blended = blend(&before, &full, amount as f32, &no_resolve);
+        let splits = blended.tone_curve.splits();
+        assert!(
+            splits.iter().all(|split| split.fract() == 0.0)
+                && splits[1] - splits[0] >= image_domain::ParametricCurve::SPLIT_GAP
+                && splits[2] - splits[1] >= image_domain::ParametricCurve::SPLIT_GAP,
+            "{amount} %: {splits:?}"
+        );
+        assert_eq!(splits[0], (5.0 + 0.8 * amount as f32).round(), "{amount} %");
+    }
+    let (before, full) = curved();
+    assert_eq!(
+        blend(&before, &full, 50.0, &no_resolve).tone_curve.splits(),
+        [22.0, 45.0, 73.0]
+    );
+}
+
+#[test]
+fn black_and_white_switches_and_its_mix_blends() {
+    let mut before = Adjustments::default();
+    before.color.saturation = 20.0;
+    let mut full = before.clone();
+    full.black_white = crate::BlackWhiteAdjustments::with_filter(crate::BlackWhiteFilter::Red);
+    let at = |amount: f32| blend(&before, &full, amount, &no_resolve);
+    assert_eq!(at(0.0), before);
+    assert_eq!(at(100.0), full);
+    let one = at(1.0);
+    assert!(one.black_white.enabled, "on at any Amount above 0");
+    assert_eq!(one.color.saturation, 20.0, "no pre-fade through Saturation");
+    let half = at(50.0);
+    assert!(half.black_white.enabled);
+    assert_eq!(half.black_white.red, (full.black_white.red / 2.0).round());
+    // Turning it off switches too.
+    assert!(!blend(&full, &before, 1.0, &no_resolve).black_white.enabled);
+}
+
+#[test]
+fn the_vignette_takes_the_style_of_its_larger_share() {
+    let before = Adjustments::default();
+    let mut full = before.clone();
+    full.effects.vignette = -40.0;
+    full.effects.vignette_style = VignetteStyle::Paint;
+    assert_eq!(
+        blend(&before, &full, 1.0, &no_resolve)
+            .effects
+            .vignette_style,
+        VignetteStyle::Paint,
+        "the photo has no vignette"
+    );
+    let mut vignetted = before.clone();
+    vignetted.effects.vignette = -40.0;
+    let style = |amount| {
+        blend(&vignetted, &full, amount, &no_resolve)
+            .effects
+            .vignette_style
+    };
+    assert_eq!(style(25.0), VignetteStyle::default());
+    assert_eq!(style(50.0), VignetteStyle::Paint);
+}
+
+#[test]
+fn switched_parts_name_what_does_not_fade() {
+    let photo = Adjustments::default();
+    let (_, curved) = curved();
+    let mut black_white = photo.clone();
+    black_white.black_white.enabled = true;
+    black_white.light.contrast = 20.0;
+    assert!(switched_parts(&photo, &curved).is_empty());
+    assert_eq!(switched_parts(&photo, &black_white), ["Black & White"]);
+    assert_eq!(switched_parts(&black_white, &photo), ["Black & White"]);
+    let mut mixed = black_white.clone();
+    mixed.black_white.red = 30.0;
+    assert!(
+        switched_parts(&black_white, &mixed).is_empty(),
+        "the mix blends"
+    );
+    let mut framed = curved.clone();
+    framed.geometry.flip_horizontal = true;
+    framed.geometry.profile_corrections = !photo.geometry.profile_corrections;
+    framed.masks = fully_edited().masks;
+    assert_eq!(
+        switched_parts(&photo, &framed),
+        ["Crop & Rotate", "Profile Corrections", "Masks"]
+    );
+    // A LUT fades in, but replaces another at once.
+    let mut looked = photo.clone();
+    looked.lut = lut();
+    assert!(switched_parts(&photo, &looked).is_empty());
+    let mut other = photo.clone();
+    other.lut = LutAdjustments::with_lut("cd".repeat(32), "Old", crate::LutInput::Display);
+    assert_eq!(switched_parts(&other, &looked), ["LUT"]);
+    // A camera profile (#254) is a choice: the preset's at any Amount.
+    let mut profiled = photo.clone();
+    profiled.profile = crate::ProfileAdjustments::named("Adobe Standard");
+    assert_eq!(switched_parts(&photo, &profiled), ["Profile"]);
+    assert_eq!(
+        blend(&photo, &profiled, 1.0, &|_| None).profile,
+        profiled.profile
+    );
+    assert_eq!(
+        blend(&profiled, &photo, 1.0, &|_| None).profile,
+        photo.profile
+    );
+}
+
 #[test]
 fn the_amount_amends_one_step_while_it_is_the_latest() {
     let mut document = document(Adjustments::default());

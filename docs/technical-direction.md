@@ -1113,10 +1113,10 @@ preset exactly. Controls interpolate linearly; White Balance interpolates
 in mireds, with As Shot and Auto resolved through the photo's white
 balance (if they cannot be resolved, the preset's white balance applies).
 A different LUT applies at the Amount times its strength; a preset
-without a LUT fades the photo's LUT by (1 − Amount). Switches, the crop,
-spots and masks are the preset's at any Amount above 0. While the
-application is the photo's latest step, changing the Amount amends that
-step (`EditDocument::amend_latest`: the step is replaced under a new
+without a LUT fades the photo's LUT by (1 − Amount). Switches, the camera
+profile (#254), the crop, spots and masks are the preset's at any Amount
+above 0. While the application is the photo's latest step, changing the
+Amount amends that step (`EditDocument::amend_latest`: the step is replaced under a new
 sequence number, since the catalog treats saved steps as immutable;
 Amount 0 removes it), and the label gains the Amount ("Apply Preset
 ‘Punch’ 50 %"). After undo, another edit, or another photo, the Amount

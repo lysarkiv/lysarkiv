@@ -40,7 +40,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use image_domain::{CurveChannel, TemperatureTint};
+use image_domain::{CurveChannel, MAX_CURVE_POINTS, TemperatureTint};
 use serde::Serialize;
 use serde::ser::SerializeMap;
 use serde_json::Value;
@@ -56,6 +56,7 @@ use crate::settings::{
     Adjustments, DevelopSettings, LutAdjustments, SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments,
     WhiteBalanceMode,
 };
+use crate::tone_curve::{CurvePoints, ToneCurveAdjustments};
 
 /// The `format` of a preset file.
 pub const FORMAT: &str = "photo-workflow-lab-preset";
@@ -786,8 +787,18 @@ fn clamp_amount(amount: f32) -> f32 {
 ///   be resolved, the preset's applies at any Amount above 0;
 /// - a different LUT (or none before) applies at `amount` of its
 ///   strength; a preset without a LUT fades the photo's out;
-/// - switches, choices, the crop, spots and masks are the preset's at any
-///   Amount above 0.
+/// - the Tone Curve's point curves and splits fade (#256,
+///   [`blend_tone_curve`]);
+/// - the post-crop vignette's style is that of the end with the larger
+///   share of the blended vignette;
+/// - the other switches and choices (black & white, the camera profile
+///   (#254), the crop, the profile corrections, spots and masks, a LUT
+///   that replaces the photo's) are
+///   the preset's at any Amount above 0: [`switched_parts`] names them for
+///   the Amount control. Black & white's mix blends with the other
+///   controls; the conversion itself switches, because the renderer's tone
+///   controls and Colour Mixer act on the colour or the grey image, so no
+///   blend of the settings fades it without a step.
 ///
 /// 0 % is exactly `before` and 100 % exactly `full`.
 pub fn blend(
@@ -816,6 +827,20 @@ pub fn blend(
             spec.store_clamped(&mut blended, value);
         }
     }
+    blend_tone_curve(
+        &before.tone_curve,
+        &full.tone_curve,
+        a,
+        &mut blended.tone_curve,
+    );
+    if before.effects.vignette_style != full.effects.vignette_style {
+        let (from, to) = (before.effects.vignette.abs(), full.effects.vignette.abs());
+        blended.effects.vignette_style = if a * to >= (1.0 - a) * from {
+            full.effects.vignette_style
+        } else {
+            before.effects.vignette_style
+        };
+    }
     if before.lut.id != full.lut.id {
         match full.lut.id {
             Some(_) => blended.lut.strength = (a * full.lut.strength).round(),
@@ -840,6 +865,124 @@ pub fn blend(
             WhiteBalanceAdjustments::custom(TemperatureTint::new(temperature, tint));
     }
     blended
+}
+
+/// The point curves [`blend_tone_curve`] fades.
+const POINT_CHANNELS: [CurveChannel; 4] = [
+    CurveChannel::Rgb,
+    CurveChannel::Red,
+    CurveChannel::Green,
+    CurveChannel::Blue,
+];
+
+/// Fades the Tone Curve's structured values from `before`'s to `full`'s at
+/// share `a` (#256) into `blended`, which holds `full`'s; the region
+/// amounts are registry controls and blend with the others.
+///
+/// - The splits interpolate and round to whole percent; both ends are in
+///   order and apart, so the blend is too.
+/// - A point curve that differs takes points at the inputs of both ends'
+///   points (16 evenly spaced inputs from 0 to 255 when they are more than
+///   [`MAX_CURVE_POINTS`]), each output `before(x) + a·(full(x) −
+///   before(x))` with both curves evaluated as the renderer does
+///   ([`image_domain::PointCurve::evaluate`]), rounded to whole numbers as
+///   stored. A straight line is either end's identity, and a blend that
+///   lands on the diagonal is stored as the straight line.
+fn blend_tone_curve(
+    before: &ToneCurveAdjustments,
+    full: &ToneCurveAdjustments,
+    a: f32,
+    blended: &mut ToneCurveAdjustments,
+) {
+    let (from, to) = (before.splits(), full.splits());
+    if from != to {
+        blended.set_splits(std::array::from_fn(|index| {
+            from[index] + a * (to[index] - from[index])
+        }));
+    }
+    let (from_curves, to_curves) = (before.curves(), full.curves());
+    for channel in POINT_CHANNELS {
+        if before.points(channel) == full.points(channel) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (
+            from_curves.point_curve(channel),
+            to_curves.point_curve(channel),
+        ) else {
+            continue;
+        };
+        let mut inputs: Vec<f32> = before
+            .shown_points(channel)
+            .into_iter()
+            .chain(full.shown_points(channel))
+            .map(|[x, _]| x)
+            .collect();
+        inputs.sort_by(f32::total_cmp);
+        inputs.dedup();
+        if inputs.len() > MAX_CURVE_POINTS {
+            let last = (MAX_CURVE_POINTS - 1) as f32;
+            inputs = (0..MAX_CURVE_POINTS)
+                .map(|index| (255.0 * index as f32 / last).round())
+                .collect();
+        }
+        let points: CurvePoints = inputs
+            .into_iter()
+            .map(|x| {
+                let (from, to) = (from.evaluate(x / 255.0), to.evaluate(x / 255.0));
+                [x, 255.0 * (from + a * (to - from))]
+            })
+            .collect();
+        blended
+            .set_points(channel, &points)
+            .expect("finite and at most MAX_CURVE_POINTS points");
+        if blended.is_channel_identity(channel) {
+            blended.set_points(channel, &[]).expect("the straight line");
+        }
+    }
+}
+
+/// What applying a preset over `before` as `full` switches to the
+/// preset's at any Amount above 0 rather than fading (#256): the labels of
+/// the parts whose values differ, in panel order, for the note under the
+/// Amount. Empty when everything fades.
+pub fn switched_parts(before: &Adjustments, full: &Adjustments) -> Vec<&'static str> {
+    Section::ALL
+        .into_iter()
+        .filter(|section| section.has_structured_values() && switches(*section, before, full))
+        .filter(|section| structure_of(&[*section], before) != structure_of(&[*section], full))
+        .map(|section| match section {
+            Section::Lens => "Profile Corrections",
+            section => section.label(),
+        })
+        .collect()
+}
+
+/// Whether [`blend`] switches `section`'s structured values rather than
+/// fading them. Exhaustive on purpose: a new section must say.
+fn switches(section: Section, before: &Adjustments, full: &Adjustments) -> bool {
+    match section {
+        Section::WhiteBalance
+        | Section::Light
+        | Section::Color
+        | Section::ColorMixer
+        | Section::ToneCurve
+        | Section::Detail
+        | Section::Effects
+        | Section::Calibration => false,
+        // A LUT fades in or out, but one replacing the photo's other LUT
+        // (or its input) switches.
+        Section::Lut => {
+            before.lut.id.is_some()
+                && full.lut.id.is_some()
+                && (before.lut.id != full.lut.id || before.lut.input != full.lut.input)
+        }
+        Section::BlackWhite
+        | Section::Profile
+        | Section::Geometry
+        | Section::Lens
+        | Section::Spots
+        | Section::Masks => true,
+    }
 }
 
 /// A white balance's temperature and tint on a photo whose As Shot and
@@ -929,6 +1072,12 @@ impl PresetApplication {
     /// The Amount, in percent.
     pub const fn amount(&self) -> f32 {
         self.amount
+    }
+
+    /// What it switches at any Amount above 0 rather than fading
+    /// ([`switched_parts`]).
+    pub fn switched_parts(&self) -> Vec<&'static str> {
+        switched_parts(&self.before, &self.full)
     }
 
     /// The history step it is, `None` at Amount 0.
