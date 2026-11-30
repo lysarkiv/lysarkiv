@@ -12,6 +12,7 @@ mod diagnostics;
 mod edits;
 mod export;
 mod guides;
+mod help;
 mod launch;
 mod layout;
 mod library;
@@ -341,6 +342,7 @@ fn install_library(
     settings_sync::install(app, library, editor);
     presets::install(app, library, editor);
     presets::install_panel(app, library, editor);
+    help::install(app, &editor.commands);
     Installed { export, lightroom }
 }
 

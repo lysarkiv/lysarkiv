@@ -12,4 +12,5 @@ lightroom-import = { path = "../crates/lightroom-import" }
 raw-loader = { path = "../crates/raw-loader" }
 image.workspace = true
 png.workspace = true
+pulldown-cmark.workspace = true
 serde_json.workspace = true

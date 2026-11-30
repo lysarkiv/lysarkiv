@@ -9,9 +9,10 @@
 //! catalog import reads a photo's develop settings through it too
 //! ([`read_develop_text`]).
 //!
-//! The desktop app's Presets ▸ Import Lightroom Presets… and the `pwl
-//! presets import` command both use [`plan`] (the dry run) then
-//! [`apply`].
+//! The desktop app's Import Presets… and the `pwl presets import` command
+//! both use [`plan`] (the dry run) then [`apply`]. A file's format is read
+//! from its content, not its extension (#255), and PWL's own presets are
+//! planned alongside Lightroom's ([`read_preset`]).
 
 mod fields;
 pub mod lua;
@@ -24,6 +25,7 @@ pub use fields::{
 };
 pub use mapping::{Conversion, Counts, FieldReport, Outcome, Skip, Tool, convert};
 pub use plan::{
-    Action, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan, Planned,
-    ToolUse, Written, apply, find_files, plan, read_file, remove_written, report, restore_written,
+    Action, EXTENSIONS, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan,
+    Planned, ToolUse, Written, apply, find_files, plan, read_file, read_preset, remove_written,
+    report, restore_written,
 };

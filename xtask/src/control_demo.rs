@@ -312,8 +312,8 @@ pub struct Options {
     /// The folder to open instead of the RAW fixtures. Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
-    /// Run only this step (`offline`, `relink` or `lightroom-offline`), in
-    /// one launch.
+    /// Run only this step (`offline`, `relink`, `lightroom-offline` or
+    /// `presets-help`), in one launch.
     only: Option<String>,
 }
 
@@ -327,7 +327,10 @@ impl Options {
                 "--keep-open" => options.keep_open = true,
                 "--only" => {
                     let step = arguments.next().ok_or("--only needs a step")?;
-                    if !matches!(step.as_str(), "offline" | "relink" | "lightroom-offline") {
+                    if !matches!(
+                        step.as_str(),
+                        "offline" | "relink" | "lightroom-offline" | "presets-help"
+                    ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
                     options.only = Some(step);
@@ -376,7 +379,10 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let status = Command::new(cargo)
             .current_dir(root)
+            // pwl too, beside the app as in the bundle, for Help ▸
+            // Command Line Tool… (#255).
             .args(["build", "--locked", "--package", PACKAGE])
+            .args(["--package", "photo-workflow-render-cli"])
             .status()?;
         if !status.success() {
             return Err(format!("cargo build failed: {status}").into());
@@ -435,6 +441,8 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .env_remove("PHOTO_WORKFLOW_CONTROL")
             // Never the machine's Adobe or VSCO profiles (#254).
             .env(camera_profiles::ENV_DIRS, &profile_dir)
+            // Help's pages are recorded, never opened in a browser (#255).
+            .env("PHOTO_WORKFLOW_NO_OPEN", "1")
             .stdout(Stdio::null())
             .stderr(File::create(log)?)
             .spawn()?;
@@ -744,6 +752,12 @@ fn demo(
         &dir.join("preset-import"),
         &dir.join("presets"),
     )?;
+    preset_formats(
+        &mut client,
+        &dir.join("preset-formats"),
+        &dir.join("presets"),
+    )?;
+    help_menu(&mut client, &dir.join("help"))?;
     clipping(&mut client, &dir.join("clipping"))?;
     spots(&mut client, &dir.join("spots"))?;
     masks(&mut client, &dir.join("masks"))?;
@@ -5016,7 +5030,7 @@ fn presets(client: &mut Client, root: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Import Lightroom Presets… (#175): synthetic Lightroom and Camera Raw
+/// Import Presets… (#175): synthetic Lightroom and Camera Raw
 /// presets (written by hand for the tests, never a real pack) in this
 /// step's own folder, reviewed as a dry run, imported into this step's own
 /// group of the app's `--presets-root`, then undone and redone as one
@@ -5224,6 +5238,183 @@ fn camera_profile(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>>
         json!({ "section": "profile", "expanded": false }),
     )?;
     eprintln!("profile: listed, chosen, refused, undone");
+    Ok(())
+}
+
+/// Import Presets… reads each file's format from its content (#255):
+/// synthetic presets (never a real pack) in this step's own folder, one a
+/// Lightroom template named .json, one a PWL preset, one JSON that is not
+/// a preset. Reviewed, imported into this step's own group, undone. Then a
+/// failure, which the problem banner shows until the next action works.
+fn preset_formats(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box<dyn Error>> {
+    const GROUP: &str = "Demo Preset Formats";
+    const FIXTURES: [(&str, &str); 6] = [
+        (
+            "Synthetic Json Template.json",
+            include_str!(
+                "../../crates/preset-import/tests/mixed/Synthetic Mixed Pack/Synthetic Json Template.json"
+            ),
+        ),
+        (
+            "Synthetic Returned.json",
+            include_str!(
+                "../../crates/preset-import/tests/mixed/Synthetic Mixed Pack/Synthetic Returned.json"
+            ),
+        ),
+        (
+            "Synthetic Classic.lrtemplate",
+            include_str!(
+                "../../crates/preset-import/tests/mixed/Synthetic Mixed Pack/Synthetic Classic.lrtemplate"
+            ),
+        ),
+        (
+            "Synthetic Camera Raw.xmp",
+            include_str!(
+                "../../crates/preset-import/tests/mixed/Synthetic Mixed Pack/Synthetic Camera Raw.xmp"
+            ),
+        ),
+        (
+            "Synthetic Look.json",
+            include_str!(
+                "../../crates/preset-import/tests/mixed/Synthetic Mixed Pack/Synthetic Look.json"
+            ),
+        ),
+        (
+            "notes.json",
+            include_str!("../../crates/preset-import/tests/mixed/Synthetic Mixed Pack/notes.json"),
+        ),
+    ];
+    let _ = fs::remove_dir_all(dir);
+    let pack = dir.join("Synthetic Mixed Pack");
+    fs::create_dir_all(&pack)?;
+    for (name, text) in FIXTURES {
+        fs::write(pack.join(name), text)?;
+    }
+    let source = pack.to_str().ok_or("the preset folder is not UTF-8")?;
+    client.execute("preset_import.open", json!({ "path": source }))?;
+    let review = client.screenshot("03-preset-import-formats")?;
+    let state = &review["inspect"]["presets"]["import"];
+    let format_of = |file: &str| {
+        state["items"].as_array().and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["file"] == file)
+                .map(|item| item["format"].clone())
+        })
+    };
+    eprintln!("preset formats: {} to import", state["to_import"]);
+    check(
+        format_of("Synthetic Json Template.json") == Some(json!("lrtemplate"))
+            && format_of("Synthetic Returned.json") == Some(json!("lrtemplate"))
+            && format_of("Synthetic Camera Raw.xmp") == Some(json!("XMP"))
+            && format_of("Synthetic Look.json") == Some(json!("PWL"))
+            && format_of("notes.json") == Some(json!("unknown"))
+            && state["to_import"] == 5,
+        "each file's format is read from its content, whatever its extension",
+    )?;
+    check(
+        state["rows"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["kind"] == "preset" && row["value"] == "lrtemplate")
+        }),
+        "the review shows each preset's format",
+    )?;
+    client.check_labelled("the preset import review of mixed formats")?;
+    client.execute("preset_import.group", json!({ "group": GROUP }))?;
+    client.call("ui.click", json!({ "id": "preset_import.import" }))?;
+    let group = root.join("Presets").join(GROUP);
+    let imported = [
+        group.join("Synthetic Json Template.json"),
+        group.join("Synthetic Look.json"),
+    ];
+    let done = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        done["inspect"]["presets"]["import"].is_null()
+            && imported.iter().all(|path| path.is_file()),
+        "Import writes the template named .json and the PWL preset",
+    )?;
+    client.execute("library.undo", json!({}))?;
+    check(
+        imported.iter().all(|path| !path.exists()),
+        "undo removes them",
+    )?;
+
+    // A failure is seen: the problem banner, until the next action works.
+    let notes = pack.join("notes.json");
+    check(
+        client
+            .execute(
+                "develop.preset.import",
+                json!({ "path": notes.to_str().ok_or("not UTF-8")? }),
+            )
+            .is_err(),
+        "JSON that is not a preset cannot be imported",
+    )?;
+    let banner = client.screenshot("03-problem-banner")?;
+    check(
+        banner["inspect"]["problem"]
+            .as_str()
+            .is_some_and(|problem| problem.contains("notes.json")),
+        &format!(
+            "the problem banner says why ({})",
+            banner["inspect"]["problem"]
+        ),
+    )?;
+    client.check_labelled("the problem banner")?;
+    client.execute("develop.preset.list", json!({}))?;
+    let cleared = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        cleared["inspect"]["problem"].is_null(),
+        "the next preset action that works puts the banner away",
+    )?;
+    Ok(())
+}
+
+/// The Help menu (#255): the User Guide and Keyboard Shortcuts (recorded,
+/// not opened: `PHOTO_WORKFLOW_NO_OPEN`), and Command Line Tool…, whose
+/// Install links pwl into this step's own folder, never ~/.local/bin.
+fn help_menu(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let _ = fs::remove_dir_all(dir);
+    let bin = dir.join("bin");
+    client.execute("help.user_guide", json!({}))?;
+    let guide = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let opened = guide["inspect"]["help"]["last_opened"].clone();
+    check(
+        opened.as_str().is_some_and(|path| {
+            path.ends_with("user-guide.md") || path.ends_with("user-guide.html")
+        }),
+        &format!("Help opens the User Guide ({opened})"),
+    )?;
+    client.execute("help.shortcuts", json!({}))?;
+    client.execute(
+        "help.cli",
+        json!({ "dir": bin.to_str().ok_or("the help folder is not UTF-8")? }),
+    )?;
+    let dialog = client.screenshot("03-help-command-line-tool")?;
+    let help = &dialog["inspect"]["help"];
+    eprintln!("help: pwl {} link {}", help["pwl"], help["cli"]["link"]);
+    check(
+        help["cli"]["open"] == true,
+        "the Command Line Tool dialog is open",
+    )?;
+    client.check_labelled("the Command Line Tool dialog")?;
+    if let Some(pwl) = help["pwl"].as_str() {
+        client.call("ui.click", json!({ "id": "help.cli.install" }))?;
+        let installed = client.screenshot("03-help-installed")?;
+        check(
+            fs::read_link(bin.join("pwl")).is_ok_and(|target| target == Path::new(pwl))
+                && installed["inspect"]["help"]["cli"]["failed"] == false,
+            "Install links pwl into the chosen folder",
+        )?;
+    } else {
+        eprintln!("help: this build has no pwl beside the app (--no-build?); Install not tried");
+    }
+    client.call("ui.click", json!({ "id": "help.cli.close" }))?;
+    let closed = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        closed["inspect"]["help"]["cli"]["open"] == false,
+        "Close puts the dialog away",
+    )?;
     Ok(())
 }
 
@@ -7411,6 +7602,20 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
             .as_u64()
             .unwrap_or(0);
         relink(&mut client, photos, folder, dir)?;
+    } else if step == "presets-help" {
+        // The preset imports and the Help menu (#175, #255), without
+        // Develop's renders and exports.
+        preset_import(
+            &mut client,
+            &dir.join("preset-import"),
+            &dir.join("presets"),
+        )?;
+        preset_formats(
+            &mut client,
+            &dir.join("preset-formats"),
+            &dir.join("presets"),
+        )?;
+        help_menu(&mut client, &dir.join("help"))?;
     } else {
         offline_previews(&mut client, folder, dir)?;
     }

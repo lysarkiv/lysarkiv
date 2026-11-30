@@ -7,12 +7,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use develop_settings::presets::{MAX_NAME_CHARS, Preset, PresetStore};
 use preset_import::{
-    Action, FALLBACK_GROUP, Format, Tool, apply, plan, read_file, remove_written, report,
-    restore_written,
+    Action, FALLBACK_GROUP, Format, Tool, apply, plan, read_file, read_preset, remove_written,
+    report, restore_written,
 };
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// The mixed pack (#255): a template named `.json`, one that returns its
+/// table, a classic template, a Camera Raw preset, a PWL preset, JSON that
+/// is no preset, and a text file the folder walk leaves out.
+fn mixed() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mixed/Synthetic Mixed Pack")
 }
 
 struct Workspace(PathBuf);
@@ -85,7 +92,7 @@ fn the_dry_run_names_groups_and_writes_nothing() {
             ),
         ]
     );
-    assert_eq!(plan.items[3].format, Format::Xmp);
+    assert_eq!(plan.items[3].format, Some(Format::Xmp));
     assert_eq!(plan.to_import(), 3);
     assert_eq!(
         plan.groups(),
@@ -362,4 +369,141 @@ fn a_name_taken_after_the_dry_run_is_numbered_on() {
     assert_eq!(failed, None);
     let names: Vec<&str> = written.iter().map(|file| file.name.as_str()).collect();
     assert_eq!(names, ["Taken 2", "Later"]);
+}
+
+#[test]
+fn the_format_is_read_from_the_content_not_the_name() {
+    for (text, format) in [
+        (&b"s = { title = \"x\" }"[..], Some(Format::Lrtemplate)),
+        (b"\xEF\xBB\xBF\n\t s={", Some(Format::Lrtemplate)),
+        (b"return {", Some(Format::Lrtemplate)),
+        (b"local s = {", Some(Format::Lrtemplate)),
+        (b"-- note\n--[[ more\n]] s = {", Some(Format::Lrtemplate)),
+        (b"s = os.execute(\"true\")", None),
+        (b"returned = 1", None),
+        (b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">", Some(Format::Xmp)),
+        (b"<?xpacket begin=\"\"?>", Some(Format::Xmp)),
+        (
+            b"<?xml version=\"1.0\"?>\n<!-- c -->\n<x:xmpmeta>",
+            Some(Format::Xmp),
+        ),
+        (b"<html></html>", None),
+        (
+            b"  {\"format\": \"photo-workflow-lab-preset\"}",
+            Some(Format::Pwl),
+        ),
+        (b"not a preset", None),
+        (b"", None),
+    ] {
+        assert_eq!(
+            Format::sniff(text),
+            format,
+            "{}",
+            String::from_utf8_lossy(text)
+        );
+    }
+}
+
+#[test]
+fn a_template_named_json_is_read_as_a_template() {
+    let file = mixed().join("Synthetic Json Template.json");
+    assert_eq!(Format::of(&file), Some(Format::Lrtemplate));
+    let settings = read_file(&file).expect("template");
+    assert_eq!(settings.name.as_deref(), Some("Synthetic Json Template"));
+    let (format, conversion) = read_preset(&file, "fallback").expect("preset");
+    assert_eq!(format, Format::Lrtemplate);
+    assert_eq!(conversion.preset.name(), "Synthetic Json Template");
+    assert_eq!(conversion.counts().mapped, 4);
+
+    // Chosen on its own, it goes into its folder's group, like a
+    // template.
+    let workspace = Workspace::new("json-template");
+    let plan = plan(&file, &workspace.store(), None).expect("plan");
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.items[0].format, Some(Format::Lrtemplate));
+    assert_eq!(plan.items[0].group, "Synthetic Mixed Pack");
+    assert_eq!(plan.items[0].action, Action::Import);
+}
+
+#[test]
+fn a_mixed_folder_imports_each_file_by_its_content() {
+    let workspace = Workspace::new("mixed");
+    let store = workspace.store();
+    let plan = plan(&mixed(), &store, None).expect("plan");
+    let summary: Vec<(String, &str, String)> = plan
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.source
+                    .file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .into_owned(),
+                item.format_label(),
+                item.action.label(),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, &str, String)> = [
+        ("Synthetic Camera Raw.xmp", "XMP", "import"),
+        ("Synthetic Classic.lrtemplate", "lrtemplate", "import"),
+        ("Synthetic Json Template.json", "lrtemplate", "import"),
+        ("Synthetic Look.json", "PWL", "import"),
+        ("Synthetic Returned.json", "lrtemplate", "import"),
+        (
+            "notes.json",
+            "unknown",
+            "cannot read: JSON, but not a preset",
+        ),
+    ]
+    .into_iter()
+    .map(|(file, format, action)| (file.to_owned(), format, action.to_owned()))
+    .collect();
+    assert_eq!(summary, expected);
+    assert_eq!(plan.groups(), ["Synthetic Mixed Pack"]);
+    let look = &plan.items[3];
+    assert_eq!(look.name, "Synthetic Look");
+    assert_eq!(
+        look.conversion
+            .as_ref()
+            .map(|conversion| conversion.fields.len()),
+        Some(0),
+        "a PWL preset has no Lightroom fields"
+    );
+    let text = report(&plan, false);
+    assert!(text.contains("Synthetic Look [PWL] import"), "{text}");
+    assert!(
+        text.contains("Synthetic Json Template [lrtemplate] import"),
+        "{text}"
+    );
+
+    let (written, failed) = apply(&plan, &store);
+    assert_eq!((written.len(), failed), (5, None));
+    let group = store.presets_dir().join("Synthetic Mixed Pack");
+    let (look, _) =
+        Preset::decode(&fs::read_to_string(group.join("Synthetic Look.json")).expect("written"))
+            .expect("a PWL preset");
+    assert_eq!(look.controls().len(), 2);
+    let again = preset_import::plan(&mixed(), &store, None).expect("again");
+    assert_eq!(again.to_import(), 0, "{}", report(&again, false));
+}
+
+#[test]
+fn a_pwl_preset_chosen_alone_goes_into_my_looks() {
+    let workspace = Workspace::new("pwl-alone");
+    let store = workspace.store();
+    let plan = plan(&mixed().join("Synthetic Look.json"), &store, None).expect("plan");
+    assert_eq!(plan.items[0].format, Some(Format::Pwl));
+    assert_eq!(
+        plan.items[0].group,
+        develop_settings::presets::DEFAULT_GROUP
+    );
+
+    // A file of no known format is listed, not refused, so the review
+    // can say why.
+    let plan = preset_import::plan(&mixed().join("readme.txt"), &store, None).expect("plan");
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.items[0].format, None);
+    assert!(matches!(plan.items[0].action, Action::Unreadable(_)));
 }

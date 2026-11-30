@@ -68,6 +68,10 @@ cargo xtask bundle-mac --install
 The bundle is unsigned and for local use; launched from Finder it opens the
 Library (**File ▸ Open Folder…**, Cmd-O). Without `--catalog` the catalog is
 `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`.
+The bundle also holds the command line tool, `pwl`, in
+`Contents/MacOS/pwl` (**Help ▸ Command Line Tool…** links it into
+`~/.local/bin`), and the User Guide for offline reading (**Help ▸ Photo
+Workflow Lab User Guide**).
 See [Development](docs/development.md) for tests, the app bundle,
 benchmarks and the headless `pwl` renderer.
 

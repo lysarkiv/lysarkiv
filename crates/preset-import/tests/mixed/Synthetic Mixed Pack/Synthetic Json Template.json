@@ -1,0 +1,16 @@
+﻿s = {
+	id = "00000000-0000-4000-8000-000000000255",
+	internalName = "Synthetic Json Template",
+	title = "Synthetic Json Template",
+	type = "Develop",
+	value = {
+		settings = {
+			Contrast2012 = 14,
+			Highlights2012 = -22,
+			Saturation = -6,
+			Vibrance = 9,
+		},
+		uuid = "00000000-0000-4000-8000-000000000256",
+	},
+	version = 0,
+}

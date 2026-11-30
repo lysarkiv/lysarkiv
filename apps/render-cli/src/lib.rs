@@ -44,30 +44,22 @@ pub fn write_png(path: &Path, rendered: &Rendered) -> Result<(), CliError> {
 }
 
 /// Applies the preset file at `path` to `settings` as the app's Apply
-/// Preset does at 100 %: a PWL preset (`.json`), or a Lightroom or Camera
-/// Raw develop preset (`.lrtemplate`, `.xmp`) converted as Presets ▸
-/// Import Lightroom Presets… converts it (#175). Only the values the
-/// preset holds change.
+/// Preset does at 100 %: a PWL preset, or a Lightroom or Camera Raw
+/// develop preset converted as Import Presets… converts it (#175). The
+/// format is read from the file's content, not its extension (#255). Only
+/// the values the preset holds change.
 pub fn apply_preset_file(settings: &mut DevelopSettings, path: &str) -> Result<(), CliError> {
     let failed = |reason: String| CliError::Preset {
         path: path.to_owned(),
         reason,
     };
     let file = Path::new(path);
-    let preset = if preset_import::Format::of(file).is_some() {
-        let read = preset_import::read_file(file).map_err(failed)?;
-        let fallback = file
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("Preset");
-        preset_import::convert(fallback, &read).preset
-    } else {
-        let text = std::fs::read_to_string(file).map_err(|error| failed(error.to_string()))?;
-        develop_settings::presets::Preset::decode(&text)
-            .map_err(|error| failed(error.to_string()))?
-            .0
-    };
-    settings.adjustments = preset.apply_to(&settings.adjustments);
+    let fallback = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Preset");
+    let (_, conversion) = preset_import::read_preset(file, fallback).map_err(failed)?;
+    settings.adjustments = conversion.preset.apply_to(&settings.adjustments);
     Ok(())
 }
 

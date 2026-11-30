@@ -32,6 +32,7 @@ use super::*;
 
 mod colour_mixer_checks;
 mod folder_checks;
+mod help_checks;
 mod lightroom_checks;
 mod offline_checks;
 mod preset_checks;
