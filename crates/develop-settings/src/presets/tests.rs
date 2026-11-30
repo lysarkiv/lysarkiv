@@ -555,6 +555,45 @@ fn amount_fades_the_splits_in_order() {
 }
 
 #[test]
+fn grading_hues_blend_the_short_way_round_and_only_where_both_ends_tint() {
+    let mut before = Adjustments::default();
+    before.color_grading.shadow_hue = 350.0;
+    before.color_grading.shadow_saturation = 20.0;
+    before.color_grading.highlight_hue = 200.0;
+    before.color_grading.global_hue = 90.0;
+    let mut full = Adjustments::default();
+    full.color_grading.shadow_hue = 30.0;
+    full.color_grading.shadow_saturation = 40.0;
+    full.color_grading.highlight_hue = 60.0;
+    full.color_grading.highlight_saturation = 30.0;
+    full.color_grading.midtone_hue = 120.0;
+    full.color_grading.blending = 100.0;
+    let at = |amount: f32| blend(&before, &full, amount, &no_resolve).color_grading;
+    assert_eq!(at(0.0), before.color_grading);
+    assert_eq!(at(100.0), full.color_grading);
+    let half = at(50.0);
+    // 350 → 30 through 0, not through 190.
+    assert_eq!(half.shadow_hue, 10.0);
+    assert_eq!(at(25.0).shadow_hue, 0.0);
+    assert_eq!(at(10.0).shadow_hue, 354.0);
+    assert_eq!(half.shadow_saturation, 30.0);
+    // The photo's highlights have no saturation, so their hue means
+    // nothing: the preset's hue applies while its saturation fades in.
+    assert_eq!(half.highlight_hue, 60.0);
+    assert_eq!(half.highlight_saturation, 15.0);
+    // Neither end tints the midtones or the global range: the preset's.
+    assert_eq!(half.midtone_hue, 120.0);
+    assert_eq!(half.global_hue, 0.0);
+    assert_eq!(half.blending, 75.0);
+    // Fading a tint out keeps its hue.
+    let out = blend(&full, &before, 50.0, &no_resolve).color_grading;
+    assert_eq!(out.highlight_hue, 60.0);
+    assert_eq!(out.highlight_saturation, 15.0);
+    // And the arc is the short one the other way round too.
+    assert_eq!(out.shadow_hue, 10.0);
+}
+
+#[test]
 fn black_and_white_switches_and_its_mix_blends() {
     let mut before = Adjustments::default();
     before.color.saturation = 20.0;
