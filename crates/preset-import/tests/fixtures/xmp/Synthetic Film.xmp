@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A synthetic develop preset written for PWL's tests (#175). Its values are
+     made up and equal Synthetic Film.lrtemplate's. -->
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="synthetic">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+   xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:PresetType="Normal"
+   crs:Version="15.0"
+   crs:BlueHue="-3"
+   crs:BlueSaturation="+11"
+   crs:CameraProfile="Adobe Standard"
+   crs:Clarity2012="+5"
+   crs:Contrast2012="+10"
+   crs:ConvertToGrayscale="False"
+   crs:EnableCalibration="True"
+   crs:GrainAmount="0"
+   crs:GrainFrequency="+50"
+   crs:GrainSize="+25"
+   crs:GreenHue="-6"
+   crs:GreenSaturation="+4"
+   crs:Highlights2012="-30"
+   crs:HueAdjustmentAqua="0"
+   crs:HueAdjustmentBlue="-8"
+   crs:HueAdjustmentGreen="+18"
+   crs:HueAdjustmentMagenta="0"
+   crs:HueAdjustmentOrange="-4"
+   crs:HueAdjustmentPurple="0"
+   crs:HueAdjustmentRed="+6"
+   crs:HueAdjustmentYellow="-12"
+   crs:LuminanceAdjustmentAqua="0"
+   crs:LuminanceAdjustmentBlue="-14"
+   crs:LuminanceAdjustmentGreen="-8"
+   crs:LuminanceAdjustmentMagenta="0"
+   crs:LuminanceAdjustmentOrange="+6"
+   crs:LuminanceAdjustmentPurple="0"
+   crs:LuminanceAdjustmentRed="-12"
+   crs:LuminanceAdjustmentYellow="+3"
+   crs:ParametricDarks="+5"
+   crs:ParametricHighlightSplit="+80"
+   crs:ParametricHighlights="+10"
+   crs:ParametricLights="-5"
+   crs:ParametricMidtoneSplit="+45"
+   crs:ParametricShadowSplit="+20"
+   crs:ParametricShadows="-10"
+   crs:ProcessVersion="6.7"
+   crs:RedHue="+7"
+   crs:RedSaturation="+9"
+   crs:Saturation="+8"
+   crs:SaturationAdjustmentAqua="-10"
+   crs:SaturationAdjustmentBlue="+12"
+   crs:SaturationAdjustmentGreen="-22"
+   crs:SaturationAdjustmentMagenta="0"
+   crs:SaturationAdjustmentOrange="+4"
+   crs:SaturationAdjustmentPurple="0"
+   crs:SaturationAdjustmentRed="-6"
+   crs:SaturationAdjustmentYellow="-15"
+   crs:Shadows2012="+20"
+   crs:ShadowTint="-4"
+   crs:SharpenDetail="+20"
+   crs:SharpenEdgeMasking="+10"
+   crs:SharpenRadius="+1.1"
+   crs:Sharpness="+35"
+   crs:SplitToningBalance="0"
+   crs:SplitToningHighlightHue="0"
+   crs:SplitToningHighlightSaturation="0"
+   crs:SplitToningShadowHue="0"
+   crs:SplitToningShadowSaturation="0"
+   crs:ToneCurveName2012="Custom"
+   crs:Vibrance="-5"
+   crs:Blacks2012="+15">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Synthetic Film</rdf:li></rdf:Alt></crs:Name>
+   <crs:Group><rdf:Alt><rdf:li xml:lang="x-default">Synthetic Camera Raw Pack</rdf:li></rdf:Alt></crs:Group>
+   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 20</rdf:li><rdf:li>64, 60</rdf:li><rdf:li>128, 132</rdf:li><rdf:li>192, 200</rdf:li><rdf:li>255, 245</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+   <crs:ToneCurvePV2012Blue><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>100, 92</rdf:li><rdf:li>255, 250</rdf:li></rdf:Seq></crs:ToneCurvePV2012Blue>
+   <crs:ToneCurvePV2012Green><rdf:Seq><rdf:li>0, 5</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Green>
+   <crs:ToneCurvePV2012Red><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 134</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Red>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>

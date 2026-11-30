@@ -197,7 +197,7 @@ fn the_file_is_readable_json_in_panel_order() {
     let text = preset.encode();
     let value: Value = serde_json::from_str(&text).expect("json");
     assert_eq!(value["format"], FORMAT);
-    assert_eq!(value["version"], FORMAT_VERSION);
+    assert_eq!(value["version"], 1, "version 2 only for a partial curve");
     assert_eq!(value["settings_schema"], SETTINGS_SCHEMA_VERSION);
     assert_eq!(value["parts"], serde_json::json!(["lut"]));
     assert_eq!(value["adjustments"]["lut"]["id"], "ab".repeat(32));
@@ -859,4 +859,96 @@ fn lut_availability_reads_without_importing() {
     let plain = Preset::capture("Plain", &photo, &[PresetGroup::Tone]);
     assert!(store.lut_available(&plain, Some(&catalog_b)));
     let _ = fs::remove_dir_all(&root);
+}
+
+fn curve(points: &[[f32; 2]]) -> crate::CurvePoints {
+    crate::sanitized_points(points).expect("points")
+}
+
+#[test]
+fn a_partial_tone_curve_sets_only_its_curves() {
+    let mut source = Adjustments::default();
+    source.tone_curve.point = curve(&[[0.0, 20.0], [128.0, 140.0], [255.0, 255.0]]);
+    source.tone_curve.red = curve(&[[0.0, 0.0], [255.0, 230.0]]);
+    source.tone_curve.set_splits([30.0, 50.0, 70.0]);
+    let mut preset = Preset::from_parts(
+        "Curve",
+        &[("tone_curve.darks", 12.0), ("light.contrast", 500.0)],
+        &[Section::ToneCurve],
+        &source,
+    );
+    preset.set_tone_curve_parts(Some(&[CurveChannel::Rgb, CurveChannel::Parametric]));
+    assert_eq!(
+        preset.controls().collect::<Vec<_>>(),
+        [
+            (ControlId::CONTRAST, spec("light.contrast").maximum),
+            (control("tone_curve.darks").expect("darks").id, 12.0)
+        ],
+        "clamped, in panel order"
+    );
+
+    let mut target = Adjustments::default();
+    target.tone_curve.blue = curve(&[[0.0, 10.0], [255.0, 255.0]]);
+    target.tone_curve.red = curve(&[[0.0, 5.0], [255.0, 255.0]]);
+    let applied = preset.apply_to(&target);
+    assert_eq!(applied.tone_curve.point, source.tone_curve.point);
+    assert_eq!(applied.tone_curve.splits(), [30.0, 50.0, 70.0]);
+    assert_eq!(applied.tone_curve.red, target.tone_curve.red, "not held");
+    assert_eq!(applied.tone_curve.blue, target.tone_curve.blue);
+    assert_eq!(applied.tone_curve.darks, 12.0);
+
+    // Version 2 on disk, and back the same.
+    let text = preset.encode();
+    let value: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["version"], 2);
+    assert_eq!(
+        value["tone_curve_parts"],
+        serde_json::json!(["parametric", "rgb"])
+    );
+    let (decoded, warnings) = Preset::decode(&text).expect("decode");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(decoded, preset);
+    assert_eq!(decoded.apply_to(&target), applied);
+
+    // Every curve is the whole part: version 1, as before.
+    preset.set_tone_curve_parts(Some(&CurveChannel::ALL));
+    assert_eq!(preset.tone_curve_parts(), None);
+    let whole: Value = serde_json::from_str(&preset.encode()).expect("json");
+    assert_eq!(whole["version"], 1);
+    assert!(whole.get("tone_curve_parts").is_none());
+    assert_eq!(
+        preset.apply_to(&target).tone_curve.red,
+        source.tone_curve.red
+    );
+}
+
+#[test]
+fn unknown_tone_curve_parts_are_skipped() {
+    let file = preset_json(serde_json::json!({
+        "version": 2,
+        "parts": ["tone_curve"],
+        "tone_curve_parts": ["red", "ultraviolet"],
+        "adjustments": { "tone_curve": { "red": [[0, 0], [255, 200]] } },
+    }));
+    let (preset, warnings) = Preset::decode(&file).expect("decode");
+    assert_eq!(preset.tone_curve_parts(), Some(&[CurveChannel::Red][..]));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+    let nothing = preset_json(serde_json::json!({
+        "version": 2,
+        "parts": ["tone_curve"],
+        "tone_curve_parts": ["ultraviolet"],
+    }));
+    let (preset, _) = Preset::decode(&nothing).expect("decode");
+    assert!(
+        preset.parts().is_empty(),
+        "a part holding nothing is dropped"
+    );
+    let malformed = preset_json(serde_json::json!({
+        "version": 2, "parts": ["tone_curve"], "tone_curve_parts": "red",
+    }));
+    assert!(matches!(
+        Preset::decode(&malformed),
+        Err(PresetError::Malformed(_))
+    ));
 }

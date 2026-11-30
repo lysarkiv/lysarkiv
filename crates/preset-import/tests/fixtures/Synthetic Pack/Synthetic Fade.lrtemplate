@@ -1,0 +1,10 @@
+-- A synthetic, partial develop preset for PWL's tests (#175): a curve only.
+s = {
+	title = "Synthetic Fade",
+	type = "Develop",
+	value = {
+		settings = {
+			ToneCurvePV2012 = { 0, 24, 255, 236 },
+		},
+	},
+}

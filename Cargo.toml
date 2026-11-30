@@ -9,6 +9,7 @@ members = [
     "crates/library-index",
     "crates/lightroom-import",
     "crates/photo-metadata",
+    "crates/preset-import",
     "crates/preview-service",
     "crates/raw-loader",
     "crates/render-core",

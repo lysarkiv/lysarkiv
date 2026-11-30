@@ -11,6 +11,10 @@
 //!   the crop, the profile corrections switch, spots and masks), in the
 //!   settings document's own shape.
 //!
+//! A preset holding the Tone Curve part may hold only some of its curves
+//! ([`Preset::tone_curve_parts`]): a Lightroom preset that sets only the
+//! RGB curve, say, leaves the photo's colour curves alone (#175).
+//!
 //! Both come from the registry and [`Section::copy`], never from a list of
 //! fields here: a control added to [`crate::CONTROLS`] is saved and applied
 //! by id with no change to this module, and a structured value added to a
@@ -36,7 +40,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use image_domain::TemperatureTint;
+use image_domain::{CurveChannel, TemperatureTint};
 use serde::Serialize;
 use serde::ser::SerializeMap;
 use serde_json::Value;
@@ -62,7 +66,12 @@ pub const FORMAT: &str = "photo-workflow-lab-preset";
 ///   registry id), `parts` (section ids) with their values in `adjustments`
 ///   in the settings document's shape, and an optional `recipe`, kept as
 ///   written.
-pub const FORMAT_VERSION: u32 = 1;
+/// - 2: adds `tone_curve_parts` (curve channel ids; `parametric` is the
+///   splits), the Tone Curve values a preset holding only some of them sets
+///   (#175). Written only when present, so other presets stay at 1 and an
+///   older build still reads them; an older build refuses a version 2
+///   file rather than resetting the curves it does not hold.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The longest preset or group name kept.
 pub const MAX_NAME_CHARS: usize = 128;
@@ -78,6 +87,26 @@ pub const DEFAULT_GROUP: &str = "My Looks";
 
 /// The Amount at which a preset applies exactly, in percent.
 pub const FULL_AMOUNT: f32 = 100.0;
+
+/// The per-user data folder the default catalog, the presets folder and
+/// the LUT shelf live in: on macOS `~/Library/Application Support/Photo
+/// Workflow Lab`, on Windows `%APPDATA%\Photo Workflow Lab`, elsewhere
+/// `$XDG_DATA_HOME/photo-workflow-lab` (or `~/.local/share/…`). `None`
+/// without a home folder.
+pub fn user_data_dir() -> Option<PathBuf> {
+    let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    if cfg!(target_os = "macos") {
+        env("HOME")
+            .map(|home| PathBuf::from(home).join("Library/Application Support/Photo Workflow Lab"))
+    } else if cfg!(windows) {
+        env("APPDATA").map(|data| PathBuf::from(data).join("Photo Workflow Lab"))
+    } else {
+        env("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+            .map(|data| data.join("photo-workflow-lab"))
+    }
+}
 
 /// The longest file stem a preset or group name becomes.
 const MAX_STEM_CHARS: usize = 100;
@@ -298,6 +327,10 @@ pub struct Preset {
     parts: Vec<Section>,
     /// The structured values of `parts`; every other value is the default.
     values: Adjustments,
+    /// The Tone Curve values the Tone Curve part sets, in channel order
+    /// (`Parametric` is the splits; the region amounts are controls), or
+    /// `None` for all of them.
+    tone_curve_parts: Option<Vec<CurveChannel>>,
     /// The camera recipe a preset was made from, kept as written.
     recipe: Option<Value>,
 }
@@ -326,8 +359,60 @@ impl Preset {
             controls,
             values: structure_of(&parts, source),
             parts,
+            tone_curve_parts: None,
             recipe: None,
         }
+    }
+
+    /// A preset named `name` of exactly `controls` (registry ids; white
+    /// balance temperature and tint included, which make the white balance
+    /// Custom unless `parts` holds its mode) and the structured values of
+    /// `parts` taken from `source`: what a converter builds (#175).
+    /// Unknown ids are dropped and values clamped; later duplicates win.
+    pub fn from_parts(
+        name: &str,
+        controls: &[(&str, f32)],
+        parts: &[Section],
+        source: &Adjustments,
+    ) -> Self {
+        let mut kept: Vec<(ControlId, f32)> = Vec::new();
+        for (id, value) in controls {
+            let Some(spec) = control(id) else {
+                continue;
+            };
+            let Some(value) = spec.clamp(*value) else {
+                continue;
+            };
+            kept.retain(|(known, _)| *known != spec.id);
+            kept.push((spec.id, value));
+        }
+        kept.sort_by_key(|(id, _)| control_index(*id));
+        let mut parts: Vec<Section> = parts
+            .iter()
+            .copied()
+            .filter(|section| section.has_structured_values())
+            .collect();
+        parts.sort_by_key(|section| section_index(*section));
+        parts.dedup();
+        Self {
+            name: clean_name(name),
+            controls: kept,
+            values: structure_of(&parts, source),
+            parts,
+            tone_curve_parts: None,
+            recipe: None,
+        }
+    }
+
+    /// The Tone Curve values its Tone Curve part sets (`Parametric` being
+    /// the splits), or `None` for all of them.
+    pub fn tone_curve_parts(&self) -> Option<&[CurveChannel]> {
+        self.tone_curve_parts.as_deref()
+    }
+
+    /// Limits the Tone Curve part to `channels` (`None`: all of them).
+    pub fn set_tone_curve_parts(&mut self, channels: Option<&[CurveChannel]>) {
+        self.tone_curve_parts = channels.and_then(normalized_curve_parts);
     }
 
     pub fn name(&self) -> &str {
@@ -398,7 +483,12 @@ impl Preset {
     pub fn apply_to(&self, target: &Adjustments) -> Adjustments {
         let mut adjustments = target.clone();
         for section in &self.parts {
-            copy_structure(*section, &self.values, &mut adjustments);
+            match (section, &self.tone_curve_parts) {
+                (Section::ToneCurve, Some(channels)) => {
+                    copy_curve_parts(channels, &self.values, &mut adjustments);
+                }
+                _ => copy_structure(*section, &self.values, &mut adjustments),
+            }
         }
         for (id, value) in &self.controls {
             let Some(spec) = control(id.as_str()) else {
@@ -426,13 +516,24 @@ impl Preset {
     pub fn encode(&self) -> String {
         let parts: Vec<&'static str> = self.parts.iter().map(|section| section.id()).collect();
         let adjustments = (!self.parts.is_empty()).then(|| sparse(&self.values));
+        let tone_curve_parts: Option<Vec<&'static str>> = self
+            .tone_curve_parts
+            .as_ref()
+            .filter(|_| self.parts.contains(&Section::ToneCurve))
+            .map(|channels| channels.iter().map(|channel| channel.id()).collect());
         let mut text = serde_json::to_string_pretty(&PresetOut {
             format: FORMAT,
-            version: FORMAT_VERSION,
+            // Version 1 unless it needs version 2's partial curve.
+            version: if tone_curve_parts.is_some() {
+                FORMAT_VERSION
+            } else {
+                1
+            },
             name: &self.name,
             settings_schema: SETTINGS_SCHEMA_VERSION,
             controls: ControlsOut(&self.controls),
             parts,
+            tone_curve_parts,
             adjustments,
             recipe: self.recipe.as_ref(),
         })
@@ -612,6 +713,29 @@ impl Preset {
         }
         parts.sort_by_key(|section| section_index(*section));
 
+        let tone_curve_parts = match object.get("tone_curve_parts") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(ids)) => {
+                let mut channels = Vec::new();
+                for id in ids {
+                    match id.as_str().and_then(CurveChannel::from_id) {
+                        Some(channel) => channels.push(channel),
+                        None => warnings.push(format!("unknown tone curve part {id} skipped")),
+                    }
+                }
+                // Nothing known left: the part holds nothing.
+                if channels.is_empty() {
+                    parts.retain(|part| *part != Section::ToneCurve);
+                }
+                normalized_curve_parts(&channels)
+            }
+            Some(_) => {
+                return Err(PresetError::Malformed(
+                    "tone_curve_parts must be a list".to_owned(),
+                ));
+            }
+        }
+        .filter(|_| parts.contains(&Section::ToneCurve));
         let recipe = object
             .get("recipe")
             .filter(|recipe| !recipe.is_null())
@@ -622,6 +746,7 @@ impl Preset {
                 controls,
                 values: structure_of(&parts, &migrated),
                 parts,
+                tone_curve_parts,
                 recipe,
             },
             warnings,
@@ -1375,6 +1500,34 @@ fn copy_structure(section: Section, from: &Adjustments, to: &mut Adjustments) {
     }
 }
 
+/// `channels` in order without repeats; `None` when empty or all of them.
+fn normalized_curve_parts(channels: &[CurveChannel]) -> Option<Vec<CurveChannel>> {
+    let kept: Vec<CurveChannel> = CurveChannel::ALL
+        .into_iter()
+        .filter(|channel| channels.contains(channel))
+        .collect();
+    (!kept.is_empty() && kept.len() < CurveChannel::ALL.len()).then_some(kept)
+}
+
+/// Copies the Tone Curve's `channels` (`Parametric`: the splits) from
+/// `from` into `to`, keeping the rest of `to`'s curve.
+fn copy_curve_parts(channels: &[CurveChannel], from: &Adjustments, to: &mut Adjustments) {
+    let (from, to) = (&from.tone_curve, &mut to.tone_curve);
+    for channel in channels {
+        match channel {
+            CurveChannel::Parametric => {
+                to.shadow_split = from.shadow_split;
+                to.midtone_split = from.midtone_split;
+                to.highlight_split = from.highlight_split;
+            }
+            CurveChannel::Rgb => to.point = from.point.clone(),
+            CurveChannel::Red => to.red = from.red.clone(),
+            CurveChannel::Green => to.green = from.green.clone(),
+            CurveChannel::Blue => to.blue = from.blue.clone(),
+        }
+    }
+}
+
 /// The structured values of `parts` of `source`, everything else default.
 fn structure_of(parts: &[Section], source: &Adjustments) -> Adjustments {
     let mut values = Adjustments::default();
@@ -1405,6 +1558,8 @@ struct PresetOut<'a> {
     controls: ControlsOut<'a>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     parts: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tone_curve_parts: Option<Vec<&'static str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     adjustments: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

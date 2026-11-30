@@ -1,5 +1,6 @@
 //! `pwl render` renders one RAW to a PNG; `pwl export` exports RAWs to JPEG.
-//! Both run `render-core`, the desktop app's export path.
+//! Both run `render-core`, the desktop app's export path. `pwl presets
+//! import` converts Lightroom develop presets into PWL presets (#175).
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -15,23 +16,33 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_curve, apply_curve_splits, apply_lut, apply_lut_input, apply_vignette_style,
-    apply_white_balance, parse_crop, parse_frame, parse_mask, parse_mask_component, parse_rotation,
-    parse_spot, parse_straighten, render_scaled_with, write_png,
+    apply_curve, apply_curve_splits, apply_lut, apply_lut_input, apply_preset_file,
+    apply_vignette_style, apply_white_balance, parse_crop, parse_frame, parse_mask,
+    parse_mask_component, parse_rotation, parse_spot, parse_straighten, render_scaled_with,
+    write_png,
 };
 
 const USAGE: &str = "\
 Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
+       pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
+                                 [--verbose]
 
 `render` renders one RAW through the app's develop path (raw-loader develop,
 the process's sharpening and chroma noise reduction, then exposure, the tone
 and colour controls, its tone curve and the sRGB display conversion) to an
 8-bit sRGB PNG. `export` renders each input the same way and writes an sRGB
 JPEG with an embedded sRGB ICC profile and basic EXIF, exactly as the app's
-File > Export does.
+File > Export does. `presets import` converts Lightroom develop presets into
+PWL presets, as the app's Presets > Import Lightroom Presets... does.
 
 Common options:
+      --preset FILE    Apply a preset first, as the app's Apply Preset does
+                       at 100 %: a PWL preset (.json) or a Lightroom or
+                       Camera Raw develop preset (.lrtemplate, .xmp),
+                       converted as `presets import` converts it. Only
+                       the values it holds change; later options override
+                       them (repeatable, applied in order)
       --set KEY=VALUE  Develop control override, e.g. exposure=0.5,
                        light.exposure=-1, contrast=20, highlights=-60 or
                        color.vibrance=30 (repeatable; out-of-range is an error);
@@ -170,6 +181,24 @@ export options:
       --keywords K     hierarchy (default): the file's keywords and their
                        lr:hierarchicalSubject paths; leaves: the keywords
                        without the paths
+
+presets import (#175):
+  PATH                 A .lrtemplate or .xmp develop preset, or a folder
+                       of them (read recursively). The files are read,
+                       never run or changed. Each preset becomes a PWL
+                       preset holding just the fields it holds, in a group
+                       named after its folder (an .xmp preset's own group
+                       first); a name already taken by a different preset
+                       becomes “Name 2”, the same preset is not imported
+                       twice
+      --dry-run        Only report what would be imported: per preset the
+                       fields mapped, approximated, skipped and neutral,
+                       and the tools PWL does not have yet
+      --group NAME     Import every preset into group NAME
+      --to FOLDER      The per-user data folder whose Presets folder to
+                       write into (default: the app's, on macOS
+                       ~/Library/Application Support/Photo Workflow Lab)
+      --verbose        List every field and what became of it
 ";
 
 fn main() -> ExitCode {
@@ -256,6 +285,8 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                 parsed.output = Some(PathBuf::from(value(argument)?));
             }
             (_, "--set") => apply_assignment(&mut parsed.settings, &value(argument)?)
+                .map_err(|error| usage(error.to_string()))?,
+            (_, "--preset") => apply_preset_file(&mut parsed.settings, &value(argument)?)
                 .map_err(|error| usage(error.to_string()))?,
             (_, "--size") => {
                 let text = value(argument)?;
@@ -424,9 +455,10 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
     let command = match arguments[0].as_str() {
         "render" => Command::Render,
         "export" => Command::Export,
+        "presets" => return presets(&arguments[1..]),
         other => {
             return Err(Failure::Usage(format!(
-                "unknown command '{other}'; expected 'render' or 'export'"
+                "unknown command '{other}'; expected 'render', 'export' or 'presets'"
             )));
         }
     };
@@ -438,6 +470,68 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
     match command {
         Command::Render => render_png(&parsed, edits),
         Command::Export => export_jpegs(&parsed, edits),
+    }
+}
+
+/// `pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
+/// [--verbose]`.
+fn presets(arguments: &[String]) -> Result<(), Failure> {
+    let usage = |message: &str| Failure::Usage(message.to_owned());
+    let mut rest = arguments.iter();
+    match rest.next().map(String::as_str) {
+        Some("import") => {}
+        Some(other) => return Err(usage(&format!("unknown presets command '{other}'"))),
+        None => return Err(usage("presets needs a command: import")),
+    }
+    let (mut path, mut group, mut root) = (None, None, None);
+    let (mut dry_run, mut verbose) = (false, false);
+    while let Some(argument) = rest.next() {
+        let mut value = |name: &str| {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| usage(&format!("{name} needs a value")))
+        };
+        match argument.as_str() {
+            "--dry-run" => dry_run = true,
+            "--verbose" => verbose = true,
+            "--group" => {
+                let name = value(argument)?;
+                if name.trim().is_empty() {
+                    return Err(usage("--group needs a name"));
+                }
+                group = Some(name);
+            }
+            "--to" => root = Some(PathBuf::from(value(argument)?)),
+            flag if flag.starts_with('-') => {
+                return Err(usage(&format!("unknown option '{flag}'")));
+            }
+            _ if path.is_some() => {
+                return Err(usage(&format!("unexpected argument '{argument}'")));
+            }
+            _ => path = Some(PathBuf::from(argument)),
+        }
+    }
+    let path = path.ok_or_else(|| usage("missing PATH"))?;
+    let root = root
+        .or_else(develop_settings::presets::user_data_dir)
+        .ok_or_else(|| Failure::Render("no per-user data folder; pass --to".to_owned()))?;
+    let store = develop_settings::presets::PresetStore::in_dir(&root);
+    let plan = preset_import::plan(&path, &store, group.as_deref()).map_err(Failure::Render)?;
+    print!("{}", preset_import::report(&plan, verbose));
+    if dry_run {
+        println!("dry run: nothing written");
+        return Ok(());
+    }
+    let (written, failed) = preset_import::apply(&plan, &store);
+    println!(
+        "wrote {} preset{} to {}",
+        written.len(),
+        if written.len() == 1 { "" } else { "s" },
+        store.presets_dir().display()
+    );
+    match failed {
+        Some(error) => Err(Failure::Render(error)),
+        None => Ok(()),
     }
 }
 

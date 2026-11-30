@@ -568,7 +568,7 @@ export component PresetsSection inherits VerticalLayout {
             icon-fill: PresetIcons.more;
             enabled: PresetState.available;
             accessible-label: "Presets Actions";
-            hint: "Import a preset or show the presets folder";
+            hint: "Import presets or show the presets folder";
             accessible-id: "preset.actions";
             clicked => { actions.show(); }
             actions := PopupWindow {
@@ -581,6 +581,10 @@ export component PresetsSection inherits VerticalLayout {
                     MenuRow {
                         label: "Import Preset…";
                         clicked => { Commands.run("develop.preset.import", ""); }
+                    }
+                    MenuRow {
+                        label: "Import Lightroom Presets…";
+                        clicked => { Commands.run("preset_import.open", ""); }
                     }
                     MenuRow {
                         label: "Show Presets Folder";

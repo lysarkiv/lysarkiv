@@ -1,0 +1,10 @@
+[package]
+name = "preset-import"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+develop-settings = { path = "../develop-settings" }
+image-domain = { path = "../image-domain" }
+raw-loader = { path = "../raw-loader" }

@@ -1476,24 +1476,10 @@ fn lookup(id: &str) -> Result<&'static ControlSpec, SettingsError> {
     control(id).ok_or_else(|| SettingsError::UnknownControl(id.to_owned()))
 }
 
-/// The default catalog location for this platform.
+/// The default catalog location for this platform, in the per-user data
+/// folder ([`develop_settings::presets::user_data_dir`]).
 pub fn default_catalog_path() -> Option<PathBuf> {
-    const FILE: &str = "catalog.sqlite3";
-    let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if cfg!(target_os = "macos") {
-        env("HOME").map(|home| {
-            PathBuf::from(home)
-                .join("Library/Application Support/Photo Workflow Lab")
-                .join(FILE)
-        })
-    } else if cfg!(windows) {
-        env("APPDATA").map(|data| PathBuf::from(data).join("Photo Workflow Lab").join(FILE))
-    } else {
-        env("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-            .map(|data| data.join("photo-workflow-lab").join(FILE))
-    }
+    develop_settings::presets::user_data_dir().map(|data| data.join("catalog.sqlite3"))
 }
 
 #[cfg(test)]

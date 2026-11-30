@@ -969,6 +969,7 @@ camera recipe's settings, step 3) is kept as written.
 | Format version | Change |
 |---|---|
 | 1 | The first format (#188): `name`, `settings_schema`, `controls` by registry id, `parts` by section id with their values in `adjustments`, optional `recipe` |
+| 2 | `tone_curve_parts` (#175): the curve channel ids (`rgb`, `red`, `green`, `blue`, and `parametric` for the four region sliders' splits) of a preset holding only some of the Tone Curve's values; applying sets those and keeps the photo's other curves. Written only when present, so other presets stay at version 1 and an older build still reads them; an older build refuses a version 2 file rather than reset curves it does not hold |
 
 **Reading.** A wrong or missing `format` is "not a preset"; a newer format
 version or a newer `settings_schema` is refused (listed with why, never
@@ -1072,6 +1073,103 @@ release commits `develop.preset.amount`, amending the same step.
 `ui.inspect`'s `presets.panel` reports the section: expanded, filter,
 rows (with each preset's summary, such as "Tone, Colour +4", and any status or warning), highlight, preview, Amount, heading note,
 closed groups, the Apply Preset menu and the dialog.
+
+### Importing Lightroom presets (#175, step 1)
+
+Lightroom Classic and Camera Raw develop presets become normal PWL
+presets (#175's path 2; the camera profiles of path 1 and the look
+builder are later steps). The conversion is the library crate
+`crates/preset-import`, with two front doors that share it: the desktop
+app's **Import Lightroom Presets…** (`apps/desktop/src/presets/import.rs`,
+`ui/preset-import.slint`) and the CLI's `pwl presets import <path>
+[--dry-run] [--group NAME] [--to FOLDER] [--verbose]`
+(`apps/render-cli`). The CLI is the batch converter Thomas asked about,
+so no separate binary has to be kept in step with settings versions:
+both are built from the same `develop-settings`.
+
+**Reading, never running.** An `.lrtemplate` is a Lua table
+(`s = { id = …, internalName = …, title = …, type = "Develop", value = {
+settings = { … } } }`). `preset_import::lua` is a small bounded parser for
+that data subset (tables, strings with Lua's escapes and long brackets,
+numbers, booleans, nil, comments) with limits on size, depth and items;
+nothing is evaluated, and any expression or call is an error. An `.xmp`
+preset's `crs:` fields come from `raw_loader::read_xmp_properties`, the
+bounded XMP reader the RAW sidecars use, extended to return every
+property of a namespace with `rdf:Seq` lists (the point curves, `"x, y"`
+items). A folder is walked to `MAX_FOLDER_DEPTH` 8, at most `MAX_FILES`
+20 000 files of at most 4 MiB, symlinks not followed.
+
+**One mapping.** `preset_import::mapping::convert` maps Lightroom's
+field names, as written in presets and catalogs, to PWL controls and
+parts, and reports an `Outcome` for every field: **Mapped** (same scale),
+**Approximated** (clamped to PWL's range, or a style PWL draws
+differently), **Skipped** (a missing tool, a per-photo value such as the
+crop, lens profile or Upright, a panel the preset turns off, or a value
+that cannot be carried), **Neutral** (a missing tool at the value that
+changes nothing, so nothing is lost) or **Ignored** (information, such
+as process 2010 fields superseded by their 2012 ones). The Lightroom
+catalog import reads a photo's develop settings through the same
+function (`lightroom_import::develop_settings`), so there is one
+Lightroom-field → PWL table. Highlights of the mapping:
+
+- The 2012 Basic fields (`Exposure2012`, `Contrast2012`, … `Clarity2012`),
+  `Texture`, `Vibrance`, `Saturation`, white balance (`WhiteBalance`
+  As Shot / Auto / Custom, `Temperature`, `Tint`), sharpening, Defringe's
+  amounts, lens and post-crop vignetting (`PostCropVignetteStyle` 1 and 2
+  are approximated by PWL's style), Black & White
+  (`ConvertToGrayscale`, `GrayMixer*` only with it on).
+- The Tone Curve 1:1 (#248): `ToneCurvePV2012`, `…Red`, `…Green`,
+  `…Blue` point lists, the parametric sliders and their splits (a missing
+  split takes Lightroom's default 25/50/75). The preset holds just the
+  curves it lists (format version 2's `tone_curve_parts`).
+- The Colour Mixer and Calibration by Lightroom's names (#249):
+  `HueAdjustmentRed` … `LuminanceAdjustmentMagenta`, `RedHue`,
+  `RedSaturation`, … `ShadowTint`.
+- Process 2010 fields without a 2012 one, local corrections, Defringe's
+  hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
+  with why.
+
+**Missing tools** are reported, not built: camera profiles
+(`CameraProfile`, `Look`), colour grading and split toning
+(`SplitToning*`, `ColorGrade*`), grain, dehaze, noise reduction, auto
+tone and manual chromatic aberration. The review and the CLI's report
+count the presets that use each, which is how the next tools for #175
+are chosen.
+
+**Partial presets.** A converted preset holds exactly the fields the
+Lightroom preset held (`Preset::from_parts`): its controls by id, its
+parts (white balance, black & white, vignette style, tone curve), and
+nothing else, as PWL presets already are.
+
+**Planning and writing** (`preset_import::plan`, `apply`). Each file's
+group is the asked group, else an `.xmp` preset's `crs:Group`, else its
+folder's name, else "Lightroom Presets"; its name is the preset's title.
+A preset whose converted values equal a preset already in that group with
+that name is **already imported**; another with the same name gets the
+next free name ("Look 2"); one that converts to nothing is **nothing to
+import**. Applying writes through `PresetStore` and returns what it wrote
+(`Written`: path and bytes), which `remove_written`/`restore_written` use
+for undo and redo: undo removes only files still byte-identical to what
+was written, and redo never overwrites.
+
+**In the app.** `preset_import.open {path?, group?}` (a picker without
+`path`) reads and plans synchronously (about 1.4 s for a pack of ~3 800
+presets in release) and opens the review, a dialog like the Lightroom
+import's: counts, the groups (a pack opens with its presets, a preset
+with its fields: name, value, outcome, PWL control or why), the missing
+tools and **Into group**. `preset_import.group {group}`,
+`preset_import.toggle {row}`, `preset_import.import` and
+`preset_import.close` drive it; `ui.inspect`'s `presets.import` reports
+it. Importing is one Library step (`LibraryStep::PresetImport`), so the
+Library's undo (Photo ▸ Undo, Cmd-Z in the Library) removes the presets
+again from any view.
+
+**Licensing.** Third-party presets (VSCO's and others') are never
+committed, nor any value copied or derived from them; the tests and the
+control demo use synthetic presets written for this project
+(`crates/preset-import/tests/fixtures`). Field names are learnt from
+presets on the maintainer's machine, read as copies, and Adobe's public
+XMP namespace; see the technology register.
 
 ## Derived images and live rendering
 
@@ -5821,6 +5919,7 @@ macOS are not allowed them anyway.
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
+  | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |

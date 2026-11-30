@@ -566,3 +566,53 @@ fn the_first_scan_after_the_share_mounts_adopts_the_offline_photos() {
     );
     assert!(library.lightroom_thumbnail_work().expect("work").is_empty());
 }
+
+#[test]
+fn an_images_develop_settings_read_through_the_preset_mapping() {
+    let folder =
+        std::env::temp_dir().join(format!("pwl175-lightroom-develop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("folder");
+    let path = folder.join("Synthetic.lrcat");
+    {
+        let connection = rusqlite::Connection::open(&path).expect("catalog");
+        connection
+            .execute_batch(
+                "CREATE TABLE Adobe_imageDevelopSettings (id_local INTEGER PRIMARY KEY, image INTEGER, text);
+                 INSERT INTO Adobe_imageDevelopSettings VALUES (1, 7, 's = { Exposure2012 = 0.5, \
+                 ToneCurvePV2012Red = { 0, 0, 128, 140, 255, 255 }, CropAngle = 0, \
+                 WhiteBalance = \"Custom\", Temperature = 5100, Tint = 12 }');
+                 INSERT INTO Adobe_imageDevelopSettings VALUES (2, 8, '');",
+            )
+            .expect("schema");
+    }
+    let conversion = lightroom_import::develop_settings(&path, 7)
+        .expect("read")
+        .expect("settings");
+    let controls: Vec<(String, f32)> = conversion
+        .preset
+        .controls()
+        .map(|(id, value)| (id.as_str().to_owned(), value))
+        .collect();
+    assert_eq!(
+        controls,
+        vec![
+            ("white_balance.temperature".to_owned(), 5100.0),
+            ("white_balance.tint".to_owned(), 12.0),
+            ("light.exposure".to_owned(), 0.5),
+        ]
+    );
+    let applied = conversion
+        .preset
+        .apply_to(&develop_settings::Adjustments::default());
+    assert_eq!(applied.tone_curve.red[1], [128.0, 140.0]);
+    assert_eq!(
+        lightroom_import::develop_settings(&path, 8).expect("read"),
+        None
+    );
+    assert_eq!(
+        lightroom_import::develop_settings(&path, 9).expect("read"),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}

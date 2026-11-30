@@ -365,8 +365,8 @@ fn register_culling(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.undo",
             "Undo Library Step",
-            "Undoes the Library's last step: culling, or settings pasted or synced onto \
-             several photos.",
+            "Undoes the Library's last step: culling, settings pasted or synced onto \
+             several photos, or Lightroom presets imported.",
         )
         .menu("Photo"),
         context.when(|app| app.global::<CullState>().get_can_undo()),

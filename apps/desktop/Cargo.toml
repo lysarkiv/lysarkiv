@@ -21,6 +21,7 @@ i-slint-core.workspace = true
 image-domain = { path = "../../crates/image-domain" }
 library-index = { path = "../../crates/library-index" }
 lightroom-import = { path = "../../crates/lightroom-import" }
+preset-import = { path = "../../crates/preset-import" }
 # The Info panel's metadata and labels (#191).
 photo-metadata = { path = "../../crates/photo-metadata" }
 preview-service = { path = "../../crates/preview-service" }

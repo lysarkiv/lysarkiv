@@ -42,6 +42,34 @@ pub fn write_png(path: &Path, rendered: &Rendered) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Applies the preset file at `path` to `settings` as the app's Apply
+/// Preset does at 100 %: a PWL preset (`.json`), or a Lightroom or Camera
+/// Raw develop preset (`.lrtemplate`, `.xmp`) converted as Presets ▸
+/// Import Lightroom Presets… converts it (#175). Only the values the
+/// preset holds change.
+pub fn apply_preset_file(settings: &mut DevelopSettings, path: &str) -> Result<(), CliError> {
+    let failed = |reason: String| CliError::Preset {
+        path: path.to_owned(),
+        reason,
+    };
+    let file = Path::new(path);
+    let preset = if preset_import::Format::of(file).is_some() {
+        let read = preset_import::read_file(file).map_err(failed)?;
+        let fallback = file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("Preset");
+        preset_import::convert(fallback, &read).preset
+    } else {
+        let text = std::fs::read_to_string(file).map_err(|error| failed(error.to_string()))?;
+        develop_settings::presets::Preset::decode(&text)
+            .map_err(|error| failed(error.to_string()))?
+            .0
+    };
+    settings.adjustments = preset.apply_to(&settings.adjustments);
+    Ok(())
+}
+
 /// Applies one `KEY=VALUE` develop-control override. `KEY` is a registry id
 /// such as `light.exposure`, or its last segment (`exposure`). Values outside
 /// the control's range are rejected rather than clamped.
@@ -545,6 +573,11 @@ pub enum CliError {
     InvalidSpot(String),
     InvalidMask(String),
     InvalidCurve(String),
+    /// A `--preset` file that cannot be read.
+    Preset {
+        path: String,
+        reason: String,
+    },
     Io {
         path: String,
         source: std::io::Error,
@@ -630,6 +663,7 @@ impl fmt::Display for CliError {
             | Self::InvalidSpot(message)
             | Self::InvalidMask(message)
             | Self::InvalidCurve(message) => formatter.write_str(message),
+            Self::Preset { path, reason } => write!(formatter, "preset {path}: {reason}"),
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
         }
@@ -653,6 +687,115 @@ impl From<png::EncodingError> for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `crates/preset-import`'s synthetic fixtures (#175).
+    fn fixture(name: &str) -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/preset-import/tests/fixtures")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// A photo's own edits, as in #248: Basic values and a custom white
+    /// balance, which a look preset leaves alone.
+    fn edited_photo() -> DevelopSettings {
+        let mut settings = DevelopSettings::default();
+        for assignment in [
+            "light.exposure=0.75",
+            "light.whites=15",
+            "detail.texture=4",
+            "white_balance.temperature=5050",
+            "white_balance.tint=19",
+        ] {
+            apply_assignment(&mut settings, assignment).expect(assignment);
+        }
+        settings
+    }
+
+    #[test]
+    fn an_imported_preset_equals_its_values_typed_by_hand() {
+        let mut typed = edited_photo();
+        for assignment in [
+            "light.contrast=10",
+            "light.highlights=-30",
+            "light.shadows=20",
+            "light.blacks=15",
+            "color.vibrance=-5",
+            "color.saturation=8",
+            "detail.clarity=5",
+            "detail.sharpen_amount=35",
+            "detail.sharpen_radius=1.1",
+            "detail.sharpen_detail=20",
+            "detail.sharpen_masking=10",
+            "tone_curve.shadows=-10",
+            "tone_curve.darks=5",
+            "tone_curve.lights=-5",
+            "tone_curve.highlights=10",
+            "color_mixer.red_hue=6",
+            "color_mixer.orange_hue=-4",
+            "color_mixer.yellow_hue=-12",
+            "color_mixer.green_hue=18",
+            "color_mixer.blue_hue=-8",
+            "color_mixer.red_saturation=-6",
+            "color_mixer.orange_saturation=4",
+            "color_mixer.yellow_saturation=-15",
+            "color_mixer.green_saturation=-22",
+            "color_mixer.aqua_saturation=-10",
+            "color_mixer.blue_saturation=12",
+            "color_mixer.red_luminance=-12",
+            "color_mixer.orange_luminance=6",
+            "color_mixer.yellow_luminance=3",
+            "color_mixer.green_luminance=-8",
+            "color_mixer.blue_luminance=-14",
+            "calibration.red_hue=7",
+            "calibration.red_saturation=9",
+            "calibration.green_hue=-6",
+            "calibration.green_saturation=4",
+            "calibration.blue_hue=-3",
+            "calibration.blue_saturation=11",
+            "calibration.shadows_tint=-4",
+        ] {
+            apply_assignment(&mut typed, assignment).expect(assignment);
+        }
+        for curve in [
+            "rgb=0:20,64:60,128:132,192:200,255:245",
+            "red=0:0,128:134,255:255",
+            "green=0:5,255:255",
+            "blue=0:0,100:92,255:250",
+        ] {
+            apply_curve(&mut typed, curve).expect(curve);
+        }
+        apply_curve_splits(&mut typed, "20,45,80").expect("splits");
+
+        for file in [
+            "Synthetic Pack/Synthetic Film.lrtemplate",
+            "xmp/Synthetic Film.xmp",
+        ] {
+            let mut imported = edited_photo();
+            apply_preset_file(&mut imported, &fixture(file)).expect(file);
+            assert_eq!(imported, typed, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_partial_preset_changes_only_what_it_holds() {
+        let mut imported = edited_photo();
+        apply_curve(&mut imported, "blue=0:0,128:120,255:255").expect("blue");
+        let before = imported.clone();
+        apply_preset_file(
+            &mut imported,
+            &fixture("Synthetic Pack/Synthetic Fade.lrtemplate"),
+        )
+        .expect("fade");
+        let mut typed = before;
+        apply_curve(&mut typed, "rgb=0:24,255:236").expect("rgb");
+        assert_eq!(imported, typed);
+        assert!(matches!(
+            apply_preset_file(&mut imported, &fixture("missing.lrtemplate")),
+            Err(CliError::Preset { .. })
+        ));
+    }
 
     #[test]
     fn curves_and_splits_are_parsed_in_lightrooms_units() {

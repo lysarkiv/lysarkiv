@@ -1096,10 +1096,62 @@ rest of the preset still applies).
 - A preset's **⋯** button at the end of its row (or a right-click) has **Rename**, **Move to Group…**,
   **Update from Current Settings…** (saves the photo's settings into the
   same groups it had), **Duplicate**, **Export…** and **Delete…**.
-- The heading's **⋯** has **Import Preset…** and **Show Presets Folder**.
+- The heading's **⋯** has **Import Preset…** (a PWL preset file),
+  **Import Lightroom Presets…** (below) and **Show Presets Folder**.
 - **Settings ▸ Apply Preset** lists every preset by group. In Develop it
   applies to the photo; in the Library, to every selected photo (one
   Library step, at 100 %).
+
+### Importing Lightroom presets
+
+**Import Lightroom Presets…** (the Presets heading's **⋯**, or the
+**Settings** menu) turns Lightroom Classic and Camera Raw develop presets
+into PWL presets. Choose a preset file or a folder (read with its
+subfolders): `.lrtemplate` files (Lightroom's own presets folder, a
+preset pack) and `.xmp` presets (Camera Raw's `Settings` folder, or
+presets exported from newer Lightroom). The files are only read: nothing
+in them is run, and they are never changed.
+
+A review opens before anything is written:
+
+- **Presets**: how many were found, how many will be imported, and how
+  many have nothing to import (they only set tools PWL does not have, or
+  nothing at all) or were imported already.
+- **Groups**: each pack becomes a group, named after its folder (an `.xmp`
+  preset's own group, if it names one). Click a group to see its presets
+  and a preset to see every field it holds: its value, and whether it was
+  **mapped** onto a PWL control, **approximated** (with why, such as a
+  value outside PWL's range), **skipped** (with why: a tool PWL does not
+  have yet, a per-photo value such as a crop or a lens profile), or
+  **neutral** (a tool PWL lacks, left at the value that changes nothing).
+- **Missing tools**: the tools PWL does not have yet that the presets use,
+  and how many presets use each (camera profiles, grain, colour grading
+  and split toning, dehaze, noise reduction, …).
+- **Into group** puts every preset in one group of your choosing instead.
+
+**Import N Presets** writes them as normal PWL presets. A preset sets
+only what the Lightroom preset held, so a preset that only lifts the
+blacks leaves the rest of the photo alone, and a Tone Curve preset that
+holds only the RGB curve leaves the colour curves alone. The same preset
+is never imported twice; a different preset with a name already in the
+group gets a " 2". The import is one Library undo step (**Cmd-Z** in the
+Library, or **Photo ▸ Undo Import Lightroom Presets** anywhere), which
+removes the presets it wrote unless you have changed them since; redo
+writes them again.
+
+What carries across: the Basic panel (white balance, Exposure, Contrast,
+Highlights, Shadows, Whites, Blacks, Texture, Clarity, Vibrance,
+Saturation), the Tone Curve (parametric and point curves, RGB and per
+channel), HSL / Colour Mixer and Black & White mix, Calibration,
+sharpening, Defringe's amounts, lens vignetting and the post-crop
+vignette, and the Black & White switch. The Lightroom fields' names (such as
+`ToneCurvePV2012Red` or `HueAdjustmentOrange`) are shown as written, so
+you can check them against the preset.
+
+From the command line, `pwl presets import <file or folder> --dry-run`
+prints the same review, and without `--dry-run` imports the presets
+(`--group NAME`, `--to FOLDER`, `--verbose` for every field); see
+[`apps/render-cli`](../apps/render-cli/README.md).
 
 ## Crop & Straighten
 
@@ -1428,5 +1480,5 @@ text.
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
-| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
+| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Lightroom Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

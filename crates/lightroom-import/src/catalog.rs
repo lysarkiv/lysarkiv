@@ -312,6 +312,37 @@ impl Catalog {
     }
 }
 
+/// Lightroom's develop settings for the image `image` (its `id_local`)
+/// of the catalog at `path`, converted to PWL controls by the mapping
+/// Lightroom presets are imported with ([`preset_import::convert`],
+/// #175), with a report on every field; `None` when Lightroom has none
+/// for it. Opened as read-only as [`Catalog::read`].
+pub fn develop_settings(
+    path: &Path,
+    image: i64,
+) -> Result<Option<preset_import::Conversion>, ReadError> {
+    let connection = open_read_only(path).map_err(not_a_database)?;
+    let text: Option<String> = connection
+        .query_row(
+            "SELECT text FROM Adobe_imageDevelopSettings WHERE image = ?1 \
+             ORDER BY id_local DESC LIMIT 1",
+            [image],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let settings = preset_import::read_develop_text(&text).map_err(|error| {
+        ReadError::NotLightroom(format!("image {image}'s develop settings: {error}"))
+    })?;
+    Ok(Some(preset_import::convert(
+        &format!("Lightroom image {image}"),
+        &settings,
+    )))
+}
+
 /// The SQLite URI for `path`: `file:` with the path percent-encoded, and
 /// `immutable=1` (read-only, no locking, no change detection).
 pub fn read_only_uri(path: &Path) -> String {

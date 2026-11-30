@@ -662,3 +662,205 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Import Lightroom Presets… (#175): the dry-run review of synthetic
+/// Lightroom and Camera Raw presets (never a real pack), its rows and
+/// group, the import as one Library undo step, and the dialog on a 13"
+/// screen.
+#[test]
+fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
+    use super::{HEIGHT, WIDTH};
+    use crate::{CullState, PresetImportState};
+
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");
+    let workspace =
+        std::env::temp_dir().join(format!("pwl175-preset-import-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let root = workspace.join("user");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    ui.editor.presets.borrow_mut().set_root(Some(&root));
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let state = app.global::<PresetImportState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let failed = |result| matches!(result, Err(CommandError::Failed { .. }));
+    let review = |ui: &Harness| crate::presets::inspect(&ui.app, &ui.editor)["import"].clone();
+    let labels = |review: &Value| -> Vec<String> {
+        review["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| {
+                format!(
+                    "{} {}",
+                    row["kind"].as_str().expect("kind"),
+                    row["label"].as_str().expect("label")
+                )
+            })
+            .collect()
+    };
+    let presets = root.join("Presets");
+    let imported = [
+        presets.join("Synthetic Pack/Synthetic Film.json"),
+        presets.join("Synthetic Pack/Synthetic Fade.json"),
+        presets.join("Synthetic Camera Raw Pack/Synthetic Film.json"),
+    ];
+
+    // Nothing to review in a folder without presets.
+    assert!(failed(run(
+        "preset_import.open",
+        json!({ "path": workspace.join("cache") })
+    )));
+    assert!(!state.get_open());
+
+    // The review: two packs, closed, a line each; nothing written yet.
+    run("preset_import.open", json!({ "path": fixtures })).expect("open the review");
+    assert!(state.get_open());
+    let first = review(&ui);
+    assert_eq!(first["to_import"], 3);
+    assert_eq!(
+        labels(&first),
+        ["group Synthetic Pack", "group Synthetic Camera Raw Pack"]
+    );
+    assert_eq!(first["import_label"], "Import 3 Presets");
+    let tools: Vec<&str> = first["missing_tools"]
+        .as_array()
+        .expect("missing tools")
+        .iter()
+        .map(|usage| usage["tool"].as_str().expect("tool"))
+        .collect();
+    assert!(tools.contains(&"Grain"), "{tools:?}");
+    assert!(!presets.exists(), "a dry run writes nothing");
+
+    // A pack opens with its presets, a preset with its fields.
+    run("preset_import.toggle", json!({ "row": 0 })).expect("open the pack");
+    let rows = labels(&review(&ui));
+    assert_eq!(
+        rows,
+        [
+            "group Synthetic Pack",
+            "preset Synthetic Fade",
+            "preset Synthetic Film",
+            "preset Synthetic Grain",
+            "group Synthetic Camera Raw Pack",
+        ]
+    );
+    run("preset_import.toggle", json!({ "row": 2 })).expect("open the film preset");
+    let opened = review(&ui);
+    let rows = labels(&opened);
+    assert!(rows.len() > 10, "{rows:?}");
+    assert!(
+        rows.contains(&"field ToneCurvePV2012Red".to_owned()),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&"field HueAdjustmentRed".to_owned()),
+        "{rows:?}"
+    );
+    assert!(rows.contains(&"field RedHue".to_owned()), "{rows:?}");
+    assert!(run("preset_import.toggle", json!({ "row": 99_999 })).is_err());
+
+    // Every control is labelled, and the dialog fits a 13" screen with
+    // the fields shown.
+    ui.render();
+    ui.snapshot("preset-import-review");
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let inside = |ui: &Harness, width: f32, height: f32| {
+        for id in [
+            "preset_import.dialog",
+            "preset_import.report",
+            "preset_import.group",
+            "preset_import.close",
+            "preset_import.import",
+        ] {
+            let (x, y, w, h) = widgets::find(&ui.app, id).expect(id).rect();
+            assert!(
+                x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5,
+                "{id} at {x} {y} {w} {h} is outside {width}x{height}"
+            );
+        }
+    };
+    inside(&ui, WIDTH as f32, HEIGHT as f32);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    // Laid out, not rendered: the harness's buffer is the harness window's.
+    inside(&ui, 1440.0, 891.0);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // One group for all of them, then back to a group per pack.
+    run("preset_import.group", json!({ "group": "Film Looks" })).expect("one group");
+    let grouped = review(&ui);
+    assert_eq!(grouped["groups"], json!(["Film Looks"]));
+    // The .xmp twin of Synthetic Film holds the same values: in one
+    // group it is the same preset, imported once.
+    assert_eq!(grouped["to_import"], 2, "{grouped:#}");
+    run("preset_import.group", json!({ "group": "" })).expect("a group per pack");
+    assert_eq!(review(&ui)["groups"].as_array().expect("groups").len(), 2);
+
+    // Import: the presets, as one Library step.
+    run("preset_import.import", Value::Null).expect("import");
+    assert!(!state.get_open());
+    assert_eq!(review(&ui), Value::Null);
+    for path in &imported {
+        assert!(path.is_file(), "{} is missing", path.display());
+    }
+    assert!(!presets.join("Synthetic Pack/Synthetic Grain.json").exists());
+    let listed = crate::presets::inspect(&ui.app, &ui.editor)["folders"].clone();
+    assert!(
+        listed
+            .as_array()
+            .expect("folders")
+            .iter()
+            .any(|folder| folder["group"] == "Synthetic Camera Raw Pack"),
+        "{listed:#}"
+    );
+    assert_eq!(
+        app.global::<CullState>().get_undo_label(),
+        "Undo Import Lightroom Presets (3)"
+    );
+
+    // A second review finds them imported already.
+    run("preset_import.open", json!({ "path": fixtures })).expect("review again");
+    assert_eq!(review(&ui)["to_import"], 0);
+    assert!(failed(run("preset_import.import", Value::Null)));
+    run("preset_import.close", Value::Null).expect("close");
+    assert!(!state.get_open());
+    assert!(run("preset_import.import", Value::Null).is_err(), "closed");
+
+    // Undo removes them; redo writes them again.
+    run("library.undo", json!({})).expect("undo");
+    for path in &imported {
+        assert!(!path.exists(), "{} is still there", path.display());
+    }
+    assert!(
+        !crate::presets::inspect(&ui.app, &ui.editor)["folders"]
+            .as_array()
+            .expect("folders")
+            .iter()
+            .any(|folder| folder["group"] == "Synthetic Camera Raw Pack")
+    );
+    run("library.redo", json!({})).expect("redo");
+    for path in &imported {
+        assert!(path.is_file(), "{} was not restored", path.display());
+    }
+
+    drop(installed);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

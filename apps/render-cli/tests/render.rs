@@ -429,3 +429,42 @@ fn cli_mask_darkens_the_top_and_leaves_the_bottom() {
     assert_eq!(narrowed[bottom..], plain[bottom..], "below the gradient");
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
+
+#[test]
+fn cli_imports_lightroom_presets_after_a_dry_run() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/preset-import/tests/fixtures/Synthetic Pack");
+    let root = std::env::temp_dir().join(format!("pwl175-cli-presets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pwl = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pwl"))
+            .args(["presets", "import"])
+            .arg(&fixtures)
+            .arg("--to")
+            .arg(&root)
+            .args(extra)
+            .output()
+            .expect("pwl runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    let dry = pwl(&["--dry-run"]);
+    assert!(
+        dry.contains("3 presets found, 2 to import into 1 group"),
+        "{dry}"
+    );
+    assert!(dry.contains("Grain: 1 preset"), "{dry}");
+    assert!(!root.exists(), "a dry run writes nothing");
+    let written = pwl(&[]);
+    assert!(written.contains("wrote 2 presets"), "{written}");
+    let folder = root.join("Presets/Synthetic Pack");
+    assert!(folder.join("Synthetic Film.json").is_file());
+    assert!(folder.join("Synthetic Fade.json").is_file());
+    assert!(pwl(&[]).contains("wrote 0 presets"));
+    let rejected = Command::new(env!("CARGO_BIN_EXE_pwl"))
+        .args(["presets", "import", "--dry-run"])
+        .status()
+        .expect("pwl runs");
+    assert_eq!(rejected.code(), Some(2), "a missing PATH is a usage error");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -14,7 +14,9 @@
 //! caption, creator and copyright in one catalog transaction, and links
 //! each photo to its Lightroom image (id and UUID, keyword and collection
 //! paths with Lightroom's item ids). Virtual copies and unsupported formats
-//! are reported and skipped; develop settings are not read.
+//! are reported and skipped; develop settings are not imported, but
+//! [`develop_settings`] reads an image's through the Lightroom-field
+//! mapping that preset import uses (#175), for comparisons.
 //!
 //! Since #228 step 4 the import also brings Lightroom's keyword tree (the
 //! keywords applied in Lightroom with their parents, synonyms and export
@@ -47,7 +49,7 @@ mod xmp;
 pub use backfill::{Backfill, BackfillReport, BackfillRun, BackfillSource, backfill_keywords};
 pub use catalog::{
     Catalog, Collection, CollectionCounts, CollectionKind, ExportFlags, Image, Keyword, ReadError,
-    Root, SmartRule, read_only_uri, smart_rules,
+    Root, SmartRule, develop_settings, read_only_uri, smart_rules,
 };
 pub use labels::{LABEL_NAMES, color_label, color_name};
 pub use plan::{
