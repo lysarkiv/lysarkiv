@@ -388,7 +388,10 @@ fn amount_note(switched: &[&str]) -> String {
     if switched.is_empty() {
         String::new()
     } else {
-        format!("Applied fully at any amount: {}", switched.join(", "))
+        format!(
+            "Applied fully at any amount above 0: {}",
+            switched.join(", ")
+        )
     }
 }
 

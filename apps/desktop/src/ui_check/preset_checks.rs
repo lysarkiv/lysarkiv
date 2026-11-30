@@ -933,10 +933,17 @@ fn the_amount_names_what_switches_at_any_amount() {
     let switched = panel(&ui);
     assert_eq!(
         switched["amount_note"],
-        "Applied fully at any amount: Black & White"
+        "Applied fully at any amount above 0: Black & White"
     );
     assert!(widgets::find(&app, "preset.amount.note").is_ok());
     ui.snapshot("presets-amount-note");
+    // At 0 % nothing is applied, but the note still warns before a drag.
+    run("develop.preset.amount", json!({ "amount": 0 })).expect("amount");
+    ui.render();
+    let none = panel(&ui);
+    assert_eq!(none["amount"], 0.0);
+    assert_eq!(none["amount_note"], switched["amount_note"]);
+    assert!(widgets::find(&app, "preset.amount.note").is_ok());
 
     drop(installed);
     let _ = std::fs::remove_dir_all(&workspace);

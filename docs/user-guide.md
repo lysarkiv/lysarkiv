@@ -1088,7 +1088,8 @@ rest of the preset still applies).
   that replaces the photo's other LUT) are the preset's at any Amount
   above 0, so a black & white preset turns a colour photo grey even at
   1 % (its mix sliders still fade); a line under the slider names them,
-  such as "Applied fully at any amount: Black & White".
+  such as "Applied fully at any amount above 0: Black & White", and stays
+  at 0 % so it warns you before you drag.
 - **L** goes to the section (opening it, and the side panel, if needed)
   and puts the keys in its filter: type to filter the presets by name,
   **Up**/**Down** to preview them one by one, **Left**/**Right** to close
