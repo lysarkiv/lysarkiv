@@ -133,6 +133,17 @@ enum LibraryStep {
     Relink(relink::RelinkStep),
     /// Photos removed from the catalog (#227 step 4).
     Remove(relink::RemoveStep),
+    /// Lightroom develop presets imported as PWL presets (#175).
+    PresetImport(PresetImportStep),
+}
+
+/// The preset files a Lightroom preset import wrote (#175). Undo removes
+/// those still as written; redo writes them again where nothing has taken
+/// their place.
+#[derive(Clone, Debug, PartialEq)]
+struct PresetImportStep {
+    label: String,
+    written: Vec<preset_import::Written>,
 }
 
 /// The photos a Lightroom import changed, before and after: their culling
@@ -169,6 +180,7 @@ impl LibraryStep {
             Self::Keywords(step) => &step.label,
             Self::Relink(step) => &step.label,
             Self::Remove(step) => &step.label,
+            Self::PresetImport(step) => &step.label,
         }
     }
 
@@ -203,7 +215,8 @@ impl LibraryStep {
             | Self::Collection(_)
             | Self::Keywords(_)
             | Self::Relink(_)
-            | Self::Remove(_) => 0,
+            | Self::Remove(_)
+            | Self::PresetImport(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
         match skipped {
@@ -214,6 +227,16 @@ impl LibraryStep {
     }
 }
 
+/// A preset import's undo or redo label, with the presets changed since
+/// that it left alone.
+fn presets_kept_label(label: String, kept: Option<usize>, how: &str) -> String {
+    match kept {
+        None | Some(0) => label,
+        Some(1) => format!("{label} (1 preset changed since was {how})"),
+        Some(count) => format!("{label} ({count} presets changed since were {how})"),
+    }
+}
+
 /// What a Library undo or redo did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Undone {
@@ -221,6 +244,9 @@ pub struct Undone {
     /// Photos whose develop settings changed: the Develop view reloads its
     /// photo if it is one of them.
     pub settings_changed: Vec<PhotoId>,
+    /// The presets folder changed (a preset import, #175): the presets
+    /// are read again.
+    pub presets_changed: bool,
 }
 
 /// A descriptive field being typed in the Info panel, for the photos it
@@ -1624,6 +1650,7 @@ impl LibraryController {
             return Ok(None);
         };
         let mut kept = TreeUndone::default();
+        let mut presets_kept = None;
         let photos = match &step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.before)?;
@@ -1658,13 +1685,18 @@ impl LibraryController {
                 self.undo_remove(step)?;
                 Vec::new()
             }
+            LibraryStep::PresetImport(step) => {
+                presets_kept = Some(preset_import::remove_written(&step.written));
+                Vec::new()
+            }
         };
         self.history.undone();
         self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
-            label: step.kept_label(photos.len(), kept),
+            label: presets_kept_label(step.kept_label(photos.len(), kept), presets_kept, "kept"),
             settings_changed: photos,
+            presets_changed: presets_kept.is_some(),
         }))
     }
 
@@ -1674,6 +1706,7 @@ impl LibraryController {
             return Ok(None);
         };
         let kept = TreeUndone::default();
+        let mut presets_kept = None;
         let photos = match &step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.after)?;
@@ -1708,13 +1741,22 @@ impl LibraryController {
                 self.redo_remove(step)?;
                 Vec::new()
             }
+            LibraryStep::PresetImport(step) => {
+                presets_kept = Some(preset_import::restore_written(&step.written)?);
+                Vec::new()
+            }
         };
         self.history.redone();
         self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
-            label: step.kept_label(photos.len(), kept),
+            label: presets_kept_label(
+                step.kept_label(photos.len(), kept),
+                presets_kept,
+                "left as is",
+            ),
             settings_changed: photos,
+            presets_changed: presets_kept.is_some(),
         }))
     }
 
@@ -1759,6 +1801,19 @@ impl LibraryController {
         }));
         self.update_ui();
         Ok(Some(label))
+    }
+
+    /// Records a Lightroom preset import (#175), the preset files it wrote,
+    /// as one undo step.
+    pub fn presets_imported(&mut self, label: &str, written: Vec<preset_import::Written>) {
+        if written.is_empty() {
+            return;
+        }
+        self.record_step(LibraryStep::PresetImport(PresetImportStep {
+            label: label.to_owned(),
+            written,
+        }));
+        self.update_ui();
     }
 
     /// An import added photos or catalogued folders (#227 step 5): FOLDERS,

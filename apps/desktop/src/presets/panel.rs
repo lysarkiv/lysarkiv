@@ -648,7 +648,7 @@ fn focusable(app: &AppWindow) -> bool {
 }
 
 impl Ui {
-    fn live(&self) -> Option<Live> {
+    pub(super) fn live(&self) -> Option<Live> {
         Some(Live {
             app: self.app.upgrade()?,
             library: self.library.upgrade()?,
@@ -666,7 +666,7 @@ impl Live {
         publish_rows(&self.app, &self.editor);
     }
 
-    fn run(&self, id: &str, params: &Value) -> Result<(), String> {
+    pub(super) fn run(&self, id: &str, params: &Value) -> Result<(), String> {
         self.editor
             .commands
             .execute(id, params)
@@ -1346,12 +1346,13 @@ pub fn install_panel(
             live.row_action(index, &action);
         }
     });
-    let handle = ui;
+    let handle = ui.clone();
     state.on_rename(move |index, to| {
         if let Some(live) = handle.live() {
             live.rename_row(index, &to);
         }
     });
+    super::import::install(app, &ui);
     publish_rows(app, editor);
 }
 

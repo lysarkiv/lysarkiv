@@ -1,0 +1,14 @@
+-- A synthetic develop preset for PWL's tests (#175) that uses only tools PWL
+-- does not have yet: nothing to import.
+s = {
+	title = "Synthetic Grain",
+	type = "Develop",
+	value = {
+		settings = {
+			GrainAmount = 30,
+			GrainSize = 40,
+			SplitToningShadowHue = 210,
+			SplitToningShadowSaturation = 12,
+		},
+	},
+}

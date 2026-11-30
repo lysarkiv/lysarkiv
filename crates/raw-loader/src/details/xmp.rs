@@ -291,6 +291,81 @@ fn unescape(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// A property of an XMP packet as written, for readers of other
+/// namespaces (Lightroom's develop presets, #175): its namespace URI and
+/// local name, and its value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XmpProperty {
+    pub namespace: String,
+    pub name: String,
+    pub value: XmpValue,
+}
+
+/// An [`XmpProperty`]'s value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum XmpValue {
+    /// A simple value, from an attribute or an element's text.
+    Text(String),
+    /// An `rdf:Seq` or `rdf:Bag`, in order.
+    List(Vec<String>),
+    /// An `rdf:Alt`: `(xml:lang, text)` pairs.
+    Alternative(Vec<(String, String)>),
+    /// A structure, resource or other value this reader does not open.
+    Structure,
+}
+
+/// Every top-level property of every `rdf:Description` directly under
+/// `rdf:RDF`, in document order, without descending into structured
+/// values (so a structure's own fields are not mistaken for the
+/// description's). `None` when the packet is malformed or oversized.
+pub(crate) fn properties(packet: &[u8]) -> Option<Vec<XmpProperty>> {
+    if packet.len() > MAX_XMP {
+        return None;
+    }
+    let packet = packet.strip_prefix(b"\xef\xbb\xbf").unwrap_or(packet);
+    let root = parse(std::str::from_utf8(packet).ok()?)?;
+    let mut found = Vec::new();
+    top_level(&root, &mut found);
+    Some(found)
+}
+
+fn top_level(element: &Element, found: &mut Vec<XmpProperty>) {
+    if element.name.is(RDF, "RDF") {
+        for description in element
+            .elements()
+            .filter(|child| child.name.is(RDF, "Description"))
+        {
+            for (name, value) in &description.attributes {
+                if name.namespace != RDF && name.namespace != XML && !name.namespace.is_empty() {
+                    found.push(XmpProperty {
+                        namespace: name.namespace.clone(),
+                        name: name.local.clone(),
+                        value: XmpValue::Text(value.clone()),
+                    });
+                }
+            }
+            for child in description.elements() {
+                found.push(XmpProperty {
+                    namespace: child.name.namespace.clone(),
+                    name: child.name.local.clone(),
+                    value: match value(child) {
+                        Some(Value::Text(text)) => XmpValue::Text(text),
+                        Some(Value::List(list)) => XmpValue::List(list),
+                        Some(Value::Alternative(alternatives)) => {
+                            XmpValue::Alternative(alternatives)
+                        }
+                        None => XmpValue::Structure,
+                    },
+                });
+            }
+        }
+        return;
+    }
+    for child in element.elements() {
+        top_level(child, found);
+    }
+}
+
 #[derive(Debug)]
 enum Value {
     Text(String),
@@ -475,6 +550,44 @@ pub(crate) mod tests {
             Some("Brooklyn Bridge, New York, USA")
         );
         assert_eq!(descriptive.location.country_code.as_deref(), Some("USA"));
+    }
+
+    #[test]
+    fn properties_are_the_top_level_ones_in_order_with_structures_unopened() {
+        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:s="urn:example:s/" s:Amount="+12" s:Name="Top">
+  <s:Points><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>64, 70</rdf:li></rdf:Seq></s:Points>
+  <s:Title><rdf:Alt><rdf:li xml:lang="x-default">Look</rdf:li></rdf:Alt></s:Title>
+  <s:Look><rdf:Description s:Name="Inner"/></s:Look>
+  <s:Plain>7</s:Plain>
+ </rdf:Description>
+</rdf:RDF></x:xmpmeta>"#;
+        let found = properties(packet.as_bytes()).expect("packet");
+        let named: Vec<(&str, &XmpValue)> = found
+            .iter()
+            .map(|property| {
+                assert_eq!(property.namespace, "urn:example:s/");
+                (property.name.as_str(), &property.value)
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("Amount", &XmpValue::Text("+12".to_owned())),
+                ("Name", &XmpValue::Text("Top".to_owned())),
+                (
+                    "Points",
+                    &XmpValue::List(vec!["0, 0".to_owned(), "64, 70".to_owned()])
+                ),
+                (
+                    "Title",
+                    &XmpValue::Alternative(vec![("x-default".to_owned(), "Look".to_owned())])
+                ),
+                ("Look", &XmpValue::Structure),
+                ("Plain", &XmpValue::Text("7".to_owned())),
+            ]
+        );
+        assert_eq!(properties(b"<a>"), None);
     }
 
     #[test]

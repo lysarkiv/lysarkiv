@@ -13,6 +13,9 @@
 //!   LUT shelf, so the preset works in any catalog.
 //! - **Rename, delete, import, export** work on the files; a preset that
 //!   cannot be read is listed with why and never rewritten.
+//! - **Import Lightroom Presets…** (in [`import`], #175) converts
+//!   Lightroom and Camera Raw develop presets after a dry-run review, as
+//!   one Library undo step.
 //!
 //! The folder is the per-user data folder's (the default catalog's)
 //! unless `--presets-root` names another; without a window (tests,
@@ -23,6 +26,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+mod import;
 mod panel;
 
 pub use panel::{install_panel, publish_rows, sync_state};
@@ -56,6 +60,8 @@ pub struct PresetController {
     applied: Option<(PathBuf, PresetApplication)>,
     /// The Presets section's state (#188, step 2).
     panel: panel::PanelState,
+    /// Import Lightroom Presets…'s review, while it is open (#175).
+    import: Option<import::Review>,
 }
 
 impl PresetController {
@@ -69,6 +75,7 @@ impl PresetController {
         }
         self.applied = None;
         self.panel = panel::PanelState::default();
+        self.import = None;
         self.refresh();
     }
 
@@ -130,6 +137,7 @@ pub fn inspect(app: &AppWindow, editor: &Editor) -> Value {
         "shelf": presets.store.as_ref().map(|store| store.shelf_dir().display().to_string()),
         "folders": folders,
         "applied": applied,
+        "import": import::inspect(editor),
         "groups": PresetGroup::all()
             .into_iter()
             .map(|group| json!({
@@ -383,6 +391,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             )
         }),
     );
+    import::register(&ui, registry);
     panel::register(&ui, registry);
 }
 

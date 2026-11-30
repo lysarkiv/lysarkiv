@@ -83,6 +83,18 @@ pub fn pick_preset_file() -> Result<Option<PathBuf>, String> {
     )
 }
 
+/// Asks the user for Lightroom or Camera Raw develop presets to import
+/// (#175): a `.lrtemplate` or `.xmp` file, or a folder of them.
+pub fn pick_lightroom_presets() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Review",
+        "Choose a Lightroom preset (.lrtemplate or .xmp) or a folder of them. They are \
+         read, never changed; you review the import before anything is written.",
+        Choose::FileOrFolder,
+        None,
+    )
+}
+
 /// Asks the user for the folder a preset is exported to (#188).
 pub fn pick_preset_export_folder() -> Result<Option<PathBuf>, String> {
     choose(
@@ -98,6 +110,7 @@ pub fn pick_preset_export_folder() -> Result<Option<PathBuf>, String> {
 enum Choose {
     Folder { can_create: bool },
     File,
+    FileOrFolder,
 }
 
 #[cfg(target_os = "macos")]
@@ -113,9 +126,8 @@ fn choose(
 
     let main_thread = MainThreadMarker::new().ok_or("the picker must run on the main thread")?;
     let panel = NSOpenPanel::openPanel(main_thread);
-    let folder = matches!(what, Choose::Folder { .. });
-    panel.setCanChooseDirectories(folder);
-    panel.setCanChooseFiles(!folder);
+    panel.setCanChooseDirectories(!matches!(what, Choose::File));
+    panel.setCanChooseFiles(!matches!(what, Choose::Folder { .. }));
     panel.setAllowsMultipleSelection(false);
     panel.setCanCreateDirectories(matches!(what, Choose::Folder { can_create: true }));
     panel.setPrompt(Some(&NSString::from_str(prompt)));
@@ -145,7 +157,9 @@ fn choose(
         Choose::Folder { .. } => {
             "no native folder picker on this platform yet: pass a folder on the command line"
         }
-        Choose::File => "no native file picker on this platform yet: pass a path to the command",
+        Choose::File | Choose::FileOrFolder => {
+            "no native file picker on this platform yet: pass a path to the command"
+        }
     }
     .into())
 }

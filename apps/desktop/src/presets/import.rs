@@ -1,0 +1,711 @@
+//! Presets ⋯ ▸ Import Lightroom Presets… (#175): Lightroom and Camera Raw
+//! develop presets (`.lrtemplate`, `.xmp`) converted into PWL presets by
+//! `preset-import`, after a dry-run review.
+//!
+//! `preset_import.open` reads the file or folder (read only) and opens the
+//! review: per pack (folder) its presets and what importing does with
+//! each, the fields of the one preset opened and what became of each, and
+//! the tools PWL does not have yet. `preset_import.group` imports every
+//! preset into one group instead of its pack's. `preset_import.import`
+//! writes the presets as one Library undo step (Photo ▸ Undo Library
+//! Step, or ⌘Z in the Library), like a Lightroom catalog import.
+
+use std::path::{Path, PathBuf};
+
+use preset_import::{Action, Outcome, Plan, Planned};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+use super::{Live, Ui};
+use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
+use crate::{AppWindow, Editor, PresetImportCount, PresetImportRow, PresetImportState};
+
+/// The review while it is open.
+#[derive(Debug)]
+pub struct Review {
+    source: PathBuf,
+    plan: Plan,
+    /// The group typed; blank imports each pack into its own.
+    group: String,
+    /// The groups shown open, and the preset (its plan index) whose fields
+    /// are shown.
+    open_groups: Vec<String>,
+    open_preset: Option<usize>,
+}
+
+/// What a row of the review is.
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    Group(String),
+    Preset(usize),
+    Field,
+}
+
+impl Review {
+    fn group(&self) -> Option<&str> {
+        Some(self.group.trim()).filter(|group| !group.is_empty())
+    }
+
+    /// The groups the presets go into, in order.
+    fn groups(&self) -> Vec<&str> {
+        let mut groups: Vec<&str> = Vec::new();
+        for item in &self.plan.items {
+            if !groups.contains(&item.group.as_str()) {
+                groups.push(&item.group);
+            }
+        }
+        groups
+    }
+
+    /// The rows: each group's heading, its presets while it is open, and
+    /// the open preset's fields.
+    fn rows(&self) -> Vec<(Row, PresetImportRow)> {
+        let mut rows = Vec::new();
+        for group in self.groups() {
+            let items: Vec<(usize, &Planned)> = self
+                .plan
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.group == group)
+                .collect();
+            let expanded = self.open_groups.iter().any(|open| open == group);
+            let imports = items
+                .iter()
+                .filter(|(_, item)| item.action.imports())
+                .count();
+            rows.push((
+                Row::Group(group.to_owned()),
+                PresetImportRow {
+                    kind: "group".into(),
+                    label: group.into(),
+                    status: counted(items.len(), "preset", "presets").into(),
+                    detail: format!("{imports} to import").into(),
+                    expanded,
+                    ..PresetImportRow::default()
+                },
+            ));
+            if !expanded {
+                continue;
+            }
+            for (index, item) in items {
+                let open = self.open_preset == Some(index);
+                rows.push((Row::Preset(index), preset_row(item, open)));
+                if let Some(conversion) = item.conversion.as_ref().filter(|_| open) {
+                    for field in &conversion.fields {
+                        rows.push((
+                            Row::Field,
+                            PresetImportRow {
+                                kind: "field".into(),
+                                label: field.field.as_str().into(),
+                                value: field.value.as_str().into(),
+                                status: field.outcome.kind().into(),
+                                detail: field.outcome.detail().into(),
+                                warn: matches!(field.outcome, Outcome::Skipped(_)),
+                                ..PresetImportRow::default()
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    fn counts(&self) -> Vec<PresetImportCount> {
+        let items = &self.plan.items;
+        let packs = {
+            let mut packs: Vec<&str> = items.iter().map(|item| item.pack.as_str()).collect();
+            packs.sort_unstable();
+            packs.dedup();
+            packs.len()
+        };
+        let count = |label: &str, value: usize, detail: String| PresetImportCount {
+            label: label.into(),
+            value: value.to_string().into(),
+            detail: detail.into(),
+        };
+        let mut counts = vec![count(
+            "Found",
+            items.len(),
+            format!("in {}", counted(packs, "pack", "packs")),
+        )];
+        let to_import = self.plan.to_import();
+        let groups = self.plan.groups();
+        counts.push(count(
+            "To import",
+            to_import,
+            match groups.as_slice() {
+                [] => String::new(),
+                [group] => format!("into “{group}”"),
+                groups => format!("into {} groups", groups.len()),
+            },
+        ));
+        let renamed = items
+            .iter()
+            .filter(|item| matches!(item.action, Action::Rename { .. }))
+            .count();
+        if renamed > 0 {
+            counts.push(count(
+                "Renamed",
+                renamed,
+                "a different preset already has the name".to_owned(),
+            ));
+        }
+        for (label, detail, matches) in [
+            (
+                "Already imported",
+                "the group has the same preset",
+                (|action: &Action| matches!(action, Action::AlreadyImported))
+                    as fn(&Action) -> bool,
+            ),
+            (
+                "Nothing to import",
+                "only tools PWL does not have yet, or nothing",
+                |action| matches!(action, Action::Empty),
+            ),
+            ("Cannot read", "see their rows", |action| {
+                matches!(action, Action::Unreadable(_))
+            }),
+        ] {
+            let found = items.iter().filter(|item| matches(&item.action)).count();
+            if found > 0 {
+                counts.push(count(label, found, detail.to_owned()));
+            }
+        }
+        if self.plan.truncated {
+            counts.push(PresetImportCount {
+                label: "Stopped".into(),
+                value: "".into(),
+                detail: format!(
+                    "at {} files or {} folder levels",
+                    preset_import::MAX_FILES,
+                    preset_import::MAX_FOLDER_DEPTH
+                )
+                .into(),
+            });
+        }
+        counts
+    }
+
+    fn import_label(&self) -> String {
+        match self.plan.to_import() {
+            1 => "Import 1 Preset".to_owned(),
+            count => format!("Import {count} Presets"),
+        }
+    }
+
+    /// The Library step's label.
+    fn step_label(&self) -> String {
+        let mut imported = self.plan.items.iter().filter(|item| item.action.imports());
+        match (imported.next(), imported.next()) {
+            (Some(item), None) => format!("Import Lightroom Preset “{}”", item.name),
+            _ => format!("Import Lightroom Presets ({})", self.plan.to_import()),
+        }
+    }
+}
+
+fn counted(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {many}"),
+    }
+}
+
+fn preset_row(item: &Planned, open: bool) -> PresetImportRow {
+    let (status, mut detail) = match &item.action {
+        Action::Import => ("import", String::new()),
+        Action::Rename { from } => ("import", format!("as “{}”, not “{from}” · ", item.name)),
+        Action::AlreadyImported => ("already imported", String::new()),
+        Action::Empty => ("nothing to import", String::new()),
+        Action::Unreadable(why) => ("cannot read", why.clone()),
+    };
+    if let Some(conversion) = &item.conversion {
+        let counts = conversion.counts();
+        let parts: Vec<String> = [
+            (counts.mapped, "mapped"),
+            (counts.approximated, "approximated"),
+            (counts.skipped, "skipped"),
+            (counts.neutral, "neutral"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, kind)| format!("{count} {kind}"))
+        .collect();
+        detail.push_str(&parts.join(" · "));
+    }
+    PresetImportRow {
+        kind: "preset".into(),
+        label: item.title.as_str().into(),
+        status: status.into(),
+        detail: detail.into(),
+        expanded: open,
+        warn: matches!(item.action, Action::Unreadable(_)),
+        ..PresetImportRow::default()
+    }
+}
+
+/// Shows the review (or closes it, without one).
+pub fn publish(app: &AppWindow, editor: &Editor) {
+    let presets = editor.presets.borrow();
+    let state = app.global::<PresetImportState>();
+    let Some(review) = presets.import.as_ref() else {
+        state.set_open(false);
+        return;
+    };
+    let rows: Vec<PresetImportRow> = review.rows().into_iter().map(|(_, row)| row).collect();
+    let missing: Vec<PresetImportCount> = review
+        .plan
+        .missing_tools()
+        .into_iter()
+        .map(|usage| PresetImportCount {
+            label: usage.tool.label().into(),
+            value: usage.presets.to_string().into(),
+            detail: if usage.presets == 1 {
+                "preset uses it".into()
+            } else {
+                "presets use it".into()
+            },
+        })
+        .collect();
+    let source_name = review
+        .source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| review.source.display().to_string());
+    let source_path = review
+        .source
+        .parent()
+        .map(|parent| parent.display().to_string())
+        .unwrap_or_default();
+    let packs: Vec<&str> = {
+        let mut packs: Vec<&str> = review
+            .plan
+            .items
+            .iter()
+            .map(|item| item.pack.as_str())
+            .collect();
+        packs.dedup();
+        packs
+    };
+    state.set_source_name(source_name.into());
+    state.set_source_path(source_path.into());
+    state.set_counts(ModelRc::new(VecModel::from(review.counts())));
+    state.set_rows(ModelRc::new(VecModel::from(rows)));
+    state.set_missing(ModelRc::new(VecModel::from(missing)));
+    if state.get_group().as_str() != review.group {
+        state.set_group(review.group.as_str().into());
+    }
+    state.set_group_placeholder(
+        match packs.as_slice() {
+            [pack] => format!("The pack's own: {pack}"),
+            _ => "Each pack's own name".to_owned(),
+        }
+        .into(),
+    );
+    state.set_problem(
+        if review.plan.to_import() == 0 {
+            "Nothing to import: these presets are imported already, or hold nothing PWL has."
+        } else {
+            ""
+        }
+        .into(),
+    );
+    state.set_import_label(review.import_label().into());
+    state.set_open(true);
+}
+
+/// The review for `ui.inspect`.
+pub fn inspect(editor: &Editor) -> Value {
+    let presets = editor.presets.borrow();
+    let Some(review) = presets.import.as_ref() else {
+        return Value::Null;
+    };
+    let items: Vec<Value> = review
+        .plan
+        .items
+        .iter()
+        .map(|item| {
+            json!({
+                "file": item.source.file_name().map(|name| name.to_string_lossy().into_owned()),
+                "format": item.format.label(),
+                "pack": item.pack,
+                "group": item.group,
+                "name": item.name,
+                "action": item.action.label(),
+                "imports": item.action.imports(),
+                "counts": item.conversion.as_ref().map(|conversion| {
+                    let counts = conversion.counts();
+                    json!({
+                        "mapped": counts.mapped,
+                        "approximated": counts.approximated,
+                        "skipped": counts.skipped,
+                        "neutral": counts.neutral,
+                        "ignored": counts.ignored,
+                    })
+                }),
+                "missing_tools": item.conversion.as_ref().map(|conversion| {
+                    conversion.missing_tools().iter().map(|tool| tool.label()).collect::<Vec<_>>()
+                }),
+            })
+        })
+        .collect();
+    let rows: Vec<Value> = review
+        .rows()
+        .into_iter()
+        .map(|(_, row)| {
+            json!({
+                "kind": row.kind.as_str(),
+                "label": row.label.as_str(),
+                "value": row.value.as_str(),
+                "status": row.status.as_str(),
+                "detail": row.detail.as_str(),
+                "expanded": row.expanded,
+            })
+        })
+        .collect();
+    json!({
+        "source": review.source.display().to_string(),
+        "group": review.group,
+        "to_import": review.plan.to_import(),
+        "groups": review.plan.groups(),
+        "items": items,
+        "rows": rows,
+        "missing_tools": review.plan.missing_tools().iter().map(|usage| json!({
+            "tool": usage.tool.label(),
+            "presets": usage.presets,
+        })).collect::<Vec<_>>(),
+        "import_label": review.import_label(),
+    })
+}
+
+/// Registers the `preset_import.*` commands.
+pub(super) fn register(ui: &Ui, registry: &Registry) {
+    registry.register(
+        CommandSpec::new(
+            "preset_import.open",
+            "Import Lightroom Presets…",
+            "Reads Lightroom or Camera Raw develop presets (.lrtemplate, .xmp; a file, or \
+             a folder read recursively) without running or changing them, and opens the \
+             review: what importing does with each preset, what became of each of its \
+             fields, and the tools PWL does not have yet. Nothing is written until \
+             preset_import.import.",
+        )
+        .param(ParamSpec::optional(
+            "path",
+            ParamKind::Text,
+            "The preset file or folder; without it, a picker asks.",
+        ))
+        .param(ParamSpec::optional(
+            "group",
+            ParamKind::Text,
+            "Import every preset into this group; by default each pack (its folder, or \
+             a Camera Raw preset's own group) becomes a group.",
+        )),
+        || true,
+        ui.run(|ui, params| {
+            let path = match params.text("path") {
+                Some(path) => PathBuf::from(path),
+                None => match crate::library::picker::pick_lightroom_presets() {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return Ok(()),
+                    Err(error) => return ui.fail(error),
+                },
+            };
+            ui.open_import(&path, params.text("group"))
+        }),
+    );
+    let reviewing = ui.when(|app| app.global::<PresetImportState>().get_open());
+    registry.register(
+        CommandSpec::new(
+            "preset_import.group",
+            "Import Lightroom Presets into Group",
+            "Imports every preset of the review into one group; \"\" puts each into its \
+             pack's own.",
+        )
+        .param(ParamSpec::required("group", ParamKind::Text, "The group.")),
+        ui.when(|app| app.global::<PresetImportState>().get_open()),
+        ui.run(|ui, params| {
+            ui.import_group(params.text("group").unwrap_or_default());
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "preset_import.toggle",
+            "Open or Close a Review Row",
+            "Opens or closes a group (its presets) or a preset (its fields) of the review, \
+             by its row index in ui.inspect's presets.import.rows.",
+        )
+        .param(ParamSpec::required(
+            "row",
+            ParamKind::Integer {
+                min: 0,
+                max: i64::from(i32::MAX),
+            },
+            "The row.",
+        )),
+        ui.when(|app| app.global::<PresetImportState>().get_open()),
+        ui.run(|ui, params| ui.toggle_import_row(params.integer("row").unwrap_or(0) as usize)),
+    );
+    registry.register(
+        CommandSpec::new(
+            "preset_import.import",
+            "Import the Reviewed Presets",
+            "Writes the presets the review imports, as one Library undo step, and closes \
+             the review.",
+        ),
+        reviewing,
+        ui.run(Live::confirm_import),
+    );
+    registry.register(
+        CommandSpec::new(
+            "preset_import.close",
+            "Close the Preset Import Review",
+            "Closes the review without writing anything.",
+        ),
+        ui.when(|app| app.global::<PresetImportState>().get_open()),
+        ui.run(|ui, _| {
+            ui.close_import();
+            Ok(())
+        }),
+    );
+}
+
+/// Connects the review's callbacks.
+pub(super) fn install(app: &AppWindow, ui: &Ui) {
+    let state = app.global::<PresetImportState>();
+    let handle = ui.clone();
+    state.on_toggle(move |row| {
+        if let Some(live) = handle.live() {
+            let _ = live.run("preset_import.toggle", &json!({ "row": row }));
+        }
+    });
+    let handle = ui.clone();
+    state.on_group_edited(move |group| {
+        if let Some(live) = handle.live() {
+            let _ = live.run("preset_import.group", &json!({ "group": group.as_str() }));
+        }
+    });
+    let handle = ui.clone();
+    state.on_confirm(move || {
+        if let Some(live) = handle.live() {
+            let _ = live.run("preset_import.import", &Value::Null);
+        }
+    });
+    let handle = ui.clone();
+    state.on_cancel(move || {
+        if let Some(live) = handle.live() {
+            let _ = live.run("preset_import.close", &Value::Null);
+        }
+    });
+}
+
+impl Live {
+    fn publish_import(&self) {
+        publish(&self.app, &self.editor);
+    }
+
+    fn open_import(&self, path: &Path, group: Option<&str>) -> Result<(), String> {
+        let store = match self.store() {
+            Ok(store) => store,
+            Err(error) => return self.fail(error),
+        };
+        let path = &path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let group = group.map(str::trim).unwrap_or_default().to_owned();
+        let group_asked = Some(group.as_str()).filter(|group| !group.is_empty());
+        let plan = match preset_import::plan(path, &store, group_asked) {
+            Ok(plan) => plan,
+            Err(error) => return self.fail(error),
+        };
+        if plan.items.is_empty() {
+            return self.fail(format!(
+                "{} has no Lightroom presets (.lrtemplate, .xmp)",
+                path.display()
+            ));
+        }
+        let mut review = Review {
+            source: path.to_path_buf(),
+            plan,
+            group,
+            open_groups: Vec::new(),
+            open_preset: None,
+        };
+        // One group opens with its presets, and a lone preset with its
+        // fields; many stay closed, a line each.
+        if let [only] = review.groups().as_slice() {
+            review.open_groups.push((*only).to_owned());
+        }
+        if review.plan.items.len() == 1 {
+            review.open_preset = Some(0);
+        }
+        let found = review.plan.items.len();
+        self.editor.presets.borrow_mut().import = Some(review);
+        self.publish_import();
+        self.report(format!(
+            "Import Lightroom Presets: {} to review",
+            counted(found, "preset", "presets")
+        ));
+        Ok(())
+    }
+
+    fn import_group(&self, group: &str) {
+        let Ok(store) = self.store() else {
+            return;
+        };
+        let mut presets = self.editor.presets.borrow_mut();
+        let Some(review) = presets.import.as_mut() else {
+            return;
+        };
+        review.group = group.to_owned();
+        let asked = review.group().map(str::to_owned);
+        review.plan.regroup(&store, asked.as_deref());
+        let groups: Vec<String> = review.groups().into_iter().map(str::to_owned).collect();
+        review.open_groups.retain(|open| groups.contains(open));
+        if let [only] = groups.as_slice()
+            && review.open_groups.is_empty()
+        {
+            review.open_groups.push(only.clone());
+        }
+        drop(presets);
+        self.publish_import();
+    }
+
+    fn toggle_import_row(&self, index: usize) -> Result<(), String> {
+        let mut presets = self.editor.presets.borrow_mut();
+        let Some(review) = presets.import.as_mut() else {
+            return Err("the review is not open".to_owned());
+        };
+        let rows = review.rows();
+        let Some((row, _)) = rows.get(index) else {
+            return Err(format!("no row {index}; the review has {}", rows.len()));
+        };
+        match row {
+            Row::Group(group) => {
+                if let Some(at) = review.open_groups.iter().position(|open| open == group) {
+                    review.open_groups.remove(at);
+                } else {
+                    review.open_groups.push(group.clone());
+                }
+            }
+            Row::Preset(preset) => {
+                review.open_preset = (review.open_preset != Some(*preset)).then_some(*preset);
+            }
+            Row::Field => return Ok(()),
+        }
+        drop(presets);
+        self.publish_import();
+        Ok(())
+    }
+
+    fn close_import(&self) {
+        self.editor.presets.borrow_mut().import = None;
+        self.publish_import();
+    }
+
+    fn confirm_import(&self, _: &crate::commands::Params) -> Result<(), String> {
+        let store = match self.store() {
+            Ok(store) => store,
+            Err(error) => return self.fail(error),
+        };
+        let mut presets = self.editor.presets.borrow_mut();
+        let Some(review) = presets.import.as_mut() else {
+            return Err("the review is not open".to_owned());
+        };
+        // The presets folder may have changed since the review opened.
+        let asked = review.group().map(str::to_owned);
+        review.plan.regroup(&store, asked.as_deref());
+        if review.plan.to_import() == 0 {
+            drop(presets);
+            self.publish_import();
+            return self.fail("nothing to import");
+        }
+        let label = review.step_label();
+        let groups = review.plan.groups();
+        let (written, failed) = preset_import::apply(&review.plan, &store);
+        presets.import = None;
+        drop(presets);
+        let count = written.len();
+        self.library.borrow_mut().presets_imported(&label, written);
+        self.publish_import();
+        self.refresh();
+        if let Some(error) = failed {
+            return self.fail(format!(
+                "imported {}, then stopped: {error}",
+                counted(count, "preset", "presets")
+            ));
+        }
+        self.report(format!(
+            "Imported {} into {}",
+            counted(count, "Lightroom preset", "Lightroom presets"),
+            match groups.as_slice() {
+                [group] => format!("“{group}”"),
+                groups => format!("{} groups", groups.len()),
+            }
+        ));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures")
+    }
+
+    fn review() -> Review {
+        let store = develop_settings::presets::PresetStore::in_dir(
+            &std::env::temp_dir().join(format!("pwl175-desktop-review-{}", std::process::id())),
+        );
+        Review {
+            source: fixtures(),
+            plan: preset_import::plan(&fixtures(), &store, None).expect("plan"),
+            group: String::new(),
+            open_groups: Vec::new(),
+            open_preset: None,
+        }
+    }
+
+    fn labels(review: &Review) -> Vec<String> {
+        review
+            .rows()
+            .into_iter()
+            .map(|(_, row)| format!("{} {}", row.kind, row.label))
+            .collect()
+    }
+
+    #[test]
+    fn rows_are_packs_then_their_presets_then_the_open_presets_fields() {
+        let mut review = review();
+        assert_eq!(
+            labels(&review),
+            ["group Synthetic Pack", "group Synthetic Camera Raw Pack"]
+        );
+        review.open_groups.push("Synthetic Pack".to_owned());
+        review.open_preset = Some(0);
+        let rows = labels(&review);
+        assert_eq!(
+            rows[..4],
+            [
+                "group Synthetic Pack",
+                "preset Synthetic Fade",
+                "field ToneCurvePV2012",
+                "preset Synthetic Film",
+            ]
+        );
+        assert_eq!(
+            rows.last().map(String::as_str),
+            Some("group Synthetic Camera Raw Pack")
+        );
+        let counts: Vec<String> = review
+            .counts()
+            .iter()
+            .map(|count| format!("{} {}", count.label, count.value))
+            .collect();
+        assert_eq!(counts, ["Found 4", "To import 3", "Nothing to import 1"]);
+        assert_eq!(review.import_label(), "Import 3 Presets");
+        assert_eq!(review.step_label(), "Import Lightroom Presets (3)");
+    }
+}

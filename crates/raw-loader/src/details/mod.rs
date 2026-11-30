@@ -25,6 +25,8 @@ use photo_metadata::{
 
 use tiff::{Ifd, Tiff};
 
+pub use xmp::{XmpProperty, XmpValue};
+
 pub(crate) mod limits {
     /// Entries in one IFD.
     pub(crate) const MAX_IFD_ENTRIES: usize = 1024;
@@ -125,6 +127,13 @@ pub fn read_jpeg_metadata(jpeg: &[u8]) -> PhotoDetails {
 /// oversized.
 pub fn read_xmp_packet(packet: &[u8]) -> Option<Descriptive> {
     xmp::read(packet)
+}
+
+/// Every top-level property of an XMP packet, for readers of namespaces
+/// other than the descriptive ones (Lightroom develop presets, #175);
+/// `None` when malformed or oversized.
+pub fn read_xmp_properties(packet: &[u8]) -> Option<Vec<XmpProperty>> {
+    xmp::properties(packet)
 }
 
 /// An existing `.xmp` sidecar of `photo`, read-only: `NAME.xmp` (as

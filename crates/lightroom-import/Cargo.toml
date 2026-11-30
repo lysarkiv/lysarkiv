@@ -13,7 +13,12 @@ miniz_oxide.workspace = true
 # Converts Lightroom's AdobeRGB previews to sRGB (#185, phase 2).
 moxcms.workspace = true
 photo-metadata = { path = "../photo-metadata" }
+# The one Lightroom develop-field mapping, shared with preset import (#175).
+preset-import = { path = "../preset-import" }
 raw-loader = { path = "../raw-loader" }
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+develop-settings = { path = "../develop-settings" }

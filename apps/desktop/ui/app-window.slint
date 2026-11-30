@@ -23,6 +23,7 @@ import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint
 import { VolumeQuestionDialog, VolumeQuestionState } from "volumes.slint";
 import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow } from "offline.slint";
 import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
+import { PresetImportCount, PresetImportDialog, PresetImportRow, PresetImportState } from "preset-import.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
@@ -32,7 +33,7 @@ import { RelinkRow, RelinkSheet, RelinkState } from "relink.slint";
 import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -460,6 +461,13 @@ export component AppWindow inherits Window {
                         activated => { Commands.run("develop.preset.apply", preset.params); }
                     }
                 }
+            }
+            // Lightroom and Camera Raw develop presets (#175), reviewed
+            // before anything is written.
+            MenuItem {
+                title: "Import Lightroom Presets…";
+                enabled: Commands.is-enabled("preset_import.open");
+                activated => { Commands.run("preset_import.open", ""); }
             }
             MenuSeparator { }
             MenuItem {
@@ -985,6 +993,11 @@ export component AppWindow inherits Window {
     }
 
     if PresetState.dialog != "": PresetDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if PresetImportState.open: PresetImportDialog {
         width: root.width;
         height: root.height;
     }

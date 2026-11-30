@@ -1,4 +1,4 @@
-# render-cli (`pwl render`, `pwl export`)
+# render-cli (`pwl render`, `pwl export`, `pwl presets import`)
 
 A headless render of one RAW through the app's develop path, for window-free
 verification, reproducible bug reports and behavioural render tests (#31),
@@ -20,6 +20,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 | Option | Meaning |
 |---|---|
+| `--preset FILE` | Apply a preset first, as the app's Apply Preset does at 100 %: a PWL preset (`.json`) or a Lightroom or Camera Raw develop preset (`.lrtemplate`, `.xmp`, converted as `pwl presets import` converts it, #175). Only the values it holds change; later options override them. Repeatable, applied in order |
 | `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking`, `clarity`, `lens.vignetting`, `lens.defringe_purple_amount` or `effects.vignette`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--set color_mixer.*`, `calibration.*` | The Colour Mixer (#249): `color_mixer.<band>_hue`, `_saturation` and `_luminance` for the eight bands `red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple` and `magenta` (−100…100; off while the photo is black & white), and Calibration: `calibration.red_hue`, `red_saturation`, the same for `green` and `blue`, and `calibration.shadows_tint` (−100…100, + is magenta). E.g. `--set color_mixer.blue_saturation=-20 --set calibration.blue_saturation=30` |
@@ -82,6 +83,34 @@ behind.
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
 cancellation and the overwrite policies.
+
+## Presets import
+
+```sh
+cargo run --release --locked -p photo-workflow-render-cli -- presets import \
+    "~/Library/Application Support/Adobe/Lightroom/Develop Presets" --dry-run
+cargo run --release --locked -p photo-workflow-render-cli -- presets import \
+    crates/preset-import/tests/fixtures --group "Synthetic" --to /tmp/pwl-presets
+```
+
+`pwl presets import` converts Lightroom Classic and Camera Raw develop
+presets (`.lrtemplate`, `.xmp`; a file, or a folder read recursively) into
+PWL presets with [`crates/preset-import`](../../crates/preset-import), the
+same conversion as the app's Presets ▸ Import Lightroom Presets… (#175).
+The files are only read: an `.lrtemplate`'s Lua table is parsed, never
+run. It is the batch converter: there is no separate converter binary to
+keep in step with settings versions.
+
+| Option | Meaning |
+|---|---|
+| `--dry-run` | Write nothing; report per preset the fields mapped, approximated, skipped and neutral, the group and name it would get, and the tools PWL does not have yet with how many presets use each |
+| `--group NAME` | Import every preset into group `NAME` (default: a group per pack, named after its folder, or an `.xmp` preset's own group) |
+| `--to FOLDER` | The per-user data folder whose `Presets` folder is written (default: the app's, `~/Library/Application Support/Photo Workflow Lab` on macOS) |
+| `--verbose` | List every field of every preset, with its value, outcome and the PWL control or why not |
+
+A preset that converts to nothing (only tools PWL lacks) is not written;
+one already imported (same group, name and values) is not written again;
+another preset with a taken name gets the next free name ("Look 2").
 
 ## Pipeline
 

@@ -341,6 +341,10 @@ fn report_library_step(
     let message = match outcome {
         Ok(Some(step)) => {
             crate::settings_changed(library, editor, &step.settings_changed);
+            if step.presets_changed {
+                editor.presets.borrow_mut().refresh();
+                crate::presets::publish_rows(app, editor);
+            }
             format!("{verb} {}", step.label)
         }
         Ok(None) => return,

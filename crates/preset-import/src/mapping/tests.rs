@@ -1,0 +1,304 @@
+//! Mapping tests on synthetic presets (#175). Every value here is made up.
+
+use develop_settings::presets::Preset;
+use develop_settings::{Adjustments, ControlId, CurveChannel, Section, WhiteBalanceMode};
+use image_domain::VignetteStyle;
+
+use super::*;
+use crate::fields::read_lrtemplate;
+
+/// A develop preset holding `settings` (Lua table fields).
+fn preset(settings: &str) -> Conversion {
+    let text = format!(
+        "s = {{ title = \"Test\", type = \"Develop\", value = {{ settings = {{ {settings} }} }} }}"
+    );
+    convert(
+        "Fallback",
+        &read_lrtemplate(&text).expect("synthetic preset"),
+    )
+}
+
+fn outcome<'a>(conversion: &'a Conversion, field: &str) -> &'a Outcome {
+    &conversion
+        .fields
+        .iter()
+        .find(|report| report.field == field)
+        .unwrap_or_else(|| panic!("{field} is reported"))
+        .outcome
+}
+
+fn value(preset: &Preset, id: &str) -> Option<f32> {
+    preset
+        .controls()
+        .find(|(control, _)| control.as_str() == id)
+        .map(|(_, value)| value)
+}
+
+#[test]
+fn only_the_fields_a_preset_holds_are_carried() {
+    let conversion = preset("Exposure2012 = 0.5, HueAdjustmentAqua = -20");
+    let controls: Vec<(ControlId, f32)> = conversion.preset.controls().collect();
+    assert_eq!(controls.len(), 2);
+    assert_eq!(value(&conversion.preset, "light.exposure"), Some(0.5));
+    assert_eq!(
+        value(&conversion.preset, "color_mixer.aqua_hue"),
+        Some(-20.0)
+    );
+    assert!(conversion.preset.parts().is_empty());
+    assert_eq!(conversion.preset.name(), "Test");
+
+    let mut photo = Adjustments::default();
+    photo.light.contrast = 30.0;
+    let applied = conversion.preset.apply_to(&photo);
+    assert_eq!(applied.light.contrast, 30.0, "a field it lacks stays");
+    assert_eq!(applied.light.exposure_ev, 0.5);
+}
+
+#[test]
+fn versioned_fields_reach_their_controls() {
+    let conversion = preset(
+        "Highlights2012 = -10, Clarity2012 = 4, Texture = 3, Sharpness = 30, \
+         SharpenRadius = 1.3, SaturationAdjustmentOrange = 7, \
+         LuminanceAdjustmentMagenta = -2, RedHue = 5, BlueSaturation = -6, \
+         ShadowTint = 2, ParametricHighlights = -8, VignetteMidpoint = 40, \
+         PostCropVignetteFeather = 60",
+    );
+    for (id, expected) in [
+        ("light.highlights", -10.0),
+        ("detail.clarity", 4.0),
+        ("detail.texture", 3.0),
+        ("detail.sharpen_amount", 30.0),
+        ("detail.sharpen_radius", 1.3),
+        ("color_mixer.orange_saturation", 7.0),
+        ("color_mixer.magenta_luminance", -2.0),
+        ("calibration.red_hue", 5.0),
+        ("calibration.blue_saturation", -6.0),
+        ("calibration.shadows_tint", 2.0),
+        ("tone_curve.highlights", -8.0),
+        ("lens.vignetting_midpoint", 40.0),
+        ("effects.vignette_feather", 60.0),
+    ] {
+        assert_eq!(value(&conversion.preset, id), Some(expected), "{id}");
+    }
+    assert_eq!(conversion.counts().mapped, 13);
+}
+
+#[test]
+fn curves_are_stored_one_to_one_and_only_those_present() {
+    let conversion = preset(
+        "ToneCurvePV2012 = { 0, 10, 128, 120, 255, 250 }, \
+         ToneCurvePV2012Blue = { 0, 0, 255, 240 }",
+    );
+    let preset = &conversion.preset;
+    assert_eq!(preset.parts(), &[Section::ToneCurve]);
+    assert_eq!(
+        preset.tone_curve_parts(),
+        Some(&[CurveChannel::Rgb, CurveChannel::Blue][..])
+    );
+    let mut photo = Adjustments::default();
+    photo
+        .tone_curve
+        .set_points(
+            CurveChannel::Red,
+            &[[0.0, 0.0], [100.0, 110.0], [255.0, 255.0]],
+        )
+        .expect("red");
+    photo.tone_curve.set_splits([20.0, 50.0, 70.0]);
+    let applied = preset.apply_to(&photo);
+    assert_eq!(
+        applied.tone_curve.point,
+        vec![[0.0, 10.0], [128.0, 120.0], [255.0, 250.0]]
+    );
+    assert_eq!(applied.tone_curve.blue, vec![[0.0, 0.0], [255.0, 240.0]]);
+    assert_eq!(applied.tone_curve.red, photo.tone_curve.red, "red stays");
+    assert_eq!(
+        applied.tone_curve.splits(),
+        [20.0, 50.0, 70.0],
+        "splits stay"
+    );
+}
+
+#[test]
+fn a_missing_split_is_lightrooms_default() {
+    let conversion = preset("ParametricShadowSplit = 15, ParametricShadows = -20");
+    assert_eq!(
+        conversion.preset.tone_curve_parts(),
+        Some(&[CurveChannel::Parametric][..])
+    );
+    let mut photo = Adjustments::default();
+    photo.tone_curve.set_splits([30.0, 60.0, 85.0]);
+    let applied = conversion.preset.apply_to(&photo);
+    assert_eq!(applied.tone_curve.splits(), [15.0, 50.0, 75.0]);
+    assert_eq!(applied.tone_curve.shadows, -20.0);
+}
+
+#[test]
+fn process_2010_fields_fill_in_only_without_their_2012_ones() {
+    let old =
+        preset("Exposure = 0.3, Clarity = 12, ToneCurve = { 0, 0, 255, 230 }, Brightness = 50");
+    assert_eq!(value(&old.preset, "light.exposure"), Some(0.3));
+    assert_eq!(value(&old.preset, "detail.clarity"), Some(12.0));
+    assert!(matches!(
+        outcome(&old, "ToneCurve"),
+        Outcome::Approximated { .. }
+    ));
+    assert!(matches!(
+        outcome(&old, "Brightness"),
+        Outcome::Skipped(Skip::Unsupported(_))
+    ));
+
+    // Lightroom keeps process 2010's defaults beside a process 2012
+    // preset's values; they are not part of its look.
+    let current = preset("ProcessVersion = \"15.4\", Brightness = 50, Shadows = 5");
+    assert!(matches!(
+        outcome(&current, "Brightness"),
+        Outcome::Ignored(_)
+    ));
+    assert!(matches!(outcome(&current, "Shadows"), Outcome::Ignored(_)));
+
+    let both = preset(
+        "Exposure = 0.3, Exposure2012 = -0.2, ToneCurve = { 0, 0, 255, 230 }, \
+         ToneCurvePV2012 = { 0, 5, 255, 255 }",
+    );
+    assert_eq!(value(&both.preset, "light.exposure"), Some(-0.2));
+    assert!(matches!(outcome(&both, "Exposure"), Outcome::Ignored(_)));
+    assert!(matches!(outcome(&both, "ToneCurve"), Outcome::Ignored(_)));
+    let applied = both.preset.apply_to(&Adjustments::default());
+    assert_eq!(applied.tone_curve.point, vec![[0.0, 5.0], [255.0, 255.0]]);
+}
+
+#[test]
+fn a_switched_off_panel_is_not_carried() {
+    let conversion = preset(
+        "EnableCalibration = false, RedHue = 20, EnableColorAdjustments = true, \
+         HueAdjustmentRed = 5",
+    );
+    assert!(matches!(
+        outcome(&conversion, "RedHue"),
+        Outcome::Skipped(Skip::PanelOff("Calibration"))
+    ));
+    assert_eq!(value(&conversion.preset, "calibration.red_hue"), None);
+    assert_eq!(value(&conversion.preset, "color_mixer.red_hue"), Some(5.0));
+    assert!(matches!(
+        outcome(&conversion, "EnableCalibration"),
+        Outcome::Ignored(_)
+    ));
+}
+
+#[test]
+fn white_balance_is_a_mode_or_a_custom_pair() {
+    let daylight = preset("WhiteBalance = \"Daylight\", Temperature = 5500, Tint = 10");
+    assert_eq!(daylight.preset.parts(), &[Section::WhiteBalance]);
+    assert_eq!(value(&daylight.preset, "white_balance.temperature"), None);
+    let applied = daylight.preset.apply_to(&Adjustments::default());
+    assert_eq!(applied.white_balance.mode, WhiteBalanceMode::Daylight);
+
+    let custom = preset("WhiteBalance = \"Custom\", Temperature = 4800, Tint = -12");
+    let applied = custom.preset.apply_to(&Adjustments::default());
+    assert_eq!(applied.white_balance.mode, WhiteBalanceMode::Custom);
+    assert_eq!(
+        value(&custom.preset, "white_balance.temperature"),
+        Some(4800.0)
+    );
+    assert_eq!(value(&custom.preset, "white_balance.tint"), Some(-12.0));
+}
+
+#[test]
+fn black_and_white_mix_waits_for_the_treatment() {
+    let mix_only = preset("GrayMixerRed = 20");
+    assert!(matches!(
+        outcome(&mix_only, "GrayMixerRed"),
+        Outcome::Skipped(Skip::Unsupported(_))
+    ));
+    assert!(mix_only.is_empty());
+
+    let treated = preset("ConvertToGrayscale = true, GrayMixerRed = 20");
+    let applied = treated.preset.apply_to(&Adjustments::default());
+    assert!(applied.black_white.enabled);
+    assert_eq!(value(&treated.preset, "black_white.red"), Some(20.0));
+
+    let colour = preset("ConvertToGrayscale = false");
+    let mut photo = Adjustments::default();
+    photo.black_white.enabled = true;
+    assert!(!colour.preset.apply_to(&photo).black_white.enabled);
+}
+
+#[test]
+fn vignette_styles_and_out_of_range_values_are_approximated() {
+    let paint = preset("PostCropVignetteStyle = 3, PostCropVignetteAmount = -20");
+    let applied = paint.preset.apply_to(&Adjustments::default());
+    assert_eq!(applied.effects.vignette_style, VignetteStyle::Paint);
+    assert!(matches!(
+        outcome(&paint, "PostCropVignetteAmount"),
+        Outcome::Approximated { .. }
+    ));
+    let highlight = preset("PostCropVignetteStyle = 1");
+    assert!(matches!(
+        outcome(&highlight, "PostCropVignetteStyle"),
+        Outcome::Approximated { .. }
+    ));
+
+    let wild = preset("Exposure2012 = 7, Temperature = 60000");
+    assert_eq!(value(&wild.preset, "light.exposure"), Some(5.0));
+    assert!(matches!(
+        outcome(&wild, "Exposure2012"),
+        Outcome::Approximated { note, .. } if note.contains("+5")
+    ));
+}
+
+#[test]
+fn missing_tools_are_reported_unless_neutral() {
+    let neutral = preset(
+        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 0, \
+         SplitToningBalance = 0, ColorGradeBlending = 50, GrainAmount = 0, \
+         GrainSize = 25, Dehaze = 0, LuminanceSmoothing = 0, CropTop = 0, \
+         LensProfileEnable = 0, LensProfileName = \"Some Lens\"",
+    );
+    assert!(neutral.missing_tools().is_empty());
+    assert_eq!(neutral.counts().neutral, 11);
+    assert!(neutral.is_empty());
+
+    let used = preset(
+        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 15, \
+         GrainAmount = 20, GrainSize = 25, Dehaze = 10, ColorNoiseReduction = 25, \
+         CameraProfile = \"Camera Standard\", AutoExposure = true, \
+         ChromaticAberrationR = 5, CropAngle = 2, MysteryField = 3",
+    );
+    assert_eq!(
+        used.missing_tools(),
+        vec![
+            Tool::CameraProfiles,
+            Tool::ColourGrading,
+            Tool::Grain,
+            Tool::Dehaze,
+            Tool::NoiseReduction,
+            Tool::AutoTone,
+            Tool::ManualChromaticAberration,
+        ]
+    );
+    assert!(matches!(
+        outcome(&used, "CropAngle"),
+        Outcome::Skipped(Skip::PerPhoto)
+    ));
+    assert!(matches!(
+        outcome(&used, "MysteryField"),
+        Outcome::Skipped(Skip::Unknown)
+    ));
+    assert!(matches!(outcome(&used, "GrainSize"), Outcome::Skipped(_)));
+}
+
+#[test]
+fn a_curve_with_too_many_points_is_skipped_not_bent() {
+    let points: Vec<String> = (0..20)
+        .flat_map(|index| {
+            let x = index * 13;
+            [x.to_string(), x.to_string()]
+        })
+        .collect();
+    let conversion = preset(&format!("ToneCurvePV2012 = {{ {} }}", points.join(", ")));
+    assert!(matches!(
+        outcome(&conversion, "ToneCurvePV2012"),
+        Outcome::Skipped(Skip::Unsupported(_))
+    ));
+    assert!(conversion.is_empty());
+}

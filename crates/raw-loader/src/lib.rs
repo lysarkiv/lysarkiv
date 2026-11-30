@@ -45,7 +45,10 @@ pub use chromatic::{
     ChromaticCorrection, ChromaticProfile, KERNEL_RADIUS, KERNEL_SIGMA, X_TRANS_GAIN,
 };
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
-pub use details::{read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_sidecar};
+pub use details::{
+    XmpProperty, XmpValue, read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_properties,
+    read_xmp_sidecar,
+};
 pub use developer::{DevelopError, RawDeveloper};
 pub use dynamic_range::{
     AsShotDynamicRange, BASELINE_ROLLOFF_KNEE, BASELINE_ROLLOFF_WHITE, BaselineExposure,

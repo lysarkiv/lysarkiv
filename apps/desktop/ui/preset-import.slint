@@ -1,0 +1,312 @@
+// Presets ⋯ ▸ Import Lightroom Presets… (#175): the dry-run review of
+// Lightroom and Camera Raw develop presets (.lrtemplate, .xmp), read only,
+// before anything is written. Rust (src/presets/import.rs) reads and
+// converts them and builds the rows: a heading per pack (folder), its
+// presets when open, and the fields of the one preset opened, each with
+// what became of it. Importing writes PWL presets, one Library undo step.
+
+import { Button } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { PanelScrollView } from "primitives.slint";
+import { Field } from "field.slint";
+
+// A line of the summary: "Presets found" and "75", with a detail.
+export struct PresetImportCount {
+    label: string,
+    value: string,
+    detail: string,
+}
+
+// A row of the review: a group's heading, a preset, or a field of the
+// preset opened.
+export struct PresetImportRow {
+    // "group", "preset" or "field".
+    kind: string,
+    // A group's or preset's name, or a field's (Lightroom's, e.g.
+    // "Highlights2012").
+    label: string,
+    // A field's value as Lightroom shows it.
+    value: string,
+    // A preset's action ("Import", "Already imported", …) or a field's
+    // outcome ("mapped", "approximated", "skipped", "neutral", "ignored").
+    status: string,
+    // A group's counts, a preset's ("54 mapped · 1 skipped"), or the PWL
+    // control a field became, or why not.
+    detail: string,
+    expanded: bool,
+    // A preset that cannot be read, or a field not carried that is not
+    // neutral: shown as a problem.
+    warn: bool,
+}
+
+export global PresetImportState {
+    in-out property <bool> open: false;
+    // The file or folder chosen, and where it is.
+    in property <string> source-name: "";
+    in property <string> source-path: "";
+    in property <[PresetImportCount]> counts: [];
+    in property <[PresetImportRow]> rows: [];
+    // The tools PWL does not have yet that the presets use, with how
+    // many presets use each.
+    in property <[PresetImportCount]> missing: [];
+    // The group to import into; "" imports each pack into its own.
+    in-out property <string> group: "";
+    in property <string> group-placeholder: "Each pack's own name";
+    // Why Import is disabled, or "".
+    in property <string> problem: "";
+    in property <string> import-label: "Import";
+
+    callback toggle(int);
+    callback group-edited(string);
+    callback confirm();
+    callback cancel();
+}
+
+component Heading inherits Text {
+    color: Palette.muted;
+    font-size: Metrics.font-sm;
+    font-weight: Metrics.weight-strong;
+}
+
+component Body inherits Text {
+    color: Palette.text;
+    font-size: Metrics.font-body;
+    vertical-alignment: center;
+}
+
+component CountRow inherits HorizontalLayout {
+    in property <PresetImportCount> count;
+    spacing: Metrics.space-sm;
+    Body {
+        text: root.count.label;
+        width: Metrics.lightroom-label-width;
+        overflow: elide;
+    }
+    Body {
+        text: root.count.value;
+        width: Metrics.lightroom-number-width;
+        horizontal-alignment: right;
+    }
+    Body {
+        text: root.count.detail;
+        color: Palette.muted;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+}
+
+// A group or preset row opens or closes on a click; a field row is text.
+component ReviewRow inherits Rectangle {
+    in property <PresetImportRow> item;
+    in property <int> index;
+    property <bool> field: root.item.kind == "field";
+    property <length> indent: root.item.kind == "group" ? 0px
+        : root.field ? 2 * Metrics.preset-import-indent : Metrics.preset-import-indent;
+
+    height: Metrics.list-row-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover && !root.field ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.label;
+    accessible-description: root.field
+        ? (root.item.value + ": " + root.item.status + ", " + root.item.detail)
+        : (root.item.status + " " + root.item.detail);
+    accessible-expandable: !root.field;
+    accessible-expanded: root.item.expanded;
+    accessible-id: "preset_import.row." + root.index;
+    accessible-action-default => { PresetImportState.toggle(root.index); }
+
+    HorizontalLayout {
+        padding-left: root.indent;
+        spacing: Metrics.space-sm;
+        if !root.field: Path {
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: Palette.muted;
+            commands: root.item.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        }
+        Body {
+            text: root.item.label;
+            width: Metrics.preset-import-name-width - root.indent;
+            font-weight: root.item.kind == "group" ? Metrics.weight-strong : Metrics.weight-normal;
+            color: root.field ? Palette.muted : Palette.text;
+            overflow: elide;
+        }
+        if root.field: Body {
+            text: root.item.value;
+            width: Metrics.lightroom-number-width;
+            overflow: elide;
+        }
+        Body {
+            text: root.item.status;
+            width: Metrics.preset-import-kind-width;
+            color: root.item.warn ? Palette.danger : Palette.muted;
+            overflow: elide;
+        }
+        Body {
+            text: root.item.detail;
+            color: Palette.muted;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    touch := TouchArea {
+        enabled: !root.field;
+        clicked => { PresetImportState.toggle(root.index); }
+    }
+}
+
+// The modal review, drawn over the whole window. Return imports, Esc
+// cancels.
+export component PresetImportDialog inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    TouchArea { }
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                PresetImportState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return && PresetImportState.problem == "") {
+                PresetImportState.confirm();
+                return accept;
+            }
+            return accept;
+        }
+
+        panel := Rectangle {
+            width: min(Metrics.preset-import-dialog-width, parent.width - 2 * Metrics.space-lg);
+            height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
+            x: round((parent.width - self.width) / 2 / 1px) * 1px;
+            y: max(Metrics.space-lg, round((parent.height - self.height) / 3 / 1px) * 1px);
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: "Import Lightroom Presets";
+            accessible-id: "preset_import.dialog";
+
+            layout := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Import Lightroom Presets";
+                        color: Palette.text;
+                        font-size: Metrics.font-title;
+                        font-weight: Metrics.weight-strong;
+                    }
+                    Text {
+                        text: PresetImportState.source-path == "" ? PresetImportState.source-name
+                            : (PresetImportState.source-name + " — " + PresetImportState.source-path);
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Read only: the preset files are never run or changed. Each preset becomes a PWL preset holding just the values it sets. Nothing is written until you import.";
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        wrap: word-wrap;
+                    }
+                }
+
+                PanelScrollView {
+                    preferred-height: report.preferred-height;
+                    max-height: report.preferred-height;
+                    min-height: Metrics.lightroom-report-min-height;
+                    vertical-stretch: 1;
+                    accessible-role: list;
+                    accessible-label: "Dry-Run Review";
+                    accessible-id: "preset_import.report";
+
+                    report := VerticalLayout {
+                        padding-right: Metrics.space-sm;
+                        spacing: Metrics.space-md;
+                        alignment: start;
+
+                        if PresetImportState.counts.length > 0: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Heading { text: "PRESETS"; }
+                            for count in PresetImportState.counts: CountRow { count: count; }
+                        }
+
+                        if PresetImportState.rows.length > 0: VerticalLayout {
+                            spacing: 0px;
+                            Heading { text: "GROUPS"; }
+                            for row[index] in PresetImportState.rows: ReviewRow {
+                                item: row;
+                                index: index;
+                            }
+                        }
+
+                        if PresetImportState.missing.length > 0: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Heading { text: "NOT IMPORTED: TOOLS PWL DOES NOT HAVE YET"; }
+                            for count in PresetImportState.missing: CountRow { count: count; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    max-height: Metrics.control-height;
+                    spacing: Metrics.space-sm;
+                    Text {
+                        text: "INTO GROUP";
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        font-weight: Metrics.weight-strong;
+                        vertical-alignment: center;
+                    }
+                    Field {
+                        horizontal-stretch: 1;
+                        text <=> PresetImportState.group;
+                        placeholder-text: PresetImportState.group-placeholder;
+                        accessible-label: "Into Group";
+                        accessible-id: "preset_import.group";
+                        edited(text) => { PresetImportState.group-edited(text); }
+                        accepted => { PresetImportState.confirm(); }
+                    }
+                }
+
+                if PresetImportState.problem != "": Text {
+                    text: PresetImportState.problem;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "preset_import.problem";
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    Button {
+                        text: "Cancel";
+                        accessible-id: "preset_import.close";
+                        clicked => { PresetImportState.cancel(); }
+                    }
+                    Button {
+                        text: PresetImportState.import-label;
+                        primary: true;
+                        accessible-id: "preset_import.import";
+                        enabled: PresetImportState.problem == "";
+                        clicked => { PresetImportState.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}
