@@ -371,12 +371,27 @@ pub fn sync_state(app: &AppWindow, editor: &Editor) {
             };
             state.set_summary(summary.into());
             state.set_amount(amount_row(amount));
+            state.set_amount_note(amount_note(&application.switched_parts()).into());
             state.set_amount_shown(true);
         }
         None => {
             state.set_summary(SharedString::new());
+            state.set_amount_note(SharedString::new());
             state.set_amount_shown(false);
         }
+    }
+}
+
+/// The line under the Amount (#256): what the preset switches at any
+/// Amount above 0 rather than fading; empty when everything fades.
+fn amount_note(switched: &[&str]) -> String {
+    if switched.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Applied fully at any amount above 0: {}",
+            switched.join(", ")
+        )
     }
 }
 
@@ -466,6 +481,9 @@ pub fn inspect(app: &AppWindow, editor: &Editor) -> Value {
         "amount": state
             .get_amount_shown()
             .then(|| state.get_amount().value),
+        "amount_note": state
+            .get_amount_shown()
+            .then(|| state.get_amount_note().to_string()),
         "summary": state.get_summary().as_str(),
         "collapsed_groups": state
             .get_collapsed_groups()

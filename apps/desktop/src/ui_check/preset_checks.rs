@@ -864,3 +864,87 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     drop(installed);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// The line under the Amount (#256) names what a preset switches at any
+/// Amount above 0 rather than fading: shown for a black & white preset,
+/// hidden for one whose curves fade.
+#[test]
+fn the_amount_names_what_switches_at_any_amount() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace = std::env::temp_dir().join(format!("pwl256-amount-note-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    ui.editor
+        .presets
+        .borrow_mut()
+        .set_root(Some(&workspace.join("user")));
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let panel = |ui: &Harness| crate::presets::inspect(&ui.app, &ui.editor)["panel"].clone();
+
+    run("library.open_folder", json!({ "path": fixtures })).expect("open folder");
+    wait_for_grid(&mut ui, &library, 3);
+    run("library.select", json!({ "index": 0 })).expect("select");
+    run("library.open", Value::Null).expect("open in Develop");
+    app.set_controls_enabled(true);
+    app.set_loading(false);
+
+    // A black & white look, and a curves-only one in colour.
+    run("develop.black_white", json!({ "enabled": true })).expect("mono");
+    run("develop.preset.save", json!({ "name": "Mono" })).expect("save");
+    run("develop.black_white", json!({ "enabled": false })).expect("colour");
+    run(
+        "develop.tone_curve.points",
+        json!({ "channel": "red", "points": "0:0,64:40,255:255" }),
+    )
+    .expect("curve");
+    run("develop.preset.save", json!({ "name": "Curves" })).expect("save");
+    run(
+        "develop.tone_curve.points",
+        json!({ "channel": "red", "points": "off" }),
+    )
+    .expect("straight");
+    ui.render();
+
+    run("develop.preset.apply", json!({ "name": "Curves" })).expect("apply");
+    run("develop.preset.amount", json!({ "amount": 1 })).expect("amount");
+    ui.render();
+    let faded = panel(&ui);
+    assert_eq!(faded["amount"], 1.0);
+    assert_eq!(faded["amount_note"], "", "curves fade");
+    assert!(widgets::find(&app, "preset.amount.note").is_err());
+    run("edit.undo", Value::Null).expect("undo");
+
+    run("develop.preset.apply", json!({ "name": "Mono" })).expect("apply");
+    run("develop.preset.amount", json!({ "amount": 1 })).expect("amount");
+    ui.render();
+    let switched = panel(&ui);
+    assert_eq!(
+        switched["amount_note"],
+        "Applied fully at any amount above 0: Black & White"
+    );
+    assert!(widgets::find(&app, "preset.amount.note").is_ok());
+    ui.snapshot("presets-amount-note");
+    // At 0 % nothing is applied, but the note still warns before a drag.
+    run("develop.preset.amount", json!({ "amount": 0 })).expect("amount");
+    ui.render();
+    let none = panel(&ui);
+    assert_eq!(none["amount"], 0.0);
+    assert_eq!(none["amount_note"], switched["amount_note"]);
+    assert!(widgets::find(&app, "preset.amount.note").is_ok());
+
+    drop(installed);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

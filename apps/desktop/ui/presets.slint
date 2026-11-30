@@ -69,6 +69,10 @@ export global PresetState {
     // The Amount row, after applying, while that is the latest step.
     in property <bool> amount-shown: false;
     in property <ControlRow> amount;
+    // Under the Amount (#256): what the applied preset switches at any
+    // Amount above 0 rather than fading ("Applied fully at any amount
+    // above 0: Crop & Rotate"), shown at 0 % too; "" when everything fades.
+    in property <string> amount-note;
     // Bumped by `develop.preset.focus` (L): the panel scrolls to the top
     // and the filter takes the keys.
     in property <int> focus-request: 0;
@@ -643,6 +647,15 @@ export component PresetsSection inherits VerticalLayout {
         control-changed(_, value) => { PresetState.amount-changed(value); }
         control-released(_) => { PresetState.amount-released(); }
         control-reset(_) => { PresetState.amount-reset(); }
+    }
+    if root.expanded && PresetState.amount-shown && PresetState.amount-note != "": Text {
+        text: PresetState.amount-note;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-id: "preset.amount.note";
     }
     if root.expanded: Rectangle {
         height: Metrics.space-sm;
