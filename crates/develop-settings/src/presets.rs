@@ -1402,7 +1402,9 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+/// Whether a store takes two preset names as one (case aside, Unicode
+/// lowercased): a group holds one preset of each.
+pub fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 

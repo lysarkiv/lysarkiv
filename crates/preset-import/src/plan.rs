@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use develop_settings::presets::{Preset, PresetStore, file_stem_for};
+use develop_settings::presets::{
+    MAX_NAME_CHARS, Preset, PresetError, PresetStore, file_stem_for, same_name,
+};
 
 use crate::fields::{LightroomSettings, ReadError, read_lrtemplate, read_xmp_preset};
 use crate::mapping::{Conversion, Tool, convert};
@@ -106,7 +108,8 @@ pub struct Planned {
     pub group: String,
     /// The preset's own name: its title, else its file's.
     pub title: String,
-    /// The PWL preset's name: its title, or "Title 2" when that is taken.
+    /// The PWL preset's name as stored: its title, or "Title 2" when that
+    /// is taken in the group.
     pub name: String,
     pub action: Action,
     /// The conversion, when readable.
@@ -325,51 +328,75 @@ impl Plan {
     }
 }
 
-/// Gives `item` a name free in its group, or marks it already imported
-/// when the group has the same preset by that name.
+/// The most numbered names ("Name 2", "Name 3", …) an import tries for a
+/// preset whose planned name was taken since the dry run.
+const MAX_RETRIES: usize = 1_000;
+
+/// `base` numbered `count` as a preset stores it ("Name 2"): `base` is
+/// shortened so the number survives [`MAX_NAME_CHARS`] and the store's
+/// cleaning.
+fn numbered(base: &str, count: usize) -> String {
+    let suffix = format!(" {count}");
+    let room = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+    let base: String = base.chars().take(room).collect();
+    format!("{}{suffix}", base.trim_end())
+}
+
+/// Whether two group names are one group folder to the store.
+fn same_group(a: &str, b: &str) -> bool {
+    same_name(&file_stem_for(a), &file_stem_for(b))
+}
+
+/// Gives `item` a name free in its group, by the store's own rules (the
+/// name as stored, compared like [`PresetStore::save`] does), or marks it
+/// already imported when the group has the same preset by that name.
 fn settle_name(item: &mut Planned, existing: &[(String, String, String)], planned: &[Planned]) {
     let Some(conversion) = item.conversion.as_mut() else {
         return;
     };
-    let folder = file_stem_for(&item.group);
-    let same_group = |group: &str| group.eq_ignore_ascii_case(&folder);
+    let group = item.group.clone();
+    let mut mine = conversion.preset.clone();
+    mine.set_name(&item.title);
+    let own = mine.name().to_owned();
     let encoded_as = |name: &str| {
-        let mut preset = conversion.preset.clone();
+        let mut preset = mine.clone();
         preset.set_name(name);
         preset.encode()
     };
+    // `Some(true)` when `name` is taken by the same preset, `Some(false)`
+    // by another one, `None` when free.
     let taken = |name: &str| -> Option<bool> {
-        // `Some(true)` when taken by the same preset.
-        let mine = encoded_as(name);
         existing
             .iter()
-            .filter(|(group, known, _)| same_group(group) && known.eq_ignore_ascii_case(name))
-            .map(|(.., encoded)| *encoded == mine)
+            .filter(|(known_group, known, _)| {
+                same_group(known_group, &group) && same_name(known, name)
+            })
+            .map(|(_, known, encoded)| *encoded == encoded_as(known))
             .chain(
                 planned
                     .iter()
                     .filter(|other| {
                         other.action.imports()
-                            && file_stem_for(&other.group).eq_ignore_ascii_case(&folder)
-                            && other.name.eq_ignore_ascii_case(name)
+                            && same_group(&other.group, &group)
+                            && same_name(&other.name, name)
                     })
                     .map(|other| {
-                        other
-                            .conversion
-                            .as_ref()
-                            .is_some_and(|other| other.preset.encode() == mine)
+                        other.conversion.as_ref().is_some_and(|other| {
+                            other.preset.encode() == encoded_as(other.preset.name())
+                        })
                     }),
             )
             .reduce(|a, b| a || b)
     };
-    let own = item.name.clone();
+    item.name = own.clone();
     match taken(&own) {
         None => {}
         Some(true) => item.action = Action::AlreadyImported,
         Some(false) => {
-            let mut count = 2;
-            loop {
-                let candidate = format!("{own} {count}");
+            for count in 2.. {
+                let mut renamed = mine.clone();
+                renamed.set_name(&numbered(&own, count));
+                let candidate = renamed.name().to_owned();
                 match taken(&candidate) {
                     None => {
                         item.name = candidate;
@@ -380,7 +407,7 @@ fn settle_name(item: &mut Planned, existing: &[(String, String, String)], planne
                         item.action = Action::AlreadyImported;
                         break;
                     }
-                    Some(false) => count += 1,
+                    Some(false) => {}
                 }
             }
         }
@@ -399,21 +426,32 @@ pub struct Written {
     pub text: String,
 }
 
-/// Writes the presets `plan` imports into `store`. Returns the files
-/// written, and the first error that stopped it (the files written before
-/// it stay, so the caller can undo them).
+/// Writes the presets `plan` imports into `store`. A preset whose planned
+/// name was taken since the dry run is numbered on ("Name 2", …) rather
+/// than stopping the batch. Returns the files written, and the first
+/// error that stopped it (the files written before it stay, so the caller
+/// can undo them).
 pub fn apply(plan: &Plan, store: &PresetStore) -> (Vec<Written>, Option<String>) {
     let mut written = Vec::new();
     for item in plan.items.iter().filter(|item| item.action.imports()) {
         let Some(conversion) = &item.conversion else {
             continue;
         };
-        match store.save(&item.group, &conversion.preset, false) {
+        let mut preset = conversion.preset.clone();
+        let mut saved = store.save(&item.group, &preset, false);
+        for count in 2..MAX_RETRIES {
+            if !matches!(saved, Err(PresetError::Exists { .. })) {
+                break;
+            }
+            preset.set_name(&numbered(&item.name, count));
+            saved = store.save(&item.group, &preset, false);
+        }
+        match saved {
             Ok(path) => written.push(Written {
                 group: item.group.clone(),
-                name: item.name.clone(),
+                name: preset.name().to_owned(),
                 path,
-                text: conversion.preset.encode(),
+                text: preset.encode(),
             }),
             Err(error) => {
                 return (written, Some(format!("{}: {error}", item.source.display())));

@@ -399,7 +399,14 @@ pub fn convert(name: &str, settings: &LightroomSettings) -> Conversion {
             outcome,
         });
     }
-    builder.finish(settings.name.as_deref().unwrap_or(name))
+    let mut conversion = builder.finish(settings.name.as_deref().unwrap_or(name));
+    // A title of nothing but control characters or spaces cleans to "".
+    for fallback in [name, "Preset"] {
+        if conversion.preset.name().is_empty() {
+            conversion.preset.set_name(fallback);
+        }
+    }
+    conversion
 }
 
 struct Builder<'a> {

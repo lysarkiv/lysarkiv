@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use develop_settings::presets::PresetStore;
+use develop_settings::presets::{MAX_NAME_CHARS, Preset, PresetStore};
 use preset_import::{
     Action, FALLBACK_GROUP, Format, Tool, apply, plan, read_file, remove_written, report,
     restore_written,
@@ -246,4 +246,118 @@ fn an_import_is_taken_back_and_put_back_whole() {
         fs::read_to_string(&written[1].path).expect("back"),
         written[1].text
     );
+}
+
+/// A one-control Develop preset titled `title` (a Lua string body).
+fn titled(dir: &Path, file: &str, title: &str, saturation: i32) -> PathBuf {
+    let path = dir.join(file);
+    fs::write(
+        &path,
+        format!(
+            "s = {{ title = \"{title}\", type = \"Develop\", \
+             value = {{ settings = {{ Saturation = {saturation} }} }} }}"
+        ),
+    )
+    .expect("preset");
+    path
+}
+
+/// A preset of `saturation` saved as `name` in group "Pack" of `store`.
+fn save_existing(store: &PresetStore, name: &str, saturation: f32) {
+    let preset = Preset::from_parts(
+        name,
+        &[("color.saturation", saturation)],
+        &[],
+        &Default::default(),
+    );
+    store.save("Pack", &preset, false).expect("existing");
+}
+
+/// Plans `source` into "Pack" of `store`, checks every planned name is the
+/// one written, and that nothing stopped the batch.
+fn import_as_planned(source: &Path, store: &PresetStore) -> Vec<String> {
+    let plan = plan(source, store, Some("Pack")).expect("plan");
+    let (written, failed) = apply(&plan, store);
+    assert_eq!(failed, None);
+    let planned: Vec<&str> = plan
+        .items
+        .iter()
+        .filter(|item| item.action.imports())
+        .map(|item| item.name.as_str())
+        .collect();
+    let names: Vec<String> = written.iter().map(|file| file.name.clone()).collect();
+    assert_eq!(names, planned, "written as the dry run said");
+    names
+}
+
+#[test]
+fn names_differing_only_in_unicode_case_are_one_name() {
+    let workspace = Workspace::new("unicode-case");
+    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    save_existing(&store, "Été", 30.0);
+    let source = workspace.0.join("source");
+    fs::create_dir_all(&source).expect("source");
+    titled(&source, "a.lrtemplate", "ÉTÉ", 12);
+    titled(&source, "b.lrtemplate", "Later", 5);
+    assert_eq!(import_as_planned(&source, &store), ["ÉTÉ 2", "Later"]);
+
+    // The same values under a name differing only in case: already there.
+    let again = plan(&source, &store, Some("Pack")).expect("plan again");
+    assert_eq!(again.to_import(), 0);
+}
+
+#[test]
+fn a_long_title_keeps_its_number_within_the_name_limit() {
+    let workspace = Workspace::new("long-title");
+    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let long = "L".repeat(MAX_NAME_CHARS + 20);
+    let stored: String = long.chars().take(MAX_NAME_CHARS).collect();
+    save_existing(&store, &stored, 30.0);
+    let source = workspace.0.join("source");
+    fs::create_dir_all(&source).expect("source");
+    titled(&source, "a.lrtemplate", &long, 12);
+    titled(&source, "b.lrtemplate", &long, 13);
+    titled(&source, "c.lrtemplate", "Later", 5);
+    let names = import_as_planned(&source, &store);
+    let base: String = long.chars().take(MAX_NAME_CHARS - 2).collect();
+    assert_eq!(
+        names,
+        [format!("{base} 2"), format!("{base} 3"), "Later".to_owned()]
+    );
+    assert!(
+        names
+            .iter()
+            .all(|name| name.chars().count() <= MAX_NAME_CHARS)
+    );
+}
+
+#[test]
+fn a_title_of_control_characters_takes_the_file_name() {
+    let workspace = Workspace::new("control-title");
+    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let source = workspace.0.join("source");
+    fs::create_dir_all(&source).expect("source");
+    titled(&source, "Bell.lrtemplate", "\\a\\t", 12);
+    titled(&source, "~~ .lrtemplate", "\\a", 13);
+    titled(&source, "Later.lrtemplate", "Later", 5);
+    assert_eq!(
+        import_as_planned(&source, &store),
+        ["Bell", "Later", "Preset"]
+    );
+}
+
+#[test]
+fn a_name_taken_after_the_dry_run_is_numbered_on() {
+    let workspace = Workspace::new("taken-since");
+    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let source = workspace.0.join("source");
+    fs::create_dir_all(&source).expect("source");
+    titled(&source, "a.lrtemplate", "Taken", 12);
+    titled(&source, "b.lrtemplate", "Later", 5);
+    let plan = plan(&source, &store, Some("Pack")).expect("plan");
+    save_existing(&store, "TAKEN", 30.0);
+    let (written, failed) = apply(&plan, &store);
+    assert_eq!(failed, None);
+    let names: Vec<&str> = written.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["Taken 2", "Later"]);
 }

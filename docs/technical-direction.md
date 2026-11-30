@@ -1143,14 +1143,20 @@ nothing else, as PWL presets already are.
 
 **Planning and writing** (`preset_import::plan`, `apply`). Each file's
 group is the asked group, else an `.xmp` preset's `crs:Group`, else its
-folder's name, else "Lightroom Presets"; its name is the preset's title.
+folder's name, else "Lightroom Presets"; its name is the preset's title
+(the file's name when the title cleans to nothing, else "Preset").
+Names are settled by the store's own rules, so the dry run never promises
+a name `PresetStore::save` refuses: the name as stored (cleaned, at most
+`MAX_NAME_CHARS`), compared case-blind with Unicode lowercasing
+(`presets::same_name`), the base shortened so a " 2" survives the limit.
 A preset whose converted values equal a preset already in that group with
 that name is **already imported**; another with the same name gets the
 next free name ("Look 2"); one that converts to nothing is **nothing to
 import**. Applying writes through `PresetStore` and returns what it wrote
-(`Written`: path and bytes), which `remove_written`/`restore_written` use
+(`Written`: path, name and bytes), which `remove_written`/`restore_written` use
 for undo and redo: undo removes only files still byte-identical to what
-was written, and redo never overwrites.
+was written, and redo never overwrites. A name taken between the dry run
+and the import is numbered on rather than stopping the batch.
 
 **In the app.** `preset_import.open {path?, group?}` (a picker without
 `path`) reads and plans synchronously (about 1.4 s for a pack of ~3 800
