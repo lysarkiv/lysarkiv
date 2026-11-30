@@ -10,7 +10,7 @@ import { RulerOverlay, RulerState } from "ruler.slint";
 import { GuidesOverlay, GuidesState } from "guides.slint";
 import { SpotOverlay, SpotState } from "spots.slint";
 import { MaskOverlay, MaskState } from "masks.slint";
-import { WhiteBalanceState } from "adjustments.slint";
+import { ColourMixerState, WhiteBalanceState } from "adjustments.slint";
 import { ToneCurveState } from "tone-curve.slint";
 import { Commands } from "commands.slint";
 
@@ -158,9 +158,14 @@ export component DevelopViewport inherits Rectangle {
     // (a click zooms, a drag pans) when it does not take it.
     property <bool> masking: root.pane == 0 && MaskState.active;
     property <bool> mask-press: false;
+    // The Colour Mixer's target adjustment tool (#249): a press it takes
+    // drags the colour under the pointer; one it does not pans.
+    property <bool> mixer-targeting: root.pane == 0 && ColourMixerState.targeting
+        && !root.cropping && !root.spotting && !root.masking;
+    property <bool> target-press: false;
     // The Tone Curve's target adjustment tool (#248) takes the open
     // photo's pointer while no tool does.
-    property <bool> targeting: root.pane == 0 && ToneCurveState.targeting
+    property <bool> curve-targeting: root.pane == 0 && ToneCurveState.targeting
         && !root.cropping && !root.spotting && !root.masking;
     // Over the crop tool's rotate zone (#186), or turning the photo from
     // it: the system pointer hides and RotateCursor is drawn in its place.
@@ -259,7 +264,7 @@ export component DevelopViewport inherits Rectangle {
                     : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
                 : WhiteBalanceState.picking && root.pane == 0 ? MouseCursor.crosshair
-                : root.targeting ? MouseCursor.ns-resize
+                : root.mixer-targeting || root.curve-targeting ? MouseCursor.ns-resize
                 : self.pressed ? MouseCursor.grabbing
                 : root.zoomed ? MouseCursor.grab : MouseCursor.pointer;
             pointer-event(event) => {
@@ -302,7 +307,18 @@ export component DevelopViewport inherits Rectangle {
                     if (!root.mask-press) {
                         DevelopInput.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     }
-                } else if (root.targeting) {
+                } else if (root.mixer-targeting && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.target-press = ColourMixerState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    if (!root.target-press) {
+                        DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                } else if (root.target-press && ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                    || event.kind == PointerEventKind.cancel)) {
+                    root.target-press = false;
+                    ColourMixerState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                } else if (root.target-press && event.kind == PointerEventKind.move) {
+                    ColourMixerState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                } else if (root.curve-targeting) {
                     if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                         ToneCurveState.target-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
@@ -331,7 +347,7 @@ export component DevelopViewport inherits Rectangle {
             }
             changed has-hover => {
                 if (!self.has-hover) {
-                    if (root.targeting) {
+                    if (root.curve-targeting) {
                         ToneCurveState.target-exit();
                     }
                     DevelopInput.pointer-pane = root.pane;

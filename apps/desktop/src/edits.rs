@@ -104,6 +104,9 @@ pub const PRESENCE_DETAIL: &str = "presence_detail";
 pub const LENS_VIGNETTING: &str = "lens_vignetting";
 /// Lens ▸ Defringe (#173): the disclosure its group's sub-heading opens.
 pub const LENS_DEFRINGE: &str = "lens_defringe";
+/// The disclosure on the Colour heading that shows the Colour Mixer
+/// (#249): its swatch row and the band's, or the channel's, sliders.
+pub const COLOR_MIXER: &str = "color_mixer";
 /// The disclosure on Effects ▸ Post-Crop Vignette's sub-heading that shows
 /// the vignette's style and shape.
 pub const EFFECTS_DETAIL: &str = "effects_detail";
@@ -139,7 +142,7 @@ pub struct PanelGroup {
     pub opens: Option<&'static str>,
 }
 
-pub const GROUPS: [PanelGroup; 3] = [
+pub const GROUPS: [PanelGroup; 7] = [
     PanelGroup {
         first: ControlId::LENS_VIGNETTING,
         title: "Vignetting Correction",
@@ -163,6 +166,36 @@ pub const GROUPS: [PanelGroup; 3] = [
         title: "Post-Crop Vignette",
         description: "A creative vignette: darkens or lightens the edges of the cropped picture \
                       and follows the crop",
+        opens: None,
+    },
+    // Calibration's Shadows and primaries (#249), as Lightroom's panel
+    // names them.
+    PanelGroup {
+        first: ControlId::SHADOWS_TINT,
+        title: "Shadows",
+        description: "Tints the shadows towards magenta (+) or green (-), fading out towards \
+                      the highlights: corrects a camera's colour cast in the dark tones",
+        opens: None,
+    },
+    PanelGroup {
+        first: ControlId::RED_PRIMARY_HUE,
+        title: "Red Primary",
+        description: "Turns the camera's red primary towards orange and yellow (+) or magenta \
+                      (-), and saturates or desaturates it: every colour with red in it follows",
+        opens: None,
+    },
+    PanelGroup {
+        first: ControlId::GREEN_PRIMARY_HUE,
+        title: "Green Primary",
+        description: "Turns the camera's green primary towards aqua (+) or yellow (-), and \
+                      saturates or desaturates it: every colour with green in it follows",
+        opens: None,
+    },
+    PanelGroup {
+        first: ControlId::BLUE_PRIMARY_HUE,
+        title: "Blue Primary",
+        description: "Turns the camera's blue primary towards purple and magenta (+) or aqua \
+                      (-), and saturates or desaturates it: every colour with blue in it follows",
         opens: None,
     },
 ];
@@ -189,7 +222,12 @@ fn short_label(spec: &ControlSpec) -> &'static str {
         }
         _ => {}
     }
-    for group in &GROUPS {
+    // Only a group in the control's own section names it: Light's
+    // Shadows stays "Shadows" beside Calibration's Shadows group.
+    let in_section = |group: &PanelGroup| {
+        control(group.first.as_str()).is_some_and(|first| first.section == spec.section)
+    };
+    for group in GROUPS.iter().filter(|group| in_section(group)) {
         if spec.label == group.title {
             return "Amount";
         }
@@ -218,10 +256,10 @@ fn group_headed_by(spec: &ControlSpec) -> Option<&'static PanelGroup> {
 /// Whether a disclosure's toggle sits on its section heading rather than
 /// on a group's sub-heading.
 fn on_heading(disclosure: &Disclosure) -> bool {
-    disclosure.id == PRESENCE_DETAIL
+    disclosure.id == PRESENCE_DETAIL || disclosure.id == COLOR_MIXER
 }
 
-pub const DISCLOSURES: [Disclosure; 4] = [
+pub const DISCLOSURES: [Disclosure; 5] = [
     Disclosure {
         id: PRESENCE_DETAIL,
         host: "presence",
@@ -255,6 +293,14 @@ pub const DISCLOSURES: [Disclosure; 4] = [
         text: "Detail",
         shows: "the post-crop vignette's Style, Midpoint, Roundness, Feather and Highlights",
         members: |spec| spec.section == Section::Effects && spec.id != ControlId::VIGNETTE,
+    },
+    Disclosure {
+        id: COLOR_MIXER,
+        host: "color",
+        label: "Colour Mixer",
+        text: "Mixer",
+        shows: "the Colour Mixer: each band's Hue, Saturation and Luminance",
+        members: |spec| spec.section == Section::ColorMixer,
     },
 ];
 
@@ -394,10 +440,14 @@ pub struct PanelHeading {
 }
 
 fn heading_of(spec: &ControlSpec) -> PanelHeading {
-    let id = if spec.group == spec.section.label() {
-        spec.section.id().to_owned()
-    } else {
-        spec.group.to_lowercase().replace([' ', '&'], "_")
+    // A group named for a section is that section's heading: the Colour
+    // Mixer's rows sit under Colour (#249).
+    let id = match Section::ALL
+        .iter()
+        .find(|section| section.label() == spec.group)
+    {
+        Some(section) => section.id().to_owned(),
+        None => spec.group.to_lowercase().replace([' ', '&'], "_"),
     };
     PanelHeading {
         id,
@@ -682,7 +732,10 @@ impl EditController {
                     value,
                     display: spec.format(value),
                     is_default: spec.is_default(adjustments),
-                    enabled: spec.applies_to(process),
+                    // A black & white photo has no colours to mix (#249).
+                    enabled: spec.applies_to(process)
+                        && !(spec.section == Section::ColorMixer
+                            && adjustments.black_white.enabled),
                     needs_process: (!spec.applies_to(process))
                         .then(|| spec.minimum_process().number()),
                     preview: preview_mode(spec),
@@ -792,8 +845,9 @@ impl EditController {
             CONTROLS
                 .iter()
                 .filter(|spec| spec.kind == ControlKind::Value)
-                // Perspective, distortion and sharpening only once they
-                // are changed; the LUT's strength with the LUT, below.
+                // Perspective, distortion, sharpening, the Colour Mixer and
+                // Calibration only once they are changed; the LUT's
+                // strength with the LUT, below.
                 .filter(|spec| spec.section != Section::Lut)
                 .filter(|spec| {
                     !matches!(
@@ -802,6 +856,8 @@ impl EditController {
                             | Section::Lens
                             | Section::Detail
                             | Section::Effects
+                            | Section::ColorMixer
+                            | Section::Calibration
                             | Section::ToneCurve
                     ) || !spec.is_default(adjustments)
                 })
@@ -1065,6 +1121,22 @@ impl EditController {
             }
         }
         self.document.preview(spec, value)?;
+        Ok(if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        })
+    }
+
+    /// Live, unrecorded input to several controls at once: the Colour
+    /// Mixer's target adjustment tool (#249) moving the bands under the
+    /// pointer together. [`Self::commit`] records it as one step.
+    pub fn preview_controls(&mut self, values: &[(&str, f32)]) -> Result<Change, SettingsError> {
+        let before = self.document.live().clone();
+        self.drop_preset_preview();
+        for (id, value) in values {
+            self.document.preview(lookup(id)?, *value)?;
+        }
         Ok(if *self.document.live() == before {
             Change::None
         } else {
@@ -1499,11 +1571,13 @@ mod tests {
                 ("lens", "Lens"),
                 ("effects", "Effects"),
                 ("tone_curve", "Tone Curve"),
+                ("calibration", "Calibration"),
                 // The disclosures (#172, #189): no heading rows.
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),
                 ("lens_defringe", "Lens Defringe"),
                 ("effects_detail", "Effects Detail"),
+                ("color_mixer", "Colour Mixer"),
             ]
         );
         let views = Workspace::new().open().controls();
@@ -1588,6 +1662,9 @@ mod tests {
             (None, detail)
         );
         assert_eq!(texture.short_label, "Texture");
+        // Calibration's Shadows group does not rename Light's Shadows.
+        assert_eq!(view(&views, "light.shadows").short_label, "Shadows");
+        assert_eq!(view(&views, "calibration.shadows_tint").short_label, "Tint");
         assert!(!texture.disclosure_edited);
         assert!(views.iter().all(|view| !view.hidden));
         assert_eq!(view(&views, EXPOSURE).hosts_disclosure, None);

@@ -150,7 +150,7 @@ fn mix_gain(value: f32) -> f32 {
 }
 
 /// The hexcone hue of a pixel with `high > low`, in sectors `[0, 6)`.
-fn hue(x: [f32; 3], high: f32, low: f32) -> f32 {
+pub(crate) fn hue(x: [f32; 3], high: f32, low: f32) -> f32 {
     let chroma = high - low;
     if x[0] >= high {
         let h = (x[1] - x[2]) / chroma;

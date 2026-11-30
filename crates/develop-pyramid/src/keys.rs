@@ -419,9 +419,9 @@ pub struct FinalParams {
     pub exposure_scale: f32,
     /// The base tone curve applied after exposure, if the process has one.
     pub tone_curve: Option<ToneCurve>,
-    /// The tone controls (#56) and black & white (#130), between exposure
-    /// and the tone curve. They are per-pixel, so a change only reruns the
-    /// final pass.
+    /// The tone controls (#56), black & white (#130), the Colour Mixer and
+    /// Calibration (#249), between exposure and the tone curve. They are
+    /// per-pixel, so a change only reruns the final pass.
     pub tone: ToneAdjustments,
     /// The 3D LUT look (#81), the last step; `None` without one or at a
     /// strength of 0, so either renders exactly as no LUT. It does not
@@ -839,6 +839,22 @@ mod tests {
             assert!(grey.final_pass.tone.black_white.enabled);
             assert_eq!(neutral.linear_key(source()), grey.linear_key(source()));
             assert_eq!(neutral.spatial_key(source()), grey.spatial_key(source()));
+        }
+    }
+
+    #[test]
+    fn colour_mixer_and_calibration_are_final_pass_only() {
+        for process in ProcessVersion::ALL {
+            let edits = EditParameters::with_process(process, ExposureEv::new(0.5).expect("ev"));
+            let neutral = StageParams::from_edits(edits);
+            let mut tone = ToneAdjustments::IDENTITY;
+            tone.colour_mixer.hue[5] = 12.0;
+            tone.calibration.red_hue = 10.0;
+            let mixed = StageParams::from_edits(edits.with_tone(tone));
+            assert_ne!(neutral.final_pass, mixed.final_pass, "{process:?}");
+            assert_eq!(mixed.final_pass.tone.colour_mixer.hue[5], 12.0);
+            assert_eq!(neutral.linear_key(source()), mixed.linear_key(source()));
+            assert_eq!(neutral.spatial_key(source()), mixed.spatial_key(source()));
         }
     }
 

@@ -484,6 +484,9 @@ impl Editor {
         state.set_marker(-1.0);
         if armed {
             self.develop.set_picking(false);
+            if self.mixer_targeting() {
+                self.set_mixer_target(false);
+            }
             app.set_status_label(
                 format!(
                     "Drag up or down on the photo to adjust the {} curve (Esc ends)",

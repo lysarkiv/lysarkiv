@@ -142,6 +142,7 @@ impl PresetGroup {
                 Section::WhiteBalance => "WB",
                 Section::Light => "Light",
                 Section::Color => "Colour",
+                Section::ColorMixer => "Mixer",
                 Section::ToneCurve => "Curve",
                 Section::BlackWhite => "B&W",
                 Section::Lut => "LUT",
@@ -149,6 +150,7 @@ impl PresetGroup {
                 Section::Geometry => "Crop",
                 Section::Lens => "Lens",
                 Section::Effects => "Effects",
+                Section::Calibration => "Calib",
                 Section::Spots => "Spots",
                 Section::Masks => "Masks",
             },
@@ -177,10 +179,11 @@ impl PresetGroup {
     }
 
     /// Whether Save Preset ticks the group until the user changes it: the
-    /// look (Tone, Colour, Tone Curve, Black & White, LUT, Detail, Effects)
-    /// but not what belongs to one photo, its light or its lens (White
-    /// Balance, Exposure, Lens, Crop & Rotate, Spot Removal, Masks). A new
-    /// section follows [`Section::copied_by_default`].
+    /// look (Tone, Colour, Colour Mixer, Tone Curve, Black & White, LUT,
+    /// Detail, Effects, Calibration) but not what belongs to one photo, its
+    /// light or its lens (White Balance, Exposure, Lens, Crop & Rotate, Spot
+    /// Removal, Masks). A new section follows
+    /// [`Section::copied_by_default`].
     pub const fn saved_by_default(self) -> bool {
         match self {
             Self::Exposure => false,

@@ -853,7 +853,7 @@ catalog, so it survives a relaunch.
 | **Presets** | Your presets by group: preview, apply, Amount. See [Presets](#presets). |
 | **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. |
 | **Light** | **Exposure** (−5 to +5 EV), **Contrast**, **Highlights**, **Shadows**, **Whites**, **Blacks** |
-| **Colour** | **Vibrance**, **Saturation** |
+| **Colour** | **Vibrance**, **Saturation**, and the **Mixer** disclosure: the [Colour Mixer](#colour-mixer-and-calibration) (Hue, Saturation and Luminance for eight colour bands). |
 | **Black & White** | The **Black & White** button (or **Settings ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
 | **LUT** | Applies a `.cube` 3D LUT as a look (collapsed until opened). See [LUTs](#luts). |
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
@@ -861,7 +861,49 @@ catalog, so it survives a relaunch.
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
 | **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
-| **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, last in the panel; the heading names the edited curves). See [Tone Curve](#tone-curve). |
+| **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, below Effects; the heading names the edited curves). See [Tone Curve](#tone-curve). |
+| **Calibration** | **Shadows** ▸ **Tint**, then the **Red**, **Green** and **Blue Primary** ▸ **Hue** and **Saturation** (collapsed at first; the heading says which are changed, such as "Shadows, Blue"). See [Calibration](#colour-mixer-and-calibration). |
+
+**Colour Mixer and Calibration.** These match looks made with HSL and
+calibration sliders, such as Lightroom or VSCO presets.
+
+- **Colour ▸ Mixer** opens the mixer. Its row of eight swatches (Red,
+  Orange, Yellow, Green, Aqua, Blue, Purple, Magenta) chooses a band and
+  shows its **Hue**, **Saturation** and **Luminance**; a dot under a
+  swatch means that band is changed. **H**, **S** and **L** at the end of
+  the row show one slider for every band instead, such as every band's
+  Saturation. The mixer remembers the view while the app runs.
+- **Hue** turns a band's colours towards its neighbour (+ towards the
+  next band round the wheel, so Red goes towards Orange, − towards the
+  previous). **Saturation** makes them more or less colourful (−100 is
+  grey); a boost stops short of clipping, so colours never change hue
+  however far it goes. **Luminance** makes them lighter or darker (up to
+  1.5 stops) without changing their hue; it hardly affects nearly grey
+  pixels, so it does not darken a white sky or lift shadows.
+- The bands overlap smoothly, so a gradient (a sky, skin, a sunset)
+  never shows a break where one band hands over to the next.
+- The **target tool** (the crosshair button at the end of the swatch
+  row) changes the colours you drag on: press on a colour in the photo
+  and drag up to raise, down to lower, the bands under the pointer, in
+  proportion to how much of each band it is. It works on the channel
+  last shown with H, S or L (Saturation at first) and switches the mixer
+  to that view; click it again, choose a swatch or press **Esc** to end.
+  A drag is one undo step, named like "Saturation (Target)".
+- The mixer does nothing while the photo is black & white (the
+  **Black & White** sliders mix its greys instead); its settings are
+  kept for when it is colour again.
+- **Calibration** (its own section, last, after the Tone Curve) shifts the camera's
+  primaries for the whole picture: each **Primary**'s **Hue** turns the
+  colours made of that primary (Red Primary + makes reds more orange and
+  skin warmer, Blue Primary − makes blues more cyan), and its
+  **Saturation** makes them more or less colourful. **Shadows ▸ Tint**
+  adds magenta (+) or green (−) to the shadows only. Calibration keeps
+  each pixel's brightness, keeps greys grey, and works with black &
+  white too (it changes the colours the greys are mixed from).
+
+With every slider at 0 the photo is exactly as before. `pwl render
+--set color_mixer.blue_saturation=-20` and `calibration.*` set them from
+the command line.
 
 **Previews while dragging.** Dragging any slider renders the photo live.
 Hold **Option** while dragging a Sharpening, Presence, Vignetting

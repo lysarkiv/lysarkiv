@@ -395,6 +395,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         }),
     );
 
+    register_colour_mixer(registry, app, editor);
     registry.register(
         CommandSpec::new(
             "develop.undo",
@@ -2008,6 +2009,109 @@ fn register_mask_components(registry: &Registry, app: &AppWindow, editor: &Rc<Ed
                 }
                 _ => Err("give both x and y".to_owned()),
             }
+        }),
+    );
+}
+
+/// The Colour Mixer's view and target adjustment tool (#249). Its sliders
+/// are `develop.set`'s `color_mixer.*` and Calibration's `calibration.*`.
+fn register_colour_mixer(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    use crate::colour_mixer::{Channel, MixerView};
+
+    registry.register(
+        CommandSpec::new(
+            "develop.color_mixer.view",
+            "Colour Mixer View",
+            "Shows one band's Hue, Saturation and Luminance in the Colour Mixer \
+             (red … magenta, the swatch row), or one slider of every band (hue, \
+             saturation, luminance: H, S and L). Showing a band ends the target tool.",
+        )
+        .param(ParamSpec::required(
+            "view",
+            ParamKind::Choice(MixerView::ids()),
+            "A band or a channel.",
+        )),
+        when(app, in_develop),
+        on_editor(editor, |editor, params| {
+            let id = params.text("view").unwrap_or_default();
+            let view = MixerView::from_id(id).ok_or_else(|| format!("unknown view {id}"))?;
+            editor.set_mixer_view(view);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.color_mixer.target",
+            "Colour Mixer Target Adjustment",
+            "Arms (or disarms; toggles without `on`) the Colour Mixer's target tool: \
+             a vertical drag on the photo changes the channel shown across the bands \
+             (Saturation at first) for the colours under the pointer, as one step. \
+             With x and y it makes that change without the pointer: `amount` slider \
+             units at x, y (fractions of the as-shot frame), the nearer band fully.",
+        )
+        .param(ParamSpec::optional("on", ParamKind::Bool, "Armed or not."))
+        .param(ParamSpec::optional(
+            "channel",
+            ParamKind::choice(&["hue", "saturation", "luminance"]),
+            "What it changes; the shown channel by default.",
+        ))
+        .param(ParamSpec::optional(
+            "x",
+            ParamKind::Number { min: 0.0, max: 1.0 },
+            "Across the as-shot frame.",
+        ))
+        .param(ParamSpec::optional(
+            "y",
+            ParamKind::Number { min: 0.0, max: 1.0 },
+            "Down the as-shot frame.",
+        ))
+        .param(ParamSpec::optional(
+            "amount",
+            ParamKind::Number {
+                min: -200.0,
+                max: 200.0,
+            },
+            "With x and y: slider units (up is +).",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            if let Some(channel) = params.text("channel") {
+                let channel = Channel::from_id(channel)
+                    .ok_or_else(|| format!("unknown channel {channel}"))?;
+                editor.mixer.borrow_mut().channel = channel;
+            }
+            if editor.edits.borrow().black_white_enabled() {
+                return Err("the photo is black and white: the Colour Mixer is off".to_owned());
+            }
+            match (params.number("x"), params.number("y")) {
+                (Some(x), Some(y)) => {
+                    let channel = editor.mixer.borrow().channel;
+                    let amount = params.number("amount").unwrap_or_default() as f32;
+                    editor.mixer_target_adjust(channel, (x, y), amount)
+                }
+                (None, None) => {
+                    let on = params.bool("on").unwrap_or(!editor.mixer_targeting());
+                    editor.set_mixer_target(on);
+                    Ok(())
+                }
+                _ => Err("give both x and y".to_owned()),
+            }
+        }),
+    );
+    let weak = Rc::downgrade(editor);
+    registry.register(
+        CommandSpec::new(
+            "develop.color_mixer.target_cancel",
+            "End Target Adjustment",
+            "Disarms the Colour Mixer's target tool (Esc).",
+        ),
+        move || {
+            weak.upgrade()
+                .is_some_and(|editor| editor.mixer_targeting())
+        },
+        on_editor(editor, |editor, _| {
+            editor.set_mixer_target(false);
+            Ok(())
         }),
     );
 }

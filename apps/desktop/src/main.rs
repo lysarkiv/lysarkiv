@@ -1,5 +1,6 @@
 mod appearance;
 mod browse;
+mod colour_mixer;
 mod commands;
 mod compare;
 mod control;
@@ -458,6 +459,8 @@ struct Editor {
     /// The per-user presets (#188); none until [`run_window`] sets the
     /// folder, so tests choose their own.
     presets: RefCell<presets::PresetController>,
+    /// The Colour Mixer's view and target tool (#249), for the app session.
+    mixer: RefCell<colour_mixer::MixerUi>,
     /// The Tone Curve editor's drag, on the plot or the photo (#248).
     curve_tool: tone_curve::CurveTool,
 }
@@ -511,6 +514,7 @@ impl Editor {
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             presets: RefCell::new(presets::PresetController::default()),
+            mixer: RefCell::new(colour_mixer::MixerUi::default()),
             curve_tool: tone_curve::CurveTool::default(),
         }
     }
@@ -566,6 +570,8 @@ impl Editor {
         self.finish_crop();
         self.finish_spots();
         self.finish_masks();
+        // A target drag belongs to the photo it started on.
+        self.cancel_mixer_drag();
         self.develop.begin_step();
         let offline = around.offline.clone();
         let edits = match (&self.catalog_path, &offline) {
@@ -758,6 +764,7 @@ impl Editor {
         self.cancel_crop();
         self.close_spots();
         self.close_masks();
+        self.cancel_mixer_drag();
         let mut edits = EditController::open(catalog_path, &path);
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
@@ -796,11 +803,15 @@ impl Editor {
         let edits = self.edits.borrow();
         let views = edits.controls();
         let headings = edits::panel_headings();
+        let mixer_view = self.mixer.borrow().view;
         for (index, view) in views.iter().enumerate() {
+            // The Colour Mixer shows one band, or one slider of each (#249).
+            let (shown, short_label) = mixer_view.row(view.id).unwrap_or((true, view.short_label));
             let row = ControlRow {
                 id: view.id.into(),
                 label: view.label.into(),
-                short_label: view.short_label.into(),
+                short_label: short_label.into(),
+                filtered: !shown,
                 section: view.section.to_uppercase().into(),
                 heading: i32::try_from(view.heading).unwrap_or_default(),
                 heading_id: headings
@@ -860,6 +871,7 @@ impl Editor {
         app.global::<WhiteBalanceState>()
             .set_mode_index(i32::try_from(index).unwrap_or_default());
         sync_black_white(app, &edits);
+        self.publish_mixer(app, &edits);
         let style = edits.vignette_style();
         let index = image_domain::VignetteStyle::ALL
             .iter()
@@ -1014,6 +1026,7 @@ fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     tone_curve::install(app, editor);
     commands::install(app, &editor.commands);
     commands::develop::register(&editor.commands, app, editor);
+    colour_mixer::install(app, editor);
 }
 
 /// The White Balance mode menu and eyedropper (#59).
@@ -1044,6 +1057,9 @@ fn install_white_balance(app: &AppWindow, editor: &Rc<Editor>) {
         let picking = !handler.develop.is_picking() && enabled && !handler.develop.is_crop_mode();
         if picking {
             handler.set_curve_targeting(false);
+            if handler.mixer_targeting() {
+                handler.set_mixer_target(false);
+            }
         }
         handler.develop.set_picking(picking);
         if let Some(app) = ui.upgrade()

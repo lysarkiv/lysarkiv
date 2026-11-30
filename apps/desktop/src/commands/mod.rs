@@ -382,6 +382,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     // Provisional until Thomas confirms it: change it here and in the
     // section's hint (ui/presets.slint).
     key("develop", "L", "develop.preset.focus", ""),
+    key("develop", "Escape", "develop.color_mixer.target_cancel", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
     key("develop", "Escape", "develop.tone_curve.target_cancel", ""),
     key("develop", "W", "develop.pick_white_balance", ""),

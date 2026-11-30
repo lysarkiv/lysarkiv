@@ -1205,7 +1205,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
             let expected = final_pass_at_rgb8(
                 sample,
                 stages.final_pass.exposure_scale,
-                &stages.final_pass.tone,
+                &stages.final_pass.tone.prepare(),
                 stages.final_pass.tone_curve,
                 stages.final_pass.lut,
                 None,
@@ -2430,6 +2430,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
         Some([0.0, 0.0, width, height]),
     );
     assert!(vignettes.lens.is_some() && vignettes.post_crop.is_some());
+    let tone = final_pass.tone.prepare();
     let expected: Vec<u8> = developed
         .iter()
         .enumerate()
@@ -2441,7 +2442,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
             final_pass_at_rgb8(
                 *linear,
                 final_pass.exposure_scale,
-                &final_pass.tone,
+                &tone,
                 final_pass.tone_curve,
                 final_pass.lut,
                 None,

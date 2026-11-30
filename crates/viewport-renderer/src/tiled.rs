@@ -79,17 +79,21 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 /// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
-/// Masks tool's overlay (#198), then the Tone Curve (#248): one vec4 saying
-/// whether it is on and its table.
+/// Masks tool's overlay (#198), then Calibration and the Colour Mixer
+/// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
+/// its table.
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
+        + image_domain::COLOUR_UNIFORM_LEN
         + 4
         + image_domain::CURVE_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
+/// Where Calibration and the Colour Mixer (#249) start, in floats.
+const COLOUR_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
 /// Where the Tone Curve starts in the frame uniform, in floats.
-const CURVES_AT: usize = OVERLAY_AT + image_domain::OVERLAY_FLOATS;
+const CURVES_AT: usize = COLOUR_AT + image_domain::COLOUR_UNIFORM_LEN;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -2291,8 +2295,9 @@ impl TiledCompositor {
         frame[72..100].copy_from_slice(&view.vignettes.uniform());
         frame[100..OVERLAY_AT].copy_from_slice(&view.vignettes.masks.uniform(&view.tone));
         if let Some(overlay) = view.vignettes.overlay {
-            frame[OVERLAY_AT..CURVES_AT].copy_from_slice(&overlay.uniform());
+            frame[OVERLAY_AT..COLOUR_AT].copy_from_slice(&overlay.uniform());
         }
+        frame[COLOUR_AT..CURVES_AT].copy_from_slice(&view.tone.colour_uniform());
         if let Some(curves) = view.curves {
             frame[CURVES_AT] = 1.0;
             for (at, sample) in curves.table().samples().iter().enumerate() {
@@ -3158,6 +3163,7 @@ fn compose_reference_rows(
     rows: std::ops::Range<u32>,
 ) -> Vec<u8> {
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
+    let prepared = view.tone.prepare();
     let curves = view.curves.map(|curves| curves.table());
     for y in rows {
         for x in 0..view.width {
@@ -3216,9 +3222,11 @@ fn compose_reference_rows(
                 }
                 let mut exposed = linear.map(|channel| channel * view.exposure_scale);
                 let scene = exposed;
-                let mut tone = view.tone;
+                let mut tone = prepared;
                 if let Some(stored) = stored.filter(|_| !view.vignettes.masks.is_empty()) {
-                    (exposed, tone) = view.vignettes.masks.apply(exposed, &view.tone, stored);
+                    let local;
+                    (exposed, local) = view.vignettes.masks.apply(exposed, &view.tone, stored);
+                    tone = prepared.with_controls(&local);
                 }
                 if let Some(vignette) = view.vignettes.post_crop {
                     exposed = vignette.apply_exposed(exposed, centre);

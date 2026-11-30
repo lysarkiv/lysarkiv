@@ -30,6 +30,7 @@ use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 
 use super::*;
 
+mod colour_mixer_checks;
 mod folder_checks;
 mod lightroom_checks;
 mod offline_checks;
@@ -2496,11 +2497,11 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "{reset}"
         );
     }
-    // Transform, Lens and Effects start collapsed, so the panel still fits
-    // a 13" screen with the Effects heading (#189) and Lens's groups
-    // (#204), and so do the vignetting disclosures; `develop.section` opens
-    // them.
-    for id in ["transform", "lens", "effects"] {
+    // Transform, Lens, Effects and Calibration start collapsed, so the
+    // panel still fits a 13" screen with the Effects heading (#189) and
+    // Lens's groups (#204), and so do the vignetting disclosures and the
+    // Colour Mixer (#249); `develop.section` opens them.
+    for id in ["transform", "lens", "effects", "calibration"] {
         assert_eq!(
             json_of(&list, &format!("develop.section.{id}"))["expanded"],
             false,
@@ -7608,8 +7609,11 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // first sections show above the filmstrip, and the rest scroll
     // beneath it; with the histogram collapsed every control fits without
     // scrolling, down to the Effects heading (#189; Transform, Lens and
-    // Effects start collapsed, and the vignetting rows behind their
-    // disclosures), and with Presets collapsed too, so does Lens opened,
+    // Effects start collapsed, and the vignetting rows and the Colour
+    // Mixer (#249) behind their disclosures; the collapsed Tone Curve
+    // (#248) and Calibration headings, Calibration last as in Lightroom,
+    // scroll just beneath the filmstrip),
+    // and with Presets collapsed too, so does Lens opened,
     // down to its own Vignetting Correction (#204; its Defringe (#173) and
     // the Effects heading scroll beneath, about a heading's height below
     // the filmstrip).
@@ -7642,6 +7646,12 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         bottom(&ui, "develop.section.effects") <= filmstrip_top,
         "the last heading ends at {} below the filmstrip at {filmstrip_top}",
         bottom(&ui, "develop.section.effects")
+    );
+    let top = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect().1;
+    assert!(
+        top(&ui, "develop.section.effects") < top(&ui, "develop.section.tone_curve")
+            && top(&ui, "develop.section.tone_curve") < top(&ui, "develop.section.calibration"),
+        "Effects, then the Tone Curve, then Calibration"
     );
     for (section, expanded) in [("presets", false), ("lens", true)] {
         commands

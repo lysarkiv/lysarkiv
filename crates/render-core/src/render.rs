@@ -675,6 +675,7 @@ fn develop_to_rgb8(
     let display_nanos = AtomicU64::new(0);
     let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
     let final_pass = stages.final_pass;
+    let tone = final_pass.tone.prepare();
     let shows = |row: usize| (top as usize..(top + shown.height()) as usize).contains(&row);
     let reach = spatial.map_or(0, SpatialKernel::reach) as usize;
     let window_of = |y: usize| y.saturating_sub(reach)..(y + reach + 1).min(plane_rows);
@@ -705,7 +706,7 @@ fn develop_to_rgb8(
                     return final_pass_rgb8(
                         *pixel,
                         final_pass.exposure_scale,
-                        &final_pass.tone,
+                        &tone,
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
@@ -719,7 +720,7 @@ fn develop_to_rgb8(
                 final_pass_at_rgb8(
                     *pixel,
                     final_pass.exposure_scale,
-                    &final_pass.tone,
+                    &tone,
                     final_pass.tone_curve,
                     final_pass.lut,
                     curves.as_ref(),
@@ -1191,6 +1192,7 @@ fn develop_rotated_to_rgb8(
     let display_nanos = AtomicU64::new(0);
     let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
     let final_pass = stages.final_pass;
+    let tone = final_pass.tone.prepare();
     // With a spatial stage the linear stage runs before it, per strip.
     let late_linear = if spatial.is_some() { None } else { linear };
     let step = 1.0 / f64::from(samples);
@@ -1216,7 +1218,7 @@ fn develop_rotated_to_rgb8(
                     return final_pass_rgb8(
                         pixel,
                         final_pass.exposure_scale,
-                        &final_pass.tone,
+                        &tone,
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
@@ -1226,7 +1228,7 @@ fn develop_rotated_to_rgb8(
                 final_pass_at_rgb8(
                     pixel,
                     final_pass.exposure_scale,
-                    &final_pass.tone,
+                    &tone,
                     final_pass.tone_curve,
                     final_pass.lut,
                     curves.as_ref(),

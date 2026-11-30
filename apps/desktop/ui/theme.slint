@@ -136,6 +136,21 @@ export global Palette {
     // The outline of a triangle whose side the overlay shows.
     out property <color> clipping-shown: self.text;
 
+    // The Colour Mixer's band swatches (#249), red to magenta: each band's
+    // centre hue, a little muted so the row does not shout beside the
+    // photo. The same in both themes.
+    out property <color> mixer-red: #d9534f;
+    out property <color> mixer-orange: #e08a3c;
+    out property <color> mixer-yellow: #d9c34a;
+    out property <color> mixer-green: #5fb35a;
+    out property <color> mixer-aqua: #4fb8b8;
+    out property <color> mixer-blue: #4f7fd9;
+    out property <color> mixer-purple: #8a5fd0;
+    out property <color> mixer-magenta: #c95fb0;
+    // The ring around the band shown, and the mark under a changed band.
+    out property <color> mixer-selected: self.text;
+    out property <color> mixer-edited: self.value-changed;
+
     // A pane splitter's line (#160): hovered, and while dragged or focused.
     out property <color> splitter-hover: self.muted;
     out property <color> splitter-active: self.accent;
@@ -486,4 +501,12 @@ export global Metrics {
     // while its heading's disclosure is open.
     out property <length> sub-control-row-height: 20px;
     out property <length> sub-control-indent: 12px;
+    // The Colour Mixer's swatch row (#249): eight band swatches, the gap
+    // between them, the ring around the band shown and the mark under a
+    // changed band. With the H, S and L buttons and the target tool it
+    // fits the panel's 256px of content.
+    out property <length> mixer-swatch-size: 16px;
+    out property <length> mixer-swatch-gap: 2px;
+    out property <length> mixer-swatch-ring: 2px;
+    out property <length> mixer-edited-mark: 2px;
 }

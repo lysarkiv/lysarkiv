@@ -35,7 +35,7 @@ pub use tiled::{
 
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const PARAMETER_BYTES: usize = 144;
+const PARAMETER_BYTES: usize = 144 + 4 * image_domain::COLOUR_UNIFORM_LEN;
 const SOURCE_USAGE: wgpu::TextureUsages =
     wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
 pub const SOURCE_FORMAT_LABEL: &str = "RGBA32Float (16 bytes/pixel)";
@@ -640,7 +640,8 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         curve
             .into_iter()
             .chain(tone.uniform())
-            .chain(tone.black_white.uniform()),
+            .chain(tone.black_white.uniform())
+            .chain(tone.colour_uniform()),
     ) {
         *slot = value.to_bits();
     }
