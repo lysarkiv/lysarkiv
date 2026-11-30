@@ -1,11 +1,13 @@
-//! Presets ⋯ ▸ Import Lightroom Presets… (#175): Lightroom and Camera Raw
-//! develop presets (`.lrtemplate`, `.xmp`) converted into PWL presets by
-//! `preset-import`, after a dry-run review.
+//! Import Presets… (#175, #255): PWL's own presets and Lightroom and Camera
+//! Raw develop presets, each file's format read from its content (a
+//! template saved as `.json` is a template), converted into PWL presets by
+//! `preset-import` after a dry-run review.
 //!
 //! `preset_import.open` reads the file or folder (read only) and opens the
-//! review: per pack (folder) its presets and what importing does with
-//! each, the fields of the one preset opened and what became of each, and
-//! the tools PWL does not have yet. `preset_import.group` imports every
+//! review: per pack (folder) its presets, each with its format and what
+//! importing does with it, the fields of the one preset opened and what
+//! became of each, and the tools PWL does not have yet. A file or folder
+//! that cannot be read, or holds no presets, opens the review with why. `preset_import.group` imports every
 //! preset into one group instead of its pack's. `preset_import.import`
 //! writes the presets as one Library undo step (Photo ▸ Undo Library
 //! Step, or ⌘Z in the Library), like a Lightroom catalog import.
@@ -25,6 +27,9 @@ use crate::{AppWindow, Editor, PresetImportCount, PresetImportRow, PresetImportS
 pub struct Review {
     source: PathBuf,
     plan: Plan,
+    /// Why nothing could be planned (the path cannot be read, or holds no
+    /// presets), shown as the review's problem.
+    error: Option<String>,
     /// The group typed; blank imports each pack into its own.
     group: String,
     /// The groups shown open, and the preset (its plan index) whose fields
@@ -188,6 +193,27 @@ impl Review {
         counts
     }
 
+    /// Why Import is disabled, or "".
+    fn problem(&self) -> String {
+        if let Some(error) = &self.error {
+            return error.clone();
+        }
+        if self.plan.to_import() > 0 {
+            return String::new();
+        }
+        if self
+            .plan
+            .items
+            .iter()
+            .all(|item| matches!(item.action, Action::Unreadable(_)))
+        {
+            "Nothing to import: these files cannot be read as presets (see their rows).".to_owned()
+        } else {
+            "Nothing to import: these presets are imported already, or hold nothing PWL has."
+                .to_owned()
+        }
+    }
+
     fn import_label(&self) -> String {
         match self.plan.to_import() {
             1 => "Import 1 Preset".to_owned(),
@@ -199,8 +225,8 @@ impl Review {
     fn step_label(&self) -> String {
         let mut imported = self.plan.items.iter().filter(|item| item.action.imports());
         match (imported.next(), imported.next()) {
-            (Some(item), None) => format!("Import Lightroom Preset “{}”", item.name),
-            _ => format!("Import Lightroom Presets ({})", self.plan.to_import()),
+            (Some(item), None) => format!("Import Preset “{}”", item.name),
+            _ => format!("Import Presets ({})", self.plan.to_import()),
         }
     }
 }
@@ -237,11 +263,11 @@ fn preset_row(item: &Planned, open: bool) -> PresetImportRow {
     PresetImportRow {
         kind: "preset".into(),
         label: item.title.as_str().into(),
+        value: item.format_label().into(),
         status: status.into(),
         detail: detail.into(),
         expanded: open,
         warn: matches!(item.action, Action::Unreadable(_)),
-        ..PresetImportRow::default()
     }
 }
 
@@ -250,7 +276,13 @@ pub fn publish(app: &AppWindow, editor: &Editor) {
     let presets = editor.presets.borrow();
     let state = app.global::<PresetImportState>();
     let Some(review) = presets.import.as_ref() else {
-        state.set_open(false);
+        drop(presets);
+        if state.get_open() {
+            state.set_open(false);
+            // The review's FocusScope is gone: the grid or the stage takes
+            // the keyboard again.
+            app.invoke_focus_current();
+        }
         return;
     };
     let rows: Vec<PresetImportRow> = review.rows().into_iter().map(|(_, row)| row).collect();
@@ -303,14 +335,7 @@ pub fn publish(app: &AppWindow, editor: &Editor) {
         }
         .into(),
     );
-    state.set_problem(
-        if review.plan.to_import() == 0 {
-            "Nothing to import: these presets are imported already, or hold nothing PWL has."
-        } else {
-            ""
-        }
-        .into(),
-    );
+    state.set_problem(review.problem().into());
     state.set_import_label(review.import_label().into());
     state.set_open(true);
 }
@@ -328,7 +353,7 @@ pub fn inspect(editor: &Editor) -> Value {
         .map(|item| {
             json!({
                 "file": item.source.file_name().map(|name| name.to_string_lossy().into_owned()),
-                "format": item.format.label(),
+                "format": item.format_label(),
                 "pack": item.pack,
                 "group": item.group,
                 "name": item.name,
@@ -366,6 +391,7 @@ pub fn inspect(editor: &Editor) -> Value {
         .collect();
     json!({
         "source": review.source.display().to_string(),
+        "problem": review.problem(),
         "group": review.group,
         "to_import": review.plan.to_import(),
         "groups": review.plan.groups(),
@@ -384,12 +410,14 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
     registry.register(
         CommandSpec::new(
             "preset_import.open",
-            "Import Lightroom Presets…",
-            "Reads Lightroom or Camera Raw develop presets (.lrtemplate, .xmp; a file, or \
-             a folder read recursively) without running or changing them, and opens the \
-             review: what importing does with each preset, what became of each of its \
-             fields, and the tools PWL does not have yet. Nothing is written until \
-             preset_import.import.",
+            "Import Presets…",
+            "Reads develop presets (PWL's own, Lightroom templates and Lightroom or Camera \
+             Raw XMP presets; a file, or a folder's .json, .lrtemplate and .xmp files read \
+             recursively), each file's format by its content, without running or \
+             changing them, and opens the review: each preset's format and what importing \
+             does with it, what became of each of its fields, and the tools PWL does not \
+             have yet. A path that cannot be read or holds no presets opens the review \
+             with why. Nothing is written until preset_import.import.",
         )
         .param(ParamSpec::optional(
             "path",
@@ -406,7 +434,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
         ui.run(|ui, params| {
             let path = match params.text("path") {
                 Some(path) => PathBuf::from(path),
-                None => match crate::library::picker::pick_lightroom_presets() {
+                None => match crate::library::picker::pick_presets() {
                     Ok(Some(path)) => path,
                     Ok(None) => return Ok(()),
                     Err(error) => return ui.fail(error),
@@ -419,7 +447,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
     registry.register(
         CommandSpec::new(
             "preset_import.group",
-            "Import Lightroom Presets into Group",
+            "Import Presets into Group",
             "Imports every preset of the review into one group; \"\" puts each into its \
              pack's own.",
         )
@@ -506,7 +534,7 @@ impl Live {
         publish(&self.app, &self.editor);
     }
 
-    fn open_import(&self, path: &Path, group: Option<&str>) -> Result<(), String> {
+    pub(super) fn open_import(&self, path: &Path, group: Option<&str>) -> Result<(), String> {
         let store = match self.store() {
             Ok(store) => store,
             Err(error) => return self.fail(error),
@@ -514,19 +542,21 @@ impl Live {
         let path = &path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let group = group.map(str::trim).unwrap_or_default().to_owned();
         let group_asked = Some(group.as_str()).filter(|group| !group.is_empty());
-        let plan = match preset_import::plan(path, &store, group_asked) {
-            Ok(plan) => plan,
-            Err(error) => return self.fail(error),
+        let (plan, error) = match preset_import::plan(path, &store, group_asked) {
+            Ok(plan) if plan.items.is_empty() => (
+                plan,
+                Some(format!(
+                    "No presets found in {}: it has no .json, .lrtemplate or .xmp files.",
+                    path.display()
+                )),
+            ),
+            Ok(plan) => (plan, None),
+            Err(error) => (Plan::default(), Some(format!("Cannot read {error}"))),
         };
-        if plan.items.is_empty() {
-            return self.fail(format!(
-                "{} has no Lightroom presets (.lrtemplate, .xmp)",
-                path.display()
-            ));
-        }
         let mut review = Review {
             source: path.to_path_buf(),
             plan,
+            error,
             group,
             open_groups: Vec::new(),
             open_preset: None,
@@ -540,10 +570,16 @@ impl Live {
             review.open_preset = Some(0);
         }
         let found = review.plan.items.len();
+        let error = review.error.clone();
         self.editor.presets.borrow_mut().import = Some(review);
         self.publish_import();
+        // The review says why; the command fails for scripts.
+        if let Some(error) = error {
+            self.show(format!("Import Presets: {error}"));
+            return Err(error);
+        }
         self.report(format!(
-            "Import Lightroom Presets: {} to review",
+            "Import Presets: {} to review",
             counted(found, "preset", "presets")
         ));
         Ok(())
@@ -637,7 +673,7 @@ impl Live {
         }
         self.report(format!(
             "Imported {} into {}",
-            counted(count, "Lightroom preset", "Lightroom presets"),
+            counted(count, "preset", "presets"),
             match groups.as_slice() {
                 [group] => format!("“{group}”"),
                 groups => format!("{} groups", groups.len()),
@@ -662,6 +698,7 @@ mod tests {
         Review {
             source: fixtures(),
             plan: preset_import::plan(&fixtures(), &store, None).expect("plan"),
+            error: None,
             group: String::new(),
             open_groups: Vec::new(),
             open_preset: None,
@@ -706,6 +743,6 @@ mod tests {
             .collect();
         assert_eq!(counts, ["Found 4", "To import 3", "Nothing to import 1"]);
         assert_eq!(review.import_label(), "Import 3 Presets");
-        assert_eq!(review.step_label(), "Import Lightroom Presets (3)");
+        assert_eq!(review.step_label(), "Import Presets (3)");
     }
 }

@@ -32,8 +32,9 @@ import { KeywordDialog, KeywordPick, KeywordState } from "keywords.slint";
 import { RelinkRow, RelinkSheet, RelinkState } from "relink.slint";
 import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
+import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -462,10 +463,11 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            // Lightroom and Camera Raw develop presets (#175), reviewed
-            // before anything is written.
+            // PWL, Lightroom and Camera Raw develop presets, each file's
+            // format read from its content, reviewed before anything is
+            // written (#175, #255).
             MenuItem {
-                title: "Import Lightroom Presets…";
+                title: "Import Presets…";
                 enabled: Commands.is-enabled("preset_import.open");
                 activated => { Commands.run("preset_import.open", ""); }
             }
@@ -737,6 +739,27 @@ export component AppWindow inherits Window {
                 checkable: true;
                 checked <=> CompareState.linked;
                 activated => { Commands.run("compare.link", self.checked ? "{\"linked\":true}" : "{\"linked\":false}"); }
+            }
+        }
+        // Help (#255): the bundled User Guide, offline, and pwl. No
+        // shortcuts: Cmd+? needs Shift and a Danish keyboard's ? key.
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Photo Workflow Lab User Guide";
+                enabled: Commands.is-enabled("help.user_guide");
+                activated => { Commands.run("help.user_guide", ""); }
+            }
+            MenuItem {
+                title: "Keyboard Shortcuts";
+                enabled: Commands.is-enabled("help.shortcuts");
+                activated => { Commands.run("help.shortcuts", ""); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Command Line Tool…";
+                enabled: Commands.is-enabled("help.cli");
+                activated => { Commands.run("help.cli", ""); }
             }
         }
     }
@@ -1035,5 +1058,17 @@ export component AppWindow inherits Window {
     if RelinkState.open: RelinkSheet {
         width: root.width;
         height: root.height;
+    }
+
+    if HelpState.cli-open: CliHelpDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    // Over everything, dialogs included, so a failure is seen (#255).
+    if ProblemState.message != "": ProblemBanner {
+        width: min(Metrics.problem-banner-max-width, root.width - 2 * Metrics.space-lg);
+        x: round((root.width - self.width) / 2 / 1px) * 1px;
+        y: root.height - self.height - Metrics.space-lg;
     }
 }

@@ -1,9 +1,11 @@
-// Presets ⋯ ▸ Import Lightroom Presets… (#175): the dry-run review of
-// Lightroom and Camera Raw develop presets (.lrtemplate, .xmp), read only,
-// before anything is written. Rust (src/presets/import.rs) reads and
-// converts them and builds the rows: a heading per pack (folder), its
-// presets when open, and the fields of the one preset opened, each with
-// what became of it. Importing writes PWL presets, one Library undo step.
+// Import Presets… (#175, #255): the dry-run review of develop presets
+// (PWL's own, Lightroom templates, Lightroom and Camera Raw XMP presets;
+// each file's format read from its content), read only, before anything is
+// written. Rust (src/presets/import.rs) reads and converts them and builds
+// the rows: a heading per pack (folder), its presets when open, each with
+// its format, and the fields of the one preset opened, each with what
+// became of it. Importing writes PWL presets, one Library undo step. A path
+// that cannot be read or holds no presets shows why as the problem.
 
 import { Button } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
@@ -25,7 +27,8 @@ export struct PresetImportRow {
     // A group's or preset's name, or a field's (Lightroom's, e.g.
     // "Highlights2012").
     label: string,
-    // A field's value as Lightroom shows it.
+    // A field's value as Lightroom shows it, or a preset's format ("PWL",
+    // "lrtemplate", "XMP", "unknown").
     value: string,
     // A preset's action ("Import", "Already imported", …) or a field's
     // outcome ("mapped", "approximated", "skipped", "neutral", "ignored").
@@ -110,6 +113,8 @@ component ReviewRow inherits Rectangle {
     accessible-label: root.item.label;
     accessible-description: root.field
         ? (root.item.value + ": " + root.item.status + ", " + root.item.detail)
+        : root.item.kind == "preset"
+        ? (root.item.value + ", " + root.item.status + " " + root.item.detail)
         : (root.item.status + " " + root.item.detail);
     accessible-expandable: !root.field;
     accessible-expanded: root.item.expanded;
@@ -135,9 +140,11 @@ component ReviewRow inherits Rectangle {
             color: root.field ? Palette.muted : Palette.text;
             overflow: elide;
         }
-        if root.field: Body {
+        // A field's value, or a preset's format.
+        if root.item.kind != "group": Body {
             text: root.item.value;
             width: Metrics.lightroom-number-width;
+            color: root.field ? Palette.text : Palette.muted;
             overflow: elide;
         }
         Body {
@@ -189,7 +196,7 @@ export component PresetImportDialog inherits Rectangle {
             border-width: Metrics.divider-width;
             border-color: Palette.border;
             accessible-role: groupbox;
-            accessible-label: "Import Lightroom Presets";
+            accessible-label: "Import Presets";
             accessible-id: "preset_import.dialog";
 
             layout := VerticalLayout {
@@ -200,7 +207,7 @@ export component PresetImportDialog inherits Rectangle {
                     vertical-stretch: 0;
                     spacing: Metrics.space-xs;
                     Text {
-                        text: "Import Lightroom Presets";
+                        text: "Import Presets";
                         color: Palette.text;
                         font-size: Metrics.font-title;
                         font-weight: Metrics.weight-strong;
@@ -213,7 +220,7 @@ export component PresetImportDialog inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: "Read only: the preset files are never run or changed. Each preset becomes a PWL preset holding just the values it sets. Nothing is written until you import.";
+                        text: "Read only: the preset files are never run or changed. PWL, Lightroom and Camera Raw presets are told apart by their content, whatever their extension. Each preset becomes a PWL preset holding just the values it sets. Nothing is written until you import.";
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;

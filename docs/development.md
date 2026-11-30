@@ -46,7 +46,22 @@ cargo xtask bundle-mac --install   # also replace ~/Applications/Photo Workflow 
 open "target/bundle/Photo Workflow Lab.app"
 ```
 
-Arguments after `--` go to `cargo build`, for example
+The bundle holds, besides the app:
+
+- `Contents/MacOS/pwl`, the command line tool (below), built in its own
+  release `cargo build` of `photo-workflow-render-cli`. **Help ▸ Command
+  Line Tool…** shows its path and links it as `~/.local/bin/pwl` (a
+  symbolic link, so it follows a rebuilt bundle; never with `sudo`, and
+  never over a file that is not a link).
+- `Contents/Resources/Help`, the User Guide rendered from
+  `docs/user-guide.md` to HTML (with GitHub's heading anchors, the images
+  in `docs/img`, and links to other repository files pointing at GitHub),
+  plus its Keyboard shortcuts section on a page of its own. The **Help**
+  menu opens them in the default browser, offline. A build that is not a
+  bundle opens `docs/user-guide.md` instead. `cargo xtask help-html [DIR]`
+  renders the same pages (into `target/help` by default) to preview them.
+
+Arguments after `--` go to the app's `cargo build`, for example
 `cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,
 copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
 "$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
@@ -92,6 +107,13 @@ same pixels as sRGB JPEGs with an embedded sRGB ICC profile and minimal
 EXIF, as the app's **File ▸ Export…** does. See
 [`apps/render-cli`](../apps/render-cli/README.md):
 
+The bundle ships it as `Contents/MacOS/pwl`; a build of the workspace puts
+it in `target/<profile>/pwl`, beside the app, where **Help ▸ Command Line
+Tool…** finds it too. `pwl --help` lists the commands, and
+`pwl <command> --help` (`render`, `export`, `presets`) a command's options.
+`pwl presets import` reads each file's format from its content, as the
+app's **Import Presets…** does.
+
 ```sh
 cargo run --release --locked -p photo-workflow-render-cli -- render \
   fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
@@ -108,7 +130,11 @@ them by id, reports render status and timings, and saves settled
 screenshots rendered in-process to `DIR`, even when the window is hidden.
 It is off unless asked for, and the app bundle never opens it.
 `cargo xtask control-demo` drives the app through it step by step. See
-[Control channel](technical-direction.md#control-channel-30).
+[Control channel](technical-direction.md#control-channel-30). With
+`PHOTO_WORKFLOW_NO_OPEN` set (the demo sets it), the **Help** menu records
+the page it would open (`ui.inspect`'s `help.last_opened`) instead of
+opening a browser; `ui.inspect`'s `problem` is the problem banner's
+message, or null.
 
 The README's screenshots in [`docs/img`](img) were taken this way, on
 copies of the author's own photos in a folder named `Photos/City walks`,

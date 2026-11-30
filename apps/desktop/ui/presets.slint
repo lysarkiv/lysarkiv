@@ -582,12 +582,10 @@ export component PresetsSection inherits VerticalLayout {
                 MenuPanel { }
                 VerticalLayout {
                     padding: Metrics.space-xs;
+                    // PWL, Lightroom and Camera Raw presets, reviewed
+                    // before anything is written (#175, #255).
                     MenuRow {
-                        label: "Import Preset…";
-                        clicked => { Commands.run("develop.preset.import", ""); }
-                    }
-                    MenuRow {
-                        label: "Import Lightroom Presets…";
+                        label: "Import Presets…";
                         clicked => { Commands.run("preset_import.open", ""); }
                     }
                     MenuRow {

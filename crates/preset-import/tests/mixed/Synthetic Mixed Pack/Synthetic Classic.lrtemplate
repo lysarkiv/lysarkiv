@@ -1,0 +1,11 @@
+-- A synthetic, partial develop preset for PWL's tests (#255).
+s = {
+	title = "Synthetic Classic",
+	type = "Develop",
+	value = {
+		settings = {
+			Clarity2012 = 7,
+			Whites2012 = 11,
+		},
+	},
+}

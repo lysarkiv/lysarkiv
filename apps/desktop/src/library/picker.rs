@@ -72,24 +72,14 @@ pub fn pick_replacement_root(name: &str, start: Option<&Path>) -> Result<Option<
     )
 }
 
-/// Asks the user for a preset file (`.json`) to import (#188). It is
-/// copied into the presets folder.
-pub fn pick_preset_file() -> Result<Option<PathBuf>, String> {
-    choose(
-        "Import",
-        "Choose a preset (.json) to import. It is copied into your presets.",
-        Choose::File,
-        None,
-    )
-}
-
-/// Asks the user for Lightroom or Camera Raw develop presets to import
-/// (#175): a `.lrtemplate` or `.xmp` file, or a folder of them.
-pub fn pick_lightroom_presets() -> Result<Option<PathBuf>, String> {
+/// Asks the user for presets to import (#175, #255): PWL's own, or
+/// Lightroom or Camera Raw develop presets; a file, or a folder of them.
+pub fn pick_presets() -> Result<Option<PathBuf>, String> {
     choose(
         "Review",
-        "Choose a Lightroom preset (.lrtemplate or .xmp) or a folder of them. They are \
-         read, never changed; you review the import before anything is written.",
+        "Choose a preset (PWL, Lightroom .lrtemplate or Camera Raw .xmp, whatever its \
+         extension) or a folder of them. They are read, never changed; you review the \
+         import before anything is written.",
         Choose::FileOrFolder,
         None,
     )

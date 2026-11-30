@@ -1,6 +1,8 @@
 //! `pwl render` renders one RAW to a PNG; `pwl export` exports RAWs to JPEG.
 //! Both run `render-core`, the desktop app's export path. `pwl presets
-//! import` converts Lightroom develop presets into PWL presets (#175).
+//! import` imports PWL, Lightroom and Camera Raw develop presets (#175,
+//! #255). `pwl --help` is the overview, `pwl <command> --help` a command's
+//! options; the app bundle ships `pwl` (#255).
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -22,25 +24,23 @@ use photo_workflow_render_cli::{
     write_png,
 };
 
-const USAGE: &str = "\
+const RENDER_USAGE: &str = "\
 Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
-       pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
-                                 [--verbose]
 
 `render` renders one RAW through the app's develop path (raw-loader develop,
 the process's sharpening and chroma noise reduction, then exposure, the tone
 and colour controls, its tone curve and the sRGB display conversion) to an
 8-bit sRGB PNG. `export` renders each input the same way and writes an sRGB
 JPEG with an embedded sRGB ICC profile and basic EXIF, exactly as the app's
-File > Export does. `presets import` converts Lightroom develop presets into
-PWL presets, as the app's Presets > Import Lightroom Presets... does.
+File > Export does.
 
 Common options:
       --preset FILE    Apply a preset first, as the app's Apply Preset does
-                       at 100 %: a PWL preset (.json) or a Lightroom or
-                       Camera Raw develop preset (.lrtemplate, .xmp),
-                       converted as `presets import` converts it. Only
+                       at 100 %: a PWL preset, or a Lightroom or Camera
+                       Raw develop preset (.lrtemplate or .xmp content,
+                       whatever the file's extension), converted as
+                       `presets import` converts it. Only
                        the values it holds change; later options override
                        them (repeatable, applied in order)
       --set KEY=VALUE  Develop control override, e.g. exposure=0.5,
@@ -181,24 +181,60 @@ export options:
       --keywords K     hierarchy (default): the file's keywords and their
                        lr:hierarchicalSubject paths; leaves: the keywords
                        without the paths
+";
 
-presets import (#175):
-  PATH                 A .lrtemplate or .xmp develop preset, or a folder
-                       of them (read recursively). The files are read,
-                       never run or changed. Each preset becomes a PWL
-                       preset holding just the fields it holds, in a group
-                       named after its folder (an .xmp preset's own group
-                       first); a name already taken by a different preset
-                       becomes “Name 2”, the same preset is not imported
-                       twice
-      --dry-run        Only report what would be imported: per preset the
-                       fields mapped, approximated, skipped and neutral,
-                       and the tools PWL does not have yet
+const PRESETS_USAGE: &str = "\
+Usage: pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
+                                 [--verbose]
+
+Imports develop presets into PWL's presets, as the app's Import Presets...
+does: PWL presets, Lightroom Classic templates and Lightroom or Camera Raw
+XMP presets. Each file's format is read from its content, not its
+extension (a template saved as .json is read as a template). The files are
+read, never run or changed.
+
+  PATH                 A preset file, or a folder of them: its .json,
+                       .lrtemplate and .xmp files, read recursively. Each
+                       preset becomes a PWL preset holding just the fields
+                       it holds, in a group named after its folder (an
+                       .xmp preset's own group first; a PWL preset chosen
+                       on its own goes into My Looks). A name already
+                       taken by a different preset becomes “Name 2”; the
+                       same preset is not imported twice
+      --dry-run        Only report what would be imported: per preset its
+                       format and the fields mapped, approximated, skipped
+                       and neutral, and the tools PWL does not have yet
       --group NAME     Import every preset into group NAME
       --to FOLDER      The per-user data folder whose Presets folder to
                        write into (default: the app's, on macOS
                        ~/Library/Application Support/Photo Workflow Lab)
       --verbose        List every field and what became of it
+  -h, --help           Show this help
+
+Examples:
+  pwl presets import ~/Downloads/Film --dry-run
+  pwl presets import ~/Downloads/Film --group \"Film Looks\"
+";
+
+const USAGE: &str = "\
+pwl: Photo Workflow Lab's command line tool.
+
+Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
+       pwl export <INPUT>... -d <FOLDER> [options]
+       pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
+                                 [--verbose]
+
+Commands:
+  render               Render one RAW to a PNG through the app's develop
+                       path
+  export               Export RAWs to JPEG exactly as File > Export does
+  presets import       Import PWL, Lightroom and Camera Raw develop presets,
+                       as Import Presets... does
+
+Run `pwl <command> --help` (e.g. `pwl presets --help`) for a command's
+options. The app ships pwl inside its bundle, at
+  Photo Workflow Lab.app/Contents/MacOS/pwl
+and the app's Help > Command Line Tool... links it into ~/.local/bin.
 ";
 
 fn main() -> ExitCode {
@@ -206,7 +242,7 @@ fn main() -> ExitCode {
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Usage(message)) => {
-            eprintln!("pwl: {message}\n\n{USAGE}");
+            eprintln!("pwl: {message}\n\n{}", usage_for(&arguments));
             ExitCode::from(2)
         }
         Err(Failure::Render(message)) => {
@@ -447,9 +483,18 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
     Ok(parsed)
 }
 
+/// The help for the command `arguments` name: the overview without one.
+fn usage_for(arguments: &[String]) -> &'static str {
+    match arguments.first().map(String::as_str) {
+        Some("render" | "export") => RENDER_USAGE,
+        Some("presets") => PRESETS_USAGE,
+        _ => USAGE,
+    }
+}
+
 fn run(arguments: &[String]) -> Result<(), Failure> {
     if arguments.is_empty() || arguments.iter().any(|arg| arg == "-h" || arg == "--help") {
-        print!("{USAGE}");
+        print!("{}", usage_for(arguments));
         return Ok(());
     }
     let command = match arguments[0].as_str() {
