@@ -311,8 +311,8 @@ pub struct Options {
     /// The folder to open instead of the RAW fixtures. Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
-    /// Run only this step (`offline`, `relink` or `lightroom-offline`), in
-    /// one launch.
+    /// Run only this step (`offline`, `relink`, `lightroom-offline` or
+    /// `presets-help`), in one launch.
     only: Option<String>,
 }
 
@@ -326,7 +326,10 @@ impl Options {
                 "--keep-open" => options.keep_open = true,
                 "--only" => {
                     let step = arguments.next().ok_or("--only needs a step")?;
-                    if !matches!(step.as_str(), "offline" | "relink" | "lightroom-offline") {
+                    if !matches!(
+                        step.as_str(),
+                        "offline" | "relink" | "lightroom-offline" | "presets-help"
+                    ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
                     options.only = Some(step);
@@ -5242,7 +5245,7 @@ fn help_menu(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.check_labelled("the Command Line Tool dialog")?;
     if let Some(pwl) = help["pwl"].as_str() {
         client.call("ui.click", json!({ "id": "help.cli.install" }))?;
-        let installed = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        let installed = client.screenshot("03-help-installed")?;
         check(
             fs::read_link(bin.join("pwl")).is_ok_and(|target| target == Path::new(pwl))
                 && installed["inspect"]["help"]["cli"]["failed"] == false,
@@ -7444,6 +7447,20 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
             .as_u64()
             .unwrap_or(0);
         relink(&mut client, photos, folder, dir)?;
+    } else if step == "presets-help" {
+        // The preset imports and the Help menu (#175, #255), without
+        // Develop's renders and exports.
+        preset_import(
+            &mut client,
+            &dir.join("preset-import"),
+            &dir.join("presets"),
+        )?;
+        preset_formats(
+            &mut client,
+            &dir.join("preset-formats"),
+            &dir.join("presets"),
+        )?;
+        help_menu(&mut client, &dir.join("help"))?;
     } else {
         offline_previews(&mut client, folder, dir)?;
     }

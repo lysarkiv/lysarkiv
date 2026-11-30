@@ -41,7 +41,7 @@ Commands:
   help-html [DIR]
       Render the User Guide as the bundle's offline help into DIR
       (target/help by default), to preview it without a bundle.
-  control-demo [--no-build] [--keep-open] [--folder PATH] [--only offline|relink|lightroom-offline]
+  control-demo [--no-build] [--keep-open] [--folder PATH] [--only offline|relink|lightroom-offline|presets-help]
       Launch the debug desktop app with its control channel (#30) in
       target/control-demo and walk through v0.1 as a person would: open the
       folder (fixtures/raw by default; only read), cull, filter the grid,
@@ -54,7 +54,9 @@ Commands:
       step (#227), Thomas's rsync-to-the-NAS-then-Trash workflow;
       --only lightroom-offline runs only the Lightroom import of a root on a
       volume that is not connected (#227 step 5), adopted when a disk image
-      of that name mounts.
+      of that name mounts; --only presets-help runs only the preset imports
+      (formats read by content, the problem banner) and the Help menu
+      (#175, #255).
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
       e.g. `cargo xtask control target/control-demo ui.inspect` or

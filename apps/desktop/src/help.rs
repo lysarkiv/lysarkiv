@@ -359,7 +359,14 @@ fn publish(app: &AppWindow, help: &Help, pwl: Option<&Path>) {
         return;
     };
     state.set_link_path(tilde(&dir.join("pwl")).into());
-    state.set_install_label(format!("Install in {}", tilde(dir)).into());
+    // The button names ~/.local/bin; another folder (a script's) is in
+    // the text above it.
+    let label = if Some(dir) == default_link_dir().as_ref() {
+        format!("Install in {}", tilde(dir))
+    } else {
+        "Install Link".to_owned()
+    };
+    state.set_install_label(label.into());
     state.set_path_note(path_note(dir, std::env::var_os("PATH").as_deref()).into());
     // What is there already, until Install says what it did.
     if let Some(pwl) = pwl {
