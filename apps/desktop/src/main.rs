@@ -288,13 +288,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         launch::running_from_app_bundle(),
     )?;
     let presets_root = options.presets_root.or_else(presets::default_root);
-    run_window(
+    let result = run_window(
         start,
         catalog_path,
         library_paths,
         control_dir,
         presets_root,
-    )
+    );
+    quit::released();
+    result
 }
 
 /// `--commands`: every command as JSON, from a window that is never shown

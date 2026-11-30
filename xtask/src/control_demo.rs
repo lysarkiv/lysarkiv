@@ -594,22 +594,21 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
+        // The app's own account: what it left running, each step's time.
         let logged = fs::read_to_string(&self.log).unwrap_or_default();
-        let shutdown = logged
+        let lines: Vec<&str> = logged
             .lines()
-            .rev()
-            .find(|line| line.starts_with("quit: shut down"))
-            .unwrap_or("no quit line in the app log");
-        let left = logged
-            .lines()
-            .rev()
-            .find(|line| line.starts_with("quit: left"))
-            .map(|line| format!("; {line}"))
-            .unwrap_or_default();
+            .filter(|line| line.starts_with("quit: "))
+            .collect();
         eprintln!(
-            "the app quit in {} ms (budget {} ms); {shutdown}{left}",
+            "the app quit in {} ms (budget {} ms): {}",
             took.as_millis(),
-            self.budget.as_millis()
+            self.budget.as_millis(),
+            if lines.is_empty() {
+                "no quit lines in its log".to_owned()
+            } else {
+                lines.join("; ")
+            }
         );
         check(
             took <= self.budget,

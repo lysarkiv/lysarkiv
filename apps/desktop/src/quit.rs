@@ -14,8 +14,12 @@
 //! - a catalog transaction: SQLite rolls back an unfinished one when the
 //!   database is next opened.
 
+use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// When the event loop stopped, for [`released`].
+static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// Threads told to stop, not yet waited for.
 pub type Threads = Vec<JoinHandle<()>>;
@@ -65,7 +69,7 @@ pub struct Timer {
 
 impl Timer {
     pub fn start() -> Self {
-        let now = Instant::now();
+        let now = *STARTED.get_or_init(Instant::now);
         Self {
             started: now,
             last: now,
@@ -88,6 +92,14 @@ impl Timer {
             millis(self.started.elapsed()),
             self.steps.join(", ")
         )
+    }
+}
+
+/// Logs how long quitting took up to the end of `main`, the window and
+/// every controller dropped (nothing when the app did not quit a window).
+pub fn released() {
+    if let Some(started) = STARTED.get() {
+        eprintln!("quit: released in {} ms", millis(started.elapsed()));
     }
 }
 
