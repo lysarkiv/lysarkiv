@@ -33,11 +33,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{IndexState, LibraryPhoto, PhotoId};
-use develop_settings::DevelopSettings;
+use develop_settings::{DevelopSettings, RenderKey};
 use image_domain::Geometry;
 use library_index::{
     DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, developed_key_at,
-    render_developed_at, shows_develop_edits,
+    photo_camera, render_developed_at, shows_develop_edits,
 };
 use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, StandinStore, load_standin_from};
 use render_core::{RenderControl, RenderError};
@@ -269,9 +269,30 @@ struct Job {
     need: u32,
     path: PathBuf,
     source: Source,
+    /// The photo's camera as camera profiles name it (#254).
+    camera: Option<String>,
 }
 
 impl Job {
+    fn new(photo: &LibraryPhoto, look: String, bucket: u32, need: u32, source: Source) -> Self {
+        Self {
+            photo: photo.id.clone(),
+            look,
+            bucket,
+            need,
+            path: photo.path.clone(),
+            source,
+            camera: photo_camera(photo.metadata.as_ref()),
+        }
+    }
+
+    /// `settings`' render key with the camera profile resolved for the
+    /// photo's camera (#254), as the disk cache keys it. Waits for the
+    /// resolution: the worker's.
+    fn disk_render_key(&self, settings: &DevelopSettings) -> RenderKey {
+        settings.resolved_render_key_for(self.camera.as_deref())
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.photo == other.photo && self.look == other.look && self.bucket == other.bucket
     }
@@ -534,13 +555,16 @@ fn render(
     fingerprint: Option<&str>,
     cancel: &AtomicBool,
 ) -> Outcome {
+    // On this worker the camera profile is resolved for good (#254), so
+    // the disk key names the profile file it renders with.
+    let render_key = job.disk_render_key(settings);
     let cache = store.zip(fingerprint).map(|(store, fingerprint)| {
-        let key = developed_key_at(&job.photo, fingerprint, settings, job.bucket);
+        let key = developed_key_at(&job.photo, fingerprint, &render_key, job.bucket);
         (store, key, fingerprint)
     });
     if let Some((store, key, fingerprint)) = &cache
         && store.contains_developed(key)
-        && let Ok(pixels) = store.load(&developed_entry(key, fingerprint, settings))
+        && let Ok(pixels) = store.load(&developed_entry(key, fingerprint, &render_key))
     {
         let buffer =
             SharedPixelBuffer::clone_from_slice(&pixels.rgba8, pixels.width, pixels.height);
@@ -557,7 +581,10 @@ fn render(
         Err(RenderError::Cancelled) => return None,
         Err(error) => return Some((Err(error.to_string()), false)),
     };
-    let written = cache.is_some_and(|(store, key, _)| store.write_developed(&key, &image).is_ok());
+    // Not kept when the profile changed while rendering.
+    let still_keyed = job.disk_render_key(settings) == render_key;
+    let written = still_keyed
+        && cache.is_some_and(|(store, key, _)| store.write_developed(&key, &image).is_ok());
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(image.width(), image.height());
     for (pixel, rgb) in buffer.make_mut_slice().iter_mut().zip(image.pixels()) {
         *pixel = Rgba8Pixel::new(rgb[0], rgb[1], rgb[2], 255);
@@ -757,7 +784,11 @@ fn look_key(photo: &LibraryPhoto, source: &Source) -> String {
     match source {
         Source::Embedded { geometry, .. } => format!("embedded|{fingerprint}|{geometry:?}"),
         Source::Developed { settings, .. } => {
-            format!("developed|{fingerprint}|{}", settings.render_key())
+            let camera = photo_camera(photo.metadata.as_ref());
+            format!(
+                "developed|{fingerprint}|{}",
+                settings.render_key_for(camera.as_deref())
+            )
         }
     }
 }
@@ -1132,14 +1163,7 @@ impl LibraryController {
             let need = long_edge.ceil() as u32;
             let ready = self.survey.previews.has(&photo.id, look, bucket, need);
             if !ready && failure.is_none() && photo.index_state != IndexState::Unsupported {
-                let job = Job {
-                    photo: photo.id.clone(),
-                    look: look.clone(),
-                    bucket,
-                    need,
-                    path: photo.path.clone(),
-                    source: source.clone(),
-                };
+                let job = Job::new(photo, look.clone(), bucket, need, source.clone());
                 if index == self.survey.current {
                     active_job = Some(job);
                 } else {
@@ -1281,6 +1305,39 @@ impl LibraryController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Survey's disk key (#254) names the profile file the photo's own
+    /// camera resolves to: installing it renders the tile again.
+    #[test]
+    fn the_disk_key_follows_a_profile_installed_for_the_photos_camera() {
+        crate::camera_profile::synthetic_profiles_for_tests();
+        let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
+        if let Some(metadata) = &mut photo.metadata {
+            metadata.make = Some("PWL".into());
+            metadata.model = Some("Survey Camera Z3".into());
+        }
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.light.exposure_ev = 0.5;
+        settings.adjustments.profile =
+            develop_settings::ProfileAdjustments::named("PWL Survey Later");
+        let source = Source::Developed {
+            settings: settings.clone(),
+            fingerprint: "fp".into(),
+        };
+        let job = Job::new(&photo, look_key(&photo, &source), 512, 400, source);
+        let before = job.disk_render_key(&settings);
+        crate::camera_profile::install_later_for_tests(
+            "survey-later.dcp",
+            "PWL Survey Later",
+            "PWL Survey Camera Z3",
+        );
+        let after = job.disk_render_key(&settings);
+        assert_ne!(after, before, "keyed on the photo's camera");
+        assert_ne!(
+            developed_key_at(&job.photo, "fp", &after, job.bucket),
+            developed_key_at(&job.photo, "fp", &before, job.bucket)
+        );
+    }
 
     fn area(arrangement: &Arrangement) -> f32 {
         arrangement

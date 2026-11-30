@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+camera-profiles = { path = "../crates/camera-profiles" }
 catalog-sqlite = { path = "../crates/catalog-sqlite" }
 develop-settings = { path = "../crates/develop-settings" }
 lightroom-import = { path = "../crates/lightroom-import" }

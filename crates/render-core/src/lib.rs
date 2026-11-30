@@ -22,7 +22,7 @@
 //! | Geometry (EXIF orientation, the in-camera aspect crop, the settings' crop, straighten, quarter turns and flip, #61; perspective and distortion, #121) | the render's output plan | [`develop_pyramid::Framing`], the Develop view's framing | When planning the developed region and the output size; level framings place finished rows by orientation, straightened or warped ones resample through `Framing::output_to_stored` (one inverse map: crop and straighten → perspective homography → radial → orientation) |
 //! | Linear (3×3 matrix; identity today) | [`develop_pyramid::StageParams::from_edits`] | [`viewport_renderer::linear_stage`], the CPU twin of `TiledCompositor::apply_linear` | Per output pixel, after scene-linear resampling (it commutes with averaging) |
 //! | Spatial (sharpening, chroma noise reduction; process 6) | `StageParams::spatial` | [`image_domain::SpatialKernel`] resampled to the output scale, the CPU twin of `TiledCompositor::apply_spatial` | Per output row, after the linear stage, once every resampled row within the kernel's reach is in; a 1:1 render develops that reach around the region. A straightened render runs it at 1:1 on each developed strip, before the geometric resample |
-//! | Final (exposure, black & white, the tone and colour controls of #56, tone curve, sRGB, the LUT of #81, the Tone Curve of #248) | `StageParams::final_pass` | [`viewport_renderer::final_pass_rgb8`], also the body of [`viewport_renderer::render_reference`] | Per output pixel, last |
+//! | Final (the camera profile of #254, exposure, black & white, the tone and colour controls of #56, the profile's look, tone curve, sRGB, the LUT of #81, the Tone Curve of #248) | `StageParams::final_pass`, with the profile bound to the photo by [`profile_stage`] (`StageParams::with_profile`) | [`viewport_renderer::final_pass_rgb8`], also the body of [`viewport_renderer::render_reference`] (without a profile) | Per output pixel, last |
 //!
 //! So a new setting is added by extending `EditParameters`, choosing its
 //! stage in `StageParams::from_edits` (exhaustive over process versions) and
@@ -48,7 +48,7 @@ pub use develop_settings::DevelopSettings;
 pub use geometry::{displayed_coordinate, fit_dimensions};
 pub use image_domain::EditParameters;
 pub use render::{
-    RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, SourceScale, Timings, render,
-    render_scaled_with, render_source, render_with, source_options,
+    RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, SourceScale, Timings,
+    profile_stage, render, render_scaled_with, render_source, render_with, source_options,
 };
 pub use spots::auto_source;

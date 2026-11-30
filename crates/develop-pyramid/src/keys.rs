@@ -50,8 +50,8 @@
 use image_domain::{
     EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits, LocalMasks,
     LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls, ProcessVersion,
-    RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint,
-    ToneAdjustments, ToneCurve, ToneCurves, Vignettes, WhiteBalance,
+    ProfileStage, RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview,
+    TemperatureTint, ToneAdjustments, ToneCurve, ToneCurves, Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -443,6 +443,13 @@ pub struct FinalParams {
     /// process; [`LocalMasks::NONE`] (or masks without an edit) renders
     /// exactly as without them. Position-only, so they never key a stage.
     pub masks: LocalMasks,
+    /// The camera profile (#254), bound to the photo: its matrices and
+    /// HueSatMap on the scene before exposure, its LookTable after the
+    /// tone controls and its tone curve in place of the base curve.
+    /// [`StageParams::from_edits`] leaves it `None` (it needs the photo's
+    /// camera); [`StageParams::with_profile`] sets it. Like the LUT it does
+    /// not depend on the process, and `None` renders exactly as before.
+    pub profile: Option<ProfileStage>,
 }
 
 impl FinalParams {
@@ -528,6 +535,7 @@ impl StageParams {
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
                     masks: final_masks(&edits),
+                    profile: None,
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -547,6 +555,7 @@ impl StageParams {
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
                     masks: final_masks(&edits),
+                    profile: None,
                 },
             },
             // Process 7 corrects lens distortion in framing, process 8
@@ -569,6 +578,7 @@ impl StageParams {
                         lens_vignetting: None,
                         post_crop_vignette: post_crop_vignette(edits),
                         masks: final_masks(&edits),
+                        profile: None,
                     },
                 }
             }
@@ -601,6 +611,7 @@ impl StageParams {
                         lens_vignetting,
                         post_crop_vignette: post_crop_vignette(edits),
                         masks: final_masks(&edits),
+                        profile: None,
                     },
                 }
             }
@@ -626,7 +637,18 @@ impl StageParams {
             lens_vignetting: None,
             post_crop_vignette: None,
             masks: LocalMasks::NONE,
+            profile: None,
         };
+        self
+    }
+
+    /// The camera profile (#254) bound to the photo (see
+    /// [`FinalParams::profile`]); a spatial preview keeps its neutral
+    /// final pass.
+    pub fn with_profile(mut self, profile: Option<ProfileStage>) -> Self {
+        if self.spatial.preview == SpatialPreview::Off {
+            self.final_pass.profile = profile;
+        }
         self
     }
 
@@ -1153,6 +1175,25 @@ mod tests {
             }
         }
         assert!(selected > 0, "the ranges fade some pixels");
+        // A camera profile (#254) maps the final pass's scene after the
+        // pixel its ranges read (`viewport_renderer::reference`'s
+        // `range_masks_read_the_pixel_before_the_camera_profile`), so it
+        // leaves the stage and the scene its ranges read as they are.
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", 1.0);
+        let profile: &'static image_domain::CameraProfile = Box::leak(Box::new(
+            image_domain::CameraProfile::new(parts).expect("valid"),
+        ));
+        let profiled = stages.with_profile(image_domain::ProfileStage::bind(
+            image_domain::ProfileRef(profile),
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [1.0, 1.0, 1.0],
+        ));
+        assert!(profiled.final_pass.profile.is_some());
+        assert_eq!(profiled.spatial, stages.spatial);
+        assert_eq!(
+            profiled.spatial.detail_fields(stored, orientation).scene,
+            detail.scene
+        );
         // Without a range the plane reads its input as it is.
         let plain = StageParams::from_edits(EditParameters {
             masks: LocalMasks::new([LocalMask {

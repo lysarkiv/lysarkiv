@@ -3,6 +3,7 @@ members = [
     "apps/desktop",
     "apps/render-cli",
     "apps/style-lab",
+    "crates/camera-profiles",
     "crates/catalog-sqlite",
     "crates/develop-pyramid",
     "crates/develop-settings",

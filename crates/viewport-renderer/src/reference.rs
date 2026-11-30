@@ -1,6 +1,6 @@
 use image_domain::{
-    CurveTable, Dimensions, EditParameters, LookLut, PreparedTone, ProcessVersion, ToneCurve,
-    Vignettes, WorkingLinearRgb,
+    CurveTable, Dimensions, EditParameters, LookLut, PreparedTone, ProcessVersion, ProfileStage,
+    ToneCurve, Vignettes, WorkingLinearRgb,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -18,15 +18,19 @@ pub fn linear_to_srgb(value: f32) -> f32 {
 /// values are clipped by the display encoding alone (processes 1 to 3).
 /// Without a LUT, or at a strength of 0, the LUT step is skipped, and
 /// without a Tone Curve table its step is, so the bytes are exactly those
-/// of a render without them. This is the CPU twin of `display()` and
-/// `look()` in `display.wgsl` and `tone_curves` in `tiled.wgsl`.
+/// of a render without them. A camera profile (#254) first applies its
+/// LookTable to `adjusted` and, when it has one, its tone curve in place of
+/// the process's. This is the CPU twin of `display()` and `look()` in
+/// `display.wgsl`, `profile_look` and `profile_tone` in `profile.wgsl` and
+/// `tone_curves` in `tiled.wgsl`.
 pub fn display_rgb8(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    profile: Option<&ProfileStage>,
 ) -> [u8; 3] {
-    display_rgb(adjusted, tone_curve, lut, curves).map(quantize)
+    display_rgb(adjusted, tone_curve, lut, curves, profile).map(quantize)
 }
 
 /// [`display_rgb8`] before the 8-bit quantisation: encoded sRGB in
@@ -36,8 +40,23 @@ pub fn display_rgb(
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    profile: Option<&ProfileStage>,
 ) -> [f32; 3] {
-    let curved = tone_curve.map_or(adjusted, |curve| curve.apply(adjusted));
+    let (adjusted, curved) = match profile {
+        Some(profile) => {
+            let looked = profile.look(adjusted);
+            let curved = if profile.has_tone_curve() {
+                profile.tone(looked)
+            } else {
+                tone_curve.map_or(looked, |curve| curve.apply(looked))
+            };
+            (looked, curved)
+        }
+        None => (
+            adjusted,
+            tone_curve.map_or(adjusted, |curve| curve.apply(adjusted)),
+        ),
+    };
     let display = curved.map(linear_to_srgb);
     let shown = match lut.filter(LookLut::is_active) {
         Some(lut) => lut.apply(display, adjusted, tone_curve),
@@ -57,7 +76,8 @@ pub fn quantize(value: f32) -> u8 {
 /// The final pass on one scene-linear pixel: `2^EV` exposure, the tone
 /// controls (#56) and black & white (#130), then [`display_rgb8`] (tone
 /// curve, sRGB, the LUT, #81, and the Tone Curve's table, #248, which
-/// callers sample once per render with `ToneCurves::table`). This is the per-pixel body of
+/// callers sample once per render with `ToneCurves::table`), with a camera
+/// profile's (#254) scene step before exposure. This is the per-pixel body of
 /// [`render_reference`] and the final pass of `render-core`'s export render,
 /// so the two agree exactly. `tone` is prepared once per render
 /// ([`image_domain::ToneAdjustments::prepare`]), not per pixel.
@@ -68,12 +88,15 @@ pub fn final_pass_rgb8(
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    profile: Option<&ProfileStage>,
 ) -> [u8; 3] {
+    let linear = profile.map_or(linear, |profile| profile.scene(linear));
     display_rgb8(
         tone.apply(linear.map(|channel| channel * exposure_scale)),
         tone_curve,
         lut,
         curves,
+        profile,
     )
 }
 
@@ -91,7 +114,10 @@ pub struct PixelAt {
 /// values before the tone controls (#197's Exposure style) or on the
 /// display values last (Paint). The local masks (#198) at the stored point
 /// add their exposure after the photo's and their tone edits to the tone
-/// controls; the Masks tool's overlay tints the display values last. With
+/// controls; the Masks tool's overlay tints the display values last. A
+/// camera profile's (#254) scene step follows the lens gain; range masks
+/// read the exposed pixel before it, as the spatial stage's ranges and the
+/// colour range eyedropper do. With
 /// [`Vignettes::OFF`] the bytes are exactly [`final_pass_rgb8`]'s. The CPU
 /// twin of `tiled.wgsl`'s final pass.
 // The final pass's per-render parts, each passed as the GPU's uniforms are.
@@ -105,17 +131,22 @@ pub fn final_pass_at_rgb8(
     curves: Option<&CurveTable>,
     vignettes: &Vignettes,
     at: PixelAt,
+    profile: Option<&ProfileStage>,
 ) -> [u8; 3] {
     let linear = match (vignettes.lens, at.stored) {
         (Some(lens), Some(stored)) => lens.apply(linear, stored),
         _ => linear,
     };
+    let scene = linear.map(|channel| channel * exposure_scale);
+    let linear = profile.map_or(linear, |profile| profile.scene(linear));
     let exposed = linear.map(|channel| channel * exposure_scale);
-    let scene = exposed;
     let local;
     let (exposed, tone) = match at.stored {
         Some(stored) if !vignettes.masks.is_empty() => {
-            let (exposed, adjusted) = vignettes.masks.apply(exposed, tone.adjustments(), stored);
+            let (exposed, adjusted) =
+                vignettes
+                    .masks
+                    .apply_reading(exposed, scene, tone.adjustments(), stored);
             local = tone.with_controls(&adjusted);
             (exposed, &local)
         }
@@ -123,13 +154,13 @@ pub fn final_pass_at_rgb8(
     };
     let overlay = vignettes.overlay.zip(at.stored);
     match (vignettes.post_crop, overlay) {
-        (None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut, curves),
+        (None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut, curves, profile),
         (post_crop, overlay) => {
             let adjusted = match post_crop {
                 Some(vignette) => tone.apply(vignette.apply_exposed(exposed, at.frame)),
                 None => tone.apply(exposed),
             };
-            let mut shown = display_rgb(adjusted, tone_curve, lut, curves);
+            let mut shown = display_rgb(adjusted, tone_curve, lut, curves, profile);
             if let Some(vignette) = post_crop {
                 shown = vignette.apply_display(shown, at.frame);
             }
@@ -152,7 +183,8 @@ pub fn linear_stage(matrix: [f32; 9], rgb: [f32; 3]) -> [f32; 3] {
 /// CPU reference for the viewport pass, evaluated under the edits' own
 /// process version. It fits the stored image with no framing, so it leaves
 /// out the vignettes (#189), which need the frame: [`final_pass_at_rgb8`]
-/// and `compose_reference` are their twins. Like the GPU parameter path, the process match must stay
+/// and `compose_reference` are their twins, and the camera profile (#254), which
+/// needs the camera. Like the GPU parameter path, the process match must stay
 /// exhaustive and wildcard-free. Process 6's spatial stage is not per pixel:
 /// callers apply it to `image` first (`image_domain::SpatialKernel::apply`),
 /// as the Develop view does before composing.
@@ -215,6 +247,7 @@ pub fn render_reference(
                 tone_curve,
                 edits.lut,
                 curves.as_ref(),
+                None,
             ));
             bytes.push(255);
         }
@@ -226,6 +259,92 @@ pub fn render_reference(
 mod tests {
     use super::*;
     use image_domain::{DomainError, ExposureEv};
+
+    /// Range masks (#198 step 6) read the exposed pixel before the camera
+    /// profile (#254), as the spatial stage's ranges and the colour range
+    /// eyedropper do: a pixel a luminance range selects without the
+    /// profile is the one it selects with it, also where the profiled
+    /// pixel falls on the other side of the range.
+    #[test]
+    fn range_masks_read_the_pixel_before_the_camera_profile() {
+        use image_domain::{
+            CameraProfile, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, ProfileRef,
+        };
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", 2.0);
+        let profile: &'static CameraProfile =
+            Box::leak(Box::new(CameraProfile::new(parts).expect("valid")));
+        let stage = ProfileStage::bind(
+            ProfileRef(profile),
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [1.0, 1.0, 1.0],
+        )
+        .expect("binds");
+        let range = LocalShape::Luminance {
+            low: 30.0,
+            high: 60.0,
+            feather: 0.0,
+        };
+        let mask = LocalMask {
+            parts: LocalParts::NONE,
+            shape: range,
+            invert: false,
+            edits: LocalEdits {
+                exposure: 1.0,
+                ..LocalEdits::NONE
+            },
+        };
+        let stored = (8.0, 8.0);
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let fields = LocalMasks::new([mask]).fields(stored, identity);
+        let masked = Vignettes {
+            masks: fields,
+            ..Vignettes::OFF
+        };
+        let tone = image_domain::ToneAdjustments::default().prepare();
+        let at = PixelAt {
+            stored: Some((4.0, 4.0)),
+            frame: (4.0, 4.0),
+        };
+        let render = |rgb: [f32; 3], vignettes: &Vignettes| {
+            final_pass_at_rgb8(
+                rgb,
+                1.0,
+                &tone,
+                None,
+                None,
+                None,
+                vignettes,
+                at,
+                Some(&stage),
+            )
+        };
+        let (mut selected, mut unselected, mut crossing) = (0, 0, 0);
+        let tints = [
+            [1.1, 1.0, 0.85],
+            [1.8, 0.7, 0.3],
+            [0.3, 0.9, 1.6],
+            [0.5, 1.5, 0.4],
+        ];
+        for step in 0..256 {
+            let grey = 0.01 + (step / 4) as f32 * 0.015;
+            let rgb = tints[step % 4].map(|tint| grey * tint);
+            let plain = fields.at((4.0, 4.0), rgb).exposure > 0.0;
+            let profiled = fields.at((4.0, 4.0), stage.scene(rgb)).exposure > 0.0;
+            crossing += usize::from(plain != profiled);
+            let lifted = render(rgb, &masked) != render(rgb, &Vignettes::OFF);
+            assert_eq!(lifted, plain, "{rgb:?}");
+            if plain {
+                selected += 1;
+            } else {
+                unselected += 1;
+            }
+        }
+        assert!(selected > 0 && unselected > 0);
+        assert!(
+            crossing > 0,
+            "the profile moves some pixels across the range"
+        );
+    }
 
     #[test]
     fn srgb_transfer_pins_linear_and_nonlinear_branches() {
@@ -361,6 +480,7 @@ mod tests {
             display_rgb8(
                 [0.18; 3],
                 ToneCurve::for_process(ProcessVersion::V4),
+                None,
                 None,
                 None
             ),

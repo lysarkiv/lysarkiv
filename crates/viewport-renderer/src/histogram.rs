@@ -298,6 +298,7 @@ mod tests {
             lut: None,
             curves: None,
             vignettes: Vignettes::OFF,
+            profile: None,
         };
         let mut rgba8 = Vec::new();
         for code in [7_u8, 255, 0, 7, 7, 255, 255, 7] {

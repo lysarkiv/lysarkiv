@@ -3,7 +3,8 @@
 //! and without a new decode, a different process version is never reused,
 //! rapid stepping never runs more than [`MAX_DECODES`] decodes, and a
 //! compare companion decodes beside the visible photo, follows its view,
-//! swaps sides without a decode and advances to a prefetched candidate.
+//! swaps sides without a decode and advances to a prefetched candidate,
+//! and both sides bind a camera profile (#254) installed while they show.
 //! They skip (pass) without a GPU adapter.
 
 use std::path::PathBuf;
@@ -311,4 +312,71 @@ fn a_compare_companion_decodes_follows_swaps_and_advances() {
     assert!(!pool.stats().companion);
     assert!(pool.is_prefetched(&fixture(PHOTOS[2]), &edits(process)));
     pool.shutdown();
+}
+
+/// A camera profile (#254) installed while the comparison shows binds on
+/// both sides once the background has read it, the companion's too.
+#[test]
+fn the_compare_companion_binds_a_profile_installed_while_it_shows() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("pwl254-pool-profiles-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).expect("profiles folder");
+    camera_profiles::set_dirs(vec![dir.clone()]);
+    let choice = image_domain::ProfileChoice::new("PWL Pool Synthetic", "");
+    let with_profile = |index: usize| {
+        let mut edits = edits(ProcessVersion::LATEST);
+        edits.profile = Some(choice);
+        PhotoRequest::new(fixture(PHOTOS[index]), edits)
+    };
+    let now = Instant::now();
+    assert_eq!(pool.show(with_profile(1), Vec::new(), now), Shown::Cold);
+    pool.show_companion(Some(with_profile(2)), Vec::new(), now);
+    pump_until(&mut pool, |pool| {
+        has_draft(pool) && pool.companion().is_some_and(|view| view.has_draft())
+    });
+    let camera_of = |view: &preview_service::develop::DevelopView| {
+        let metadata = &view.opened().expect("opened").metadata;
+        camera_profiles::camera_model(&metadata.make, &metadata.model)
+    };
+    let cameras = [
+        camera_of(pool.current().expect("current")),
+        camera_of(pool.companion().expect("companion")),
+    ];
+    let settle = |want: fn(&camera_profiles::Lookup) -> bool| {
+        let deadline = Instant::now() + DEADLINE;
+        while !cameras
+            .iter()
+            .all(|camera| want(&camera_profiles::try_resolve(choice, camera)))
+        {
+            assert!(Instant::now() < deadline, "profile resolution timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    settle(|lookup| *lookup == camera_profiles::Lookup::Missing);
+    pool.rebind_visible_profiles();
+    assert!(pool.current().is_some_and(|view| view.profile_missing()));
+    assert!(pool.companion().is_some_and(|view| view.profile_missing()));
+
+    for (index, camera) in cameras.iter().enumerate() {
+        let parts = camera_profiles::synthetic_parts("PWL Pool Synthetic", camera, 1.0);
+        std::fs::write(
+            dir.join(format!("synthetic-{index}.dcp")),
+            camera_profiles::write(&parts),
+        )
+        .expect("profile");
+    }
+    camera_profiles::refresh();
+    settle(|lookup| matches!(lookup, camera_profiles::Lookup::Resolved(_)));
+    pool.rebind_visible_profiles();
+    assert!(pool.current().is_some_and(|view| !view.profile_missing()));
+    assert!(
+        pool.companion().is_some_and(|view| !view.profile_missing()),
+        "the companion binds the installed profile too"
+    );
+    pool.shutdown();
+    std::fs::remove_dir_all(&dir).ok();
 }

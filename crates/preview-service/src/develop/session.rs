@@ -605,9 +605,9 @@ impl DevelopView {
     /// source develops ([`Self::develops`]). Timings restart here.
     pub fn activate(&mut self, edits: EditParameters) {
         debug_assert!(self.develops(&edits));
-        self.params = StageParams::from_edits(edits);
-        self.edits = edits;
         self.detail_preview = SpatialPreview::Off;
+        self.params = self.stage_params(edits);
+        self.edits = edits;
         self.falloff_preview = FalloffPreview::Off;
         self.mask_overlay = None;
         self.geometry = edits.geometry;
@@ -813,6 +813,8 @@ impl DevelopView {
             DevelopEvent::Opened(opened) => {
                 result.opened = Some(opened.clone());
                 self.opened = Some(opened);
+                // The camera profile (#254) binds to the photo's camera.
+                self.params = self.stage_params(self.edits);
                 self.zoom_ease = None;
                 self.view = self.framed_view();
                 self.dirty = true;
@@ -943,7 +945,7 @@ impl DevelopView {
                 .retain(|key, _| key.white_balance == from || key.white_balance == to);
         }
         self.edits = edits;
-        let params = StageParams::from_edits(edits).with_preview(self.detail_preview);
+        let params = self.stage_params(edits);
         if params != self.params {
             if params.linear.white_balance != self.params.linear.white_balance {
                 self.white_balance_changed = Some(Instant::now());
@@ -1120,7 +1122,7 @@ impl DevelopView {
     /// (encoded sRGB, `0..=1`) of the photo around `screen` (physical
     /// viewport pixels) as they enter the Tone Curve: the patch's mean
     /// under the current white balance through exposure, the tone
-    /// controls, the process's tone curve and the LUT, but not the Tone
+    /// controls, the camera profile, the process's tone curve and the LUT, but not the Tone
     /// Curve itself. Spatial and local edits are left out, so it is the
     /// area's tone rather than one pixel's. A patch at or above the
     /// highlight roll-off reads as white.
@@ -1140,13 +1142,19 @@ impl DevelopView {
                 .sum::<f32>()
         });
         let final_pass = &self.params.final_pass;
+        let profile = final_pass.profile.as_ref();
+        let linear = profile.map_or(linear, |profile| profile.scene(linear));
         let adjusted = final_pass
             .tone
             .apply(linear.map(|channel| channel * final_pass.exposure_scale));
-        Ok(
-            viewport_renderer::display_rgb(adjusted, final_pass.tone_curve, final_pass.lut, None)
-                .map(|value| value.clamp(0.0, 1.0)),
+        Ok(viewport_renderer::display_rgb(
+            adjusted,
+            final_pass.tone_curve,
+            final_pass.lut,
+            None,
+            profile,
         )
+        .map(|value| value.clamp(0.0, 1.0)))
     }
 
     /// A colour range's eyedropper (#198 step 6): the mean working-space
@@ -1408,6 +1416,57 @@ impl DevelopView {
 
     pub const fn clipping_overlay(&self) -> ClippingOverlay {
         self.clipping
+    }
+
+    /// The stage parameters for `edits` under the detail preview, with the
+    /// camera profile (#254) bound once the photo is open.
+    fn stage_params(&self, edits: EditParameters) -> StageParams {
+        StageParams::from_edits(edits)
+            .with_preview(self.detail_preview)
+            .with_profile(self.profile_stage(&edits))
+    }
+
+    /// The camera profile `edits` choose (#254), resolved for the open
+    /// photo's camera and bound to its camera matrix and the edits' white
+    /// balance, as `render_core::profile_stage` binds it for a render.
+    /// Never waits: while the folders or the file are read in the
+    /// background the photo shows without it, and [`Self::rebind_profile`]
+    /// binds it once `camera_profiles::settled` moves.
+    fn profile_stage(&self, edits: &EditParameters) -> Option<image_domain::ProfileStage> {
+        let choice = edits.profile?;
+        let opened = self.opened.as_ref()?;
+        camera_profiles::try_stage_for(
+            Some(choice),
+            &camera_profiles::camera_model(&opened.metadata.make, &opened.metadata.model),
+            opened.white_balance.camera_to_working(),
+            opened
+                .white_balance
+                .developed_multipliers(edits.white_balance),
+        )
+    }
+
+    /// Binds the camera profile (#254) again, now that the background has
+    /// resolved more (`camera_profiles::settled` moved): a new frame when
+    /// the stage changes.
+    pub fn rebind_profile(&mut self) {
+        if self.edits.profile.is_none() {
+            return;
+        }
+        let params = self.stage_params(self.edits);
+        if params != self.params {
+            self.params = params;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the edits choose a camera profile that the open photo's
+    /// camera does not have (#254), or not yet resolved: it renders
+    /// without one.
+    pub fn profile_missing(&self) -> bool {
+        self.edits.profile.is_some()
+            && self.opened.is_some()
+            && self.params.final_pass.profile.is_none()
+            && self.params.spatial.preview == SpatialPreview::Off
     }
 
     /// Overrides the stage parameters directly (tests of stage keying).
@@ -2521,6 +2580,7 @@ impl DevelopView {
             lut: self.params.final_pass.lut,
             curves: self.params.final_pass.curves,
             vignettes: self.vignettes(),
+            profile: self.params.final_pass.profile,
         };
         let gpu = if !self
             .compositor
@@ -2819,6 +2879,7 @@ mod tests {
             lut: None,
             curves: None,
             vignettes: Vignettes::OFF,
+            profile: None,
         };
         let small = reduced(&view, 3);
         assert_eq!((small.width, small.height), (1707, 960));

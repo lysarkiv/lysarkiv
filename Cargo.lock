@@ -681,6 +681,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-profiles"
+version = "0.1.0"
+dependencies = [
+ "image-domain",
+ "sha2",
+]
+
+[[package]]
 name = "catalog-sqlite"
 version = "0.1.0"
 dependencies = [
@@ -1050,6 +1058,7 @@ dependencies = [
 name = "develop-pyramid"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "image-domain",
 ]
 
@@ -1057,6 +1066,7 @@ dependencies = [
 name = "develop-settings"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "image-domain",
  "serde",
  "serde_json",
@@ -2958,6 +2968,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 name = "library-index"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "catalog-sqlite",
  "develop-settings",
  "image",
@@ -3988,6 +3999,7 @@ dependencies = [
 name = "photo-workflow-desktop"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "catalog-sqlite",
  "develop-pyramid",
  "develop-settings",
@@ -4020,6 +4032,7 @@ dependencies = [
 name = "photo-workflow-render-cli"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "develop-settings",
  "image",
  "image-domain",
@@ -4191,6 +4204,7 @@ dependencies = [
 name = "preset-import"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "develop-settings",
  "image-domain",
  "raw-loader",
@@ -4216,6 +4230,7 @@ dependencies = [
 name = "preview-service"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "develop-pyramid",
  "develop-settings",
  "half",
@@ -4624,6 +4639,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "render-core"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "develop-pyramid",
  "develop-settings",
  "image",
@@ -5942,6 +5958,7 @@ name = "viewport-renderer"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "camera-profiles",
  "half",
  "image-domain",
  "pollster",
@@ -6865,6 +6882,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "catalog-sqlite",
  "develop-settings",
  "image",

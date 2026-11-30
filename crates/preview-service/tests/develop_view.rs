@@ -452,6 +452,7 @@ fn regional_reference_with(
             lut: None,
             curves: None,
             vignettes: harness.view.vignettes(),
+            profile: None,
         },
         &[ReferencePlane {
             width: rect.width,

@@ -892,6 +892,16 @@ impl DevelopController {
         self.schedule_compose();
     }
 
+    /// Binds the open photo's camera profile again (#254), and the compare
+    /// companion's, once the background has read the folders or the file,
+    /// and draws them.
+    pub fn rebind_profile(&self) {
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            pool.rebind_visible_profiles();
+        }
+        self.schedule_compose();
+    }
+
     /// Starts timing a step to another photo (for the trace), before its
     /// edits are loaded.
     pub fn begin_step(&self) {
@@ -1116,6 +1126,17 @@ impl DevelopController {
             .and_then(DevelopPool::current)
             .and_then(DevelopView::opened)
             .is_some_and(|opened| opened.chromatic_corrected)
+    }
+
+    /// The open photo's camera as camera profiles name it (#254), e.g.
+    /// "Fujifilm GFX 50R"; `None` until it is open.
+    pub fn camera_model(&self) -> Option<String> {
+        let pool = self.pool.borrow();
+        let opened = pool.as_ref()?.current()?.opened()?;
+        Some(camera_profiles::camera_model(
+            &opened.metadata.make,
+            &opened.metadata.model,
+        ))
     }
 
     /// The open photo's dynamic range setting (#174), whatever its process;

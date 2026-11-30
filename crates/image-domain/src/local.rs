@@ -1326,10 +1326,23 @@ impl MaskFields {
         tone: &ToneAdjustments,
         point: (f64, f64),
     ) -> ([f32; 3], ToneAdjustments) {
+        self.apply_reading(exposed, exposed, tone, point)
+    }
+
+    /// [`Self::apply`] with ranges reading `scene` instead of `exposed`:
+    /// the final pass's exposed pixel before a camera profile (#254), the
+    /// pixel the spatial stage's ranges read ([`RangeScene::pixel`]).
+    pub fn apply_reading(
+        &self,
+        exposed: [f32; 3],
+        scene: [f32; 3],
+        tone: &ToneAdjustments,
+        point: (f64, f64),
+    ) -> ([f32; 3], ToneAdjustments) {
         if self.is_empty() {
             return (exposed, *tone);
         }
-        let local = self.at(point, exposed);
+        let local = self.at(point, scene);
         (local.expose(local.adapt(exposed)), local.tone(tone))
     }
 

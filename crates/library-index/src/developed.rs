@@ -24,8 +24,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use catalog_sqlite::{CacheEntry, PhotoId, PreviewKind, PreviewOrigin, Storage};
-use develop_settings::{Adjustments, DevelopSettings, Geometry};
+use catalog_sqlite::{CacheEntry, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin, Storage};
+use develop_settings::{Adjustments, DevelopSettings, Geometry, RenderKey};
 use image::RgbImage;
 use image::codecs::jpeg::JpegEncoder;
 use raw_loader::MosaicSource;
@@ -57,14 +57,27 @@ pub fn shows_develop_edits(settings: &DevelopSettings) -> bool {
     adjustments != Adjustments::default()
 }
 
+/// The camera of a photo with `metadata` as camera profiles name it
+/// (#254), for [`DevelopSettings::settled_render_key_for`] and
+/// [`DevelopSettings::resolved_render_key_for`]; `None` without a model.
+pub fn photo_camera(metadata: Option<&PhotoMetadata>) -> Option<String> {
+    let metadata = metadata?;
+    camera_of(metadata.make.as_deref(), metadata.model.as_deref())
+}
+
+/// [`photo_camera`] from the make and model.
+pub fn camera_of(make: Option<&str>, model: Option<&str>) -> Option<String> {
+    let model = model.filter(|model| !model.trim().is_empty())?;
+    Some(camera_profiles::camera_model(make.unwrap_or(""), model))
+}
+
 /// The cache key of `photo`'s developed thumbnail for one file version and
-/// `settings`.
-pub fn developed_key(
-    photo: &PhotoId,
-    source_fingerprint: &str,
-    settings: &DevelopSettings,
-) -> String {
-    developed_key_at(photo, source_fingerprint, settings, THUMBNAIL_LONG_EDGE)
+/// its settings' `render_key`: one that names the camera profile as
+/// resolved ([`DevelopSettings::settled_render_key_for`] or
+/// [`DevelopSettings::resolved_render_key_for`]), so a profile installed,
+/// removed or replaced makes a new key (#254).
+pub fn developed_key(photo: &PhotoId, source_fingerprint: &str, render_key: &RenderKey) -> String {
+    developed_key_at(photo, source_fingerprint, render_key, THUMBNAIL_LONG_EDGE)
 }
 
 /// The cache key of a developed preview of `photo` at `long_edge` pixels
@@ -73,14 +86,14 @@ pub fn developed_key(
 pub fn developed_key_at(
     photo: &PhotoId,
     source_fingerprint: &str,
-    settings: &DevelopSettings,
+    render_key: &RenderKey,
     long_edge: u32,
 ) -> String {
     let mut hasher = Sha256::new();
     for part in [
         photo.as_str().as_bytes(),
         source_fingerprint.as_bytes(),
-        settings.render_key().as_bytes(),
+        render_key.as_bytes(),
         &DEVELOPED_THUMBNAIL_VERSION.to_le_bytes(),
         &long_edge.to_le_bytes(),
         b"developed",
@@ -91,13 +104,10 @@ pub fn developed_key_at(
     hex(&hasher.finalize())
 }
 
-/// The cache entry for a developed thumbnail with `key`: what
-/// [`ThumbnailStore::load`] reads. Its size is unknown until it is loaded.
-pub fn developed_entry(
-    key: &str,
-    source_fingerprint: &str,
-    settings: &DevelopSettings,
-) -> CacheEntry {
+/// The cache entry for a developed thumbnail with `key`, rendered with
+/// `render_key`: what [`ThumbnailStore::load`] reads. Its size is unknown
+/// until it is loaded.
+pub fn developed_entry(key: &str, source_fingerprint: &str, render_key: &RenderKey) -> CacheEntry {
     CacheEntry {
         kind: PreviewKind::Thumbnail,
         storage: Storage::Cache,
@@ -108,7 +118,7 @@ pub fn developed_entry(
         height: 0,
         byte_size: 0,
         source_fingerprint: source_fingerprint.to_owned(),
-        edit_revision: Some(settings.render_key().to_string()),
+        edit_revision: Some(render_key.to_string()),
     }
 }
 
@@ -328,8 +338,8 @@ mod tests {
         assert!(shows_develop_edits(&sharpened), "Detail is a develop edit");
         let photo = PhotoId::from_catalog("a");
         assert_ne!(
-            developed_key(&photo, "fp", &sharpened),
-            developed_key(&photo, "fp", &DevelopSettings::default()),
+            developed_key(&photo, "fp", &sharpened.render_key()),
+            developed_key(&photo, "fp", &DevelopSettings::default().render_key()),
             "Detail is in the render key"
         );
         let path =
@@ -365,8 +375,8 @@ mod tests {
         for (what, settings) in [("Texture", &texture), ("Clarity", &clarity)] {
             assert!(shows_develop_edits(settings), "{what} is a develop edit");
             assert_ne!(
-                developed_key(&photo, "fp", settings),
-                developed_key(&photo, "fp", &DevelopSettings::default()),
+                developed_key(&photo, "fp", &settings.render_key()),
+                developed_key(&photo, "fp", &DevelopSettings::default().render_key()),
                 "{what} is in the render key"
             );
             let edited = render(settings);
@@ -379,8 +389,8 @@ mod tests {
             assert!(changed > 0, "the thumbnail shows {what}");
         }
         assert_ne!(
-            developed_key(&photo, "fp", &texture),
-            developed_key(&photo, "fp", &clarity)
+            developed_key(&photo, "fp", &texture.render_key()),
+            developed_key(&photo, "fp", &clarity.render_key())
         );
     }
 
@@ -395,14 +405,18 @@ mod tests {
             "Black & White is a develop edit"
         );
         let photo = PhotoId::from_catalog("a");
-        let key = developed_key(&photo, "fp", &grey);
+        let key = developed_key(&photo, "fp", &grey.render_key());
         assert_ne!(
             key,
-            developed_key(&photo, "fp", &DevelopSettings::default())
+            developed_key(&photo, "fp", &DevelopSettings::default().render_key())
         );
         let mut other = grey.clone();
         other.adjustments.black_white.red = 0.0;
-        assert_ne!(key, developed_key(&photo, "fp", &other), "the mix is keyed");
+        assert_ne!(
+            key,
+            developed_key(&photo, "fp", &other.render_key()),
+            "the mix is keyed"
+        );
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
         let thumbnail = render_developed(
@@ -419,29 +433,100 @@ mod tests {
         );
     }
 
+    /// A camera profile (#254) installed after a developed thumbnail was
+    /// cached makes a new key: the cached one is never shown for it.
+    #[test]
+    fn a_profile_installed_after_the_thumbnail_was_cached_changes_its_key() {
+        let base = std::env::temp_dir().join(format!("pwl254-index-{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let profiles = base.join("profiles");
+        std::fs::create_dir_all(&profiles).expect("profiles folder");
+        camera_profiles::set_dirs(vec![profiles.clone()]);
+        let photo = PhotoId::from_catalog("a");
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.profile = develop_settings::ProfileAdjustments::named("PWL Synthetic");
+        let metadata = PhotoMetadata {
+            make: Some("PWL".into()),
+            model: Some("Index Camera".into()),
+            ..PhotoMetadata::default()
+        };
+        let camera = photo_camera(Some(&metadata));
+        assert_eq!(camera.as_deref(), Some("PWL Index Camera"));
+        let missing = settings.resolved_render_key_for(camera.as_deref());
+        assert_eq!(
+            settings.settled_render_key_for(camera.as_deref()),
+            Some(missing)
+        );
+        let store = ThumbnailStore::new(&base.join("cache"));
+        let cached = developed_key(&photo, "fp", &missing);
+        store
+            .write_developed(&cached, &RgbImage::new(4, 4))
+            .expect("cached");
+        assert!(store.contains_developed(&cached));
+
+        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Index Camera", 1.0);
+        std::fs::write(
+            profiles.join("synthetic.dcp"),
+            camera_profiles::write(&parts),
+        )
+        .expect("profile");
+        camera_profiles::refresh();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let installed = loop {
+            if let Some(key) = settings.settled_render_key_for(camera.as_deref())
+                && key != missing
+            {
+                break key;
+            }
+            assert!(std::time::Instant::now() < deadline, "never resolved");
+            camera_profiles::refresh();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(
+            settings.resolved_render_key_for(camera.as_deref()),
+            installed
+        );
+        let key = developed_key(&photo, "fp", &installed);
+        assert_ne!(key, cached);
+        assert!(!store.contains_developed(&key), "rendered again");
+        assert_eq!(
+            developed_entry(&key, "fp", &installed).edit_revision,
+            Some(installed.to_string())
+        );
+        // Without the photo's camera the profile is not resolved at all.
+        assert_eq!(
+            settings.resolved_render_key_for(None),
+            settings.render_key()
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
     #[test]
     fn keys_follow_the_photo_file_settings_and_process() {
         let photo = PhotoId::from_catalog("a");
         let mut settings = DevelopSettings::default();
         settings.adjustments.light.exposure_ev = 1.0;
-        let key = developed_key(&photo, "fp", &settings);
-        assert_eq!(key, developed_key(&photo, "fp", &settings.clone()));
+        let key = developed_key(&photo, "fp", &settings.render_key());
+        assert_eq!(
+            key,
+            developed_key(&photo, "fp", &settings.clone().render_key())
+        );
         assert_ne!(
             key,
-            developed_key(&PhotoId::from_catalog("b"), "fp", &settings)
+            developed_key(&PhotoId::from_catalog("b"), "fp", &settings.render_key())
         );
-        assert_ne!(key, developed_key(&photo, "fp2", &settings));
+        assert_ne!(key, developed_key(&photo, "fp2", &settings.render_key()));
         let mut other = settings.clone();
         other.adjustments.light.exposure_ev = 1.5;
-        assert_ne!(key, developed_key(&photo, "fp", &other));
+        assert_ne!(key, developed_key(&photo, "fp", &other.render_key()));
         let mut framed = settings.clone();
         framed.adjustments.geometry.quarter_turns = 1;
-        assert_ne!(key, developed_key(&photo, "fp", &framed));
+        assert_ne!(key, developed_key(&photo, "fp", &framed.render_key()));
         let older = DevelopSettings {
             process_version: ProcessVersion::ALL[0],
             ..settings.clone()
         };
-        assert_ne!(key, developed_key(&photo, "fp", &older));
+        assert_ne!(key, developed_key(&photo, "fp", &older.render_key()));
         assert_ne!(
             key,
             ThumbnailStore::key(&photo, "fp"),
@@ -449,11 +534,11 @@ mod tests {
         );
         assert_eq!(
             key,
-            developed_key_at(&photo, "fp", &settings, THUMBNAIL_LONG_EDGE)
+            developed_key_at(&photo, "fp", &settings.render_key(), THUMBNAIL_LONG_EDGE)
         );
         assert_ne!(
             key,
-            developed_key_at(&photo, "fp", &settings, 1024),
+            developed_key_at(&photo, "fp", &settings.render_key(), 1024),
             "each size has its own key"
         );
         let store = ThumbnailStore::new(Path::new("/cache"));

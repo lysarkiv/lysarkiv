@@ -6,3 +6,6 @@ publish.workspace = true
 
 [dependencies]
 image-domain = { path = "../image-domain" }
+
+[dev-dependencies]
+camera-profiles = { path = "../camera-profiles" }

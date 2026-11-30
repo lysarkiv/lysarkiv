@@ -16,8 +16,8 @@ use develop_pyramid::{
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
     ClarityBase, ClarityLevel, ClaritySampling, DefringeRow, Dimensions, DomainError,
-    EditParameters, Geometry, OUTSIDE, SourceMap, SpatialKernel, SpatialLook, SpatialRow,
-    Vignettes, WorkingLinearRgb,
+    EditParameters, Geometry, OUTSIDE, ProfileStage, SourceMap, SpatialKernel, SpatialLook,
+    SpatialRow, Vignettes, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
@@ -219,7 +219,7 @@ pub fn render_source(
     // Spot removal (#131) at the source, on the plane the strips read, so
     // every later stage sees the healed pixels, as in the Develop view.
     strip_source.spots = crate::spots::level_patches(&strip_source, &edits.spots)?;
-    let stages = StageParams::from_edits(edits);
+    let stages = StageParams::from_edits(edits).with_profile(profile_stage(source, &edits));
     // Local Texture and Clarity (#198): the masks that reach the frame, with
     // their terms in the look. Without them the stage is exactly as before.
     let stored = strip_source.stored_dimensions();
@@ -335,6 +335,23 @@ fn develop_source(path: &Path, edits: EditParameters) -> Result<MosaicSource, Re
 /// (#167).
 pub fn source_options(edits: &EditParameters) -> DevelopOptions {
     DevelopOptions::for_photo(edits.process, edits.geometry.profile_corrections)
+}
+
+/// The camera profile `edits` choose (#254), resolved for `source`'s camera
+/// and bound to its camera matrix and the white balance the edits develop
+/// with; `None` without a choice or when the camera has no such profile
+/// (the photo then renders without one). The Develop view binds it the same
+/// way.
+pub fn profile_stage(source: &MosaicSource, edits: &EditParameters) -> Option<ProfileStage> {
+    let choice = edits.profile?;
+    let metadata = source.metadata();
+    let white_balance = source.camera_white_balance();
+    camera_profiles::stage_for(
+        Some(choice),
+        &camera_profiles::camera_model(&metadata.make, &metadata.model),
+        white_balance.camera_to_working(),
+        white_balance.developed_multipliers(edits.white_balance),
+    )
 }
 
 /// Where the output's pixels come from. This is the one place render
@@ -710,6 +727,7 @@ fn develop_to_rgb8(
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
+                        final_pass.profile.as_ref(),
                     );
                 }
                 let (u, v) = displayed(x as u32);
@@ -731,6 +749,7 @@ fn develop_to_rgb8(
                             .to_frame
                             .apply((f64::from(u) + 0.5, f64::from(v) + 0.5)),
                     },
+                    final_pass.profile.as_ref(),
                 )
             })
             .collect();
@@ -1222,6 +1241,7 @@ fn develop_rotated_to_rgb8(
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
+                        final_pass.profile.as_ref(),
                     );
                 }
                 let centre = (x as f64 + 0.5, row as f64 + 0.5);
@@ -1239,6 +1259,7 @@ fn develop_rotated_to_rgb8(
                             .map(|point| source.developed_point(point)),
                         frame: plan.to_frame.apply(centre),
                     },
+                    final_pass.profile.as_ref(),
                 )
             })
             .collect();

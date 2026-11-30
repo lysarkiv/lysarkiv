@@ -1,5 +1,6 @@
 mod appearance;
 mod browse;
+mod camera_profile;
 mod colour_mixer;
 mod commands;
 mod compare;
@@ -383,6 +384,7 @@ fn run_window(
     crop::install_callbacks(&app, &editor);
     install_white_balance(&app, &editor);
     let timer = editor.develop.install(&app)?;
+    let profile_folders = camera_profile::watch_folders(&editor);
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
     let installed = install_library(&app, &library, &editor);
@@ -405,6 +407,7 @@ fn run_window(
     app.run()?;
     drop(control);
     timer.stop();
+    profile_folders.stop();
     installed.shutdown();
     library.borrow_mut().shutdown();
     editor.develop.shutdown();
@@ -454,6 +457,9 @@ struct Editor {
     /// Told the open photo's committed settings after each change, so its
     /// thumbnail and stand-in follow its framing (#87) and look (#108).
     framing_listener: RefCell<Option<FramingListener>>,
+    /// Told when camera profile resolution moved (#254), so the Library's
+    /// thumbnails and Survey key on what each camera resolves to now.
+    profiles_listener: RefCell<Option<Box<dyn Fn()>>>,
     /// Every user action, for menus, keys and the control channel (#32).
     commands: Rc<commands::Registry>,
     /// The catalog's imported LUTs (#81).
@@ -513,6 +519,7 @@ impl Editor {
             guides: RefCell::new(guides::GuideSession::default()),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
+            profiles_listener: RefCell::new(None),
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             presets: RefCell::new(presets::PresetController::default()),
@@ -784,6 +791,17 @@ impl Editor {
         *self.framing_listener.borrow_mut() = Some(Box::new(listener));
     }
 
+    fn set_profiles_listener(&self, listener: impl Fn() + 'static) {
+        *self.profiles_listener.borrow_mut() = Some(Box::new(listener));
+    }
+
+    /// Tells the profiles listener that camera profile resolution moved.
+    fn profiles_settled(&self) {
+        if let Some(listener) = self.profiles_listener.borrow().as_ref() {
+            listener();
+        }
+    }
+
     /// Tells the listener the open photo's committed settings, and its
     /// decoded mosaic to render its thumbnail from.
     fn report_framing(&self) {
@@ -882,6 +900,7 @@ impl Editor {
         app.global::<VignetteState>()
             .set_style_index(i32::try_from(index).unwrap_or_default());
         lut::sync(app, &edits, &self.luts.borrow());
+        camera_profile::sync(app, &edits, self.develop.camera_model().as_deref());
         tone_curve::sync(app, &edits);
         sync_lens(app, &edits, self.develop.lens_profiles());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());

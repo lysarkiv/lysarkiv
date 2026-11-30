@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+camera-profiles = { path = "../camera-profiles" }
 image-domain = { path = "../image-domain", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true

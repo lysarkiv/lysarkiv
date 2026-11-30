@@ -261,13 +261,13 @@ fn missing_tools_are_reported_unless_neutral() {
     let used = preset(
         "SplitToningShadowHue = 200, SplitToningShadowSaturation = 15, \
          GrainAmount = 20, GrainSize = 25, Dehaze = 10, ColorNoiseReduction = 25, \
-         CameraProfile = \"Camera Standard\", AutoExposure = true, \
+         Look = { Name = \"Synthetic Look\", Amount = 1 }, AutoExposure = true, \
          ChromaticAberrationR = 5, CropAngle = 2, MysteryField = 3",
     );
     assert_eq!(
         used.missing_tools(),
         vec![
-            Tool::CameraProfiles,
+            Tool::CreativeProfiles,
             Tool::ColourGrading,
             Tool::Grain,
             Tool::Dehaze,
@@ -301,4 +301,57 @@ fn a_curve_with_too_many_points_is_skipped_not_bent() {
         Outcome::Skipped(Skip::Unsupported(_))
     ));
     assert!(conversion.is_empty());
+}
+
+/// `CameraProfile` (#254) carries a DCP by name; the review says whether
+/// one of that name is installed. "Embedded" and Lightroom's built-in
+/// legacy profiles are no DCP file.
+#[test]
+fn camera_profiles_are_carried_by_name() {
+    let dir =
+        std::env::temp_dir().join(format!("pwl-preset-import-profiles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("synthetic.dcp"),
+        camera_profiles::write(&camera_profiles::synthetic_parts(
+            "PWL Synthetic",
+            "PWL Test Camera",
+            1.0,
+        )),
+    )
+    .expect("writes");
+    camera_profiles::set_dirs(vec![dir.clone()]);
+
+    let installed = preset("CameraProfile = \"PWL Synthetic\"");
+    assert_eq!(
+        outcome(&installed, "CameraProfile"),
+        &Outcome::Mapped {
+            to: "Profile ▸ PWL Synthetic".to_owned()
+        }
+    );
+    assert_eq!(installed.preset.parts(), [Section::Profile]);
+    let applied = installed.preset.apply_to(&Adjustments::default());
+    assert_eq!(applied.profile, ProfileAdjustments::named("PWL Synthetic"));
+    assert!(installed.missing_tools().is_empty());
+
+    let absent = preset("CameraProfile = \"Synthetic Film - F\"");
+    assert!(matches!(
+        outcome(&absent, "CameraProfile"),
+        Outcome::Approximated { .. }
+    ));
+    assert_eq!(
+        absent.preset.apply_to(&Adjustments::default()).profile.name,
+        "Synthetic Film - F"
+    );
+
+    for name in ["Embedded", "ACR 4.4", ""] {
+        let skipped = preset(&format!("CameraProfile = \"{name}\""));
+        assert!(
+            matches!(outcome(&skipped, "CameraProfile"), Outcome::Skipped(_)),
+            "{name}"
+        );
+        assert!(skipped.preset.parts().is_empty(), "{name}");
+    }
+    assert!(!is_legacy_acr("ACR Look"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -12,6 +12,7 @@ diagnostics-overlay = [
 ]
 
 [dependencies]
+camera-profiles = { path = "../../crates/camera-profiles" }
 catalog-sqlite = { path = "../../crates/catalog-sqlite" }
 develop-pyramid = { path = "../../crates/develop-pyramid" }
 develop-settings = { path = "../../crates/develop-settings" }

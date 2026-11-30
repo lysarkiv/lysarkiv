@@ -57,7 +57,15 @@ fn a_template_and_its_camera_raw_twin_convert_alike() {
     let from_xmp = preset_import::convert("x", &xmp);
     assert_eq!(from_template.preset, from_xmp.preset);
     assert_eq!(from_template.counts(), from_xmp.counts());
-    assert_eq!(from_template.missing_tools(), vec![Tool::CameraProfiles]);
+    assert!(from_template.missing_tools().is_empty());
+    assert_eq!(
+        from_template
+            .preset
+            .apply_to(&Default::default())
+            .profile
+            .name,
+        "Adobe Standard"
+    );
     assert_eq!(xmp.group.as_deref(), Some("Synthetic Camera Raw Pack"));
 }
 
@@ -98,14 +106,7 @@ fn the_dry_run_names_groups_and_writes_nothing() {
         .into_iter()
         .map(|usage| (usage.tool, usage.presets))
         .collect();
-    assert_eq!(
-        tools,
-        vec![
-            (Tool::CameraProfiles, 2),
-            (Tool::ColourGrading, 1),
-            (Tool::Grain, 1)
-        ]
-    );
+    assert_eq!(tools, vec![(Tool::ColourGrading, 1), (Tool::Grain, 1)]);
     let text = report(&plan, true);
     assert!(
         text.contains("4 presets found, 3 to import into 2 groups"),
@@ -116,7 +117,8 @@ fn the_dry_run_names_groups_and_writes_nothing() {
         "{text}"
     );
     assert!(
-        text.contains("skipped    CameraProfile = “Adobe Standard”"),
+        // Mapped, or approximated where no Adobe Standard is installed.
+        text.contains("CameraProfile = “Adobe Standard”: Profile ▸ Adobe Standard"),
         "{text}"
     );
     assert!(!store.presets_dir().exists(), "a dry run writes nothing");

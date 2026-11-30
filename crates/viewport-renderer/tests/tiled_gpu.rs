@@ -3,13 +3,14 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, Calibration, ClarityBase,
-    ClarityLevel, ClaritySampling, ColourMixer, DefringeControls, FalloffPreview, LensDistortion,
-    LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape,
-    LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay,
-    ParametricCurve, PointCurve, PostCropVignette, PresenceControls, ProcessVersion, RangeScene,
-    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
-    ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, Calibration, CameraProfile,
+    ClarityBase, ClarityLevel, ClaritySampling, ColourMixer, DefringeControls, FalloffPreview,
+    LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalParts,
+    LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay,
+    ParametricCurve, PointCurve, PostCropVignette, PresenceControls, ProcessVersion, ProfileRef,
+    ProfileStage, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
+    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp,
+    radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -181,6 +182,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -196,6 +198,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -211,6 +214,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -226,6 +230,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -244,6 +249,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -259,6 +265,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -278,6 +285,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -297,6 +305,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -316,6 +325,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -336,6 +346,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
         (
@@ -356,6 +367,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             },
         ),
     ]
@@ -524,6 +536,7 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -578,6 +591,154 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
             );
         }
     }
+}
+
+/// A synthetic camera profile (#254) bound to an sRGB-like camera, its
+/// tables at `strength`; `tone_curve` and `maps` (0, 1 or 2 HueSatMaps, or
+/// 3 for one 3D sRGB-encoded HueSatMap whose value scales differ from 1)
+/// vary which steps it has.
+fn synthetic_stage(strength: f32, tone_curve: bool, maps: usize) -> ProfileStage {
+    let mut parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", strength);
+    if !tone_curve {
+        parts.tone_curve = None;
+    }
+    if maps == 3 {
+        let encoded = parts.look_table.clone().expect("a LookTable");
+        assert!(encoded.srgb_value() && encoded.dims()[2] > 1);
+        parts.hue_sat_maps = vec![encoded];
+    }
+    let maps = if maps == 3 { 1 } else { maps };
+    parts.hue_sat_maps.truncate(maps);
+    if maps < 2 {
+        // One map is used at every white balance, with either calibration.
+        parts.calibrations.truncate(if maps == 1 { 2 } else { 1 });
+    }
+    let profile: &'static CameraProfile =
+        Box::leak(Box::new(CameraProfile::new(parts).expect("valid")));
+    ProfileStage::bind(
+        ProfileRef(profile),
+        [
+            [1.62, -0.48, -0.14],
+            [-0.21, 1.45, -0.24],
+            [0.03, -0.39, 1.36],
+        ],
+        [2.1, 1.0, 1.6],
+    )
+    .expect("binds")
+}
+
+#[test]
+fn camera_profiles_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let plain = ComposeView {
+        width: 48,
+        height: 12,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        curves: None,
+        vignettes: Vignettes::OFF,
+        profile: None,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let without = compose(&plain);
+    assert_eq!(without, compose_reference(&plain, &reference));
+    for (tone_curve, maps) in [(true, 2), (false, 1), (true, 0), (false, 3)] {
+        let profile = synthetic_stage(1.0, tone_curve, maps);
+        for (exposure_scale, lut) in [(1.0, None), (0.4, None), (2.0, Some(graded_lut(17)))] {
+            let view = ComposeView {
+                exposure_scale,
+                lut: lut.map(|table| LookLut {
+                    table,
+                    input: LutInput::FLog2,
+                    strength: 0.7,
+                }),
+                profile: Some(profile),
+                ..plain
+            };
+            let expected = compose_reference(&view, &reference);
+            assert_close(
+                &compose(&view),
+                &expected,
+                &format!("profile (curve {tone_curve}, {maps} maps) x{exposure_scale}"),
+            );
+            assert_ne!(
+                expected,
+                compose_reference(
+                    &ComposeView {
+                        profile: None,
+                        ..view
+                    },
+                    &reference
+                ),
+                "the profile changes the frame"
+            );
+        }
+    }
+    // A range mask reads the pixel before the profile, on both.
+    let ranged = Vignettes {
+        masks: LocalMasks::new([LocalMask {
+            parts: LocalParts::NONE,
+            shape: LocalShape::Luminance {
+                low: 30.0,
+                high: 60.0,
+                feather: 0.3,
+            },
+            invert: false,
+            edits: LocalEdits {
+                exposure: 0.8,
+                ..LocalEdits::NONE
+            },
+        }])
+        .fields((48.0, 12.0), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        ..Vignettes::OFF
+    };
+    let view = ComposeView {
+        vignettes: ranged,
+        profile: Some(synthetic_stage(2.0, true, 2)),
+        ..plain
+    };
+    assert_close(
+        &compose(&view),
+        &compose_reference(&view, &reference),
+        "profile under a range mask",
+    );
+    // Without a profile the frame is exactly as before.
+    assert_eq!(
+        compose(&ComposeView {
+            profile: None,
+            ..plain
+        }),
+        without
+    );
 }
 
 /// A made-up preset (#248): every kind of curve at once.
@@ -635,6 +796,7 @@ fn tone_curves_match_the_cpu_reference_after_the_lut() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -719,6 +881,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1247,6 +1410,7 @@ fn local_masks_match_the_cpu_reference() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1412,6 +1576,7 @@ fn brush_layers_are_reused_and_replaced_correctly() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let edits = LocalEdits {
         exposure: 1.5,
@@ -1517,6 +1682,7 @@ fn the_mask_overlay_matches_the_cpu_reference() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1683,6 +1849,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
             lut: None,
             curves: None,
             vignettes: Vignettes::OFF,
+            profile: None,
         };
         let corrected = ComposeView {
             vignettes: Vignettes {
@@ -1738,6 +1905,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let frame = compositor.compose_readable(&view, &draws).expect("compose");
     let (low, high) = spread(&compositor.read_rgba8(&frame).expect("readback"));
@@ -1791,6 +1959,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                 lut: None,
                 curves: None,
                 vignettes: Vignettes::OFF,
+                profile: None,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -1882,6 +2051,7 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
                 lut: None,
                 curves,
                 vignettes: Vignettes::OFF,
+                profile: None,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -2071,6 +2241,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let plane_draw = TileDraw {
         plane: &gpu_plane,
@@ -2165,6 +2336,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         lut: None,
         curves: None,
         vignettes: Vignettes::OFF,
+        profile: None,
     };
     let frame = compositor
         .compose_readable(
