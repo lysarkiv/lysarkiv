@@ -2,11 +2,12 @@
 // Buttons and Focus. Each page sets A, B and C side by side, drawn with
 // real Develop labels and values from the control registry.
 
-import { Button } from "std-widgets.slint";
+import { Button as StdButton } from "std-widgets.slint";
 import { Metrics, Palette } from "../../desktop/ui/theme.slint";
-import { IconButton, ToolButton } from "../../desktop/ui/layout.slint";
-import { CropButton, FooterButton } from "../../desktop/ui/crop.slint";
-import { DialogButton } from "../../desktop/ui/settings-sync.slint";
+// C (buttons, std widgets) and B (focus) as the app draws them (#264), so
+// the lab and the app cannot drift.
+import { Button, ButtonKind } from "../../desktop/ui/button.slint";
+import { Switch } from "../../desktop/ui/toggles.slint";
 import { Caption, Group, LabControl, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
 import { LabButton, LabSwitch } from "lab-controls.slint";
 import { LabSectionHeading } from "lab-section.slint";
@@ -182,9 +183,9 @@ export component FontPage inherits VerticalLayout {
             title: "Inter, same sizes";
             note: "Inter 4.1 at 11 / 12 / 14 px; values in Inter's tabular figures, in a 60 px column (today 50 px).";
             FontSample {
-                value-width: Metrics.lab-value-width-inter;
-                family: Metrics.lab-font-family;
-                numeric: Metrics.lab-font-numeric;
+                value-width: Metrics.value-width;
+                family: Metrics.font-family;
+                numeric: Metrics.font-numeric;
                 small: Metrics.font-sm;
                 body: Metrics.font-body;
                 title: Metrics.font-title;
@@ -195,12 +196,12 @@ export component FontPage inherits VerticalLayout {
             title: "Inter, one step larger";
             note: "Inter 4.1 at 12 / 13 / 15 px; tabular values in a 66 px column. Easier to read; the track is shorter.";
             FontSample {
-                value-width: Metrics.lab-value-width-roomy;
-                family: Metrics.lab-font-family;
-                numeric: Metrics.lab-font-numeric;
-                small: Metrics.lab-font-sm-roomy;
-                body: Metrics.lab-font-body-roomy;
-                title: Metrics.lab-font-title-roomy;
+                value-width: Metrics.value-width-larger;
+                family: Metrics.font-family;
+                numeric: Metrics.font-numeric;
+                small: Metrics.type-sm-larger;
+                body: Metrics.type-body-larger;
+                title: Metrics.type-title-larger;
             }
         }
     }
@@ -429,13 +430,111 @@ component ButtonGrid inherits VerticalLayout {
     }
 }
 
+// C, chosen (#264): the app's own Button in the same table.
+component AppButtonGrid inherits VerticalLayout {
+    // A crop frame's corners, in the app's 16 x 16 icon box.
+    property <string> crop-icon: "M 4.5 1.5 L 4.5 11.5 L 14.5 11.5 M 1.5 4.5 L 11.5 4.5 L 11.5 14.5";
+    spacing: Metrics.space-md;
+    Group {
+        label: "Compact (22 px), every state";
+        VerticalLayout {
+            spacing: Metrics.space-sm;
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: ""; }
+                StateHeader { text: "Default"; }
+                StateHeader { text: "Hover"; }
+                StateHeader { text: "Pressed"; }
+                StateHeader { text: "Focused"; }
+                StateHeader { text: "Disabled"; }
+                StateHeader { text: "On"; }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Primary"; }
+                Cell { Button { kind: ButtonKind.primary; text: "Done"; } }
+                Cell { Button { kind: ButtonKind.primary; text: "Done"; show-hover: true; } }
+                Cell { Button { kind: ButtonKind.primary; text: "Done"; show-pressed: true; } }
+                Cell { Button { kind: ButtonKind.primary; text: "Done"; show-focus: true; } }
+                Cell { Button { kind: ButtonKind.primary; text: "Done"; enabled: false; } }
+                Cell { Caption { text: "—"; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Secondary"; }
+                Cell { Button { text: "Reset"; } }
+                Cell { Button { text: "Reset"; show-hover: true; } }
+                Cell { Button { text: "Reset"; show-pressed: true; } }
+                Cell { Button { text: "Reset"; show-focus: true; } }
+                Cell { Button { text: "Reset"; enabled: false; } }
+                Cell { Button { text: "B&W"; checkable: true; checked: true; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Ghost"; }
+                Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; } }
+                Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; show-hover: true; } }
+                Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; show-pressed: true; } }
+                Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; show-focus: true; } }
+                Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; enabled: false; } }
+                Cell { Button { kind: ButtonKind.ghost; text: "Before"; checkable: true; checked: true; } }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                Caption { width: Metrics.lab-state-label-width; text: "Icon"; }
+                Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; } }
+                Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; show-hover: true; } }
+                Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; show-pressed: true; } }
+                Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; show-focus: true; } }
+                Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; enabled: false; } }
+                Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; checkable: true; checked: true; } }
+            }
+        }
+    }
+    Group {
+        label: "Regular (26 px)";
+        HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: start;
+            Button { kind: ButtonKind.primary; text: "Done"; key: "Enter"; compact: false; }
+            Button { text: "Cancel"; key: "Esc"; compact: false; }
+            Button { kind: ButtonKind.ghost; text: "Reset All"; compact: false; }
+        }
+    }
+    Group {
+        label: "In context: the crop panel's footer and a toolbar";
+        PanelSample {
+            VerticalLayout {
+                padding-top: Metrics.space-xs;
+                padding-bottom: Metrics.space-xs;
+                spacing: Metrics.space-sm;
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    alignment: start;
+                    Button { text: "Original"; checkable: true; checked: true; }
+                    Button { text: "3 : 2"; checkable: true; }
+                    Button { text: "1 : 1"; checkable: true; }
+                    Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    Button { kind: ButtonKind.ghost; text: "Reset"; compact: false; }
+                    Button { text: "Cancel"; key: "Esc"; compact: false; }
+                    Button { kind: ButtonKind.primary; text: "Done"; key: "Enter"; compact: false; }
+                }
+            }
+        }
+    }
+}
+
 export component ButtonsPage inherits VerticalLayout {
     alignment: start;
     padding: Metrics.space-lg;
     spacing: Metrics.space-md;
     PageTitle {
         title: "Buttons";
-        note: "Today the app has six button components that differ in height, weight and states (top). A, B and C are one family for all of them: primary, secondary, ghost and icon, compact and regular.";
+        note: "The app had six button components that differed in height, weight and states. A, B and C are one family for all of them: primary, secondary, ghost and icon, compact and regular. C was chosen (#264): its card and the strip at the top are the app's own Button.";
     }
     Rectangle {
         background: Palette.panel;
@@ -447,54 +546,25 @@ export component ButtonsPage inherits VerticalLayout {
             spacing: Metrics.space-lg;
             alignment: start;
             Group {
-                label: "Today: ToolButton";
-                HorizontalLayout {
-                    spacing: Metrics.space-xs;
-                    ToolButton { text: "Library"; }
-                    ToolButton { text: "Develop"; checked: true; }
-                    ToolButton { text: "Export"; enabled: false; }
-                }
-            }
-            Group {
-                label: "IconButton";
-                HorizontalLayout {
-                    spacing: Metrics.space-xs;
-                    IconButton { icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; }
-                    IconButton { icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; checked: true; }
-                }
-            }
-            Group {
-                label: "CropButton";
-                HorizontalLayout {
-                    spacing: Metrics.space-xs;
-                    CropButton { label: "Original"; active: true; }
-                    CropButton { label: "3 : 2"; }
-                }
-            }
-            Group {
-                label: "DialogButton";
-                HorizontalLayout {
-                    spacing: Metrics.space-xs;
-                    DialogButton { label: "Cancel"; }
-                    DialogButton { label: "Copy"; primary: true; }
-                    DialogButton { label: "Paste"; enabled: false; }
-                }
-            }
-            Group {
-                label: "FooterButton";
-                HorizontalLayout {
-                    spacing: Metrics.space-xs;
-                    FooterButton { width: Metrics.dialog-button-min-width * 1.3; label: "Cancel"; key: "esc"; }
-                    FooterButton { width: Metrics.dialog-button-min-width * 1.3; label: "Done"; key: "↩"; primary: true; }
-                }
-            }
-            Group {
-                label: "std Button (Fluent)";
+                label: "Since #264: the app's Button (C)";
                 HorizontalLayout {
                     spacing: Metrics.space-xs;
                     alignment: start;
-                    Button { text: "B&W"; checkable: true; vertical-stretch: 0; }
-                    Button { text: "B&W"; checkable: true; checked: true; vertical-stretch: 0; }
+                    Button { text: "Library"; }
+                    Button { text: "Develop"; checked: true; }
+                    Button { text: "Export"; enabled: false; }
+                    Button { kind: ButtonKind.icon; icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; accessible-label: "Masks"; }
+                    Button { kind: ButtonKind.primary; text: "Done"; key: "Enter"; compact: false; }
+                    Switch { text: "B&W"; checked: true; }
+                }
+            }
+            Group {
+                label: "Before: std Button (Fluent)";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    alignment: start;
+                    StdButton { text: "B&W"; checkable: true; vertical-stretch: 0; }
+                    StdButton { text: "B&W"; checkable: true; checked: true; vertical-stretch: 0; }
                 }
             }
         }
@@ -515,9 +585,9 @@ export component ButtonsPage inherits VerticalLayout {
         }
         VariantCard {
             letter: "C";
-            title: "Soft";
+            title: "Soft (chosen, the app's Button)";
             note: "Rounder (6 px) with medium-weight labels; settles slightly under a press.";
-            ButtonGrid { variant: 2; }
+            AppButtonGrid { }
         }
     }
 }
@@ -547,11 +617,20 @@ component FocusSample inherits VerticalLayout {
         if root.style == 0: HorizontalLayout {
             spacing: Metrics.space-sm;
             alignment: start;
-            ToolButton { text: "Develop"; }
-            DialogButton { label: "Copy"; primary: true; }
+            LabButton { variant: 0; text: "Develop"; focus-style: 0; show-focus: true; }
+            LabButton { variant: 0; kind: "primary"; text: "Copy"; focus-style: 0; show-focus: true; }
             Caption { text: "No focus shown"; }
         }
-        if root.style != 0: HorizontalLayout {
+        // B, chosen (#264): the app's own ring.
+        if root.style == 1: HorizontalLayout {
+            spacing: Metrics.space-md;
+            alignment: start;
+            Button { kind: ButtonKind.primary; text: "Export"; show-focus: true; }
+            Button { text: "Reset"; show-focus: true; }
+            Button { kind: ButtonKind.ghost; text: "Cancel"; show-focus: true; }
+            Button { kind: ButtonKind.icon; icon: "M 4.5 1.5 L 4.5 11.5 L 14.5 11.5 M 1.5 4.5 L 11.5 4.5 L 11.5 14.5"; accessible-label: "Crop"; show-focus: true; }
+        }
+        if root.style == 2: HorizontalLayout {
             spacing: Metrics.space-md;
             alignment: start;
             LabButton { kind: "primary"; text: "Export"; show-focus: true; focus-style: root.style; }
@@ -560,7 +639,15 @@ component FocusSample inherits VerticalLayout {
             LabButton { kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-focus: true; focus-style: root.style; }
         }
     }
-    if root.style != 0: Group {
+    if root.style == 1: Group {
+        label: "Switch";
+        Switch {
+            text: "Black & White";
+            checked: true;
+            show-focus: true;
+        }
+    }
+    if root.style == 2: Group {
         label: "Switch";
         LabSwitch {
             text: "Black & White";
@@ -589,7 +676,7 @@ export component FocusPage inherits VerticalLayout {
         }
         VariantCard {
             letter: "B";
-            title: "Ring";
+            title: "Ring (chosen, the app's)";
             note: "A 2 px accent ring, 1 px clear of the control.";
             FocusSample { style: 1; }
         }

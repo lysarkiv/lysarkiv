@@ -1,4 +1,5 @@
-import { Button, ScrollView, VerticalBox } from "std-widgets.slint";
+import { ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button } from "button.slint";
 import { Metrics, Palette } from "theme.slint";
 
 component DiagnosticSection inherits VerticalBox {
@@ -25,7 +26,8 @@ export component DiagnosticsToggle inherits Button {
     callback toggled();
 
     width: Metrics.diagnostics-toggle-width;
-    height: Metrics.control-height;
+    checkable: true;
+    checked: root.panel-visible;
     text: root.panel-visible ? "Hide diagnostics" : "Diagnostics";
     accessible-id: "diagnostics.toggle";
     clicked => { root.toggled(); }

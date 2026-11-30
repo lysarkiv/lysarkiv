@@ -6,7 +6,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { DialogButton } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 
 // What the photo open in the Loupe or Develop shows while its original is
 // offline.
@@ -118,10 +118,11 @@ export component OfflineNotice inherits Rectangle {
             wrap: word-wrap;
             max-width: Metrics.offline-notice-width - Metrics.dialog-button-min-width - 3 * Metrics.space-md;
         }
-        if OfflineViewState.connectable: DialogButton {
-            label: "Connect";
+        if OfflineViewState.connectable: Button {
+            compact: false;
+            text: "Connect";
             accessible-id: "develop.offline_connect";
-            primary: true;
+            kind: ButtonKind.primary;
             clicked => {
                 Commands.run("library.volume.connect", "{\"volume\":" + OfflineViewState.volume + "}");
             }
@@ -463,14 +464,16 @@ export component OfflinePreviewsSheet inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Free Space Now";
+                    Button {
+                        compact: false;
+                        text: "Free Space Now";
                         accessible-id: "offline_previews.free";
                         clicked => { Commands.run("library.previews.free", "{}"); }
                     }
-                    DialogButton {
-                        label: "Done";
-                        primary: true;
+                    Button {
+                        compact: false;
+                        text: "Done";
+                        kind: ButtonKind.primary;
                         accessible-id: "offline_previews.done";
                         clicked => { OfflinePreviewsState.open = false; }
                     }

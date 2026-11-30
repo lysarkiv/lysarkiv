@@ -7,10 +7,11 @@
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { HintAlign, HoverHint, IconButton, LayoutState } from "layout.slint";
+import { HintAlign, HoverHint, LayoutState } from "layout.slint";
+import { Button, ButtonKind, FocusRing } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
-import { DialogButton, GroupRow, SettingsGroup } from "settings-sync.slint";
+import { GroupRow, SettingsGroup } from "settings-sync.slint";
 
 // A row of the list: a group's heading or one of its presets.
 export struct PresetRow {
@@ -339,7 +340,8 @@ component PresetRowView inherits Rectangle {
         }
         if !root.group: VerticalLayout {
             alignment: center;
-            IconButton {
+            Button {
+                kind: ButtonKind.icon;
                 icon-fill: PresetIcons.more;
                 accessible-label: "Preset Actions";
                 accessible-id: "preset.menu." + root.index;
@@ -394,7 +396,7 @@ component PresetFilter inherits Rectangle {
     height: Metrics.field-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
-    border-color: input.has-focus ? Palette.accent : PresetState.filter != "" ? Palette.accent-text : Palette.border;
+    border-color: PresetState.filter != "" ? Palette.accent-text : Palette.border;
     background: Palette.background;
 
     public function focus-filter() {
@@ -493,6 +495,9 @@ component PresetFilter inherits Rectangle {
                 }
             }
         }
+    }
+    if input.has-focus: FocusRing {
+        radius: root.border-radius;
     }
 }
 
@@ -795,14 +800,16 @@ export component PresetDialog inherits Rectangle {
                 }
                 if root.saving: HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    DialogButton {
-                        label: "All";
+                    Button {
+                        compact: false;
+                        text: "All";
                         accessible-label: "Select All";
                         accessible-id: "preset.dialog.all";
                         clicked => { PresetState.dialog-set-all(true); }
                     }
-                    DialogButton {
-                        label: "None";
+                    Button {
+                        compact: false;
+                        text: "None";
                         accessible-label: "Select None";
                         accessible-id: "preset.dialog.none";
                         clicked => { PresetState.dialog-set-all(false); }
@@ -821,15 +828,17 @@ export component PresetDialog inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Cancel";
+                    Button {
+                        compact: false;
+                        text: "Cancel";
                         accessible-id: "preset.dialog.cancel";
                         clicked => { PresetState.dialog-cancel(); }
                     }
-                    DialogButton {
-                        label: PresetState.confirm-label;
+                    Button {
+                        compact: false;
+                        text: PresetState.confirm-label;
                         accessible-id: "preset.dialog.confirm";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         clicked => { PresetState.dialog-confirm(); }
                     }
                 }

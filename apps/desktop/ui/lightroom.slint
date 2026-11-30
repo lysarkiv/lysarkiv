@@ -8,7 +8,8 @@
 // The same dialog runs Library > Apply Lightroom Collections and Keywords…
 // (#228 step 4, `backfill`): the dry run of placing the keyword paths and
 // collections that earlier imports stored with their links.
-import { Button, CheckBox, ComboBox } from "std-widgets.slint";
+import { Button, ButtonKind } from "button.slint";
+import { Checkbox } from "toggles.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
@@ -184,6 +185,7 @@ component RootRow inherits VerticalLayout {
             horizontal-stretch: 1;
         }
         if root.folder.folder != "": Button {
+            focusable: true;
             text: "Reset";
             enabled: root.enabled;
             accessible-label: "Use the Recorded Folder for " + root.folder.name;
@@ -191,6 +193,7 @@ component RootRow inherits VerticalLayout {
             clicked => { LightroomState.reset-root(root.folder.index); }
         }
         if LightroomState.root-choices.length == 0: Button {
+            focusable: true;
             text: "Choose…";
             enabled: root.enabled;
             accessible-label: "Choose the Folder for " + root.folder.name + "…";
@@ -351,6 +354,8 @@ export component LightroomDialog inherits Rectangle {
                             if LightroomState.details.length > 0: HorizontalLayout {
                                 alignment: start;
                                 Button {
+                                    focusable: true;
+                                    compact: false;
                                     text: LightroomState.details-open ? "Hide Details" : ("Show Details (" + LightroomState.details.length + ")");
                                     accessible-id: "lightroom.details";
                                     clicked => { LightroomState.details-open = !LightroomState.details-open; }
@@ -399,13 +404,16 @@ export component LightroomDialog inherits Rectangle {
                         font-weight: Metrics.weight-strong;
                         vertical-alignment: center;
                     }
-                    ComboBox {
-                        model: ["Fill only empty fields", "Take Lightroom's values", "Keep ours"];
+                    Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "lightroom.policy";
+                        labels: ["Fill only empty fields", "Take Lightroom's values", "Keep ours"];
                         enabled: !LightroomState.busy;
                         accessible-label: "When a Photo Has Values";
                         accessible-id: "lightroom.policy";
                         current-index <=> LightroomState.policy;
-                        selected => { LightroomState.policy-changed(); }
+                        index-selected(index) => { LightroomState.policy-changed(); }
                         horizontal-stretch: 1;
                     }
                 }
@@ -419,13 +427,16 @@ export component LightroomDialog inherits Rectangle {
                 if LightroomState.has-report && !LightroomState.backfill && LightroomState.unused-label != "": HorizontalLayout {
                     vertical-stretch: 0;
                     max-height: Metrics.control-height;
-                    CheckBox {
+                    Checkbox {
                         text: LightroomState.unused-label;
                         enabled: !LightroomState.busy;
                         accessible-description: "Lightroom keywords on no photo, and their parents";
                         accessible-id: "lightroom.unused";
-                        checked <=> LightroomState.include-unused;
-                        toggled => { LightroomState.unused-changed(); }
+                        checked: LightroomState.include-unused;
+                        toggled(on) => {
+                            LightroomState.include-unused = on;
+                            LightroomState.unused-changed();
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
@@ -442,14 +453,18 @@ export component LightroomDialog inherits Rectangle {
                     alignment: end;
                     spacing: Metrics.space-sm;
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: "Cancel";
                         enabled: !LightroomState.importing;
                         accessible-id: "lightroom.close";
                         clicked => { LightroomState.close-dialog(); }
                     }
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: LightroomState.import-label;
-                        primary: true;
+                        kind: ButtonKind.primary;
                         accessible-id: "lightroom.import";
                         enabled: LightroomState.problem == "" && !LightroomState.busy;
                         clicked => { LightroomState.start-import(); }

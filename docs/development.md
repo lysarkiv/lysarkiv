@@ -60,6 +60,8 @@ The bundle holds, besides the app:
   menu opens them in the default browser, offline. A build that is not a
   bundle opens `docs/user-guide.md` instead. `cargo xtask help-html [DIR]`
   renders the same pages (into `target/help` by default) to preview them.
+- `Contents/Resources/Licenses/Inter-OFL.txt`, the SIL Open Font License
+  of the Inter fonts the app embeds (#264).
 
 Arguments after `--` go to the app's `cargo build`, for example
 `cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,

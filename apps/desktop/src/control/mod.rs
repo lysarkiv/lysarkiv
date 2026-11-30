@@ -813,6 +813,7 @@ impl Host {
             "theme": crate::appearance::Theme::of(app).name(),
             "surround": crate::appearance::hex(crate::appearance::surround(app)),
             "renderer_surround": self.editor.develop.letterbox().map(crate::appearance::hex),
+            "larger_text": app.global::<crate::Appearance>().get_larger_text(),
         })
     }
 

@@ -1469,6 +1469,15 @@ panel and the filmstrip.
   panels and sizes, next to the catalog.
 - **Settings ▸ Appearance** chooses the theme: **Graphite** (neutral
   greys, the default) or **Warm** (warm charcoal with an amber accent).
+- **Settings ▸ Appearance ▸ Larger Text** sets the app's text one step
+  larger (13 px for labels and values instead of 12), with a wider value
+  column beside each slider. Every Develop, crop and mask control still
+  fits a 13" MacBook's screen. Like the theme, it applies at once and is
+  remembered next to the catalog.
+- Buttons, dropdowns, sliders and switches show a ring in the accent
+  colour when you reach them with **Tab** or an arrow key, never when you
+  click. **Space** or **Return** presses a focused button or opens a
+  focused dropdown.
 
 ## Help and the command line
 

@@ -6263,14 +6263,16 @@ labels, ranges, defaults and value formats from the control registry
 (`develop_settings::CONTROLS`) and a typical edit's values (Exposure +0.35,
 Temp 5600 K, …).
 
-- **The app's components, untouched.** The lab imports today's
-  `ToolButton`, `IconButton`, `CropButton`, `DialogButton`, `FooterButton`
-  and `Dropdown` for the A columns, and draws its candidates in components
-  of its own (`LabSlider`, `LabButton`, `LabSwitch`, `LabSectionHeading`).
-  It never changes the app's UI. Its tokens are new `Palette.lab-*` and
-  `Metrics.lab-*` properties, plus a `Motion` global of easings, in
-  `theme.slint`, which the app does not read until a variant is rolled
-  out. So the theme stays the one place colours live.
+- **The app's components, untouched.** The lab imported the app's
+  components of the time for the A columns, and draws its candidates in
+  components of its own (`LabSlider`, `LabButton`, `LabSwitch`,
+  `LabSectionHeading`). It never changes the app's UI. Its tokens are
+  `Palette.lab-*` and `Metrics.lab-*` properties, plus a `Motion` global of
+  easings, in `theme.slint`, which the app does not read until a variant
+  is rolled out (the rollout renames them to roles; see *The component
+  family*). So the theme stays the one place colours live. Once a variant
+  is rolled out, its card draws the app's own component, so the lab and
+  the app cannot drift.
 - **Export.** By default the lab:
   - measures the motion variants;
   - exports every page in Graphite and Warm at the 13" (1440×891) and 27"
@@ -6321,7 +6323,8 @@ Temp 5600 K, …).
   cannot switch on OpenType features. 32 Phosphor 2.1.1 icons (MIT) are in
   `assets/icons/phosphor`, regular and light. The lab's build script turns
   each SVG into a Slint `Path`. Both READMEs record provenance and checksums.
-  Only the lab loads them.
+  The desktop app has embedded the fonts since #264; only the lab loads the
+  icons.
 
 Findings for the rollout:
 
@@ -6352,6 +6355,80 @@ Findings for the rollout:
   66 px at 13 px, where today's column is 50 px.
 - **The std widgets ignore the theme.** Their Fluent accent is an `out`
   property, so the theme cannot reach it. Only the colour scheme can be set.
+
+## The component family (#264)
+
+#264 rolls the style lab's picks out into the desktop app. PR 1 is the
+foundations: the font, the type scale, motion, the focus ring, the button
+family and the std widgets. Sliders, sections and icons follow.
+
+**Tokens.** Everything is a role in `theme.slint`; no other file holds a
+colour.
+
+- *Type.* `Metrics.font-family` is Inter 4.1 and `font-numeric` its "Inter
+  Num" copy with tabular figures, for values that change under a drag
+  (slider values, the zoom label, the straighten angle). `app-window.slint`
+  imports the six TTFs and sets `default-font-family`, so every `Text`
+  is Inter. The scale is `type-sm`, `type-body` and `type-title` (11, 12
+  and 14 px, the lab's B) and `type-*-larger` (12, 13 and 15 px, C). Text
+  reads `font-sm`, `font-body` and `font-title`, which follow
+  `Appearance.larger-text`, and so does `control-value-width` (60 or
+  66 px, the wider figures' value column). Row heights do not change, so
+  the 13" fit holds in both; the fit tests run each 13" check with Larger
+  Text on too. `weight-medium` (500) is the buttons' label weight.
+- *Motion.* `Metrics.motion-hover` (100 ms) and `motion-press` (80 ms)
+  with `Motion.ease-hover` and `ease-press`, the lab's B. Only overlays
+  animate: a button's base fill changes at once, and its hover and press
+  washes fade over it. A knob is never animated; it follows the pointer
+  1:1.
+- *Focus.* `FocusRing` (in `button.slint`) is ring B: `focus-width` 2 px
+  of `Palette.focus-ring` (the accent), `focus-gap` 1 px clear of the
+  control, following its corner radius. Buttons, dropdowns, switches and
+  checkboxes show it only after keyboard focus arrives by Tab
+  (`FocusScope.focus-on-click: false`, `FocusReason.tab-navigation`); the
+  slider knob after Tab or an arrow key, never on a pointer press; text
+  fields while they have focus.
+- *Controls.* `button-compact` (22 px) and `button-regular` (26 px),
+  `button-radius` (6 px), `button-press-scale` (0.96), the `switch-*`
+  sizes, and the Palette roles `pressed`, `accent-hover`,
+  `accent-pressed`, `ghost-hover`, `ghost-pressed`, `border-strong`,
+  `switch-off`, `switch-on` and `switch-knob`.
+
+**Components.**
+
+- `Button` (`button.slint`), the lab's family C, replaces `ToolButton`,
+  `IconButton`, `CropButton`, `DialogButton`, `FooterButton`, the zoom
+  bar's and Smart Collections' own buttons and the std `Button`. `kind`
+  is `primary` (accent fill), `secondary` (raised), `ghost` (transparent
+  until hovered) or `icon` (a square ghost with a 16-box `Path`).
+  `compact` (the default) is 22 px for toolbars and panels, regular 26 px
+  for dialogs and footers. `checked` drives `accessible-checked` and,
+  unless `highlighted` says otherwise, the selected fill; it never toggles
+  itself, so the owner decides. `key` shows a shortcut after the label
+  ("Heal" + "H") and is the accessible description. `focusable` opts in to
+  keyboard focus: the former std buttons have it, and the former custom
+  ones keep their behaviour without it (dialogs answer Return and Esc).
+  `hint` keeps `IconButton`'s hover hint.
+- `Switch` and `Checkbox` (`toggles.slint`) replace the std `CheckBox` and
+  Black & White's checkable button. Both report the requested state in
+  `toggled(bool)` and leave `checked` to the owner. A switch is the accent
+  when on; its role is `switch`.
+- `Dropdown` (`dropdown.slint`) replaces the std `ComboBox`. Besides its
+  item list (the crop panel's) it takes `labels` with a `current-index`,
+  and its rows are `<id-prefix>.<index>`. `focusable` adds keyboard focus:
+  Space, Return or Down opens it, and focus comes back when it closes.
+- `NumberField` (`field.slint`) replaces the std `SpinBox` (Export's
+  quality): a `Field` with − and + icon buttons, `<field-id>.down` and
+  `.up`.
+
+The std widgets that remain draw no accent: `ScrollView` and `ListView`
+scroll with grey bars, and `VerticalBox` is layout only. `StdPalette`'s
+dark colour scheme stays for their bars.
+
+Settings ▸ Appearance ▸ Larger Text is `appearance.larger_text`
+(`{"enabled": bool}`, toggling without it), saved as
+`appearance.text=larger` in the catalog's layout file, and reported as
+`appearance.larger_text` in `ui.inspect`.
 
 ## Stage benchmarks (#29)
 

@@ -12,10 +12,13 @@ export enum Theme { graphite, warm }
 
 // Which theme shows, set from Rust (src/appearance.rs), and the Settings ▸
 // Appearance items' check marks, which Rust keeps in step with it.
+// Larger Text (#264) switches the type scale (Metrics.font-*) one step up.
 export global Appearance {
     in-out property <Theme> theme: Theme.graphite;
     in-out property <bool> graphite-checked: true;
     in-out property <bool> warm-checked: false;
+    in-out property <bool> larger-text: false;
+    in-out property <bool> larger-text-checked: false;
 }
 
 export global Palette {
@@ -115,20 +118,27 @@ export global Palette {
     out property <color> slider-knob-active: self.accent;
     out property <color> value-changed: self.accent;
 
+    // The button family (button.slint, #264): a pressed secondary button,
+    // a primary one while hovered and pressed, and a ghost or icon
+    // button's hover and press wash over any surface.
+    out property <color> pressed: self.warm ? #3b342b : #363636;
+    out property <color> accent-hover: self.warm ? #f5b665 : #a8c5ff;
+    out property <color> accent-pressed: self.warm ? #dc9238 : #7a9fe8;
+    out property <color> ghost-hover: self.text.with-alpha(0.08);
+    out property <color> ghost-pressed: self.text.with-alpha(0.15);
+    // A stronger border (a switch's track while off).
+    out property <color> border-strong: self.warm ? #4f463a : #474747;
+    // The keyboard focus ring (focus.slint).
+    out property <color> focus-ring: self.accent;
+    // A switch's track off and on, and its knob (Black & White).
+    out property <color> switch-off: self.border-strong;
+    out property <color> switch-on: self.accent-fill;
+    out property <color> switch-knob: self.text;
+
     // Style lab candidates (#260, for #158): the variants the style lab
     // (apps/style-lab) shows. Unused by the app until a variant is chosen
     // and rolled out; then they move to the roles above.
-    // A pressed control, and a stronger border (outlined buttons).
-    out property <color> lab-pressed: self.warm ? #3b342b : #363636;
-    out property <color> lab-border-strong: self.warm ? #4f463a : #474747;
-    // A primary button while hovered and pressed.
-    out property <color> lab-accent-hover: self.warm ? #f5b665 : #a8c5ff;
-    out property <color> lab-accent-pressed: self.warm ? #dc9238 : #7a9fe8;
-    // A ghost button's hover and press wash over any surface.
-    out property <color> lab-ghost-hover: self.text.with-alpha(0.08);
-    out property <color> lab-ghost-pressed: self.text.with-alpha(0.15);
-    // The keyboard focus ring, and the soft glow of the glow variant.
-    out property <color> lab-focus-ring: self.accent;
+    // The soft glow of the glow focus variant.
     out property <color> lab-focus-glow: self.accent.with-alpha(0.4);
     // Slim sliders: the track while hovered, a neutral fill from the
     // default, a muted accent fill (only while changed), the knob while
@@ -145,10 +155,6 @@ export global Palette {
     out property <color> lab-temp-warm: #d9b24e;
     out property <color> lab-tint-green: #62ad66;
     out property <color> lab-tint-magenta: #bb64b4;
-    // A switch's track off and on, and its knob.
-    out property <color> lab-switch-off: self.lab-border-strong;
-    out property <color> lab-switch-on: self.accent-fill;
-    out property <color> lab-switch-knob: self.text;
     // The style lab's own chrome: a variant's letter badge, and the
     // pointer drawn into its recordings (a real pointer is not captured).
     out property <color> lab-badge: self.selected;
@@ -284,10 +290,25 @@ export global Metrics {
     out property <float> filmstrip-max-fraction: 0.35;
     out property <length> radius-sm: 4px;
     out property <length> radius-md: 6px;
-    out property <length> font-sm: 11px;
-    out property <length> font-body: 12px;
-    out property <length> font-title: 14px;
+    // Type (#264): Inter 4.1 (assets/fonts/inter), the window's default
+    // font, and "Inter Num", its copy with tabular figures, for values
+    // that change in place (a slider's value column), so a dragged value
+    // keeps still and digits line up. Two scales: the default, and one
+    // step larger for Settings ▸ Appearance ▸ Larger Text; font-sm,
+    // font-body, font-title and control-value-width follow the choice.
+    out property <string> font-family: "Inter";
+    out property <string> font-numeric: "Inter Num";
+    out property <length> type-sm: 11px;
+    out property <length> type-body: 12px;
+    out property <length> type-title: 14px;
+    out property <length> type-sm-larger: 12px;
+    out property <length> type-body-larger: 13px;
+    out property <length> type-title-larger: 15px;
+    out property <length> font-sm: Appearance.larger-text ? self.type-sm-larger : self.type-sm;
+    out property <length> font-body: Appearance.larger-text ? self.type-body-larger : self.type-body;
+    out property <length> font-title: Appearance.larger-text ? self.type-title-larger : self.type-title;
     out property <int> weight-strong: 600;
+    out property <int> weight-medium: 500;
     out property <int> weight-normal: 400;
     out property <length> divider-width: 1px;
     // A checkbox's or an outlined star's stroke, the crop frame and grid,
@@ -404,10 +425,15 @@ export global Metrics {
     out property <duration> photo-crossfade: 120ms;
 
     // The Develop panel (adjustments.slint): a control row's label and
-    // value, and the White Balance and Black & White rows' std-widgets
-    // ComboBox and Button. Heading and row heights are below (#128).
+    // value, and the rows of White Balance's, Black & White's and the
+    // LUT's dropdowns, switch and buttons. Inter's figures need a wider
+    // value column than Helvetica's 50 px to show "+0.35 EV" whole: 60 px
+    // at 12 px, 66 px with Larger Text. Heading and row heights are below
+    // (#128).
     out property <length> control-label-width: 70px;
-    out property <length> control-value-width: 50px;
+    out property <length> value-width: 60px;
+    out property <length> value-width-larger: 66px;
+    out property <length> control-value-width: Appearance.larger-text ? self.value-width-larger : self.value-width;
     out property <length> widget-row-height: 28px;
     out property <length> chevron-size: 8px;
     // A side panel's scroll bar (PanelScrollView, #204) sits in a gutter
@@ -427,6 +453,28 @@ export global Metrics {
     out property <length> slider-tick-width: 1px;
     out property <length> slider-tick-height: 8px;
 
+    // The button family (button.slint, #264): compact (toolbars, rows)
+    // and regular (dialogs, footers, the Develop panel's rows), its
+    // radius, and how far a press settles it.
+    out property <length> button-compact: 22px;
+    out property <length> button-regular: 26px;
+    out property <length> button-radius: 6px;
+    out property <float> button-press-scale: 0.96;
+    // Keyboard focus (focus.slint, #264): the ring's width and its gap
+    // from the control. It shows only after Tab or an arrow key, never on
+    // a click, and on a text field while it takes typing.
+    out property <length> focus-width: 2px;
+    out property <length> focus-gap: 1px;
+    // A switch (toggles.slint: Black & White).
+    out property <length> switch-width: 26px;
+    out property <length> switch-height: 14px;
+    out property <length> switch-knob: 10px;
+    // Motion (#264; easings in the Motion global below): how long a
+    // control eases into its hover and its press. A slider's knob follows
+    // the pointer exactly.
+    out property <duration> motion-hover: 100ms;
+    out property <duration> motion-press: 80ms;
+
     // Style lab candidates (#260, for #158), like Palette's lab-* tokens:
     // unused by the app until a variant is rolled out.
     // Slim sliders: the knob at rest, hovered or pressed, and a coloured
@@ -434,29 +482,9 @@ export global Metrics {
     out property <length> lab-knob-small: 10px;
     out property <length> lab-knob-large: 12px;
     out property <length> lab-track-coloured-height: 3px;
-    // Keyboard focus: the ring's width and its gap from the control, and
-    // the glow variant's blur.
-    out property <length> lab-focus-width: 2px;
-    out property <length> lab-focus-gap: 1px;
+    // The glow focus variant's blur.
     out property <length> lab-focus-glow-blur: 6px;
-    // One button family: compact (toolbars) and regular (dialogs, rows),
-    // the soft variant's radius, and a medium label weight.
-    out property <length> lab-button-compact: 22px;
-    out property <length> lab-button-regular: 26px;
-    out property <length> lab-button-soft-radius: 6px;
-    out property <int> lab-weight-medium: 500;
-    // Type: the bundled Inter (assets/fonts/inter), its tabular-figure
-    // copy for value columns, a roomier scale, and uppercase headings'
-    // tracking.
-    out property <string> lab-font-family: "Inter";
-    out property <string> lab-font-numeric: "Inter Num";
-    out property <length> lab-font-sm-roomy: 12px;
-    out property <length> lab-font-body-roomy: 13px;
-    out property <length> lab-font-title-roomy: 15px;
-    // Inter's figures are wider than Helvetica's: the value column needs
-    // these to show "+0.35 EV" whole (at 12 and 13 px).
-    out property <length> lab-value-width-inter: 60px;
-    out property <length> lab-value-width-roomy: 66px;
+    // Uppercase headings' tracking.
     out property <length> lab-heading-tracking: 0.6px;
     // Phosphor icons (assets/icons/phosphor) at 16 and 20 pt, and the
     // square buttons that hold them.
@@ -479,15 +507,9 @@ export global Metrics {
     // The recording's caption beside the bench's panel.
     out property <length> lab-bench-caption-width: 200px;
     out property <length> lab-pointer-height: 20px;
-    // A switch (the B&W toggle variant).
-    out property <length> lab-switch-width: 26px;
-    out property <length> lab-switch-height: 14px;
-    out property <length> lab-switch-knob: 10px;
-    // Motion (easings in the Motion global below): hover and press
-    // transitions, a smoothed knob, a section's expand and collapse and its
-    // chevron's turn. Instant variants use 0ms.
-    out property <duration> lab-motion-hover: 100ms;
-    out property <duration> lab-motion-press: 80ms;
+    // Motion (easings in the Motion global below): a smoothed knob, a
+    // section's expand and collapse and its chevron's turn. Instant
+    // variants use 0ms.
     // The smoothed knob's time constant (it trails a steady drag by this
     // long), stepped at 120 Hz.
     out property <duration> lab-motion-knob: 50ms;
@@ -646,12 +668,13 @@ export global Metrics {
     out property <length> mixer-edited-mark: 2px;
 }
 
-// Style lab candidates (#260): the easings of the lab's motion tokens
-// (Metrics.lab-motion-*). Not part of the Rust API (Slint cannot pass an
-// easing to Rust), and unused by the app until a variant is rolled out.
+// The easings of the motion tokens (Metrics.motion-*, #264), and the
+// style lab's candidates (#260, Metrics.lab-motion-*, unused by the app
+// until a variant is rolled out). Not part of the Rust API (Slint cannot
+// pass an easing to Rust).
 export global Motion {
-    out property <easing> lab-ease-hover: ease-out;
-    out property <easing> lab-ease-press: ease-out;
+    out property <easing> ease-hover: ease-out;
+    out property <easing> ease-press: ease-out;
     out property <easing> lab-ease-expand: ease-in-out;
     out property <easing> lab-ease-chevron: ease-out;
 }

@@ -7,7 +7,7 @@
 // became of it. Importing writes PWL presets, one Library undo step. A path
 // that cannot be read or holds no presets shows why as the problem.
 
-import { Button } from "std-widgets.slint";
+import { Button, ButtonKind } from "button.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Field } from "field.slint";
@@ -301,13 +301,17 @@ export component PresetImportDialog inherits Rectangle {
                     alignment: end;
                     spacing: Metrics.space-sm;
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: "Cancel";
                         accessible-id: "preset_import.close";
                         clicked => { PresetImportState.cancel(); }
                     }
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: PresetImportState.import-label;
-                        primary: true;
+                        kind: ButtonKind.primary;
                         accessible-id: "preset_import.import";
                         enabled: PresetImportState.problem == "";
                         clicked => { PresetImportState.confirm(); }

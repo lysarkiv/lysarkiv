@@ -177,7 +177,8 @@
 //!    `ui.theme` switches to Warm live (Develop with the histogram and
 //!    black & white, the crop tool, the Library) and back; the renderer's
 //!    surround beside the photo follows, and the export is byte-identical
-//!    in either theme;
+//!    in either theme; `08-larger-text-develop.png`: Settings ▸ Appearance ▸
+//!    Larger Text (#264) sets the type one step larger, live, and off again;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG, with the
 //!    title, keywords and city from step 1 embedded as XMP and IPTC (#191);
@@ -3718,7 +3719,16 @@ fn black_white(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let neutral = client.screenshot("03-bw-neutral")?;
     check(
         state(&neutral) == json!({ "enabled": true, "filter": "neutral" }),
-        "the button turns black & white on",
+        "the switch turns black & white on",
+    )?;
+    let toggle = client.call("ui.widgets", json!({ "contains": TOGGLE }))?;
+    check(
+        toggle["widgets"].as_array().is_some_and(|widgets| {
+            widgets.iter().any(|widget| {
+                widget["id"] == TOGGLE && widget["role"] == "switch" && widget["checked"] == true
+            })
+        }),
+        &format!("Black & White is a switch, on (#264): {toggle}"),
     )?;
     check(
         neutral["inspect"]["history"]["undo"] == "Undo Black & White",
@@ -4755,7 +4765,7 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const EDGE: &str = "1024";
     const GRAPHITE: &str = "#1c1c1c";
     const WARM: &str = "#171717";
-    let theme = |name: &str, surround: &str| json!({ "theme": name, "surround": surround, "renderer_surround": surround });
+    let theme = |name: &str, surround: &str| json!({ "theme": name, "surround": surround, "renderer_surround": surround, "larger_text": false });
     let shot = client.screenshot("08-graphite-develop")?;
     check(
         shot["inspect"]["appearance"] == theme("graphite", GRAPHITE),
@@ -4819,7 +4829,38 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         settled["inspect"]["mode"] == "develop",
         "the photo is open in Develop again",
     )?;
-    eprintln!("appearance: graphite, warm (develop, crop, library), graphite");
+
+    // Settings ▸ Appearance ▸ Larger Text (#264): the type one step larger,
+    // live; the buttons widen with their labels.
+    let width = |client: &mut Client, id: &str| -> Result<f64, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": id }))?;
+        found["widgets"]
+            .as_array()
+            .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == id))
+            .and_then(|widget| widget["rect"]["width"].as_f64())
+            .ok_or_else(|| format!("no `{id}` in ui.widgets").into())
+    };
+    const LABEL: &str = "mode.library";
+    let before = width(client, LABEL)?;
+    client.execute("appearance.larger_text", json!({ "enabled": true }))?;
+    let larger = client.screenshot("08-larger-text-develop")?;
+    check(
+        larger["inspect"]["appearance"]["larger_text"] == true,
+        "Larger Text is on",
+    )?;
+    let after = width(client, LABEL)?;
+    check(
+        after > before,
+        &format!("the Library button widens with its text ({before} -> {after})"),
+    )?;
+    client.check_labelled("Develop with Larger Text")?;
+    client.execute("appearance.larger_text", json!({ "enabled": false }))?;
+    let normal = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        normal["inspect"]["appearance"]["larger_text"] == false,
+        "Larger Text is off again",
+    )?;
+    eprintln!("appearance: graphite, warm (develop, crop, library), graphite, larger text");
     Ok(())
 }
 

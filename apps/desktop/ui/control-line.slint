@@ -5,7 +5,7 @@
 
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { ToolButton } from "layout.slint";
+import { Button } from "button.slint";
 import { DevelopSlider } from "develop-slider.slint";
 
 // One develop control as described by the Rust control registry. The panel
@@ -165,6 +165,7 @@ export component ControlLine inherits HorizontalLayout {
     if !root.control.offers-update: Text {
         width: Metrics.control-value-width;
         text: root.control.display;
+        font-family: Metrics.font-numeric;
         color: !root.control.enabled ? Palette.faint : root.control.is-default ? Palette.muted : Palette.value-changed;
         font-size: sub ? Metrics.font-sm : Metrics.font-body;
         font-weight: Metrics.weight-strong;
@@ -175,7 +176,7 @@ export component ControlLine inherits HorizontalLayout {
     if root.control.offers-update: VerticalLayout {
         width: Metrics.control-value-width;
         alignment: center;
-        ToolButton {
+        Button {
             text: "Update";
             enabled: root.enabled;
             accessible-label: "Update to Current Process";

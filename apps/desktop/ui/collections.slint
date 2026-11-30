@@ -10,7 +10,8 @@ import { ListView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
-import { DialogButton, GroupRow } from "settings-sync.slint";
+import { GroupRow } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 import { MenuPanel, MenuRow } from "presets.slint";
 import { HoverHint } from "layout.slint";
 import { KeywordCheck, KeywordState } from "keywords.slint";
@@ -898,15 +899,17 @@ export component CollectionDialog inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Cancel";
+                    Button {
+                        compact: false;
+                        text: "Cancel";
                         accessible-id: "collection.dialog.cancel";
                         clicked => { CollectionState.dialog-cancel(); }
                     }
-                    DialogButton {
-                        label: CollectionState.confirm-label;
+                    Button {
+                        compact: false;
+                        text: CollectionState.confirm-label;
                         accessible-id: "collection.dialog.confirm";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         clicked => { CollectionState.dialog-confirm(); }
                     }
                 }
@@ -1048,15 +1051,17 @@ export component CollectionPicker inherits Rectangle {
             HorizontalLayout {
                 spacing: Metrics.space-sm;
                 alignment: end;
-                DialogButton {
-                    label: "Cancel";
+                Button {
+                    compact: false;
+                    text: "Cancel";
                     accessible-id: "collection.dialog.cancel";
                     clicked => { CollectionState.dialog-cancel(); }
                 }
-                DialogButton {
-                    label: "Add";
+                Button {
+                    compact: false;
+                    text: "Add";
                     accessible-id: "collection.dialog.confirm";
-                    primary: true;
+                    kind: ButtonKind.primary;
                     enabled: CollectionState.picker-rows.length > 0;
                     clicked => { CollectionState.picker-choose(CollectionState.picker-highlighted); }
                 }

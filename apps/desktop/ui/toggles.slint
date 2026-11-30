@@ -1,0 +1,189 @@
+// The themed on/off controls (#264, the style lab's C std widgets, #260):
+// a Switch (Black & White) and a Checkbox (the export and Lightroom
+// dialogs' options), drawn from the theme where the std-widgets ones show
+// their style's accent. Neither toggles itself: each shows `checked`, which
+// its owner keeps, and reports `toggled` with the state asked for.
+
+import { Metrics, Motion, Palette } from "theme.slint";
+import { FocusRing } from "button.slint";
+
+// Its label, then the switch: accent while on. Give it an `accessible-id`.
+export component Switch inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <bool> focusable: true;
+    // The style lab forces each state for its screenshots.
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    callback toggled(bool);
+
+    property <bool> hovered: (touch.has-hover || root.show-hover) && root.enabled;
+    property <bool> down: (touch.pressed || root.show-pressed) && root.enabled;
+    property <bool> keyboard-focus: false;
+    property <bool> focused: ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled;
+
+    function toggle() {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+
+    height: Metrics.button-regular;
+    min-width: row.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggle(); }
+
+    row := HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.text;
+            color: !root.enabled ? Palette.faint : root.hovered ? Palette.text : Palette.muted;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            track := Rectangle {
+                width: Metrics.switch-width;
+                height: Metrics.switch-height;
+                border-radius: self.height / 2;
+                opacity: root.enabled ? 1 : 0.4;
+                background: root.checked ? Palette.switch-on : Palette.switch-off;
+                // Hover and press wash the track.
+                Rectangle {
+                    border-radius: parent.border-radius;
+                    background: root.checked ? (root.down ? Palette.accent-pressed : Palette.accent-hover)
+                        : root.down ? Palette.pressed : Palette.muted;
+                    opacity: root.hovered || root.down ? 1 : 0;
+                    animate opacity { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+                }
+                Rectangle {
+                    property <length> inset: (parent.height - Metrics.switch-knob) / 2;
+                    x: root.checked ? parent.width - self.width - self.inset : self.inset;
+                    y: self.inset;
+                    width: Metrics.switch-knob;
+                    height: Metrics.switch-knob;
+                    border-radius: self.width / 2;
+                    background: root.checked ? Palette.on-accent : Palette.switch-knob;
+                }
+                if root.focused: FocusRing {
+                    radius: parent.border-radius;
+                }
+            }
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.keyboard-focus = true;
+            }
+        }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggle(); }
+    }
+}
+
+// A box, ticked while checked, then its label. Give it an `accessible-id`.
+export component Checkbox inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <bool> focusable: true;
+    callback toggled(bool);
+
+    property <bool> hovered: touch.has-hover && root.enabled;
+    property <bool> keyboard-focus: false;
+
+    function toggle() {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+
+    height: Metrics.button-regular;
+    min-width: row.preferred-width;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.toggle(); }
+
+    row := HorizontalLayout {
+        spacing: Metrics.space-sm;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            box := Rectangle {
+                width: Metrics.checkbox-size;
+                height: Metrics.checkbox-size;
+                border-radius: Metrics.radius-sm;
+                border-width: root.checked ? 0px : Metrics.outline-width;
+                border-color: root.hovered ? Palette.text : Palette.muted;
+                background: root.checked ? Palette.selected : transparent;
+                opacity: root.enabled ? 1 : 0.4;
+                if root.checked: Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M 4 8.5 L 7 11.5 L 12.5 5";
+                    fill: transparent;
+                    stroke: Palette.on-selected;
+                    stroke-width: Metrics.icon-stroke-width;
+                }
+                if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
+                    radius: parent.border-radius;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Palette.text : Palette.faint;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.keyboard-focus = true;
+            }
+        }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == " " {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggle(); }
+    }
+}

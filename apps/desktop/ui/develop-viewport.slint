@@ -4,6 +4,7 @@
 // shows the state Rust publishes through `DevelopInput`.
 
 import { Metrics, Palette } from "theme.slint";
+import { Button } from "button.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState, RotateCursor } from "crop.slint";
 import { RulerOverlay, RulerState } from "ruler.slint";
@@ -88,34 +89,6 @@ export component DevelopShortcuts inherits FocusScope {
         padding: 0px;
         spacing: 0px;
         @children
-    }
-}
-
-component ZoomButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    out property <bool> hovered: touch.has-hover;
-    callback clicked();
-
-    width: Metrics.zoom-button-width;
-    height: Metrics.toolbar-button-height;
-    border-radius: Metrics.radius-sm;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    background: root.active ? Palette.selected : (touch.has-hover ? Palette.hover : Palette.raised);
-
-    Text {
-        text: root.label;
-        color: root.active ? Palette.on-selected : Palette.text;
-        font-size: Metrics.font-sm;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        clicked => { root.clicked(); }
     }
 }
 
@@ -419,30 +392,34 @@ export component DevelopViewport inherits Rectangle {
             Text {
                 min-width: Metrics.zoom-label-min-width;
                 text: root.zoom-label;
+                font-family: Metrics.font-numeric;
                 color: root.draft ? Palette.muted : Palette.text;
                 font-size: Metrics.font-sm;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            fit-button := ZoomButton {
-                label: "Fit";
-                active: root.active-preset == "fit";
+            fit-button := Button {
+                width: Metrics.zoom-button-width;
+                text: "Fit";
+                highlighted: root.active-preset == "fit";
                 clicked => {
                     DevelopInput.pane-pressed(root.pane);
                     DevelopInput.preset("fit");
                 }
             }
-            half-button := ZoomButton {
-                label: "1:2";
-                active: root.active-preset == "half";
+            half-button := Button {
+                width: Metrics.zoom-button-width;
+                text: "1:2";
+                highlighted: root.active-preset == "half";
                 clicked => {
                     DevelopInput.pane-pressed(root.pane);
                     DevelopInput.preset("half");
                 }
             }
-            full-button := ZoomButton {
-                label: "100%";
-                active: root.active-preset == "full";
+            full-button := Button {
+                width: Metrics.zoom-button-width;
+                text: "100%";
+                highlighted: root.active-preset == "full";
                 clicked => {
                     DevelopInput.pane-pressed(root.pane);
                     DevelopInput.preset("full");
@@ -454,7 +431,7 @@ export component DevelopViewport inherits Rectangle {
     // The zoom keys, while the pointer is over the zoom buttons.
     property <string> command-key: Platform.os == OperatingSystemType.macos ? "⌘" : "Ctrl-";
     property <bool> show-zoom-keys: zoom-bar.visible
-        && (fit-button.hovered || half-button.hovered || full-button.hovered);
+        && (fit-button.has-hover || half-button.has-hover || full-button.has-hover);
     zoom-keys := Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: Metrics.space-md + zoom-bar.height + Metrics.space-xs;

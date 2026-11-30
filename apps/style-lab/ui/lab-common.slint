@@ -98,8 +98,8 @@ export global LabState {
     in property <length> pointer-x;
     in property <length> pointer-y;
 
-    out property <duration> hover-duration: self.eased ? Metrics.lab-motion-hover : 0ms;
-    out property <duration> press-duration: self.eased ? Metrics.lab-motion-press : 0ms;
+    out property <duration> hover-duration: self.eased ? Metrics.motion-hover : 0ms;
+    out property <duration> press-duration: self.eased ? Metrics.motion-press : 0ms;
     out property <duration> expand-duration: self.animated-expand ? Metrics.lab-motion-expand : 0ms;
     out property <duration> chevron-duration: self.animated-expand ? Metrics.lab-motion-chevron : 0ms;
 }
@@ -107,8 +107,8 @@ export global LabState {
 // A variant's letter.
 export component VariantBadge inherits Rectangle {
     in property <string> letter;
-    width: Metrics.lab-button-compact;
-    height: Metrics.lab-button-compact;
+    width: Metrics.button-compact;
+    height: Metrics.button-compact;
     border-radius: Metrics.radius-sm;
     background: Palette.lab-badge;
     Text {
@@ -170,7 +170,7 @@ export component PageTitle inherits VerticalLayout {
     Text {
         text: root.title;
         color: Palette.text;
-        font-size: Metrics.lab-font-title-roomy;
+        font-size: Metrics.type-title-larger;
         font-weight: Metrics.weight-strong;
     }
     Text {

@@ -1,3 +1,11 @@
+// Inter 4.1 (assets/fonts/inter, #264), built into the app: the window's
+// font, and "Inter Num" (tabular figures) for values.
+import "../../../assets/fonts/inter/Inter-Regular.ttf";
+import "../../../assets/fonts/inter/Inter-Medium.ttf";
+import "../../../assets/fonts/inter/Inter-SemiBold.ttf";
+import "../../../assets/fonts/inter/InterNum-Regular.ttf";
+import "../../../assets/fonts/inter/InterNum-Medium.ttf";
+import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
 import { Appearance, Metrics, Palette, Theme } from "theme.slint";
 import { Palette as StdPalette } from "std-widgets.slint";
 import { AvailabilityStatus } from "primitives.slint";
@@ -95,8 +103,9 @@ export component AppWindow inherits Window {
     }
     init => {
         // The app is dark whatever the system's appearance: std-widgets'
-        // remaining controls (buttons, combo boxes, check boxes) follow
-        // the system's unless told otherwise. Text fields are our Field.
+        // remaining scroll views and list views (their scroll bars) follow
+        // the system's unless told otherwise. Every control is the app's
+        // own (#264).
         StdPalette.color-scheme = ColorScheme.dark;
         self.measure-window();
     }
@@ -125,6 +134,7 @@ export component AppWindow inherits Window {
     }
 
     title: "Photo Workflow Lab";
+    default-font-family: Metrics.font-family;
     preferred-width: Metrics.window-preferred-width;
     preferred-height: Metrics.window-preferred-height;
     min-width: Metrics.window-min-width;
@@ -547,6 +557,17 @@ export component AppWindow inherits Window {
                     activated => {
                         Commands.run("appearance.theme", "{\"name\":\"warm\"}");
                         Appearance.warm-checked = Appearance.theme == Theme.warm;
+                    }
+                }
+                MenuSeparator { }
+                // The type scale one step up (#264).
+                MenuItem {
+                    title: "Larger Text";
+                    checkable: true;
+                    checked <=> Appearance.larger-text-checked;
+                    activated => {
+                        Commands.run("appearance.larger_text", Appearance.larger-text ? "{\"enabled\":false}" : "{\"enabled\":true}");
+                        Appearance.larger-text-checked = Appearance.larger-text;
                     }
                 }
             }

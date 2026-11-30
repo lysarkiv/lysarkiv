@@ -1,9 +1,10 @@
 // The style lab's pages for icons, rhythm, std widgets and motion (#260).
 
-import { Button, ComboBox } from "std-widgets.slint";
+import { Button as StdButton, ComboBox } from "std-widgets.slint";
 import { Metrics, Palette } from "../../desktop/ui/theme.slint";
-import { IconButton, ToolButton } from "../../desktop/ui/layout.slint";
+import { Button, ButtonKind } from "../../desktop/ui/button.slint";
 import { Dropdown } from "../../desktop/ui/dropdown.slint";
+import { Switch } from "../../desktop/ui/toggles.slint";
 import { Caption, Group, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
 import { LabButton, LabIcon, LabSwitch } from "lab-controls.slint";
 import { LabDevelopPanel, LabSection, LabSectionHeading } from "lab-section.slint";
@@ -116,12 +117,12 @@ export component IconsPage inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: Metrics.space-xs;
                     alignment: start;
-                    ToolButton { text: "Library"; }
-                    ToolButton { text: "Loupe"; }
-                    ToolButton { text: "Develop"; checked: true; }
-                    ToolButton { text: "Undo"; }
-                    ToolButton { text: "Redo"; }
-                    IconButton { icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; }
+                    Button { text: "Library"; }
+                    Button { text: "Loupe"; }
+                    Button { text: "Develop"; checked: true; }
+                    Button { text: "Undo"; }
+                    Button { text: "Redo"; }
+                    Button { kind: ButtonKind.icon; icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; accessible-label: "Masks"; }
                 }
             }
             Group {
@@ -229,27 +230,27 @@ export component StdPage inherits VerticalLayout {
     spacing: Metrics.space-md;
     PageTitle {
         title: "Std widgets";
-        note: "Black & White's row is the one place the Develop panel uses Slint's std widgets, which draw in Fluent's blue (the system accent; the theme cannot reach it). B and C replace them with the app's own.";
+        note: "Black & White's row was the one place the Develop panel used Slint's std widgets, which draw in Fluent's blue (the system accent; the theme cannot reach it). B and C replace them with the app's own; C was chosen (#264), and its card is the app's Switch and Dropdown.";
     }
     HorizontalLayout {
         spacing: Metrics.space-md;
         VariantCard {
             letter: "A";
-            title: "Today: std Button and ComboBox";
+            title: "Before #264: std Button and ComboBox";
             note: "Fluent's checked button is blue and its ComboBox is Fluent's; neither follows Graphite or Warm.";
             StdRow {
                 state: "Off";
-                Button { text: "Black & White"; checkable: true; }
+                StdButton { text: "Black & White"; checkable: true; }
                 ComboBox { horizontal-stretch: 1; min-width: 0px; model: LabData.filters; current-index: 0; }
             }
             StdRow {
                 state: "On";
-                Button { text: "Black & White"; checkable: true; checked: true; }
+                StdButton { text: "Black & White"; checkable: true; checked: true; }
                 ComboBox { horizontal-stretch: 1; min-width: 0px; model: LabData.filters; current-index: 1; }
             }
             StdRow {
                 state: "Disabled";
-                Button { text: "Black & White"; checkable: true; enabled: false; }
+                StdButton { text: "Black & White"; checkable: true; enabled: false; }
                 ComboBox { horizontal-stretch: 1; min-width: 0px; model: LabData.filters; current-index: 0; enabled: false; }
             }
         }
@@ -285,32 +286,32 @@ export component StdPage inherits VerticalLayout {
         }
         VariantCard {
             letter: "C";
-            title: "Switch and the app's Dropdown";
+            title: "Switch and the app's Dropdown (chosen)";
             note: "An on/off switch, in the accent when on: reads as a setting rather than an action.";
             StdRow {
                 state: "Off";
-                LabSwitch { text: "Black & White"; }
-                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+                Switch { text: "Black & White"; }
+                Dropdown { horizontal-stretch: 1; labels: LabData.filters; current-index: 0; }
             }
             StdRow {
                 state: "On";
-                LabSwitch { text: "Black & White"; checked: true; }
-                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[1]; }
+                Switch { text: "Black & White"; checked: true; }
+                Dropdown { horizontal-stretch: 1; labels: LabData.filters; current-index: 1; }
             }
             StdRow {
                 state: "Hover";
-                LabSwitch { text: "Black & White"; show-hover: true; }
-                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+                Switch { text: "Black & White"; show-hover: true; }
+                Dropdown { horizontal-stretch: 1; labels: LabData.filters; current-index: 0; }
             }
             StdRow {
                 state: "Focused";
-                LabSwitch { text: "Black & White"; show-focus: true; }
-                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; }
+                Switch { text: "Black & White"; show-focus: true; }
+                Dropdown { horizontal-stretch: 1; labels: LabData.filters; current-index: 0; }
             }
             StdRow {
                 state: "Disabled";
-                LabSwitch { text: "Black & White"; enabled: false; }
-                Dropdown { horizontal-stretch: 1; items: LabData.filter-items; current: LabData.filters[0]; enabled: false; }
+                Switch { text: "Black & White"; enabled: false; }
+                Dropdown { horizontal-stretch: 1; labels: LabData.filters; current-index: 0; enabled: false; }
             }
         }
     }

@@ -7,7 +7,8 @@
 import { ListView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
-import { DialogButton, GroupRow } from "settings-sync.slint";
+import { GroupRow } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 
 // A keyword Move to… or Merge Into… offers: its name and where it is.
 export struct KeywordPick {
@@ -358,15 +359,17 @@ export component KeywordDialog inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Cancel";
+                    Button {
+                        compact: false;
+                        text: "Cancel";
                         accessible-id: "keyword.dialog.cancel";
                         clicked => { KeywordState.dialog-cancel(); }
                     }
-                    DialogButton {
-                        label: KeywordState.confirm-label;
+                    Button {
+                        compact: false;
+                        text: KeywordState.confirm-label;
                         accessible-id: "keyword.dialog.confirm";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         enabled: !root.picking || KeywordState.picks.length > 0;
                         clicked => { KeywordState.dialog-confirm(); }
                     }

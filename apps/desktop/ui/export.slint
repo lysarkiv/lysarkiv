@@ -3,8 +3,10 @@
 // written (#228), and a strip that shows a running export's
 // progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
-import { Button, CheckBox, ComboBox, SpinBox } from "std-widgets.slint";
-import { Field } from "field.slint";
+import { Button, ButtonKind } from "button.slint";
+import { Dropdown } from "dropdown.slint";
+import { Field, NumberField } from "field.slint";
+import { Checkbox } from "toggles.slint";
 import { Metrics, Palette } from "theme.slint";
 
 export global ExportState {
@@ -124,6 +126,8 @@ export component ExportDialog inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: "Choose…";
                         accessible-label: "Choose Destination…";
                         accessible-id: "export.choose_folder";
@@ -134,12 +138,15 @@ export component ExportDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     FieldLabel { text: "SIZE"; }
-                    ComboBox {
-                        model: ["Original", "Long edge"];
+                    Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "export.size";
+                        labels: ["Original", "Long edge"];
                         accessible-label: "Size";
                         accessible-id: "export.size";
                         current-index <=> ExportState.size-mode;
-                        selected => { ExportState.edited(); }
+                        index-selected(index) => { ExportState.edited(); }
                         horizontal-stretch: 1;
                     }
                     Field {
@@ -163,12 +170,12 @@ export component ExportDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     FieldLabel { text: "JPEG QUALITY"; }
-                    SpinBox {
+                    NumberField {
                         minimum: 1;
                         maximum: 100;
                         value <=> ExportState.quality;
-                        accessible-label: "JPEG Quality";
-                        accessible-id: "export.quality";
+                        label: "JPEG Quality";
+                        field-id: "export.quality";
                         edited => { ExportState.edited(); }
                         width: Metrics.export-quality-width;
                     }
@@ -211,12 +218,15 @@ export component ExportDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     FieldLabel { text: "IF IT EXISTS"; }
-                    ComboBox {
-                        model: ["Skip the photo", "Add a number", "Overwrite"];
+                    Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "export.policy";
+                        labels: ["Skip the photo", "Add a number", "Overwrite"];
                         accessible-label: "If It Exists";
                         accessible-id: "export.policy";
                         current-index <=> ExportState.policy;
-                        selected => { ExportState.edited(); }
+                        index-selected(index) => { ExportState.edited(); }
                         horizontal-stretch: 1;
                     }
                 }
@@ -224,20 +234,26 @@ export component ExportDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     FieldLabel { text: "METADATA"; }
-                    CheckBox {
+                    Checkbox {
                         text: "Include metadata";
                         accessible-description: "Camera and exposure details, title, caption, keywords, creator, copyright and location";
                         accessible-id: "export.metadata";
-                        checked <=> ExportState.metadata;
-                        toggled => { ExportState.edited(); }
+                        checked: ExportState.metadata;
+                        toggled(on) => {
+                            ExportState.metadata = on;
+                            ExportState.edited();
+                        }
                     }
-                    CheckBox {
+                    Checkbox {
                         text: "Remove location";
                         enabled: ExportState.metadata;
                         accessible-description: "Leave the GPS position out";
                         accessible-id: "export.strip_gps";
-                        checked <=> ExportState.strip-gps;
-                        toggled => { ExportState.edited(); }
+                        checked: ExportState.strip-gps;
+                        toggled(on) => {
+                            ExportState.strip-gps = on;
+                            ExportState.edited();
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
@@ -245,8 +261,11 @@ export component ExportDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     FieldLabel { text: "KEYWORDS"; }
-                    ComboBox {
-                        model: ["With hierarchy", "Leaves only"];
+                    Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "export.keywords";
+                        labels: ["With hierarchy", "Leaves only"];
                         enabled: ExportState.metadata;
                         accessible-label: "Keywords";
                         accessible-description: ExportState.keywords-mode == 0
@@ -254,7 +273,7 @@ export component ExportDialog inherits Rectangle {
                             : "Only the keywords assigned to each photo";
                         accessible-id: "export.keywords";
                         current-index <=> ExportState.keywords-mode;
-                        selected => { ExportState.edited(); }
+                        index-selected(index) => { ExportState.edited(); }
                         horizontal-stretch: 1;
                     }
                 }
@@ -270,13 +289,17 @@ export component ExportDialog inherits Rectangle {
                     alignment: end;
                     spacing: Metrics.space-sm;
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: "Cancel";
                         accessible-id: "export.close";
                         clicked => { ExportState.close-dialog(); }
                     }
                     Button {
+                        focusable: true;
+                        compact: false;
                         text: "Export";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         accessible-id: "export.start";
                         enabled: ExportState.problem == "";
                         clicked => { ExportState.start(); }
