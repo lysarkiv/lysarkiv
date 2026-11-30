@@ -13,17 +13,25 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use crate::edits::EditController;
 use crate::{AppWindow, CurvePoint, Editor, ToneCurveState};
 
-/// Curve units the target tool moves the curve per physical pixel of a
-/// vertical drag on the photo.
-const TARGET_UNITS_PER_PIXEL: f32 = 0.5;
+/// Curve units the target tool moves the curve per logical point of a
+/// vertical drag on the photo (#253: per point, not per physical pixel, so
+/// a Retina screen moves it as fast as any other).
+const TARGET_UNITS_PER_POINT: f32 = 1.0;
 /// How near (curve units) the target tool's tone must be to an existing
 /// point to move it rather than add one.
 const TARGET_GRAB: f32 = 4.0;
 /// How far past the plot (curve units) a dragged point is taken off.
 const REMOVE_BEYOND: f32 = 24.0;
-/// A parametric amount per curve unit of a vertical drag: the plot's
-/// height spans the amounts' range.
-const AMOUNT_PER_UNIT: f32 = (ParametricCurve::AMOUNT_MAX - ParametricCurve::AMOUNT_MIN) / 255.0;
+/// The parametric regions' names, as the plot labels them, in the order
+/// of [`REGIONS`].
+const REGION_NAMES: [&str; 4] = ["Shadows", "Darks", "Lights", "Highlights"];
+/// The parametric regions, left to right.
+const REGIONS: [ControlId; 4] = [
+    ControlId::CURVE_SHADOWS,
+    ControlId::CURVE_DARKS,
+    ControlId::CURVE_LIGHTS,
+    ControlId::CURVE_HIGHLIGHTS,
+];
 /// Samples drawn along the shown curve.
 const PATH_SAMPLES: usize = 65;
 
@@ -31,8 +39,8 @@ const PATH_SAMPLES: usize = 65;
 #[derive(Default)]
 pub struct CurveTool {
     drag: RefCell<Option<Drag>>,
-    /// The target tool's drag on the photo: where it began (physical
-    /// pixels down) and the curve height it began at.
+    /// The target tool's drag on the photo: where it began (logical
+    /// points down) and the curve height it began at.
     target: Cell<Option<(f64, f32)>>,
 }
 
@@ -55,11 +63,11 @@ enum Drag {
         x: f32,
         y: f32,
     },
-    /// A parametric region's amount, from `start` at height `y0`.
+    /// A parametric region's amount, solved so the curve at the grabbed
+    /// input `x` (curve units) passes through the pointer (#253).
     Region {
         id: ControlId,
-        start: f32,
-        y0: f32,
+        x: f32,
         changed: bool,
     },
 }
@@ -95,12 +103,71 @@ pub fn region_at(curve: &ToneCurveAdjustments, x: f32) -> ControlId {
     }
 }
 
-fn amount(curve: &ToneCurveAdjustments, id: ControlId) -> f32 {
+fn region_index(id: ControlId) -> usize {
+    REGIONS
+        .iter()
+        .position(|region| *region == id)
+        .unwrap_or(REGIONS.len() - 1)
+}
+
+fn amount_mut(curve: &mut ParametricCurve, id: ControlId) -> &mut f32 {
     match id {
-        ControlId::CURVE_SHADOWS => curve.shadows,
-        ControlId::CURVE_DARKS => curve.darks,
-        ControlId::CURVE_LIGHTS => curve.lights,
-        _ => curve.highlights,
+        ControlId::CURVE_SHADOWS => &mut curve.shadows,
+        ControlId::CURVE_DARKS => &mut curve.darks,
+        ControlId::CURVE_LIGHTS => &mut curve.lights,
+        _ => &mut curve.highlights,
+    }
+}
+
+/// The whole amount of region `id` that brings the parametric curve at
+/// input `x` nearest to output `y` (curve units), the other regions kept:
+/// the curve at a fixed input rises with the region's amount, so a
+/// bisection over `-100..=100` finds it. Beyond the region's reach it
+/// stops at the limit.
+pub fn solve_region(curve: &ToneCurveAdjustments, id: ControlId, x: f32, y: f32) -> f32 {
+    let parametric = curve.parametric();
+    let input = (x / 255.0).clamp(0.0, 1.0);
+    let at = |amount: i32| {
+        let mut moved = parametric;
+        *amount_mut(&mut moved, id) = amount as f32;
+        moved.evaluate(input) * 255.0
+    };
+    let (mut low, mut high) = (
+        ParametricCurve::AMOUNT_MIN as i32,
+        ParametricCurve::AMOUNT_MAX as i32,
+    );
+    if at(high) <= y {
+        return high as f32;
+    }
+    if at(low) >= y {
+        return low as f32;
+    }
+    // at(low) < y < at(high) throughout.
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if at(middle) < y {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let nearest = if (at(high) - y).abs() < (y - at(low)).abs() {
+        high
+    } else {
+        low
+    };
+    nearest as f32
+}
+
+/// "Lights +23": the region and its amount, as the plot labels it.
+fn region_label(curve: &ToneCurveAdjustments, id: ControlId) -> String {
+    let mut parametric = curve.parametric();
+    let amount = *amount_mut(&mut parametric, id);
+    let name = REGION_NAMES[region_index(id)];
+    if amount.round() == 0.0 {
+        format!("{name} 0")
+    } else {
+        format!("{name} {amount:+.0}")
     }
 }
 
@@ -192,6 +259,13 @@ pub fn sync(app: &AppWindow, edits: &EditController) {
     if state.get_splits().iter().ne(splits.iter().copied()) {
         state.set_splits(ModelRc::new(VecModel::from(splits)));
     }
+    let labels: Vec<slint::SharedString> = REGIONS
+        .iter()
+        .map(|id| region_label(curve, *id).into())
+        .collect();
+    if state.get_region_labels().iter().ne(labels.iter().cloned()) {
+        state.set_region_labels(ModelRc::new(VecModel::from(labels)));
+    }
     let edited: Vec<bool> = CurveChannel::ALL
         .into_iter()
         .map(|channel| !curve.is_channel_identity(channel))
@@ -240,11 +314,48 @@ impl Editor {
         }
     }
 
+    /// Shows the region a drag moves: shaded on the plot, with a handle
+    /// on the curve at the grabbed input `x` (curve units); `None` hides
+    /// them.
+    fn set_region_feedback(&self, region: Option<(ControlId, f32)>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<ToneCurveState>();
+        match region {
+            Some((id, x)) => {
+                let curve = self.edits.borrow().tone_curve().clone();
+                let index = i32::try_from(region_index(id)).unwrap_or(-1);
+                state.set_region(index);
+                state.set_handle_x(x.clamp(0.0, 255.0));
+                state.set_handle_y(curve_at(&curve, CurveChannel::Parametric, x));
+            }
+            None => {
+                state.set_region(-1);
+                state.set_handle_x(-1.0);
+                state.set_handle_y(-1.0);
+            }
+        }
+    }
+
+    /// Starts a drag of the region beneath input `x` (curve units).
+    fn begin_region_drag(&self, x: f32) {
+        let id = region_at(self.edits.borrow().tone_curve(), x);
+        *self.curve_tool.drag.borrow_mut() = Some(Drag::Region {
+            id,
+            x,
+            changed: false,
+        });
+        self.set_region_feedback(Some((id, x)));
+    }
+
     /// A press on the plot at `x`, `y` (curve units): a point within
-    /// `tolerance` is taken; elsewhere a drag adds a point on the curve at
-    /// that input and moves it. A press alone adds nothing, so the first
-    /// press of a double-click leaves no step. Under the parametric curve
-    /// it takes the region beneath the pointer.
+    /// `tolerance` is taken; elsewhere a drag adds a point where the press
+    /// was and moves it with the pointer. A press alone adds nothing, so
+    /// the first press of a double-click leaves no step. Under the
+    /// parametric curve it takes the region beneath the pointer, whose
+    /// amount the drag then solves for so the curve at that input follows
+    /// the pointer.
     pub(crate) fn curve_press(&self, x: f32, y: f32, tolerance: [f32; 2]) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -254,13 +365,7 @@ impl Editor {
         let channel = channel(&app);
         let curve = self.edits.borrow().tone_curve().clone();
         if channel == CurveChannel::Parametric {
-            let id = region_at(&curve, x);
-            *self.curve_tool.drag.borrow_mut() = Some(Drag::Region {
-                id,
-                start: amount(&curve, id),
-                y0: y,
-                changed: false,
-            });
+            self.begin_region_drag(x.clamp(0.0, 255.0));
             return;
         }
         let points = curve.shown_points(channel);
@@ -323,26 +428,24 @@ impl Editor {
                     });
                     return;
                 }
-                let curve = self.edits.borrow().tone_curve().clone();
-                let points = curve.shown_points(channel);
-                let on_line = curve_at(&curve, channel, x0);
-                if let Some((points, index)) = with_point(&points, [x0, on_line]) {
-                    self.begin_point_drag(channel, points, index, [0.0, on_line - y0], true);
+                // The new point is where the press was, so from here on it
+                // is under the pointer (#253).
+                let points = self.edits.borrow().tone_curve().shown_points(channel);
+                if let Some((points, index)) = with_point(&points, [x0, y0]) {
+                    self.begin_point_drag(channel, points, index, [0.0, 0.0], true);
                     self.curve_drag(x, y);
                 }
             }
-            Some(Drag::Region { id, start, y0, .. }) => {
-                let value = (start + (y - y0) * AMOUNT_PER_UNIT)
-                    .round()
-                    .clamp(ParametricCurve::AMOUNT_MIN, ParametricCurve::AMOUNT_MAX);
+            Some(Drag::Region { id, x: grabbed, .. }) => {
+                let value = solve_region(self.edits.borrow().tone_curve(), id, grabbed, y);
                 let change = self.edits.borrow_mut().preview(id.as_str(), value);
                 *self.curve_tool.drag.borrow_mut() = Some(Drag::Region {
                     id,
-                    start,
-                    y0,
+                    x: grabbed,
                     changed: true,
                 });
                 self.apply(change);
+                self.set_region_feedback(Some((id, grabbed)));
             }
             Some(Drag::Point {
                 channel,
@@ -384,6 +487,7 @@ impl Editor {
     /// The press ended: a changed curve is committed as one step.
     pub(crate) fn curve_release(&self) {
         self.set_curve_feedback(None, "");
+        self.set_region_feedback(None);
         let drag = self.curve_tool.drag.borrow_mut().take();
         let change = match drag {
             Some(Drag::Point {
@@ -505,7 +609,8 @@ impl Editor {
         Ok(curve_input(&curve, channel(app), rgb))
     }
 
-    /// The target tool pressed on the photo at `screen` (physical pixels):
+    /// The target tool pressed on the photo at `screen` (physical pixels,
+    /// its vertical drag measured in logical points):
     /// it takes the region, or the point, where that tone falls (adding a
     /// point on the curve there if none is near).
     pub(crate) fn curve_target_down(&self, screen: (f64, f64)) {
@@ -525,15 +630,11 @@ impl Editor {
         state.set_marker(tone);
         let channel = channel(&app);
         let curve = self.edits.borrow().tone_curve().clone();
+        let down = screen.1 / f64::from(app.window().scale_factor());
         if channel == CurveChannel::Parametric {
-            let id = region_at(&curve, tone);
-            *self.curve_tool.drag.borrow_mut() = Some(Drag::Region {
-                id,
-                start: amount(&curve, id),
-                y0: 0.0,
-                changed: false,
-            });
-            self.curve_tool.target.set(Some((screen.1, 0.0)));
+            self.begin_region_drag(tone);
+            let base = curve_at(&curve, channel, tone);
+            self.curve_tool.target.set(Some((down, base)));
             return;
         }
         let points = curve.shown_points(channel);
@@ -555,14 +656,14 @@ impl Editor {
                     move_x: false,
                     changed: false,
                 });
-                self.curve_tool.target.set(Some((screen.1, base)));
+                self.curve_tool.target.set(Some((down, base)));
             }
             None => {
                 let on_line = curve_at(&curve, channel, tone);
                 match with_point(&points, [tone, on_line]) {
                     Some((points, index)) => {
                         self.begin_point_drag(channel, points, index, [0.0, 0.0], false);
-                        self.curve_tool.target.set(Some((screen.1, on_line)));
+                        self.curve_tool.target.set(Some((down, on_line)));
                     }
                     None => app.set_status_label(
                         format!("the curve has its {MAX_CURVE_POINTS} points").into(),
@@ -580,7 +681,8 @@ impl Editor {
         };
         if pressed {
             if let Some((y0, base)) = self.curve_tool.target.get() {
-                let mut y = base - (screen.1 - y0) as f32 * TARGET_UNITS_PER_PIXEL;
+                let down = screen.1 / f64::from(app.window().scale_factor());
+                let mut y = base - (down - y0) as f32 * TARGET_UNITS_PER_POINT;
                 // Its point stays on the plot: dragging it off is the
                 // plot's gesture for taking a point away.
                 if matches!(*self.curve_tool.drag.borrow(), Some(Drag::Point { .. })) {
@@ -778,6 +880,12 @@ pub fn inspect(app: &AppWindow, edits: &EditController) -> serde_json::Value {
             .collect::<Vec<_>>(),
         "active": state.get_active(),
         "marker": state.get_marker(),
+        "region": usize::try_from(state.get_region())
+            .ok()
+            .and_then(|index| REGIONS.get(index))
+            .map(|id| id.as_str()),
+        "handle": (state.get_handle_x() >= 0.0)
+            .then(|| [state.get_handle_x(), state.get_handle_y()]),
     })
 }
 
@@ -827,6 +935,76 @@ mod tests {
         curve.set_splits([20.0, 42.0, 72.0]);
         assert_eq!(region_at(&curve, 0.3 * 255.0), ControlId::CURVE_DARKS);
         assert_eq!(region_at(&curve, 0.6 * 255.0), ControlId::CURVE_LIGHTS);
+    }
+
+    #[test]
+    fn a_region_drag_solves_for_the_curve_through_the_pointer() {
+        let mut shaped = ToneCurveAdjustments {
+            lights: 12.0,
+            darks: -10.0,
+            shadows: -16.0,
+            ..ToneCurveAdjustments::default()
+        };
+        shaped.set_splits([20.0, 42.0, 72.0]);
+        let mut narrow = ToneCurveAdjustments {
+            highlights: 100.0,
+            shadows: -100.0,
+            ..ToneCurveAdjustments::default()
+        };
+        narrow.set_splits([5.0, 50.0, 95.0]);
+        for curve in [ToneCurveAdjustments::default(), shaped, narrow] {
+            for step in 0..=51 {
+                let x = step as f32 * 5.0;
+                let id = region_at(&curve, x);
+                let at = |amount: f32| {
+                    let mut moved = curve.parametric();
+                    *amount_mut(&mut moved, id) = amount;
+                    moved.evaluate(x / 255.0) * 255.0
+                };
+                // The curve at a fixed input rises with the amount, which
+                // the bisection relies on.
+                for amount in -100..100 {
+                    let (low, high) = (at(amount as f32), at(amount as f32 + 1.0));
+                    assert!(high >= low - 1e-3, "{x} {id:?} {amount}: {low} > {high}");
+                }
+                let (bottom, top) = (at(-100.0), at(100.0));
+                for target in 0..=51 {
+                    let y = target as f32 * 5.0;
+                    let solved = solve_region(&curve, id, x, y);
+                    assert_eq!(solved, solved.round());
+                    let reached = at(solved);
+                    if (bottom..=top).contains(&y) {
+                        assert!(
+                            (reached - y).abs() <= 1.0,
+                            "{x}, {y}: {} {solved} reaches {reached}",
+                            id.as_str()
+                        );
+                    } else if y > top {
+                        assert_eq!(solved, 100.0);
+                    } else {
+                        assert_eq!(solved, -100.0);
+                    }
+                }
+            }
+        }
+        let curve = ToneCurveAdjustments::default();
+        assert_eq!(
+            solve_region(&curve, ControlId::CURVE_LIGHTS, 160.0, 160.0),
+            0.0
+        );
+        let mut lifted = curve.clone();
+        lifted.lights = solve_region(&curve, ControlId::CURVE_LIGHTS, 160.0, 180.0);
+        assert!(lifted.lights > 0.0);
+        assert_eq!(
+            region_label(&lifted, ControlId::CURVE_LIGHTS),
+            format!("Lights +{}", lifted.lights)
+        );
+        assert_eq!(region_label(&curve, ControlId::CURVE_DARKS), "Darks 0");
+        lifted.shadows = -7.0;
+        assert_eq!(
+            region_label(&lifted, ControlId::CURVE_SHADOWS),
+            "Shadows -7"
+        );
     }
 
     #[test]
