@@ -156,6 +156,7 @@ means does.
 | 19 | The Tone Curve (#248): `adjustments.tone_curve.{highlights, lights, darks, shadows}` (−100…100, default 0), `{shadow_split, midtone_split, highlight_split}` (percent, defaults 25, 50, 75; kept in 5…95 and at least 5 apart) and the point curves `{point, red, green, blue}`, each a list of `[input, output]` pairs in 0…255 (2…16 points, whole numbers, inputs strictly increasing; empty for the straight line). See [Tone Curve](#tone-curve-248). Each value is omitted while neutral and the group while all are, so documents without a curve keep their shape, render key and pixels; no process bump, since the identity is skipped under every process. It is an edit (`EditParameters.curves`, `render_key()` while not neutral, `edited_everywhere()`), copied, reset and saved in presets with its section (ticked by default). On read non-finite values fail the document, amounts are clamped, splits sanitised and points rounded, clamped, sorted, deduplicated and cut to 16 (a curve left with fewer than two points is straight). The bump makes older builds refuse a curve they would drop on re-save. Migration 18 → 19 drops a stray `adjustments.tone_curve` (schema 18 ignored it) |
 | 20 | Colour Mixer and Calibration (#249): `adjustments.color_mixer.{red,orange,yellow,green,aqua,blue,purple,magenta}_{hue,saturation,luminance}` and `adjustments.calibration.{red,green,blue}_{hue,saturation}` and `shadows_tint`, all −100…100, 0 neutral. See [Colour Mixer and Calibration](#colour-mixer-and-calibration-249). Each section is omitted while neutral, so documents keep their shape, render key and pixels; no process bump, since neutral values skip the stage under every process. They are edits (`EditParameters`, `render_key()` while not neutral, `edited_everywhere()`), copied and reset with Copy Settings' Colour (the mixer) and its new Calibration box, and presets carry them. The bump makes older builds refuse a document they would re-save without its colours. Migration 19 → 20 (after 18 → 19) drops a stray `color_mixer` or `calibration` |
 | 21 | Camera profiles (#254): `adjustments.profile.{name, hash}`, the DNG camera profile (`.dcp`) the photo's colour starts from: its ProfileName (up to 256 characters) and the SHA-256 of the file chosen (64 lower-case hex digits, or empty for "whichever file the camera has"). See [Camera profiles](#camera-profiles-254). Omitted while there is none (PWL's own colour, the default), so documents keep their shape, render key and pixels; no process bump, since no profile skips the stage under every process. It is an edit (`EditParameters.profile`, `render_key()` while chosen; `render_key_for(camera)` also keys the file it resolves to, or that it is missing), copied (ticked by default), reset and saved in presets (unticked by default, so a preset saved from a photo without one does not take every photo's profile away; an imported preset that names one sets it) with the new Profile section. On read a name is trimmed and bounded and a malformed hash dropped. The bump makes older builds refuse a profile they would drop on re-save. Migration 20 → 21 drops a stray `adjustments.profile` |
+| 22 | Film grain (#265): `adjustments.effects.{grain_amount, grain_size, grain_roughness}`, 0…100 (defaults 0, 25, 50; Amount 0 is off). See [Film grain](#film-grain-265). Each is omitted while at its default, so documents without grain keep their shape, render key and pixels; no process bump, since Amount 0 is an exact no-op under every process. Grain is an edit (`EditParameters`, `render_key()` while on, `edited_everywhere()`), copied, synced and saved in presets with Effects, and fades with a preset's Amount. Migration 21 → 22 drops a stray `effects.grain_*` (schema 21 ignored them) |
 
 ### Control registry
 
@@ -1290,7 +1291,7 @@ Lightroom-field → PWL table. Highlights of the mapping:
 **Missing tools** are reported, not built: creative profiles (`Look`;
 `CameraProfile` maps to the Profile section since #254, see [Camera
 profiles](#camera-profiles-254)), colour grading and split toning
-(`SplitToning*`, `ColorGrade*`), grain, dehaze, noise reduction, auto
+(`SplitToning*`, `ColorGrade*`), dehaze, noise reduction, auto
 tone and manual chromatic aberration. The review and the CLI's report
 count the presets that use each, which is how the next tools for #175
 are chosen.
@@ -2739,6 +2740,109 @@ side panels.
   62 px above the filmstrip (was 38 px); with Lens open it fits exactly
   (0 px), down to the Vignetting Correction sub-heading and the Effects
   heading, which the fit test checks both ways.
+
+### Film grain (#265)
+
+Film grain is the tool Thomas's presets use most (2685 of 3074 in the #175
+inventory), and Fujifilm recipes name it (Grain Weak/Strong, Small/Large).
+Effects ▸ **Grain** has Lightroom's three sliders: **Amount** (0…100, 0 is
+off), **Size** (0…100, default 25) and **Roughness** (0…100, default 50).
+
+- **Where.** In the final pass, after the Tone Curve, the profile's look
+  table, the LUT and the painted post-crop vignette, on the display-encoded
+  (sRGB) values, before the Masks overlay tint and the 8-bit encode. Grain
+  is texture on the finished picture: placed earlier, Contrast, the Tone
+  Curve or a LUT would reshape it, and a preset's grain would look different
+  on every photo. (The #188 design sketched it in scene-linear before the
+  base curve; perceptual values keep its strength per slider value the same
+  on every photo and tone, which is what a preset needs.) It is the same
+  offset on R, G and B (luminance grain, no colour noise), scaled by
+  `sqrt(4Y(1 − Y))` of the pixel's Rec. 709 luma `Y`, so it is strongest in
+  the mid-tones and fades to nothing at black and white as film's does,
+  and the result is clamped to 0…1. The falloff and vignette previews show
+  no grain.
+- **The noise.** Value noise on a square lattice, anchored in the stored
+  (full-resolution, developed) frame's pixels: each lattice node holds a
+  hashed value, uniform in −1…1 (MurmurHash3's 32-bit finaliser over the
+  node's coordinates, the seed and the lattice; the top 24 bits, so the
+  value is exact in `f32` on both the CPU and the GPU), interpolated with
+  the quadratic B-spline (C¹, so no lattice-aligned creases) and divided by
+  the interpolation's own standard deviation at that sub-node position, so
+  the grain has the same strength everywhere rather than pulsing at the
+  lattice's period. **Size** sets the lattice pitch, `2^(size/40)` stored
+  pixels: 1 px at 0, about 1.5 px at the default 25, 2.4 px at 50 and
+  5.7 px at 100. **Roughness** adds a second lattice at twice the pitch,
+  weighted `roughness/100`, the sum renormalised to the same strength:
+  smooth, even grain at 0, clumpier, blotchier grain at 100. Amount scales
+  it linearly; Amount 100 is an RMS of 0.07 (about 18 levels in 8 bits) on
+  mid-grey, a project choice not yet measured against Lightroom.
+- **Deterministic.** The seed is the RAW's content fingerprint (FNV-1a over
+  its make, model, dimensions and 4096 of its mosaic samples, computed at
+  decode), so the same photo always gets the same grain, a copy of the file
+  the same grain, and two photos different grain. No randomness at render
+  time.
+- **Resolution-aware.** The pattern lives in stored pixels, so the preview
+  at 1:1, a 1:1 crop of it and a full-size export show the same grain pixel
+  for pixel (render-core's and the viewport's twins are equal at a
+  footprint of 1). Below 1:1, each screen or output pixel covers a
+  footprint of `f` stored pixels; the grain is the field as it would look
+  averaged over that footprint: the lattice coarsens by octaves (the pitch
+  times `2^k` while the footprint exceeds it, blended between the two
+  nearest octaves like a mip chain) and the strength falls by
+  `(1 + (f/(1.7·pitch))^1.8)^(−1/1.8)`, a fit of the RMS of box-averaged
+  value noise. So Fit, thumbnails and a reduced export show a finer, softer
+  version of the same grain rather than full-strength noise at screen
+  pixels, and panning or zooming never makes it swim: it is anchored in the
+  photo, not the screen. The viewport passes its screen footprint
+  (`stored_per_screen`), render-core the output's (the step of an
+  axis-aligned export, the stored-per-output scale of a rotated one).
+- **Exactly off at 0.** At Amount 0 no field exists and the pass is the
+  same code path as before: every pinned hash is unchanged and no process
+  bump is needed. Settings schema 22 records the controls (see the schema
+  table).
+- **GPU and CPU.** `image_domain::grain` holds the algorithm and the CPU
+  twin (`GrainPlan::apply`); `tiled.wgsl` ports it (`grain()` in the
+  fragment shader, a 20-float uniform from `GrainPlan::uniform`), and
+  `viewport-renderer`'s reference and render-core use the CPU twin. A GPU
+  test compares the two in every view of the compositor tests (minified,
+  1:1, magnified across tile seams, rotated, mirrored, straightened,
+  keystoned and lens-corrected) for four grains, two seeds, with and without a painted vignette,
+  within one 8-bit code.
+- **UI.** Effects gains a **Grain** sub-heading (`edits::GROUPS`, like
+  Post-Crop Vignette) whose rows open and close as the `effects_grain`
+  disclosure (closed by default, so the 13" fit is unchanged); closed, it
+  names its Amount. A collapsed Effects heading names both ("Post-Crop
+  Vignette −30 (Paint) · Grain 35"). The rows are named Amount, Size,
+  Roughness; their accessible labels are full ("Grain Amount").
+- **Presets.** Lightroom's `GrainAmount` and `GrainSize` map onto Amount and
+  Size, same scale; `GrainFrequency` is the slider Lightroom shows as
+  Roughness, and maps onto Roughness as is (an approximation in the import
+  report until checked: if Lightroom stores it inverted, it is a one-line
+  change in `preset-import`'s table). Grain is an Effects control, so it
+  copies, syncs and saves with Effects, and a preset's Amount fades its
+  grain: Amount blends; Size and Roughness blend too, except that against
+  a photo without grain they come from the side that has it, so a preset's
+  grain fades in with its own character.
+- **CLI.** `pwl render --grain AMOUNT[,SIZE[,ROUGHNESS]]`, or
+  `--set effects.grain_amount=…`.
+- **Measured** (single thread, release build, on a loaded laptop): the CPU
+  twin costs about 40 ns per pixel (a 51 MP full-resolution export about
+  2 s of CPU, spread over the workers); on the GPU it is part of the final
+  pass. At 1:1, Amount 100 on mid-grey is 17.9 levels RMS at every Size and
+  Roughness (17.5 at Size 100, Roughness 0); its correlation length (the
+  lag where the autocorrelation falls below 0.5) grows with Size, 1.0 px at
+  Size 0, 1.5 at 25, 2.3 at 50, 3.6 at 75 and 5.5 at 100 (Roughness 50),
+  and with Roughness, 1.4 → 1.8 px at Size 25 from Roughness 0 to 100.
+  Reduced, Amount 100, Size 25 is 15.4 levels RMS at a footprint of 2,
+  11.2 at 4 and 6.9 at 8.
+- **Fujifilm recipes.** A suggested mapping, not yet calibrated against
+  camera JPEGs: Grain **Weak** is Amount 25 and **Strong** Amount 50;
+  **Small** is Size 25 and **Large** Size 50; Roughness stays 50. The
+  recipe parser keeps the fields; the mapping is applied once it is
+  measured (see [the presets design](design/presets.md)).
+- **Not yet.** Calibrating Amount and Size against Lightroom's exports
+  (the private comparison asks for them) and against Fujifilm's camera
+  JPEGs; colour grain.
 
 ### Masked local adjustments (#198)
 

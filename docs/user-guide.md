@@ -861,7 +861,7 @@ catalog, so it survives a relaunch.
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
 | **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
-| **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
+| **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle; and **Grain**, film grain: **Amount**, **Size** and **Roughness** under its own sub-heading (both collapsed at first). A collapsed heading says when a vignette or grain is on. See [vignettes](#vignettes) and **Grain** below. |
 | **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, below Effects; the heading names the edited curves). See [Tone Curve](#tone-curve). |
 | **Calibration** | **Shadows** ▸ **Tint**, then the **Red**, **Green** and **Blue Primary** ▸ **Hue** and **Saturation** (collapsed at first; the heading says which are changed, such as "Shadows, Blue"). See [Calibration](#colour-mixer-and-calibration). |
 | **Profile** | The camera profile the photo's colour starts from, such as Adobe Standard (last, collapsed at first; the heading names the profile). See [Camera profiles](#camera-profiles). |
@@ -942,6 +942,22 @@ heading for a reminder.
 
 Both amounts run from −200 to +200; values within ±100 look exactly as
 they did when the sliders stopped at 100.
+
+**Grain.** **Effects ▸ Grain** adds film grain, with Lightroom's three
+sliders: **Amount** (0 is off), **Size** (default 25) and **Roughness**
+(default 50: lower is smoother and more even, higher clumpier). It is
+grain in brightness only, strongest in the mid-tones and fading towards
+black and white, laid on the finished picture after the tone and colour
+sliders, the curve, the LUT and the vignette, so they do not change its
+look. The grain belongs to the photo: the same photo always gets the same
+grain, at 100 % it is exactly the grain the export has, and it does not
+crawl when you pan or zoom. At Fit, in thumbnails and in a smaller export
+it is the same grain seen from further away, finer and softer, as a print
+of a grainy negative looks when you step back. Click **Grain** to open or
+close its sliders; closed, it shows the Amount. A Lightroom preset's
+grain imports onto these sliders, and a preset's grain fades with its
+Amount. `pwl render --grain 35,25,50` (Amount, Size, Roughness) sets it
+from the command line.
 
 **Defringe.** A fast lens wide open often leaves a purple or green rim
 along the edges of bright things: branches against a bright sky, specular
@@ -1193,7 +1209,7 @@ why at the top of the review.
   have yet, a per-photo value such as a crop or a lens profile), or
   **neutral** (a tool PWL lacks, left at the value that changes nothing).
 - **Missing tools**: the tools PWL does not have yet that the presets use,
-  and how many presets use each (creative profiles, grain, colour grading
+  and how many presets use each (creative profiles, colour grading
   and split toning, dehaze, noise reduction, …).
 - **Into group** puts every preset in one group of your choosing instead.
 
@@ -1212,7 +1228,8 @@ Highlights, Shadows, Whites, Blacks, Texture, Clarity, Vibrance,
 Saturation), the Tone Curve (parametric and point curves, RGB and per
 channel), HSL / Colour Mixer and Black & White mix, Calibration,
 sharpening, Defringe's amounts, lens vignetting and the post-crop
-vignette, and the Black & White switch. The Lightroom fields' names (such as
+vignette, grain (Amount, Size and Roughness), and the Black & White
+switch. The Lightroom fields' names (such as
 `ToneCurvePV2012Red` or `HueAdjustmentOrange`) are shown as written, so
 you can check them against the preset.
 
