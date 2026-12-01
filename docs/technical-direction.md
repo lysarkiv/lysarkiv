@@ -1366,10 +1366,12 @@ Lightroom-field → PWL table. Highlights of the mapping:
   `ColorGradeBlending`; the shadows' and highlights' Hue and Saturation
   come from `SplitToningShadowHue`, `…Saturation`, `SplitToningHighlight…`
   (Lightroom writes no `ColorGradeShadowSat`), and Balance from
-  `SplitToningBalance` (or `ColorGradeBalance`). A preset with split
-  toning but no `ColorGrade*` field (made before Lightroom 10) gets
-  Blending 100: Lightroom writes 100 when it upgrades old split toning,
-  as 510 of the 856 graded photos in Thomas's catalog show.
+  `SplitToningBalance` (or `ColorGradeBalance`). A preset with a split
+  toning tint (a saturation above 0) but no `ColorGrade*` field (made
+  before Lightroom 10) gets Blending 100: Lightroom writes 100 when it
+  upgrades split toning in use, as 510 of the 856 graded photos in
+  Thomas's catalog show, and keeps 50 for split toning left at 0 (all 627
+  such photos).
 - Process 2010 fields without a 2012 one, local corrections, Defringe's
   hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
   with why.

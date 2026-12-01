@@ -1244,7 +1244,7 @@ What carries across: the Basic panel (white balance, Exposure, Contrast,
 Highlights, Shadows, Whites, Blacks, Texture, Clarity, Vibrance,
 Saturation), the Tone Curve (parametric and point curves, RGB and per
 channel), HSL / Colour Mixer and Black & White mix, Colour Grading and split
-toning (an older preset's split toning gets Blending 100, as Lightroom
+toning (an older preset's split toning tint gets Blending 100, as Lightroom
 gives it), Calibration,
 sharpening, Defringe's amounts, lens vignetting and the post-crop
 vignette, and the Black & White switch. The Lightroom fields' names (such as

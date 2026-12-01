@@ -475,18 +475,18 @@ impl Builder<'_> {
                 .any(|(field, _)| field.ends_with("2012") && field != "ToneCurveName2012")
     }
 
-    /// Whether the settings are Split Toning's, from before Colour
-    /// Grading: split toning values carried, but no Colour Grading field.
+    /// Whether the settings are Split Toning's from before Colour Grading,
+    /// in use: a split toning tint carried, but no Colour Grading field.
+    /// (Lightroom keeps Blending 50 for split toning left at 0.)
     fn is_legacy_split_toning(&self) -> bool {
         !self
             .settings
             .fields
             .iter()
             .any(|(field, _)| field.starts_with("ColorGrade"))
-            && self
-                .controls
-                .iter()
-                .any(|(id, _)| id.starts_with("color_grading."))
+            && self.controls.iter().any(|(id, value)| {
+                id.starts_with("color_grading.") && id.ends_with("_saturation") && *value > 0.0
+            })
     }
 
     fn part(&mut self, section: Section) {

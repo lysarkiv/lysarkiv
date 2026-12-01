@@ -400,6 +400,15 @@ fn colour_grading_and_split_toning_reach_the_grading_controls() {
     );
     let unblended = preset("ColorGradeMidtoneSat = 8");
     assert_eq!(value(&unblended.preset, "color_grading.blending"), None);
+    let untinted = preset(
+        "SplitToningShadowHue = 200, SplitToningShadowSaturation = 0, \
+         SplitToningHighlightSaturation = 0, SplitToningBalance = 0",
+    );
+    assert_eq!(
+        value(&untinted.preset, "color_grading.blending"),
+        None,
+        "split toning left at 0 keeps Blending 50"
+    );
 
     let off = preset("EnableSplitToning = false, SplitToningShadowSaturation = 15");
     assert!(matches!(
