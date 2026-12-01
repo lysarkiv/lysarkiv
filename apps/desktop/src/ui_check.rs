@@ -1393,7 +1393,10 @@ fn dialogs_take_tab_and_shift_tab_round_their_own_controls() {
         }
     }
 
-    let dialogs: [(&str, &dyn Fn(bool), [&str; 3]); 3] = [
+    // The dialog's name, how to open it, and its first, second and last
+    // controls in Tab order.
+    type Dialog<'a> = (&'a str, &'a dyn Fn(bool), [&'a str; 3]);
+    let dialogs: [Dialog; 3] = [
         (
             "Export",
             &|open| export.set_dialog_open(open),
