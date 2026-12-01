@@ -13,7 +13,10 @@ use rawler::rawsource::RawSource;
 use image_domain::Dimensions;
 use photo_metadata::PhotoDetails;
 
-use crate::decoder::{RawDecodeError, RawDecoder, classify_rawler_error, supported_extension};
+use crate::decoder::{
+    RawDecodeError, RawDecoder, classify_rawler_error, in_camera_aspect, supported_extension,
+    unsupported_mode,
+};
 use crate::dynamic_range::AsShotDynamicRange;
 use crate::metadata::{AspectRatio, ExifOrientation};
 
@@ -141,6 +144,7 @@ fn inspect_source(
     path: &Path,
     options: InspectOptions,
 ) -> Result<RawInspection, RawDecodeError> {
+    unsupported_mode(source.buf())?;
     let decoder =
         rawler::get_decoder(source).map_err(|source| classify_rawler_error(source, path))?;
     let params = RawDecodeParams::default();
@@ -148,18 +152,25 @@ fn inspect_source(
         .raw_metadata(source, &params)
         .map_err(|source| classify_rawler_error(source, path))?;
     // A dummy decode parses the container geometry without reading samples.
-    let dimensions = contain_panic(path, || decoder.raw_image(source, &params, true))
+    // A mode the decoder refuses (an unknown NEF compression) is refused
+    // here too; other failures only cost the dimensions.
+    let dummy = match contain_panic(path, || decoder.raw_image(source, &params, true)) {
+        Ok(Err(error)) => match classify_rawler_error(error, path) {
+            error @ RawDecodeError::UnsupportedCamera { .. } => return Err(error),
+            _ => None,
+        },
+        Ok(Ok(raw)) => Some(raw),
+        Err(_) => None,
+    };
+    let dimensions = dummy.and_then(|raw| {
+        Dimensions::new(
+            u32::try_from(raw.width).ok()?,
+            u32::try_from(raw.height).ok()?,
+        )
         .ok()
-        .and_then(Result::ok)
-        .and_then(|raw| {
-            Dimensions::new(
-                u32::try_from(raw.width).ok()?,
-                u32::try_from(raw.height).ok()?,
-            )
-            .ok()
-        });
+    });
     let mut capture = capture_metadata(metadata, dimensions);
-    capture.in_camera_aspect = crate::raf::aspect_ratio(source.buf());
+    capture.in_camera_aspect = in_camera_aspect(source.buf());
     capture.dynamic_range = crate::raf::as_shot_dynamic_range(source.buf());
     capture.details = Box::new(crate::details::read_metadata(source.buf()));
     let preview = if options.embedded_preview {

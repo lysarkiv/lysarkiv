@@ -39,6 +39,16 @@
 //! warp. It never touches developed pixels, so the develop, regions and
 //! binned levels are unchanged; only where a pixel is sampled from moves.
 //!
+//! **Recorded polynomial distortion** (Nikon NEF, #274). Nikon's
+//! mirrorless bodies record the correction as a polynomial rather than a
+//! table (read by `nef.rs`): the corrected point at radius `r` was recorded
+//! at `σ · r · (1 + t₁ρ² + t₂ρ⁴ + t₃ρ⁶)`, `ρ = r / reference`, where `σ` is
+//! the camera's own framing scale. [`DistortionPolynomial`] holds it;
+//! [`DistortionCorrection::Embedded`] rescales the terms from the reference
+//! radius to the frame's half-diagonal and frames at `σ` (see
+//! [`image_domain::LensDistortion::with_scale`]), as the camera's JPEG
+//! does. Its validation is in `nef.rs` and `docs/technical-direction.md`.
+//!
 //! **Lateral chromatic aberration** (`ChromaticAberrationParams`, #167) is
 //! corrected on the CFA mosaic before demosaic; see the `chromatic` module.
 
@@ -58,6 +68,12 @@ const MAX_REFERENCE_MISMATCH: f64 = 1.25;
 /// Distortion beyond this many percent either way is treated as malformed
 /// data (the widest reviewed lens, the XF18, records about −8 %).
 const MAX_DISTORTION: f64 = 15.0;
+/// A recorded polynomial term beyond this is treated as malformed data (the
+/// reviewed Nikon files record at most 0.07).
+const MAX_POLYNOMIAL_TERM: f64 = 1.0;
+/// The camera framing scales a recorded polynomial may carry; others are
+/// treated as malformed data (the reviewed Nikon files record 0.94 to 1.01).
+const POLYNOMIAL_SCALES: std::ops::RangeInclusive<f64> = 0.75..=1.25;
 
 /// A radial lens profile: values at normalised radii, where radius 1 is
 /// [`Self::reference_radius`] pixels from the frame centre.
@@ -106,14 +122,62 @@ impl RadialProfile {
     }
 }
 
+/// A radial distortion polynomial recorded in the RAW file (Nikon NEF,
+/// #274): the corrected point at radius `r` pixels from the frame centre
+/// was recorded at `scale · r · (1 + t₁ρ² + t₂ρ⁴ + t₃ρ⁶)`, where
+/// `ρ = r / reference_radius`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistortionPolynomial {
+    reference_radius: f64,
+    terms: [f64; 3],
+    scale: f64,
+}
+
+impl DistortionPolynomial {
+    /// `None` unless every value is finite, the reference radius is
+    /// positive, every term is within ±[`MAX_POLYNOMIAL_TERM`] and the
+    /// scale within [`POLYNOMIAL_SCALES`].
+    pub fn new(reference_radius: f64, terms: [f64; 3], scale: f64) -> Option<Self> {
+        let valid = reference_radius.is_finite()
+            && reference_radius > 0.0
+            && terms
+                .iter()
+                .all(|term| term.is_finite() && term.abs() <= MAX_POLYNOMIAL_TERM)
+            && POLYNOMIAL_SCALES.contains(&scale);
+        valid.then_some(Self {
+            reference_radius,
+            terms,
+            scale,
+        })
+    }
+
+    /// The pixel distance from the frame centre that `ρ = 1` stands for.
+    pub fn reference_radius(&self) -> f64 {
+        self.reference_radius
+    }
+
+    /// `t₁, t₂, t₃`, the terms of `ρ²`, `ρ⁴` and `ρ⁶`.
+    pub fn terms(&self) -> [f64; 3] {
+        self.terms
+    }
+
+    /// The camera's framing scale `σ`.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+}
+
 /// Lens profiles recorded in the RAW file. Empty for PEF files and for RAF
-/// files without (or with malformed) lens data.
+/// and NEF files without (or with malformed or unvalidated) lens data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EmbeddedLensData {
     /// Relative illumination in percent of the centre's.
     pub vignetting: Option<RadialProfile>,
     /// Radial displacement in percent (see the module docs).
     pub distortion: Option<RadialProfile>,
+    /// A recorded distortion polynomial (Nikon NEF), used where there is
+    /// no [`Self::distortion`] table.
+    pub distortion_polynomial: Option<DistortionPolynomial>,
     /// Red's and blue's magnification relative to green (#167; see
     /// [`crate::ChromaticCorrection`]).
     pub chromatic: Option<ChromaticProfile>,
@@ -153,9 +217,36 @@ impl DistortionCorrection {
     pub fn model(self, lens: &EmbeddedLensData, frame: Dimensions) -> Option<LensDistortion> {
         match self {
             Self::Off => None,
-            Self::Embedded => embedded_distortion(lens.distortion.as_ref()?, frame),
+            Self::Embedded => match &lens.distortion {
+                Some(profile) => embedded_distortion(profile, frame),
+                None => polynomial_distortion(lens.distortion_polynomial.as_ref()?, frame),
+            },
         }
     }
+}
+
+/// The lens distortion a recorded `polynomial` describes for a
+/// `frame`-sized developed frame, its terms rescaled from the reference
+/// radius to the frame's half-diagonal (`tᵢ · s²ⁱ`, `s` the ratio of the
+/// two). `None` when the reference radius does not match the frame's
+/// half-diagonal, or the polynomial corrects nothing, moves a point too
+/// far or folds (see [`LensDistortion::new`]).
+fn polynomial_distortion(
+    polynomial: &DistortionPolynomial,
+    frame: Dimensions,
+) -> Option<LensDistortion> {
+    let (width, height) = (f64::from(frame.width()), f64::from(frame.height()));
+    let to_reference = 0.5 * width.hypot(height) / polynomial.reference_radius();
+    if !(1.0 / MAX_REFERENCE_MISMATCH..=MAX_REFERENCE_MISMATCH).contains(&to_reference) {
+        return None;
+    }
+    let s2 = to_reference * to_reference;
+    let [t1, t2, t3] = polynomial.terms();
+    LensDistortion::with_scale(
+        (frame.width(), frame.height()),
+        [t1 * s2, t2 * s2 * s2, t3 * s2 * s2 * s2],
+        polynomial.scale(),
+    )
 }
 
 /// The lens distortion `profile` describes for a `frame`-sized developed
@@ -446,6 +537,7 @@ mod tests {
         EmbeddedLensData {
             vignetting: None,
             distortion: Some(RadialProfile::new(3605.0 / 11.0, &radii, values).expect("profile")),
+            distortion_polynomial: None,
             chromatic: None,
         }
     }
@@ -491,6 +583,64 @@ mod tests {
         );
     }
 
+    /// The Z 50 fixture's (16–50 mm at 20 mm) recorded polynomial and scale.
+    fn polynomial(reference_radius: f64) -> EmbeddedLensData {
+        EmbeddedLensData {
+            distortion_polynomial: DistortionPolynomial::new(
+                reference_radius,
+                [-0.044, 0.00406, 0.02491],
+                1.0 / (1.0 - 0.00542),
+            ),
+            ..EmbeddedLensData::default()
+        }
+    }
+
+    #[test]
+    fn a_recorded_polynomial_is_rescaled_to_the_frame_and_keeps_its_scale() {
+        let frame = Dimensions::new(5568, 3712).expect("frame");
+        let half_diagonal = 0.5 * 5568_f64.hypot(3712.0);
+        let lens = DistortionCorrection::Embedded
+            .model(&polynomial(half_diagonal), frame)
+            .expect("a distortion");
+        assert_eq!(lens.radial(), [-0.044, 0.00406, 0.02491]);
+        assert!((lens.scale() - 1.0 / (1.0 - 0.00542)).abs() < 1e-12);
+        // A reference radius 10 % larger: the same pixels move the same.
+        let wider = DistortionCorrection::Embedded
+            .model(&polynomial(half_diagonal * 1.1), frame)
+            .expect("a distortion");
+        for step in 0..=10 {
+            let r = f64::from(step) / 10.0;
+            let rho = r / 1.1;
+            let rho2 = rho * rho;
+            let expected = rho2 * (-0.044 + rho2 * (0.00406 + rho2 * 0.02491));
+            assert!((wider.displacement(r) - expected).abs() < 1e-12, "r {r}");
+        }
+        let small = Dimensions::new(2784, 1856).expect("frame");
+        assert_eq!(
+            DistortionCorrection::Embedded.model(&polynomial(half_diagonal), small),
+            None
+        );
+        assert_eq!(
+            DistortionCorrection::Off.model(&polynomial(half_diagonal), frame),
+            None
+        );
+    }
+
+    #[test]
+    fn a_table_wins_over_a_polynomial_and_malformed_polynomials_are_rejected() {
+        let mut both = distortion(&PINCUSHION);
+        both.distortion_polynomial = polynomial(3605.55).distortion_polynomial;
+        let table = DistortionCorrection::Embedded.model(&distortion(&PINCUSHION), frame());
+        assert_eq!(DistortionCorrection::Embedded.model(&both, frame()), table);
+        assert!(DistortionPolynomial::new(3000.0, [0.1, 0.0, 0.0], 1.0).is_some());
+        assert!(DistortionPolynomial::new(0.0, [0.1, 0.0, 0.0], 1.0).is_none());
+        assert!(DistortionPolynomial::new(f64::NAN, [0.1, 0.0, 0.0], 1.0).is_none());
+        assert!(DistortionPolynomial::new(3000.0, [1.5, 0.0, 0.0], 1.0).is_none());
+        assert!(DistortionPolynomial::new(3000.0, [0.1, f64::NAN, 0.0], 1.0).is_none());
+        assert!(DistortionPolynomial::new(3000.0, [0.1, 0.0, 0.0], 1.5).is_none());
+        assert!(DistortionPolynomial::new(3000.0, [0.1, 0.0, 0.0], f64::NAN).is_none());
+    }
+
     #[test]
     fn processes_before_seven_never_correct_distortion() {
         let lens = distortion(&PINCUSHION);
@@ -509,6 +659,7 @@ mod tests {
         let lens = EmbeddedLensData {
             vignetting: Some(profile(&FALLOFF)),
             distortion: None,
+            distortion_polynomial: None,
             chromatic: None,
         };
         for process in ProcessVersion::ALL {

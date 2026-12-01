@@ -13,7 +13,7 @@ use crate::listing::{EntryKind, Method, list};
 
 /// File extensions the library indexes (compared case-insensitively). These
 /// are exactly the formats `raw-loader` can open in Develop.
-pub const SUPPORTED_EXTENSIONS: [&str; 2] = ["raf", "pef"];
+pub const SUPPORTED_EXTENSIONS: [&str; 3] = ["raf", "pef", "nef"];
 
 /// Bytes hashed from each end of a file for its fingerprint.
 pub const FINGERPRINT_SPAN: u64 = 64 * 1024;
@@ -219,8 +219,10 @@ mod tests {
             "a.raf",
             "a/b.PEF",
             "a/c/d.raf",
+            "a/c/e.Nef",
             "a-b.raf",
             "b.raf",
+            "b.nrw",
             "notes.txt",
             ".hidden/x.raf",
             "a/.y.raf",
@@ -239,7 +241,15 @@ mod tests {
         assert_eq!(found, sorted);
         assert_eq!(
             found,
-            ["a/b.PEF", "a/c/d.raf", "a-b.raf", "a.raf", "b.raf"].map(PathBuf::from)
+            [
+                "a/b.PEF",
+                "a/c/d.raf",
+                "a/c/e.Nef",
+                "a-b.raf",
+                "a.raf",
+                "b.raf"
+            ]
+            .map(PathBuf::from)
         );
         let missing = Discovery::new(&root.join("missing"));
         assert_eq!(missing.unreadable().len(), 1);

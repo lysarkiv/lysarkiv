@@ -242,6 +242,51 @@ const MONOCHROME: [(u16, &str); 9] = [
     (0x503, "Acros + G filter"),
 ];
 
+/// Nikon's built-in Picture Controls (the camera records them in capitals)
+/// and its Creative Picture Controls, as the camera shows them.
+const PICTURE_CONTROLS: [&str; 31] = [
+    "Auto",
+    "Standard",
+    "Neutral",
+    "Vivid",
+    "Monochrome",
+    "Portrait",
+    "Landscape",
+    "Flat",
+    "Rich Tone Portrait",
+    "Flat Monochrome",
+    "Deep Tone Monochrome",
+    "Dream",
+    "Morning",
+    "Pop",
+    "Sunday",
+    "Somber",
+    "Dramatic",
+    "Silence",
+    "Bleached",
+    "Melancholic",
+    "Pure",
+    "Denim",
+    "Toy",
+    "Sepia",
+    "Blue",
+    "Red",
+    "Pink",
+    "Charcoal",
+    "Graphite",
+    "Binary",
+    "Carbon",
+];
+
+/// A Nikon Picture Control's name for display: a built-in one as the
+/// camera shows it (`AUTO` is "Auto"), a custom one as recorded.
+pub fn picture_control(name: &str) -> String {
+    PICTURE_CONTROLS
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(name))
+        .map_or_else(|| name.to_owned(), |known| (*known).to_owned())
+}
+
 /// The film simulation: a monochrome `Saturation` code, else `FilmMode`.
 pub fn film_simulation(recipe: &FujifilmRecipe) -> Option<String> {
     if let Some(name) = recipe
@@ -438,6 +483,14 @@ pub fn dynamic_range(recipe: &FujifilmRecipe) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_picture_controls_read_as_the_camera_shows_them() {
+        assert_eq!(picture_control("AUTO"), "Auto");
+        assert_eq!(picture_control("RICH TONE PORTRAIT"), "Rich Tone Portrait");
+        assert_eq!(picture_control("MY PC-1"), "MY PC-1");
+        assert_eq!(picture_control("Kodak look"), "Kodak look");
+    }
 
     #[test]
     fn signs_and_fractions() {

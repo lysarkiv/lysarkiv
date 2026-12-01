@@ -2587,7 +2587,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
         ui.render();
     }
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-labels-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -6131,7 +6131,7 @@ fn selected_tile(app: &AppWindow) -> Option<i32> {
 
 #[test]
 fn library_indexes_navigates_opens_develop_and_returns_by_id() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-library-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -6273,12 +6273,203 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The fixtures folder of every format (#274): the Library indexes all
+/// five photos, the Z 50's two NEFs among them, each with its camera and
+/// lens and a thumbnail; D opens the 14-bit NEF in Develop.
+#[test]
+fn the_library_indexes_every_fixture_format_nefs_included() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-library-formats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 5);
+    let photos: Vec<catalog_sqlite::LibraryPhoto> =
+        library.borrow().photos().into_iter().cloned().collect();
+    let formats: Vec<&str> = photos.iter().map(|photo| photo.format.as_str()).collect();
+    assert_eq!(formats, ["raf", "raf", "nef", "nef", "pef"]);
+    for photo in photos.iter().filter(|photo| photo.format == "nef") {
+        assert_eq!(
+            photo.index_state,
+            catalog_sqlite::IndexState::Indexed,
+            "{}",
+            photo.file_name
+        );
+        let metadata = photo.metadata.as_ref().expect("metadata");
+        assert_eq!(
+            metadata.model.as_deref(),
+            Some("Z 50"),
+            "{}",
+            photo.file_name
+        );
+        assert_eq!(
+            metadata.lens.as_deref(),
+            Some("Nikon Nikkor Z DX 16-50mm f/3.5-6.3 VR"),
+            "{}",
+            photo.file_name
+        );
+        assert!(photo.thumbnail.is_some(), "{}", photo.file_name);
+    }
+    let nef = photos
+        .iter()
+        .position(|photo| photo.file_name.contains("14bit"))
+        .expect("the 14-bit NEF");
+    ui.press_key(Key::Home);
+    for _ in 0..nef {
+        ui.press_key(Key::RightArrow);
+    }
+    ui.key('d');
+    ui.render();
+    assert_eq!(
+        ui.editor.photo().as_deref(),
+        Some(photos[nef].path.as_path())
+    );
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 fn tile_at(app: &AppWindow, index: i32) -> LibraryTile {
     app.global::<LibraryState>()
         .get_tiles()
         .iter()
         .find(|tile| tile.shown && tile.index == index)
         .expect("tile on screen")
+}
+
+/// The three photos these checks were written around (two RAFs and the
+/// PEF), hard-linked (or copied) into a folder of their own: the fixtures
+/// folder also holds the Z 50's NEFs (#274), which the Library checks of
+/// every format cover, and the checks' indices and counts stay as they
+/// were. The folder is this process's own, like the other workspaces here,
+/// so test binaries running at once never set up the same folder.
+fn three_fixtures() -> PathBuf {
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            const PREFIX: &str = "photo-workflow-three-fixtures-";
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+            let temp = std::env::temp_dir();
+            // Earlier runs' folders: hard links, unless the copy fallback ran.
+            let day = Duration::from_secs(24 * 60 * 60);
+            for entry in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
+                let stale = entry.file_name().to_string_lossy().starts_with(PREFIX)
+                    && entry
+                        .metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > day));
+                if stale {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+            // Named like the fixtures folder, which some checks show.
+            let folder = temp
+                .join(format!("{PREFIX}{}", std::process::id()))
+                .join("fixtures")
+                .join("raw");
+            std::fs::create_dir_all(&folder).expect("folder");
+            for name in [
+                "fujifilm-gfx-50r-iso100-compressed.raf",
+                "fujifilm-x-pro2-iso500-compressed.raf",
+                "pentax-k10d-iso100.pef",
+            ] {
+                place_fixture(&fixtures.join(name), &folder.join(name)).expect("fixture");
+            }
+            folder.canonicalize().expect("folder")
+        })
+        .clone()
+}
+
+/// Puts `source` at `dest` without ever writing through `dest`, which may
+/// already be a hard link to `source`: copying onto it would truncate the
+/// committed fixture. A hard link that is already there is kept; anything
+/// else is replaced by a copy staged under a name of its own and renamed
+/// into place.
+fn place_fixture(source: &Path, dest: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(source, dest) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if same_file(source, dest)? {
+                return Ok(());
+            }
+        }
+        Err(_) => {}
+    }
+    let name = dest
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?
+        .to_string_lossy();
+    let staging = dest.with_file_name(format!(".{name}.{}.partial", std::process::id()));
+    let _ = std::fs::remove_file(&staging);
+    std::fs::copy(source, &staging)?;
+    std::fs::rename(&staging, dest)
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (std::fs::metadata(a)?, std::fs::metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+#[test]
+fn placing_a_fixture_never_writes_through_an_existing_link() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-place-fixture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(workspace.join("folder")).expect("workspace");
+    let source = workspace.join("photo.raf");
+    let dest = workspace.join("folder").join("photo.raf");
+    std::fs::write(&source, b"committed fixture").expect("source");
+
+    // The race of #276's review: another process linked it first.
+    std::fs::hard_link(&source, &dest).expect("link");
+    place_fixture(&source, &dest).expect("place over a link");
+    assert_eq!(
+        std::fs::read(&source).expect("source"),
+        b"committed fixture"
+    );
+    assert_eq!(std::fs::read(&dest).expect("dest"), b"committed fixture");
+
+    // A stale file of other contents is replaced, the source untouched.
+    std::fs::remove_file(&dest).expect("unlink");
+    std::fs::write(&dest, b"stale").expect("stale");
+    place_fixture(&source, &dest).expect("place over a stale file");
+    assert_eq!(
+        std::fs::read(&source).expect("source"),
+        b"committed fixture"
+    );
+    assert_eq!(std::fs::read(&dest).expect("dest"), b"committed fixture");
+
+    // Placing again leaves no staging file behind.
+    place_fixture(&source, &dest).expect("place again");
+    assert_eq!(
+        std::fs::read(&source).expect("source"),
+        b"committed fixture"
+    );
+    let names: Vec<_> = std::fs::read_dir(workspace.join("folder"))
+        .expect("folder")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["photo.raf"]);
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 fn wait_for_grid(ui: &mut Harness, library: &RefCell<LibraryController>, count: usize) {
@@ -6305,7 +6496,7 @@ fn culling(flag: Flag, rating: u8, color_label: ColorLabel) -> Culling {
 
 #[test]
 fn culling_keys_badges_undo_auto_advance_and_relaunch() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-culling-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -6483,7 +6674,7 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
 
 #[test]
 fn copy_paste_sync_before_after_and_grouped_undo() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-settings-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -6707,7 +6898,7 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
 #[test]
 fn reset_geometry_of_the_library_selection_is_one_library_step() {
     use image_domain::{CropRect, Geometry};
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!(
         "desktop-reset-geometry-library-check-{}",
         std::process::id()
@@ -6809,7 +7000,7 @@ fn reset_geometry_of_the_library_selection_is_one_library_step() {
 /// size, and an unedited one is the embedded thumbnail, byte for byte.
 #[test]
 fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-developed-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -7166,7 +7357,7 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
 
 #[test]
 fn filter_bar_filmstrip_and_filtered_sequence() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-filter-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -7378,7 +7569,7 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
 
 #[test]
 fn compare_keys_swap_pick_cull_and_filmstrip() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-compare-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -7581,7 +7772,7 @@ fn survey_keys_clicks_culling_removal_develop_and_back() {
     use crate::control::widgets;
     use slint::Model;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-survey-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -7954,7 +8145,7 @@ fn headless_compositor() -> Option<Arc<viewport_renderer::TiledCompositor>> {
 fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     use crate::control::widgets;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-panels-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -8613,7 +8804,7 @@ fn linked_compare_panes_glide_together() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-compare-ease-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -8692,7 +8883,7 @@ fn compare_swap_and_pick_with_linked_panes_on_the_develop_pool() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-compare-pool-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -9408,7 +9599,7 @@ fn finish_export(ui: &mut Harness, export: &RefCell<export::ExportController>) {
 
 #[test]
 fn export_dialog_validates_exports_in_the_background_and_remembers() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-export-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -9618,7 +9809,7 @@ fn exiftool_list(path: &Path, tag: &str) -> Option<Vec<String>> {
 fn export_writes_keywords_with_their_hierarchy_or_leaves_only() {
     use serde_json::json;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!(
         "desktop-export-keywords-check-{}",
         std::process::id()
@@ -9774,7 +9965,7 @@ fn export_writes_keywords_with_their_hierarchy_or_leaves_only() {
 fn commands_are_listed_and_drive_the_library_and_develop() {
     use serde_json::{Value, json};
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-commands-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -12046,7 +12237,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     use catalog_sqlite::EditCatalog;
     use develop_settings::{EditDocument, EditHistory, ProcessVersion, control};
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-process-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -12077,7 +12268,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
             let path = entry.expect("entry").path();
             if matches!(
                 path.extension().and_then(|extension| extension.to_str()),
-                Some("raf" | "pef")
+                Some("raf" | "pef" | "nef")
             ) {
                 let photo = edits.photo_for_source(&path).expect("photo");
                 edits.save(&photo, &document).expect("save");
@@ -12516,7 +12707,7 @@ fn splitters_resize_the_side_panel_and_filmstrip_per_view_and_are_remembered() {
     use i_slint_core::input::FocusReason;
     use i_slint_core::window::WindowInner;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-splitters-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -12874,7 +13065,7 @@ fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-splitter-refit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -12951,7 +13142,7 @@ fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
 fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen() {
     use crate::control::widgets;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!("desktop-info-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -13148,7 +13339,7 @@ impl library::describe::SidecarWriter for RecordingSidecars {
 fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
     use crate::control::widgets;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-describe-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -13370,7 +13561,7 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
             path.is_file()
                 && path
                     .extension()
-                    .is_some_and(|ext| ext == "raf" || ext == "pef")
+                    .is_some_and(|ext| ext == "raf" || ext == "pef" || ext == "nef")
         );
         assert!(last.keywords.iter().any(|keyword| keyword == "Denmark"));
     }
@@ -13509,7 +13700,7 @@ fn loupe_library(
     PathBuf,
     Vec<PhotoId>,
 ) {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-loupe-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -15075,7 +15266,7 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
     use serde_json::{Value, json};
     use slint::Model;
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-collections-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -15469,7 +15660,7 @@ fn smart_collections_counts_editor_and_undo() {
     use crate::control::widgets;
     use serde_json::{Value, json};
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-smart-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -15752,7 +15943,7 @@ fn keyword_tree_sidebar_dialogs_and_undo() {
     use crate::control::widgets;
     use serde_json::{Value, json};
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-keywords-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -16184,7 +16375,7 @@ fn ui_rollout_screenshots() {
     use i_slint_core::window::WindowInner;
     use serde_json::{Value, json};
 
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-rollout-shots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);

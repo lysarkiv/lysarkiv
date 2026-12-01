@@ -59,7 +59,7 @@ Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [--preset
                              [RAW_PATH | FOLDER]
        photo-workflow-desktop --commands
 
-Open a supported PEF or RAF file in the zoomable Develop view (a binned
+Open a supported NEF, PEF or RAF file in the zoomable Develop view (a binned
 draft appears first, then regional 1:2 and 1:1 tiles as you zoom), or a
 FOLDER in the Library. When no path is given, a source-checkout run opens the
 reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
@@ -1379,7 +1379,7 @@ mod tests {
             options(&["-psn_0_12345"]).expect("finder launch"),
             Some(default)
         );
-        for name in ["photo.pef", "photo.raf"] {
+        for name in ["photo.nef", "photo.pef", "photo.raf"] {
             assert_eq!(
                 options(&[name]).expect("argument"),
                 Some(LaunchOptions {
@@ -1469,7 +1469,7 @@ mod tests {
                     .is_none()
             );
         }
-        assert!(HELP.contains("PEF or RAF"));
+        assert!(HELP.contains("NEF, PEF or RAF"));
         assert!(HELP.contains("--catalog"));
         assert!(HELP.contains("Cmd-Z"));
     }

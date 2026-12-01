@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub fn pick_folder() -> Result<Option<PathBuf>, String> {
     choose(
         "Open",
-        "Choose a folder of PEF or RAF photos. Originals are only read.",
+        "Choose a folder of NEF, PEF or RAF photos. Originals are only read.",
         Choose::Folder { can_create: false },
         None,
     )

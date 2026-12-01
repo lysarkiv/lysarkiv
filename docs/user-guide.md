@@ -30,7 +30,7 @@ their menus and keys, as JSON.
 
 ## Opening photos and the catalog
 
-Photo Workflow Lab opens Fujifilm RAF and Pentax PEF files (see
+Photo Workflow Lab opens Fujifilm RAF, Nikon NEF and Pentax PEF files (see
 [Supported cameras and files](../README.md#supported-cameras-and-files)).
 
 - **File ▸ Open Folder…** (Cmd-O) or **File ▸ Open Recent** opens a folder
@@ -544,7 +544,8 @@ metadata: beside the grid in the Library (hidden at first), and as the
 Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
 **Capture**, the **Fujifilm Recipe** for a RAF (film simulation, grain,
 colour chrome, white balance and shift, tone, sharpness, noise reduction
-and dynamic range), **IPTC** when the file, its XMP sidecar or your edits
+and dynamic range) or the **Nikon Picture Control** for a NEF (its name,
+and the one a custom Picture Control is based on), **IPTC** when the file, its XMP sidecar or your edits
 have any, and **File**. Its **Collections** row lists the
 [collections](#collections) the photo is in.
 
@@ -586,7 +587,7 @@ lock file is ever changed, and nothing is written to this app's catalog
 until you click **Import**.
 
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
-   **dry run**: how many photos Lightroom has, how many are PEF and RAF
+   **dry run**: how many photos Lightroom has, how many are NEF, PEF and RAF
    (the formats this app opens), how many are other formats or virtual
    copies (both skipped), how many it found **on disk** by their full path,
    how many are **missing**, how many are new to this catalog and how many
@@ -866,7 +867,7 @@ catalog, so it survives a relaunch.
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
-| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
+| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). For the Nikon Z 50 it applies the distortion correction the camera records in the NEF (process 7 and later); other Nikon bodies have none yet. It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle; and **Grain**, film grain: **Amount**, **Size** and **Roughness** under its own sub-heading (both collapsed at first). A collapsed heading says when a vignette or grain is on. See [vignettes](#vignettes) and **Grain** below. |
 | **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, below Effects; the heading names the edited curves). See [Tone Curve](#tone-curve). |
 | **Colour Grading** | Tints the shadows, midtones and highlights, as Lightroom's Colour Grading and split toning: a row of **Shadows**, **Midtones**, **Highlights** and **Global** buttons chooses the range whose **Hue**, **Saturation** and **Luminance** show, then **Blending** and **Balance** (collapsed at first; the heading names the tinted ranges, such as "Shadows, Highlights"). See [Colour Grading](#colour-grading). |

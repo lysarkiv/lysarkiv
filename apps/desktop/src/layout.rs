@@ -873,7 +873,7 @@ pub fn install(
         Panel::Info,
         "Show Info",
         "Shows or hides the Info panel (#191): the current photo's camera, exposure, \
-         capture, Fujifilm recipe, IPTC and file metadata, with Edit Metadata (`info.edit`) \
+         capture, Fujifilm recipe or Nikon Picture Control, IPTC and file metadata, with Edit Metadata (`info.edit`) \
          for its descriptive fields (I; toggles without `shown`). In the grid it starts \
          hidden; in the Loupe it is the side panel (#190).",
     );

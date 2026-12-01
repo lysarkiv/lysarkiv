@@ -3184,13 +3184,14 @@ impl LibraryController {
         }
         match (&self.source, &self.status) {
             (None, _) => {
-                "Choose a source in the sidebar, or open a folder of PEF or RAF photos".to_owned()
+                "Choose a source in the sidebar, or open a folder of NEF, PEF or RAF photos"
+                    .to_owned()
             }
             (Some(Source::Folder(_)), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
-                "No PEF or RAF photos in this folder".to_owned()
+                "No NEF, PEF or RAF photos in this folder".to_owned()
             }
             (Some(Source::All), _) if self.rows.is_empty() => {
-                "The catalog has no photos yet: open a folder of PEF or RAF photos".to_owned()
+                "The catalog has no photos yet: open a folder of NEF, PEF or RAF photos".to_owned()
             }
             (Some(Source::Collection(id)), _) if self.rows.is_empty() => {
                 match self.collection(*id).map(|collection| collection.kind) {

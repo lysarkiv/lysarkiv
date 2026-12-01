@@ -5,6 +5,9 @@
 
 use super::limits::{MAX_IFD_ENTRIES, MAX_VALUE_BYTES};
 
+/// `SubIFDs` pointers followed (NEFs have two or three).
+const MAX_SUB_IFDS: usize = 16;
+
 pub(crate) const BYTE: u16 = 1;
 pub(crate) const ASCII: u16 = 2;
 pub(crate) const SHORT: u16 = 3;
@@ -74,6 +77,15 @@ impl<'a> Tiff<'a> {
         } else {
             u32::from_be_bytes(bytes)
         })
+    }
+
+    /// Signed rational at byte `at` (numerator, then denominator); a zero
+    /// denominator is `None`.
+    pub(crate) fn srational_at(&self, at: usize) -> Option<f64> {
+        let numerator = self.u32_at(at)? as i32;
+        let denominator = self.u32_at(at.checked_add(4)?)? as i32;
+        let value = f64::from(numerator) / f64::from(denominator);
+        (denominator != 0 && value.is_finite()).then_some(value)
     }
 
     /// IFD0, from the header's pointer.
@@ -149,9 +161,27 @@ impl<'a> Ifd<'a> {
         }
         self.tiff.ifd(entry.u32(0)?)
     }
+
+    /// The sub-IFDs an array of LONG or IFD pointers points at (TIFF's
+    /// `SubIFDs`), in order, up to [`MAX_SUB_IFDS`]; malformed ones are
+    /// skipped.
+    pub(crate) fn sub_ifds(&self, tag: u16) -> impl Iterator<Item = Ifd<'a>> + use<'a> {
+        let entry = self
+            .entry(tag)
+            .filter(|entry| matches!(entry.field_type, LONG | IFD));
+        let tiff = self.tiff;
+        let count = entry.map_or(0, |entry| entry.count.min(MAX_SUB_IFDS));
+        (0..count).filter_map(move |index| tiff.ifd(entry?.u32(index)?))
+    }
 }
 
 impl<'a> Entry<'a> {
+    /// The value bytes read as TIFF-laid-out data in the entry's byte
+    /// order, for binary records (offsets relative to the value's start).
+    pub(crate) fn as_tiff(&self) -> Tiff<'a> {
+        Tiff::with_order(self.data, self.little_endian)
+    }
+
     fn u16(&self, index: usize) -> Option<u16> {
         let at = index.checked_mul(2)?;
         Tiff::with_order(self.data, self.little_endian).u16_at(at)
@@ -320,6 +350,19 @@ pub(crate) mod build {
                     })
                     .collect(),
             }
+        }
+
+        /// A whole TIFF structure (header, then IFD0 of `fields`).
+        pub(crate) fn tiff(&self, mut fields: Vec<Field>) -> Vec<u8> {
+            let mut out = if self.little_endian {
+                b"II".to_vec()
+            } else {
+                b"MM".to_vec()
+            };
+            out.extend(self.u16(42));
+            out.extend(self.u32(8));
+            self.ifd(&mut out, 0, &mut fields);
+            out
         }
 
         /// Appends an IFD of `fields` (sorted by tag) at the end of `out`,

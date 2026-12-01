@@ -160,6 +160,19 @@ impl LensDistortion {
         (scale.is_finite() && scale > 0.0).then_some(Self { radial, scale })
     }
 
+    /// [`Self::new`] framed at the scale the camera recorded (Nikon's NEF
+    /// correction, #274) instead of the fill scale, so the canvas shows
+    /// what the camera's corrected JPEG shows. A recorded scale above the
+    /// fill scale would leave the canvas's edge without a source, so the
+    /// fill scale caps it; a non-finite or non-positive one is ignored.
+    pub fn with_scale(frame: (u32, u32), radial: [f64; 3], scale: f64) -> Option<Self> {
+        let mut lens = Self::new(frame, radial)?;
+        if scale.is_finite() && scale > 0.0 {
+            lens.scale = lens.scale.min(scale);
+        }
+        Some(lens)
+    }
+
     /// `k₁, k₂, k₃`, in half-diagonals.
     pub const fn radial(&self) -> [f64; 3] {
         self.radial
@@ -978,6 +991,24 @@ mod tests {
             let centre = warp.to_source((w * 0.5, h * 0.5)).expect("centre");
             assert!(close(centre, (w * 0.5, h * 0.5), 1e-9));
         }
+    }
+
+    /// A recorded scale replaces the fill scale while the canvas stays
+    /// covered, and is capped at the fill scale where it would not.
+    #[test]
+    fn a_recorded_scale_frames_tighter_but_never_past_the_frame() {
+        let radial = [-0.044, 0.0041, 0.0249];
+        let fill = LensDistortion::new(FRAME, radial).expect("a profile");
+        let tighter = LensDistortion::with_scale(FRAME, radial, 1.005).expect("a profile");
+        assert_eq!(tighter.radial(), fill.radial());
+        assert_eq!(tighter.scale(), 1.005);
+        assert!(tighter.scale() < fill.scale());
+        let wider = LensDistortion::with_scale(FRAME, radial, 1.2).expect("a profile");
+        assert_eq!(wider.scale(), fill.scale());
+        for bad in [f64::NAN, 0.0, -1.0] {
+            assert_eq!(LensDistortion::with_scale(FRAME, radial, bad), Some(fill));
+        }
+        assert_eq!(LensDistortion::with_scale(FRAME, [0.0; 3], 1.0), None);
     }
 
     /// The manual Distortion slider adds to the profile, and the profile

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::platform::Key;
 
-use super::{HEIGHT, Harness, WIDTH, grid_ids, wait_for_grid};
+use super::{HEIGHT, Harness, WIDTH, grid_ids, three_fixtures, wait_for_grid};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
 use crate::{HelpState, PresetImportState, install_library};
@@ -97,7 +97,7 @@ fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
 /// without a click first.
 #[test]
 fn closing_the_help_dialogs_gives_the_keyboard_back() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let presets =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");
     let workspace = std::env::temp_dir().join(format!("pwl255-help-focus-{}", std::process::id()));

@@ -1,6 +1,6 @@
 //! The only durable crate that owns `rawler` types.
 //!
-//! `raw-loader` decodes supported PEF and RAF files and develops them at
+//! `raw-loader` decodes supported NEF, PEF and RAF files and develops them at
 //! as-shot white balance into [`image_domain::WorkingLinearRgb`]. Every public
 //! type here is project-owned; `rawler`'s own types never cross this crate's
 //! boundary.
@@ -34,6 +34,7 @@ mod inspect;
 mod lens;
 mod metadata;
 mod mosaic;
+mod nef;
 mod options;
 mod raf;
 mod region;
@@ -56,7 +57,10 @@ pub use dynamic_range::{
 };
 pub use highlights::{HIGHLIGHT_ROLLOFF_START, HighlightMode};
 pub use inspect::{CaptureMetadata, EmbeddedPreview, ExposureTime, InspectOptions, RawInspection};
-pub use lens::{DistortionCorrection, EmbeddedLensData, RadialProfile, VignettingCorrection};
+pub use lens::{
+    DistortionCorrection, DistortionPolynomial, EmbeddedLensData, RadialProfile,
+    VignettingCorrection,
+};
 pub use metadata::{AspectRatio, CameraMetadata, ExifOrientation};
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
 pub use options::DevelopOptions;

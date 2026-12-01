@@ -1,11 +1,13 @@
 //! Read-only photo metadata for the Info panel (#191, phase 1): EXIF, the
-//! Fujifilm maker notes' recipe, embedded IPTC-IIM and XMP, and existing
-//! `.xmp` sidecars, into [`photo_metadata::PhotoDetails`].
+//! Fujifilm maker notes' recipe, the Nikon maker notes' Picture Control
+//! (#274), embedded IPTC-IIM and XMP, and existing `.xmp` sidecars, into
+//! [`photo_metadata::PhotoDetails`].
 //!
 //! Clean-room and bounded: tag ids come from the published EXIF 2.32
 //! (CIPA DC-008), TIFF 6.0, IPTC-IIM 4.2 and XMP (ISO 16684-1)
-//! specifications, and the Fujifilm maker-note ids from ExifTool's published
-//! FujiFilm tag table, checked against exiftool dumps used as a black box.
+//! specifications, and the Fujifilm and Nikon maker-note ids from
+//! ExifTool's published FujiFilm and Nikon tag tables, checked against
+//! exiftool dumps used as a black box.
 //! No exiftool, Exiv2 or LibRaw code is used. Every read is bounds-checked
 //! and capped ([`limits`]); malformed or oversized data reads as absent and
 //! never fails the inspection.
@@ -13,7 +15,8 @@
 mod fujifilm;
 mod iptc;
 mod jpeg;
-mod tiff;
+pub(crate) mod nikon;
+pub(crate) mod tiff;
 mod xmp;
 
 use std::path::{Path, PathBuf};
@@ -219,10 +222,11 @@ fn read_exif(tiff: Tiff<'_>) -> Exif<'_> {
             .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit())),
         gps: ifd0.sub_ifd(GPS_IFD).and_then(gps),
     };
-    let fujifilm = exif
+    let maker_note = exif
         .and_then(|ifd| ifd.entry(MAKER_NOTE))
-        .filter(|note| note.field_type == tiff::UNDEFINED)
-        .and_then(|note| fujifilm::recipe(note.data));
+        .filter(|note| note.field_type == tiff::UNDEFINED);
+    let fujifilm = maker_note.and_then(|note| fujifilm::recipe(note.data));
+    let nikon = maker_note.and_then(|note| nikon::picture_control(note.data));
     let descriptive = Descriptive {
         caption: text(Some(ifd0), IMAGE_DESCRIPTION),
         creators: text(Some(ifd0), ARTIST).into_iter().collect(),
@@ -240,6 +244,7 @@ fn read_exif(tiff: Tiff<'_>) -> Exif<'_> {
             exposure,
             capture,
             fujifilm,
+            nikon,
             ..PhotoDetails::default()
         },
         descriptive,
