@@ -6344,9 +6344,10 @@ fn nonzero_default(id: &str) -> Option<f64> {
         "detail.sharpen_detail" => Some(25.0),
         "detail.texture_threshold" | "detail.clarity_size" => Some(50.0),
         "lut.strength" | "lens.vignetting_roundness" => Some(100.0),
-        "lens.vignetting_midpoint" | "effects.vignette_midpoint" | "effects.vignette_feather" => {
-            Some(50.0)
-        }
+        "lens.vignetting_midpoint"
+        | "effects.vignette_midpoint"
+        | "effects.vignette_feather"
+        | "color_grading.blending" => Some(50.0),
         "lens.defringe_purple_hue_min" => Some(250.0),
         "lens.defringe_purple_hue_max" => Some(320.0),
         "lens.defringe_green_hue_min" => Some(90.0),
