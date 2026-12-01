@@ -117,8 +117,8 @@ pub struct PixelAt {
 /// controls; the Masks tool's overlay tints the display values last. A
 /// camera profile's (#254) scene step follows the lens gain; range masks
 /// read the exposed pixel before it, as the spatial stage's ranges and the
-/// colour range eyedropper do. The grain (#265), resolved for the pixels'
-/// size ([`Vignettes::grain_plan`]), offsets the display values after the
+/// colour range eyedropper do. The grain (#265), resolved for the pixel's
+/// size ([`Vignettes::grain_plans`]), offsets the display values after the
 /// painted vignette and before the overlay. With [`Vignettes::OFF`] and no
 /// grain the bytes are exactly [`final_pass_rgb8`]'s. The CPU twin of
 /// `tiled.wgsl`'s final pass.

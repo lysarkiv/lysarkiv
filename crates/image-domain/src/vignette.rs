@@ -28,7 +28,7 @@
 //! shape, the mask and the local exposure live in [`crate::mask`], for
 //! masked local adjustments (#198) to share.
 
-use crate::grain::{GrainField, GrainPlan};
+use crate::grain::{GrainField, GrainPlan, GrainPlans};
 use crate::local::{MaskFields, OverlayField};
 use crate::mask::{
     LocalExposure, MAX_DISTANCE, MaskedExposure, RadialMask, RadialShape, smoothstep,
@@ -512,7 +512,7 @@ pub struct Vignettes {
     pub overlay: Option<OverlayField>,
     /// Effects ▸ Grain (#265) in the stored frame, after the painted
     /// vignette and before the overlay; each view resolves it for its
-    /// pixel size ([`Self::grain_plan`]).
+    /// pixels' sizes ([`Self::grain_plans`]).
     pub grain: Option<GrainField>,
 }
 
@@ -529,10 +529,19 @@ impl Vignettes {
     /// The grain for pixels `footprint` stored pixels wide; `None` without
     /// grain or while the falloff view shows instead of the photo.
     pub fn grain_plan(&self, footprint: f64) -> Option<GrainPlan> {
-        if self.preview != FalloffPreview::Off {
-            return None;
-        }
-        self.grain.map(|grain| grain.plan(footprint))
+        self.grain_field().map(|grain| grain.plan(footprint))
+    }
+
+    /// [`Self::grain_plan`] for pixels all `footprint` stored pixels wide,
+    /// or (`None`) each its own (through a warp).
+    pub fn grain_plans(&self, footprint: Option<f64>) -> Option<GrainPlans> {
+        self.grain_field()
+            .map(|grain| GrainPlans::new(grain, footprint))
+    }
+
+    /// The grain's field, as [`Self::grain_plan`] shows it.
+    pub fn grain_field(&self) -> Option<GrainField> {
+        self.grain.filter(|_| self.preview == FalloffPreview::Off)
     }
 
     /// The falloff view's grey at a pixel, when it is on: the lens

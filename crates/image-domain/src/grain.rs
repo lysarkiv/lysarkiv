@@ -24,6 +24,14 @@
 //! size), always with the RMS the average would have ([`minified`]). At
 //! 1:1 and closer the field is evaluated as it is, so a 1:1 view and a
 //! full-size export show the same grain.
+//!
+//! The pixel size is each pixel's own: the map's local scale, `√|det J|`
+//! of output (or screen) pixels to stored pixels at the pixel's centre.
+//! Under an affine map that is one number for the frame; through a lens
+//! or keystone warp it changes across the frame, and each pixel takes its
+//! own ([`GrainPlans`]), so the grain at a stored point never depends on
+//! what else the view shows: a pan keeps it, and a 1:1 view of a warped
+//! photo shows the full-size export's grain.
 
 /// The grain's RMS in encoded display units (`0..=1`) at Amount 100, on
 /// mid grey, at 1:1: about 18 of 255 levels. Not calibrated against
@@ -46,15 +54,16 @@ pub const MINIFIED_AMPLITUDE: f32 = 1.7;
 /// [`MINIFIED_AMPLITUDE`].
 pub const MINIFIED_KNEE: f32 = 1.8;
 
-/// Floats in [`GrainPlan::uniform`]: four lattices of `[pitch, weight,
-/// seed low, seed high]`, then `[strength, lattices, 0, 0]`.
-pub const GRAIN_UNIFORM_LEN: usize = 20;
+/// Floats in [`GrainField::uniform`]: `[strength, pitch, roughness,
+/// footprint]`, then `[seed low, seed high, on, 0]`.
+pub const GRAIN_UNIFORM_LEN: usize = 8;
 
 /// The lattices a plan may blend: two per octave.
 const MAX_LATTICES: usize = 4;
 
 /// Coarser lattices than this many octaves above the grain show nothing a
-/// pixel could (their amplitude is below a thousandth).
+/// pixel could (their amplitude is below a thousandth). `tiled.wgsl`
+/// repeats it.
 const MAX_LEVELS: f32 = 12.0;
 
 /// `sqrt(3)`: the hashed values are uniform in `[-1, 1)`, of variance 1/3.
@@ -165,6 +174,61 @@ impl GrainField {
     }
 }
 
+impl GrainField {
+    /// The shader's uniform (see [`GRAIN_UNIFORM_LEN`]; all zeros is off),
+    /// which plans like [`Self::plan`] at each pixel: for pixels all
+    /// `footprint` stored pixels wide, or, with `None`, each pixel's own,
+    /// which the shader measures on its map (a warp).
+    pub fn uniform(&self, footprint: Option<f64>) -> [f32; GRAIN_UNIFORM_LEN] {
+        let footprint = footprint.map_or(0.0, |footprint| {
+            if footprint.is_finite() && footprint > 0.0 {
+                footprint as f32
+            } else {
+                1.0
+            }
+        });
+        [
+            self.strength,
+            self.pitch,
+            self.roughness,
+            footprint,
+            (self.seed & 0xffff) as f32,
+            (self.seed >> 16) as f32,
+            1.0,
+            0.0,
+        ]
+    }
+}
+
+/// A view's grain: one plan when all its pixels have the same footprint
+/// (an affine map), else the field, planned at each pixel for its own
+/// footprint (a warp).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GrainPlans {
+    Uniform(GrainPlan),
+    PerPixel(GrainField),
+}
+
+impl GrainPlans {
+    /// The plans for pixels `footprint` stored pixels wide, or (`None`)
+    /// each its own.
+    pub fn new(field: GrainField, footprint: Option<f64>) -> Self {
+        match footprint {
+            Some(footprint) => Self::Uniform(field.plan(footprint)),
+            None => Self::PerPixel(field),
+        }
+    }
+
+    /// The plan at a pixel; `footprint` measures its footprint and is only
+    /// called per pixel.
+    pub fn at(&self, footprint: impl FnOnce() -> f64) -> GrainPlan {
+        match self {
+            Self::Uniform(plan) => *plan,
+            Self::PerPixel(field) => field.plan(footprint()),
+        }
+    }
+}
+
 /// The RMS of a lattice of `pitch` averaged over pixels `footprint`
 /// stored pixels wide, relative to the 1:1 field's: 1 at 1:1 and closer.
 fn minified(pitch: f32, footprint: f32) -> f32 {
@@ -266,8 +330,8 @@ fn value(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// The grain at one pixel size: the lattices to sum and their weights.
-/// The CPU twin of `grain` in `tiled.wgsl`, which reads
-/// [`Self::uniform`].
+/// The CPU twin of `grain_noise` and `grain` in `tiled.wgsl`, which plan
+/// from [`GrainField::uniform`] at each pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrainPlan {
     strength: f32,
@@ -294,22 +358,6 @@ impl GrainPlan {
             .clamp(0.0, 1.0);
         let offset = self.strength * tonal_weight(luma) * self.noise_at(stored);
         shown.map(|channel| (channel + offset).clamp(0.0, 1.0))
-    }
-
-    /// The shader's uniform (see [`GRAIN_UNIFORM_LEN`]); all zeros is off.
-    pub fn uniform(&self) -> [f32; GRAIN_UNIFORM_LEN] {
-        let mut values = [0.0_f32; GRAIN_UNIFORM_LEN];
-        for (index, lattice) in self.lattices[..self.count].iter().enumerate() {
-            values[index * 4..index * 4 + 4].copy_from_slice(&[
-                lattice.pitch,
-                lattice.weight,
-                (lattice.seed & 0xffff) as f32,
-                (lattice.seed >> 16) as f32,
-            ]);
-        }
-        values[16] = self.strength;
-        values[17] = self.count as f32;
-        values
     }
 }
 
@@ -526,17 +574,29 @@ mod tests {
     }
 
     #[test]
-    fn the_uniform_carries_the_lattices() {
-        let plan = field(25.0, 50.0).plan(4.0);
-        let uniform = plan.uniform();
-        assert_eq!(uniform[17], 4.0);
-        assert_eq!(uniform[16], 0.5 * GRAIN_STRENGTH);
-        for lattice in 0..4 {
-            let seed = uniform[lattice * 4 + 2] as u32 | ((uniform[lattice * 4 + 3] as u32) << 16);
-            assert_eq!(seed, plan.lattices[lattice].seed);
+    fn the_uniform_carries_the_field_and_the_footprint() {
+        let grain = field(25.0, 50.0);
+        let uniform = grain.uniform(Some(4.0));
+        assert_eq!(uniform[..4], [0.5 * GRAIN_STRENGTH, grain.pitch, 0.5, 4.0]);
+        assert_eq!(uniform[4] as u32 | ((uniform[5] as u32) << 16), SEED);
+        assert_eq!(uniform[6], 1.0);
+        // Each pixel its own: 0; a nonsensical footprint is 1:1.
+        assert_eq!(grain.uniform(None)[3], 0.0);
+        assert_eq!(grain.uniform(Some(f64::NAN))[3], 1.0);
+    }
+
+    /// A view's plans: one for every pixel, or each pixel's own, which is
+    /// the 1:1 plan wherever the pixels are no larger than stored pixels.
+    #[test]
+    fn per_pixel_plans_follow_each_footprint() {
+        let grain = field(0.0, 50.0);
+        let uniform = GrainPlans::new(grain, Some(2.0));
+        assert_eq!(uniform.at(|| unreachable!()), grain.plan(2.0));
+        let each = GrainPlans::new(grain, None);
+        assert_eq!(each.at(|| 3.0), grain.plan(3.0));
+        for footprint in [0.0, 0.4, 0.999, 1.0] {
+            assert_eq!(each.at(|| footprint), grain.plan(1.0));
         }
-        let smooth = field(25.0, 0.0).plan(1.0).uniform();
-        assert_eq!(smooth[17], 1.0);
-        assert_eq!(&smooth[4..16], &[0.0; 12]);
+        assert_ne!(each.at(|| 1.5), grain.plan(1.0));
     }
 }

@@ -951,7 +951,7 @@ black and white, laid on the finished picture after the tone and colour
 sliders, the curve, the LUT and the vignette, so they do not change its
 look. The grain belongs to the photo: the same photo always gets the same
 grain, at 100 % it is exactly the grain the export has, and it does not
-crawl when you pan or zoom. At Fit, in thumbnails and in a smaller export
+crawl when you pan or zoom, with perspective and lens corrections too. At Fit, in thumbnails and in a smaller export
 it is the same grain seen from further away, finer and softer, as a print
 of a grainy negative looks when you step back. Click **Grain** to open or
 close its sliders; closed, it shows the Amount. A Lightroom preset's

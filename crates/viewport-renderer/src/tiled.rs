@@ -41,8 +41,8 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    CameraProfile, ClarityBase, ClarityPlacement, DefringeKernel, GrainPlan, LocalDetail,
-    LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap,
+    CameraProfile, ClarityBase, ClarityPlacement, DefringeKernel, GrainPlan, GrainPlans,
+    LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap,
     SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
 };
 
@@ -292,11 +292,28 @@ impl ComposeView {
             .fold(0.0_f64, f64::max)
     }
 
-    /// The grain (#265) for this view's pixels: one footprint for the
-    /// frame, [`Self::stored_per_screen`], so the shader and the CPU twin
-    /// agree and a pan never changes it.
-    pub fn grain_plan(&self) -> Option<GrainPlan> {
-        self.vignettes.grain_plan(self.stored_per_screen())
+    /// The grain (#265) for this view's pixels, each planned for its own
+    /// footprint, the map's local scale at its centre: one number under an
+    /// affine map, and through a warp each pixel's, so the grain at a
+    /// stored point never depends on the rest of the view (a pan keeps it)
+    /// and a 1:1 view of a warp shows the export's grain.
+    pub fn grain_plans(&self) -> Option<GrainPlans> {
+        self.vignettes.grain_plans(self.grain_footprint())
+    }
+
+    /// The grain's plan at the screen pixel centred on `centre`, as the
+    /// shader plans it.
+    pub fn grain_plan_at(&self, centre: (f64, f64)) -> Option<GrainPlan> {
+        self.grain_plans()
+            .map(|grain| grain.at(|| self.screen_to_stored.scale_at(centre)))
+    }
+
+    /// The footprint every pixel shares under an affine map; `None`
+    /// through a warp, where each pixel has its own.
+    pub fn grain_footprint(&self) -> Option<f64> {
+        self.screen_to_stored
+            .affine()
+            .map(|_| self.screen_to_stored.scale_at((0.0, 0.0)))
     }
 
     /// The shader's frame map: the affine rows, then the warp's homography,
@@ -2370,9 +2387,9 @@ impl TiledCompositor {
             frame[PROFILE_AT..PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN]
                 .copy_from_slice(&profile.uniform());
         }
-        if let Some(grain) = view.grain_plan() {
+        if let Some(grain) = view.vignettes.grain_field() {
             frame[GRAIN_AT..GRAIN_AT + image_domain::GRAIN_UNIFORM_LEN]
-                .copy_from_slice(&grain.uniform());
+                .copy_from_slice(&grain.uniform(view.grain_footprint()));
         }
         let profile_view = view
             .profile
@@ -3277,7 +3294,7 @@ fn compose_reference_rows(
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
     let prepared = view.tone.prepare();
     let curves = view.curves.map(|curves| curves.table());
-    let grain = view.grain_plan();
+    let grain = view.grain_plans();
     for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -3361,7 +3378,10 @@ fn compose_reference_rows(
                     shown = vignette.apply_display(shown, centre);
                 }
                 if let (Some(grain), Some(stored)) = (&grain, stored) {
-                    shown = grain.apply(shown, stored);
+                    // As `grain_plan_at`, with the view's plans made once.
+                    shown = grain
+                        .at(|| view.screen_to_stored.scale_at(centre))
+                        .apply(shown, stored);
                 }
                 if let (Some(overlay), Some(stored)) = (view.vignettes.overlay, stored) {
                     shown = overlay.apply(shown, stored, scene);

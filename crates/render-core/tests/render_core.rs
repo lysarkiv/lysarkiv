@@ -1103,9 +1103,10 @@ fn renders_sample_the_framing_map(geometry: Geometry, window: PixelRect) {
 
 /// [`renders_sample_the_framing_map`] for any `settings`, with the
 /// vignettes (#189) at each output pixel's developed-frame and framed
-/// points.
+/// points, and the grain (#265) as the Develop view plans it at 1:1 on
+/// `window`.
 fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRect) {
-    use viewport_renderer::{PixelAt, final_pass_at_rgb8};
+    use viewport_renderer::{ComposeView, PixelAt, final_pass_at_rgb8};
     let Some(path) = fixture(PEF) else { return };
     let geometry = settings.adjustments.geometry;
     let request = RenderRequest {
@@ -1179,6 +1180,27 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
         Some([0.0, 0.0, f64::from(fw), f64::from(fh)]),
         source.metadata().grain_seed(),
     );
+    // The Develop view at 1:1 showing `window` of the output.
+    let develop_view = ComposeView {
+        width: window.width,
+        height: window.height,
+        screen_to_stored: to_stored.after([
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            f64::from(window.x),
+            f64::from(window.y),
+        ]),
+        exposure_scale: stages.final_pass.exposure_scale,
+        tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        curves: None,
+        vignettes,
+        profile: None,
+    };
     let mut worst = 0_u8;
     for y in 0..window.height {
         for x in 0..window.width {
@@ -1216,7 +1238,9 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
                     frame,
                 },
                 None,
-                None,
+                develop_view
+                    .grain_plan_at((f64::from(x) + 0.5, f64::from(y) + 0.5))
+                    .as_ref(),
             );
             let at = ((y * window.width + x) * 3) as usize;
             for (got, want) in rendered.rgb[at..at + 3].iter().zip(expected) {
@@ -1225,6 +1249,50 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
         }
     }
     assert!(worst <= 1, "straightened render differs by {worst}");
+}
+
+/// Film grain (#265) through a keystone and a lens correction: each
+/// output pixel's grain is planned for its own footprint, the map's local
+/// scale there, as the Develop view plans it, so a 1:1 window of the
+/// export is the Develop view's 1:1 grain (at two places, one where the
+/// warp magnifies and one where it does not), and two overlapping windows
+/// show the same pixels where they overlap, as two pan positions do.
+#[test]
+fn warped_grain_at_one_to_one_is_the_develop_views() {
+    let Some(path) = fixture(PEF) else { return };
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.geometry = Geometry {
+        perspective_vertical: -80.0,
+        perspective_horizontal: 40.0,
+        distortion: -50.0,
+        ..Geometry::default()
+    };
+    settings.adjustments.light.exposure_ev = 0.5;
+    settings.adjustments.effects.grain_amount = 100.0;
+    settings.adjustments.effects.grain_size = 0.0;
+    settings.adjustments.effects.grain_roughness = 50.0;
+    renders_sample_the_framing_map_of(&settings, PixelRect::new(40, 30, 220, 160));
+    renders_sample_the_framing_map_of(&settings, PixelRect::new(1500, 1000, 220, 160));
+
+    let window = |x, y| {
+        render_ok(
+            &path,
+            &RenderRequest {
+                crop: Some(PixelRect::new(x, y, 240, 180)),
+                ..RenderRequest::for_settings(&settings).expect("settings")
+            },
+        )
+        .rgb
+    };
+    let (first, second) = (window(100, 100), window(220, 190));
+    for y in 90..180 {
+        let from = (y * 240 + 120) * 3;
+        let at = ((y - 90) * 240) * 3;
+        assert!(
+            first[from..from + 120 * 3] == second[at..at + 120 * 3],
+            "row {y}"
+        );
+    }
 }
 
 /// Downsized straightened renders average several samples per pixel; the

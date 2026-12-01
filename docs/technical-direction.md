@@ -2793,9 +2793,24 @@ off), **Size** (0…100, default 25) and **Roughness** (0…100, default 50).
   value noise. So Fit, thumbnails and a reduced export show a finer, softer
   version of the same grain rather than full-strength noise at screen
   pixels, and panning or zooming never makes it swim: it is anchored in the
-  photo, not the screen. The viewport passes its screen footprint
-  (`stored_per_screen`), render-core the output's (the step of an
-  axis-aligned export, the stored-per-output scale of a rotated one).
+  photo, not the screen. The footprint is each pixel's own: the local
+  scale `√|det J|` of its screen (or output) to stored map at its centre.
+  Under an affine map (zoom, rotation, straighten, crop) that is one
+  number, passed to the shader in the uniform; through a lens or keystone
+  warp (#121) it changes across the frame, and both the shader and the
+  CPU twins measure it per pixel by central differences half a pixel
+  either side (`SourceMap::scale_at`; the shader calls `stored_at` four
+  times, since `dpdx`/`dpdy` give one value per 2×2 quad and need uniform
+  control flow, and the fragment has already discarded by then) and plan
+  the octaves from it (`GrainPlans`, `grain_noise` in `tiled.wgsl`). A
+  frame-wide footprint, such as the densest over the visible part, would
+  redraw the grain on every pan of a keystoned photo and make a warped
+  export differ from its 1:1 view; per pixel, the grain at a stored point
+  depends only on the map there, so panning keeps it and a 1:1 view of a
+  warped photo shows the full-size export's grain (`warped_grain_*` tests
+  in viewport-renderer and render-core). The cost is within the noise of
+  a loaded machine: a 2560×1600 warped compose and a warped 10 MP export
+  take as long as before.
 - **Exactly off at 0.** At Amount 0 no field exists and the pass is the
   same code path as before: every pinned hash is unchanged and no process
   bump is needed. Settings schema 22 records the controls (see the schema

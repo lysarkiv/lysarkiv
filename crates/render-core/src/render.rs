@@ -636,20 +636,6 @@ struct SpatialPass<'a> {
     plane: &'a SpatialPlane,
 }
 
-/// Plane pixels per output pixel of `to_stored`: for a warp, the most on a
-/// grid over the output, as the Develop view measures its screen pixels
-/// (`ComposeView::stored_per_screen`).
-fn stored_per_output(to_stored: &SourceMap, output: Dimensions) -> f64 {
-    let (width, height) = (f64::from(output.width()), f64::from(output.height()));
-    match to_stored {
-        SourceMap::Affine(_) => to_stored.scale_at((0.0, 0.0)),
-        SourceMap::Warp(_) => (0..=4)
-            .flat_map(|j| (0..=4).map(move |i| (f64::from(i) / 4.0, f64::from(j) / 4.0)))
-            .map(|(u, v)| to_stored.scale_at((width * u, height * v)))
-            .fold(0.0_f64, f64::max),
-    }
-}
-
 /// Develops `plan.develop` in parallel strips, area-averages it to a plane
 /// of `stored_output` (plus any 1:1 spatial margin) in scene-linear light,
 /// and finishes each output row (linear stage, spatial stage, final pass,
@@ -1257,9 +1243,14 @@ fn develop_rotated_to_rgb8(
     let vignettes = plan.vignettes(source, &final_pass);
     let no_vignettes = vignettes == Vignettes::OFF;
     let curves = final_pass.curves.map(|curves| curves.table());
-    // The grain (#265) for output pixels of the densest part of the map.
-    let grain =
-        vignettes.grain_plan(stored_per_output(&to_stored, output) * f64::from(source.factor()));
+    // The grain (#265) for each output pixel's own footprint (one for the
+    // frame unless it warps), as the Develop view plans it.
+    let factor = f64::from(source.factor());
+    let grain = vignettes.grain_plans(
+        to_stored
+            .affine()
+            .map(|_| to_stored.scale_at((0.0, 0.0)) * factor),
+    );
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
@@ -1282,6 +1273,7 @@ fn develop_rotated_to_rgb8(
                     );
                 }
                 let centre = (x as f64 + 0.5, row as f64 + 0.5);
+                let grain = grain.map(|grain| grain.at(|| to_stored.scale_at(centre) * factor));
                 final_pass_at_rgb8(
                     pixel,
                     final_pass.exposure_scale,

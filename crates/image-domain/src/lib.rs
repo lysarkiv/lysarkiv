@@ -76,8 +76,8 @@ pub use frame_request::FrameRequest;
 pub use frame_session::{FrameSession, FrameSessionError};
 pub use geometry::{CropRect, Geometry};
 pub use grain::{
-    GRAIN_STRENGTH, GRAIN_UNIFORM_LEN, Grain, GrainField, GrainPlan, MINIFIED_AMPLITUDE,
-    MINIFIED_KNEE, SIZE_PER_OCTAVE, mix32,
+    GRAIN_STRENGTH, GRAIN_UNIFORM_LEN, Grain, GrainField, GrainPlan, GrainPlans,
+    MINIFIED_AMPLITUDE, MINIFIED_KNEE, SIZE_PER_OCTAVE, mix32,
 };
 pub use guides::{
     CONSISTENT_DEGREES, Guide, GuideAxis, GuideError, GuidedSolution, MAX_GUIDES_PER_AXIS,

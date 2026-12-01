@@ -2260,6 +2260,113 @@ fn film_grain_matches_the_cpu_reference_in_every_view() {
     }
 }
 
+/// Film grain (#265) through a keystone and a lens correction at 1:1:
+/// each pixel's grain is planned for that pixel's own footprint, so two
+/// pan positions show the same grain over the stored pixels both show, on
+/// the CPU and on the GPU, although the densest part of each view, which
+/// the views supersample for, differs.
+#[test]
+fn warped_grain_stays_put_while_panning() {
+    let (width, height) = (320_u32, 240_u32);
+    let flat = Layer {
+        width,
+        height,
+        packed: pack_rgba16f(&vec![[0.18, 0.2, 0.22]; (width * height) as usize]),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, f64::from(width), f64::from(height)],
+        },
+    };
+    let warp = Warp::new(
+        (width, height),
+        Tilt::from_sliders(-90.0, 60.0),
+        [radial_k1(-60.0), 0.0, 0.0],
+    )
+    .expect("a warp");
+    let grain = Grain {
+        amount: 100.0,
+        size: 0.0,
+        roughness: 50.0,
+    };
+    let view = |origin: (f64, f64)| ComposeView {
+        width: 160,
+        height: 120,
+        screen_to_stored: SourceMap::Warp(warp.after([1.0, 0.0, 0.0, 1.0, origin.0, origin.1])),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        curves: None,
+        vignettes: Vignettes {
+            grain: grain.field(0x2650_0265),
+            ..Vignettes::OFF
+        },
+        profile: None,
+    };
+    let shift = (120_usize, 100_usize);
+    let (first, second) = (view((0.0, 0.0)), view((shift.0 as f64, shift.1 as f64)));
+    // The densest parts differ: one footprint per view would change the
+    // grain everywhere.
+    let (dense, other) = (first.stored_per_screen(), second.stored_per_screen());
+    assert!(
+        dense.max(other) > 1.2 && (dense / other - 1.0).abs() > 0.05,
+        "{dense} {other}"
+    );
+    let overlap = |a: &[u8], b: &[u8], what: &str| {
+        let mut worst = 0;
+        let mut shown = 0;
+        for y in shift.1..120 {
+            for x in shift.0..160 {
+                let at = (y * 160 + x) * 4;
+                let from = ((y - shift.1) * 160 + x - shift.0) * 4;
+                for channel in 0..3 {
+                    worst = worst.max(a[at + channel].abs_diff(b[from + channel]));
+                }
+                shown += usize::from(a[at] != 0);
+            }
+        }
+        assert!(shown > 400, "{what}: the overlap shows the photo");
+        assert!(worst <= 1, "{what}: the grain moved by {worst}");
+    };
+    let planes = [flat.reference()];
+    let (cpu_first, cpu_second) = (
+        compose_reference(&first, &planes),
+        compose_reference(&second, &planes),
+    );
+    overlap(&cpu_first, &cpu_second, "CPU");
+    let plain = ComposeView {
+        vignettes: Vignettes::OFF,
+        ..first
+    };
+    assert_ne!(
+        cpu_first,
+        compose_reference(&plain, &planes),
+        "the grain shows"
+    );
+
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping the GPU: no compatible adapter");
+        return;
+    };
+    let gpu_flat = upload(&compositor, &flat);
+    let draws = [TileDraw {
+        plane: &gpu_flat,
+        placement: flat.placement,
+        correction: None,
+    }];
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let (gpu_first, gpu_second) = (compose(&first), compose(&second));
+    assert_close(&gpu_first, &cpu_first, "first view");
+    assert_close(&gpu_second, &cpu_second, "second view");
+    overlap(&gpu_first, &gpu_second, "GPU");
+}
+
 #[test]
 fn tiles_with_halos_compose_exactly_like_one_whole_plane() {
     let Some(compositor) = compositor() else {
