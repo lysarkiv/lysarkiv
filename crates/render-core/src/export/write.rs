@@ -95,6 +95,11 @@ pub(crate) fn place(
     taken: &HashSet<PathBuf>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Placed, ExportError> {
+    // Held until the temporary file is renamed or removed: quitting (#234)
+    // waits for it, or the export is skipped if the app is already quitting.
+    let Some(_writing) = crate::writes::WRITES.enter() else {
+        return Err(ExportError::Cancelled);
+    };
     let mut temp = write_temp(destination, bytes)?;
     if cancelled() {
         return Err(ExportError::Cancelled);

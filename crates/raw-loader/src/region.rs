@@ -24,6 +24,7 @@
 //!   area are never read.
 
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 
 use rawler::imgop::sensor::bayer::Demosaic;
 use rawler::imgop::sensor::bayer::ppg::PPGDemosaic;
@@ -212,10 +213,21 @@ impl MosaicSource {
     /// aberration here, once (#167), so every develop and bin reads the
     /// corrected samples. A `camera` that is already corrected is retained
     /// as is.
-    pub fn with_options(
+    pub fn with_options(camera: CameraRaw, options: DevelopOptions) -> Result<Self, DevelopError> {
+        Self::with_options_cancellable(camera, options, None)
+    }
+
+    /// [`Self::with_options`], returning [`DevelopError::Cancelled`] once
+    /// `cancel` is set (#234): it is checked before and between the batches
+    /// of the lateral chromatic aberration correction, the long loop here.
+    pub fn with_options_cancellable(
         mut camera: CameraRaw,
         options: DevelopOptions,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Self, DevelopError> {
+        if crate::decoder::cancelled(cancel) {
+            return Err(DevelopError::Cancelled);
+        }
         let highlights = options.highlights;
         let mosaic = camera.cfa_mosaic()?;
         let layout = match mosaic.pattern_size() {
@@ -252,7 +264,7 @@ impl MosaicSource {
         if let Some(shift) = &lateral_chromatic
             && !camera.chromatic_corrected
         {
-            shift.apply(&mut camera)?;
+            shift.apply(&mut camera, cancel)?;
         }
         let (calibration, xtrans_offsets) = match layout {
             CfaLayout::Bayer => (

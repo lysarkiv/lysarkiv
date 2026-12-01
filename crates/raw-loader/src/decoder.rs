@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rawler::RawImage;
 use rawler::decoders::RawDecodeParams;
@@ -68,8 +69,28 @@ impl RawDecoder {
     /// case-insensitively; every other extension is rejected before any file
     /// content is read.
     pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
+        self.decode_with(path, None)
+    }
+
+    /// [`Self::decode`], returning [`RawDecodeError::Cancelled`] once
+    /// `cancel` is set (#234). `rawler`'s decompression is one call that
+    /// cannot be interrupted, so `cancel` is checked before the file is
+    /// read and between the decoder's stages.
+    pub fn decode_with(
+        &self,
+        path: impl AsRef<Path>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<CameraRaw, RawDecodeError> {
         let path = path.as_ref();
+        let checkpoint = || {
+            if cancelled(cancel) {
+                Err(RawDecodeError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
         supported_extension(path)?;
+        checkpoint()?;
 
         let source = RawSource::new(path).map_err(|source| RawDecodeError::Io {
             path: path.to_path_buf(),
@@ -84,10 +105,12 @@ impl RawDecoder {
         }
         let decoder = contain_panic(path, || rawler::get_decoder(&source))?
             .map_err(|source| classify_rawler_error(source, path))?;
+        checkpoint()?;
         let raw = contain_panic(path, || {
             decoder.raw_image(&source, &RawDecodeParams::default(), false)
         })?
         .map_err(|source| classify_rawler_error(source, path))?;
+        checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
         // read still develops, shown as stored and denoised as base ISO.
         let exif = decoder
@@ -136,6 +159,11 @@ impl RawDecoder {
 
 /// Rejects every extension except `.pef` and `.raf` (case-insensitive)
 /// before any file content is read.
+/// Whether `cancel` is set.
+pub(crate) fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+}
+
 pub(crate) fn supported_extension(path: &Path) -> Result<(), RawDecodeError> {
     let extension = path
         .extension()
@@ -182,6 +210,8 @@ pub enum RawDecodeError {
     /// The decoded frame's metadata did not satisfy this crate's domain
     /// invariants (for example, dimensions too large to be addressable).
     InvalidDomain(DomainError),
+    /// The decode was cancelled ([`RawDecoder::decode_with`]).
+    Cancelled,
 }
 
 impl RawDecodeError {
@@ -199,6 +229,7 @@ impl RawDecodeError {
             Self::Malformed { message, .. } if is_truncation(message) => "file truncated",
             Self::Malformed { .. } => "file corrupt",
             Self::InvalidDomain(_) => "invalid image data",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -231,6 +262,7 @@ impl fmt::Display for RawDecodeError {
                 path.display()
             ),
             Self::InvalidDomain(source) => write!(formatter, "invalid decoded RAW: {source}"),
+            Self::Cancelled => write!(formatter, "RAW decode cancelled"),
         }
     }
 }

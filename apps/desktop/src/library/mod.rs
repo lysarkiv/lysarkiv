@@ -2208,17 +2208,36 @@ impl LibraryController {
     /// The window's callbacks keep the controller alive, so dropping a
     /// handle is not enough.
     pub fn shutdown(&mut self) {
+        crate::quit::join(self.stop_threads());
+    }
+
+    /// Tells every background task to stop and hands over its threads
+    /// without waiting (#234); quitting waits a short grace for them and
+    /// leaves the rest (see [`crate::quit`]).
+    pub fn stop_threads(&mut self) -> crate::quit::Threads {
         offline::standin_slot().set(None);
-        self.offline.take();
-        if let Some(mut task) = self.lightroom_thumbnails.take() {
-            task.shutdown();
+        let mut threads = Vec::new();
+        if let Some(offline) = self.offline.take() {
+            threads.extend(offline.stop_threads());
         }
-        self.survey.shutdown();
-        self.renderer.take();
-        self.loader.take();
-        self.index.take();
+        if let Some(mut task) = self.lightroom_thumbnails.take() {
+            threads.extend(task.stop_threads());
+        }
+        threads.extend(self.survey.stop_threads());
+        if let Some(mut renderer) = self.renderer.take() {
+            threads.extend(renderer.stop_threads());
+        }
+        if let Some(mut loader) = self.loader.take() {
+            threads.extend(loader.stop_threads());
+        }
+        if let Some(mut index) = self.index.take() {
+            threads.extend(index.stop_threads());
+        }
         self._volume_observer.take();
-        self.volumes.take();
+        if let Some(mut volumes) = self.volumes.take() {
+            threads.extend(volumes.stop_threads());
+        }
+        threads
     }
 
     /// The offline previews' pass plans again: culling, collections,
