@@ -456,10 +456,11 @@ component MaskRow inherits Rectangle {
 }
 
 component MaskHeading inherits Text {
-    height: Metrics.section-heading-height;
+    height: Metrics.group-heading-height;
     color: Palette.muted;
     font-size: Metrics.font-sm;
     font-weight: Metrics.weight-strong;
+    letter-spacing: Metrics.heading-tracking;
     vertical-alignment: center;
     accessible-role: text;
     accessible-label: self.text;

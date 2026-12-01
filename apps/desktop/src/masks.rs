@@ -124,6 +124,7 @@ fn mask_row(
         id: id.into(),
         label: label.into(),
         short_label: label.into(),
+        track: crate::edits::slider_track(id).into(),
         section: section.into(),
         heading: -1,
         heading_id: section.to_lowercase().into(),

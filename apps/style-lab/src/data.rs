@@ -33,12 +33,18 @@ fn value_of(spec: &ControlSpec) -> f32 {
         .map_or(spec.default, |(_, value)| *value)
 }
 
-fn track_of(spec: &ControlSpec) -> &'static str {
+/// The slider's track, as the app names them (`edits::slider_track`): a
+/// mixer band's Hue is "hue-<band>".
+fn track_of(spec: &ControlSpec) -> String {
     match spec.id {
-        ControlId::TEMPERATURE => "temp",
-        ControlId::TINT => "tint",
-        id if id.as_str().ends_with("_hue") && spec.section == Section::ColorMixer => "hue",
-        _ => "plain",
+        ControlId::TEMPERATURE => "temp".into(),
+        ControlId::TINT => "tint".into(),
+        id if spec.section == Section::ColorMixer => id
+            .as_str()
+            .strip_prefix("color_mixer.")
+            .and_then(|rest| rest.strip_suffix("_hue"))
+            .map_or_else(|| "plain".into(), |band| format!("hue-{band}")),
+        _ => "plain".into(),
     }
 }
 

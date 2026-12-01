@@ -1,7 +1,7 @@
 // The Develop panel's slider (#106), shared by the panel, the crop panel
 // (#177) and the spot tool, so they need not import each other.
 
-import { Metrics, Palette } from "theme.slint";
+import { Metrics, Motion, Palette } from "theme.slint";
 import { FocusRing } from "button.slint";
 
 // A bipolar slider that reports a whole interaction: `changed` while the
@@ -12,6 +12,12 @@ import { FocusRing } from "button.slint";
 // (or of the slider) `preview(false)`, so a drag without it shows the photo
 // (#197); a `preview-hint` shows above the slider after a moment's hover
 // (#143).
+//
+// Sliders B (#264): a slim track that lightens under the pointer, a neutral
+// fill from the default (centre-out on a bipolar slider) and the default's
+// tick, and a small knob that grows under the pointer or while dragged. It
+// follows the pointer exactly: only its size and colour ease. A `track`
+// whose colour is its meaning draws coloured, without a fill.
 export component DevelopSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -20,26 +26,71 @@ export component DevelopSlider inherits Rectangle {
     in property <float> step: 0.1;
     in property <bool> enabled: true;
     in property <bool> previewable: false;
-    // A hue from 0° to 360° (#267): the track shows the hues, red to red,
-    // and has no fill.
-    in property <bool> hue-track: false;
+    // The track (ControlRow.track): "" plain; "temp" cool to warm; "tint"
+    // green to magenta; "hue" every hue, red to red (Colour Grading's,
+    // #267); "hue-red" … "hue-magenta" a band's or a primary's hue, from
+    // its neighbour on one side through it to the other's.
+    in property <string> track: "";
     // What an Alt/Option-drag previews, shown while hovering ("" for none).
     in property <string> preview-hint: "";
+    // The style lab's state table (apps/style-lab) forces these.
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
     callback changed(float);
     callback released();
     callback reset();
     callback preview(bool);
+    // The knob's centre, as drawn, for the style lab's feel bench.
+    out property <length> knob-centre: knob.x + knob.width / 2;
     // Focused by Tab or moved by an arrow key since the last click.
     property <bool> keyboard-focus: false;
 
-    property <length> handle-size: Metrics.slider-handle-size;
-    property <length> travel: max(1px, root.width - root.handle-size);
+    // `enabled` as last changed, for the knob's and the track's eases. A
+    // ControlRow re-sends `enabled` with each value it carries, and an
+    // eased property that read it would restart with every drag step
+    // (#264); a change handler passes on real changes alone.
+    property <bool> live: true;
+    init => { self.live = self.enabled; }
+    changed enabled => { self.live = self.enabled; }
+    property <bool> hovered: (touch.has-hover && root.live) || root.show-hover;
+    property <bool> pressed: touch.pressed || root.show-pressed;
+    property <bool> coloured: root.track != "";
+    // Room for the largest knob at either end, so the track never moves.
+    property <length> reach: Metrics.slider-knob-hover;
+    property <length> travel: max(1px, root.width - root.reach);
     property <float> span: max(0.000001, root.maximum - root.minimum);
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
     property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
     property <float> pressed-value;
     property <bool> previewing: false;
     property <bool> hint-due: false;
+    // A band's hue track: its neighbour on the left, itself, its
+    // neighbour on the right (as Lightroom's band Hue sliders run).
+    property <color> hue-start: root.track == "hue-red" ? Palette.mixer-magenta
+        : root.track == "hue-orange" ? Palette.mixer-red
+        : root.track == "hue-yellow" ? Palette.mixer-orange
+        : root.track == "hue-green" ? Palette.mixer-yellow
+        : root.track == "hue-aqua" ? Palette.mixer-green
+        : root.track == "hue-blue" ? Palette.mixer-aqua
+        : root.track == "hue-purple" ? Palette.mixer-blue
+        : Palette.mixer-purple;
+    property <color> hue-mid: root.track == "hue-red" ? Palette.mixer-red
+        : root.track == "hue-orange" ? Palette.mixer-orange
+        : root.track == "hue-yellow" ? Palette.mixer-yellow
+        : root.track == "hue-green" ? Palette.mixer-green
+        : root.track == "hue-aqua" ? Palette.mixer-aqua
+        : root.track == "hue-blue" ? Palette.mixer-blue
+        : root.track == "hue-purple" ? Palette.mixer-purple
+        : Palette.mixer-magenta;
+    property <color> hue-end: root.track == "hue-red" ? Palette.mixer-orange
+        : root.track == "hue-orange" ? Palette.mixer-yellow
+        : root.track == "hue-yellow" ? Palette.mixer-green
+        : root.track == "hue-green" ? Palette.mixer-aqua
+        : root.track == "hue-aqua" ? Palette.mixer-blue
+        : root.track == "hue-blue" ? Palette.mixer-purple
+        : root.track == "hue-purple" ? Palette.mixer-magenta
+        : Palette.mixer-red;
 
     function bounded(candidate: float) -> float {
         return max(root.minimum, min(root.maximum, candidate));
@@ -76,21 +127,53 @@ export component DevelopSlider inherits Rectangle {
         }
     }
 
-    Rectangle {
+    // The plain track, lighter under the pointer.
+    if !root.coloured: Rectangle {
         y: (parent.height - self.height) / 2;
-        x: root.handle-size / 2;
+        x: root.reach / 2;
         width: root.travel;
         height: Metrics.slider-track-height;
-        border-radius: Metrics.slider-track-radius;
-        background: Palette.slider-track;
+        border-radius: self.height / 2;
+        background: root.live && (root.hovered || root.pressed) ? Palette.slider-track-hover : Palette.slider-track;
+        animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
     }
-    // The hues as two-stop segments (one per mixer band, stretched by its
-    // share of the wheel), which every renderer draws on a thin track.
-    if root.hue-track: HorizontalLayout {
+    // Coloured tracks, as two-stop segments, which every renderer draws on
+    // a thin track.
+    if root.track == "temp" || root.track == "tint": Rectangle {
         y: (parent.height - self.height) / 2;
-        x: root.handle-size / 2;
+        x: root.reach / 2;
         width: root.travel;
-        height: Metrics.slider-track-height;
+        height: Metrics.slider-track-coloured-height;
+        border-radius: self.height / 2;
+        opacity: root.enabled ? 1 : 0.4;
+        background: root.track == "temp"
+            ? @linear-gradient(90deg, Palette.slider-temp-cool 0%, Palette.slider-temp-warm 100%)
+            : @linear-gradient(90deg, Palette.slider-tint-green 0%, Palette.slider-tint-magenta 100%);
+    }
+    // A band's hue: its neighbours either side.
+    if root.coloured && root.track != "temp" && root.track != "tint" && root.track != "hue": HorizontalLayout {
+        y: (parent.height - self.height) / 2;
+        x: root.reach / 2;
+        width: root.travel;
+        height: Metrics.slider-track-coloured-height;
+        spacing: 0;
+        opacity: root.enabled ? 1 : 0.4;
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(90deg, root.hue-start 0%, root.hue-mid 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(90deg, root.hue-mid 0%, root.hue-end 100%);
+        }
+    }
+    // Every hue, one segment per mixer band, stretched by its share of the
+    // wheel.
+    if root.track == "hue": HorizontalLayout {
+        y: (parent.height - self.height) / 2;
+        x: root.reach / 2;
+        width: root.travel;
+        height: Metrics.slider-track-coloured-height;
         spacing: 0;
         opacity: root.enabled ? 1 : 0.4;
         Rectangle {
@@ -126,34 +209,40 @@ export component DevelopSlider inherits Rectangle {
             background: @linear-gradient(90deg, Palette.mixer-magenta 0%, Palette.mixer-red 100%);
         }
     }
-    if !root.hue-track: Rectangle {
+    // The neutral fill from the default to the value.
+    if !root.coloured: Rectangle {
         y: (parent.height - self.height) / 2;
-        x: root.handle-size / 2 + min(root.fraction, root.default-fraction) * root.travel;
+        x: root.reach / 2 + min(root.fraction, root.default-fraction) * root.travel;
         width: abs(root.fraction - root.default-fraction) * root.travel;
         height: Metrics.slider-track-height;
-        border-radius: Metrics.slider-track-radius;
+        border-radius: self.height / 2;
         background: root.enabled ? Palette.slider-fill : Palette.faint;
     }
+    // The default's tick.
     Rectangle {
         y: (parent.height - self.height) / 2;
-        x: root.handle-size / 2 + root.default-fraction * root.travel - Metrics.slider-tick-width / 2;
+        x: root.reach / 2 + root.default-fraction * root.travel - self.width / 2;
         width: Metrics.slider-tick-width;
         height: Metrics.slider-tick-height;
-        background: Palette.muted;
+        background: Palette.slider-tick;
+        opacity: root.enabled ? 1 : 0.5;
     }
-    Rectangle {
+    knob := Rectangle {
+        x: root.reach / 2 + root.fraction * root.travel - self.width / 2;
         y: (parent.height - self.height) / 2;
-        x: root.fraction * root.travel;
-        width: root.handle-size;
-        height: root.handle-size;
-        border-radius: root.handle-size / 2;
-        background: !root.enabled ? Palette.faint : touch.pressed || focus.has-focus ? Palette.slider-knob-active : Palette.text;
+        width: root.live && (root.hovered || root.pressed) ? Metrics.slider-knob-hover : Metrics.slider-knob;
+        height: self.width;
+        border-radius: self.width / 2;
+        animate width { duration: Metrics.motion-press; easing: Motion.ease-press; }
+        background: !root.live ? Palette.faint
+            : root.hovered || root.pressed ? Palette.slider-knob-hover : Palette.slider-knob;
+        animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
         border-width: Metrics.outline-width;
         border-color: Palette.background;
         // Ring B (#264) once Tab or an arrow key reaches it, never on a
         // click.
-        if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
-            radius: root.handle-size / 2;
+        if ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled: FocusRing {
+            radius: knob.width / 2;
         }
     }
 

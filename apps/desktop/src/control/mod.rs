@@ -102,7 +102,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.settle",
-        "{timeout_ms?}: waits until the Library is idle, no export runs and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
+        "{timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
     ),
     (
         "ui.screenshot",
@@ -754,6 +754,10 @@ impl Host {
         }
         if app.global::<LightroomState>().get_busy() {
             waiting.push("the Lightroom catalog".to_string());
+        }
+        // A closing section's rows still show until it is shut (#264).
+        if crate::motion::sections_moving(app) {
+            waiting.push("the Develop panel's sections to finish moving".to_string());
         }
         if !report.started {
             waiting.push("the renderer to start".to_string());

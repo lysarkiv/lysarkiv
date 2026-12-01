@@ -1,7 +1,9 @@
 // The style lab's slider (#260) in three variants, fully interactive:
 //   A  today's DevelopSlider (develop-slider.slint), drawn the same way;
 //   B  a slim mid-grey track, a small knob that grows under the pointer,
-//      a neutral fill from the default and the default's tick;
+//      a neutral fill from the default and the default's tick: the app's
+//      own DevelopSlider (#264), so the lab and the app cannot drift (the
+//      lab's motion switches then leave it as the app has it);
 //   C  B's geometry with a muted accent fill, shown only while changed.
 // B and C draw Temp, Tint and Hue on coloured tracks. Every state can be
 // forced for the screenshots (`show-*`). Motion follows LabState: eased or
@@ -10,6 +12,7 @@
 
 import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
 import { LabControl, LabData, LabState } from "lab-common.slint";
+import { DevelopSlider } from "../../desktop/ui/develop-slider.slint";
 
 export component LabSlider inherits Rectangle {
     in property <int> variant: 1;
@@ -36,15 +39,18 @@ export component LabSlider inherits Rectangle {
 
     // The knob's centre, as drawn (smoothed or not), for the feel
     // measurements.
-    out property <length> knob-centre: knob.x + knob.width / 2;
+    out property <length> knob-centre: root.app ? app-slider.knob-centre : knob.x + knob.width / 2;
     out property <bool> hovered: touch.has-hover || root.show-hover;
     out property <bool> pressed: touch.pressed || root.show-pressed;
     out property <bool> focused: (focus.has-focus && root.keyboard-focus) || root.show-focus;
 
     property <bool> today: root.variant == 0;
+    // B is the app's slider.
+    property <bool> app: root.variant == 1;
     property <bool> coloured: !root.today && root.track != "plain";
+    property <bool> hue: root.track != "plain" && root.track != "temp" && root.track != "tint";
     // Room for the largest knob at either end, so the track never moves.
-    property <length> reach: root.today ? Metrics.slider-handle-size : Metrics.lab-knob-large;
+    property <length> reach: Metrics.slider-knob-hover;
     property <length> travel: max(1px, root.width - root.reach);
     property <float> span: max(0.000001, root.maximum - root.minimum);
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
@@ -89,8 +95,8 @@ export component LabSlider inherits Rectangle {
             root.glide-tick = animation-tick() - Metrics.lab-motion-knob-step;
         }
     }
-    property <length> knob-size: root.today ? Metrics.slider-handle-size
-        : root.pressed || root.hovered ? Metrics.lab-knob-large : Metrics.lab-knob-small;
+    property <length> knob-size: root.today ? Metrics.slider-knob-hover
+        : root.pressed || root.hovered ? Metrics.slider-knob-hover : Metrics.slider-knob;
 
     function bounded(candidate: float) -> float {
         return max(root.minimum, min(root.maximum, candidate));
@@ -115,44 +121,69 @@ export component LabSlider inherits Rectangle {
 
     // The track: today's border grey, the slim variants' mid-grey (lighter
     // under the pointer), or a coloured ramp.
+    app-slider := DevelopSlider {
+        width: root.width;
+        height: root.height;
+        visible: root.app;
+        enabled: root.enabled && root.app;
+        track: root.track == "plain" ? "" : root.track;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        default-value: root.default-value;
+        step: root.step;
+        value: root.value;
+        show-hover: root.show-hover;
+        show-pressed: root.show-pressed;
+        show-focus: root.show-focus;
+        changed(value) => {
+            root.value = value;
+            root.changed(value);
+        }
+        released => { root.released(); }
+        reset => {
+            root.value = root.default-value;
+            root.reset();
+        }
+    }
     Rectangle {
+        visible: !root.app;
         y: (parent.height - self.height) / 2;
         x: root.reach / 2;
         width: root.travel;
-        height: root.coloured ? Metrics.lab-track-coloured-height : Metrics.slider-track-height;
+        height: root.coloured ? Metrics.slider-track-coloured-height : Metrics.slider-track-height;
         border-radius: self.height / 2;
         opacity: root.enabled ? 1 : 0.4;
-        background: root.track == "temp" && root.coloured ? @linear-gradient(90deg, Palette.lab-temp-cool 0%, Palette.lab-temp-warm 100%)
-            : root.track == "tint" && root.coloured ? @linear-gradient(90deg, Palette.lab-tint-green 0%, Palette.lab-tint-magenta 100%)
-            : root.track == "hue" && root.coloured ? @linear-gradient(90deg, root.hue-start 0%, root.hue-mid 50%, root.hue-end 100%)
-            : !root.today && root.enabled && (root.hovered || root.pressed) ? Palette.lab-slider-track-hover
+        background: root.track == "temp" && root.coloured ? @linear-gradient(90deg, Palette.slider-temp-cool 0%, Palette.slider-temp-warm 100%)
+            : root.track == "tint" && root.coloured ? @linear-gradient(90deg, Palette.slider-tint-green 0%, Palette.slider-tint-magenta 100%)
+            : root.hue && root.coloured ? @linear-gradient(90deg, root.hue-start 0%, root.hue-mid 50%, root.hue-end 100%)
+            : !root.today && root.enabled && (root.hovered || root.pressed) ? Palette.slider-track-hover
             : Palette.slider-track;
         animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
     }
     // The fill from the default (none on a coloured track, nor in C at the
     // default).
-    if !root.coloured: Rectangle {
+    if !root.coloured && !root.app: Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2 + min(root.shown-fraction, root.default-fraction) * root.travel;
         width: abs(root.shown-fraction - root.default-fraction) * root.travel;
         height: Metrics.slider-track-height;
         border-radius: self.height / 2;
         background: !root.enabled ? Palette.faint
-            : root.today ? Palette.slider-fill
-            : root.variant == 2 ? Palette.lab-slider-fill-muted
-            : Palette.lab-slider-fill-neutral;
+            : root.today ? Palette.lab-slider-fill-accent
+            : Palette.lab-slider-fill-muted;
     }
     // The default's tick.
     Rectangle {
+        visible: !root.app;
         y: (parent.height - self.height) / 2;
         x: root.reach / 2 + root.default-fraction * root.travel - self.width / 2;
         width: Metrics.slider-tick-width;
         height: Metrics.slider-tick-height;
-        background: root.today ? Palette.muted : Palette.lab-slider-tick;
+        background: root.today ? Palette.muted : Palette.slider-tick;
         opacity: root.enabled ? 1 : 0.5;
     }
     // A keyboard focus ring around the knob.
-    if root.focused && root.enabled && root.focus-style == 1: Rectangle {
+    if root.focused && root.enabled && root.focus-style == 1 && !root.app: Rectangle {
         property <length> grow: Metrics.focus-gap + Metrics.focus-width;
         x: knob.x - self.grow;
         y: knob.y - self.grow;
@@ -163,6 +194,7 @@ export component LabSlider inherits Rectangle {
         border-color: Palette.focus-ring;
     }
     knob := Rectangle {
+        visible: !root.app;
         x: root.reach / 2 + root.shown-fraction * root.travel - self.width / 2;
         y: (parent.height - self.height) / 2;
         width: root.knob-size;
@@ -170,8 +202,8 @@ export component LabSlider inherits Rectangle {
         border-radius: self.width / 2;
         animate width { duration: LabState.press-duration; easing: Motion.ease-press; }
         background: !root.enabled ? Palette.faint
-            : root.today ? (root.pressed || focus.has-focus || root.show-focus ? Palette.slider-knob-active : Palette.text)
-            : root.pressed || root.hovered ? Palette.lab-slider-knob-hover : Palette.text;
+            : root.today ? (root.pressed || focus.has-focus || root.show-focus ? Palette.lab-slider-knob-active : Palette.text)
+            : root.pressed || root.hovered ? Palette.slider-knob-hover : Palette.text;
         animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
         border-width: root.focused && root.focus-style == 2 && root.enabled ? Metrics.divider-width : Metrics.outline-width;
         border-color: root.focused && root.focus-style == 2 && root.enabled ? Palette.focus-ring : Palette.background;
@@ -180,7 +212,8 @@ export component LabSlider inherits Rectangle {
     }
 
     focus := FocusScope {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.app;
+        visible: !root.app;
         focus-gained(reason) => {
             root.keyboard-focus = reason == FocusReason.tab-navigation;
         }

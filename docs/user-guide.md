@@ -835,8 +835,11 @@ These work in Develop, the Loupe, Compare and the crop and spot tools.
 ### The develop panel
 
 The panel's header shows the photo's process version, with **Undo** and
-**Redo**. Click a section heading to collapse or expand it; the app
-remembers which are collapsed. The panel scrolls when the window is short;
+**Redo**. Click a section heading to collapse or expand it: its rows grow
+open or shrink shut, and its caret turns (at once with the system's
+**Reduce Motion** on). The app remembers which are collapsed. The panel
+scrolls when the window is short (on a 13" screen it scrolls for the
+lower sections);
 its scroll bar sits in a narrow gutter of its own at the right edge, so it
 never covers a slider's value (the Crop & Straighten and Info panels do the
 same). Scroll with the wheel or trackpad anywhere over the panel, drag the
@@ -844,7 +847,10 @@ bar, or click the gutter to jump.
 
 **Sliders.** Drag a slider and release it: the photo updates while you
 drag, and the release is one undo step. Double-click a slider or its label
-to reset it. **Cmd-Z** and **Shift-Cmd-Z** (or **Edit ▸ Undo** and
+to reset it. The knob grows under the pointer and follows it exactly; a
+light fill runs from the default's tick to the knob, and the value turns
+brighter once it differs from the default. Temp, Tint and the
+hue sliders show their colours on the track instead. **Cmd-Z** and **Shift-Cmd-Z** (or **Edit ▸ Undo** and
 **Redo**) undo and redo; each photo keeps its own history, saved in the
 catalog, so it survives a relaunch.
 
@@ -1013,7 +1019,7 @@ Show Clipping**) marks clipped pixels in the photo: blown highlights red,
 crushed shadows blue, and stripes in a channel's colour where only some
 channels clip. Click a triangle to show one side, or hover it to peek.
 Exports never show it. On a 13" screen, collapse the histogram (click its
-heading) to fit every control.
+heading) to see more controls without scrolling.
 
 ### Before and after
 
@@ -1524,7 +1530,8 @@ panel and the filmstrip.
 - **Settings ▸ Appearance ▸ Larger Text** sets the app's text one step
   larger (13 px for labels and values instead of 12), with a wider value
   column beside each slider. Every Develop, crop and mask control still
-  fits a 13" MacBook's screen. Like the theme, it applies at once and is
+  fits a 13" MacBook's screen's width (the Develop panel scrolls for its
+  lower sections). Like the theme, it applies at once and is
   remembered next to the catalog.
 - Buttons, dropdowns, sliders and switches show a ring in the accent
   colour when you reach them with **Tab** or an arrow key, never when you

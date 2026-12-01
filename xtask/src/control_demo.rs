@@ -4053,6 +4053,9 @@ fn colour_mixer(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     let plain = export_once(client, &dir.join("before"), EDGE)?;
 
+    // On the Colour heading, above the fold once Saturation is shown on
+    // 13" (sections B, #264).
+    show_panel_row(client, "develop.section.color_mixer")?;
     client.call("ui.click", json!({ "id": "develop.section.color_mixer" }))?;
     show_panel_row(client, "slider.color_mixer.red_luminance")?;
     let opened = client.screenshot("03-mixer-red")?;
@@ -6026,7 +6029,10 @@ fn tone_curve(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// `reset.<setting id>`), or any other panel widget such as a heading
 /// (`develop.section.<id>`), is fully in the window, so the screenshots
 /// show it. Scrolls towards the widget, and stops with an error once a
-/// scroll no longer moves the panel. "In the window" means above the
+/// scroll no longer moves the panel. A widget out of view is not listed, so
+/// one not seen yet is looked for below first, then above once the panel
+/// stops moving: with sections B (#264) the panel scrolls on 13", and a
+/// heading's toggle may lie above the fold. "In the window" means above the
 /// panel's bottom, the bottom of the side splitter: a status strip such as
 /// the export's sits under the main area and shortens the panel, and a row
 /// behind it can be neither seen nor clicked.
@@ -6039,8 +6045,13 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
         Some(setting) => format!("reset.{setting}"),
         None => id.to_owned(),
     };
+    // Once a section toggled just before has finished moving: its closing
+    // rows are listed until it is shut, and a scroll over one would miss.
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let mut last: Option<f64> = None;
-    for _ in 0..12 {
+    let mut unseen_dy = -300;
+    let mut turned = false;
+    for _ in 0..32 {
         let found = client.call("ui.widgets", json!({ "contains": "reset." }))?;
         let window = found["window"]["height"].as_f64().unwrap_or(0.0);
         let splitter = client.call("ui.widgets", json!({ "contains": "splitter.side" }))?;
@@ -6082,7 +6093,8 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
         // it: down.
         let dy = match place {
             Some((y, _)) if y < 0.0 => 300,
-            _ => -300,
+            Some(_) => -300,
+            None => unseen_dy,
         };
         // Over a label (labels do not take scrolls) near the window's
         // middle: a status message's bar can cover the panel's last rows,
@@ -6104,8 +6116,29 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
             })
             .and_then(|widget| widget["id"].as_str().map(str::to_owned))
             .ok_or("no Develop panel label in view")?;
+        let at = |client: &mut Client| -> Result<Option<f64>, Box<dyn Error>> {
+            let list = client.call("ui.widgets", json!({ "contains": over.as_str() }))?;
+            Ok(list["widgets"]
+                .as_array()
+                .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == over.as_str()))
+                .and_then(rect)
+                .map(|(y, _)| y))
+        };
+        let from = at(client)?;
         client.call("ui.scroll", json!({ "id": over, "dx": 0, "dy": dy }))?;
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        // Not found and the panel at its end: look the other way, once.
+        if place.is_none() {
+            let to = at(client)?;
+            let stuck = matches!((from, to), (Some(a), Some(b)) if (a - b).abs() < 0.5);
+            if stuck {
+                if turned {
+                    return Err(format!("{id} is not in the Develop panel").into());
+                }
+                unseen_dy = -unseen_dy;
+                turned = true;
+            }
+        }
     }
     Err(format!("{id} never scrolled into view").into())
 }

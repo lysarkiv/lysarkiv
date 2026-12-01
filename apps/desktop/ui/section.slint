@@ -1,0 +1,128 @@
+// Sections B (#264): the Develop panel's section headings, their caret,
+// and the body that grows open and shrinks shut beneath a heading or a
+// disclosure. Shared with the style lab's chosen card (apps/style-lab), so
+// the lab and the app cannot drift.
+
+import { Appearance, Metrics, Motion, Palette } from "theme.slint";
+
+// A caret that points down while open and right while closed: two stroked
+// chevrons cross-faded, which every renderer draws alike (the software
+// renderer does not rotate a Path).
+export component Caret inherits Rectangle {
+    in property <bool> open: true;
+    in property <color> ink: Palette.muted;
+    in property <duration> duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
+
+    width: Metrics.caret-size;
+    height: Metrics.caret-size;
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: root.ink;
+        stroke-width: Metrics.caret-stroke;
+        commands: "M 2.5 4.5 L 6 8 L 9.5 4.5";
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: root.duration; easing: Motion.ease-caret; }
+    }
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: root.ink;
+        stroke-width: Metrics.caret-stroke;
+        commands: "M 4.5 2.5 L 8 6 L 4.5 9.5";
+        opacity: root.open ? 0 : 1;
+        animate opacity { duration: root.duration; easing: Motion.ease-caret; }
+    }
+}
+
+// A Develop panel heading: tracked capitals after a caret, muted until
+// the pointer is over it. A click collapses or expands its section
+// (`develop.section`, remembered with the panels; #106).
+export component SectionHeading inherits Rectangle {
+    in property <string> text;
+    in property <bool> expanded: true;
+    // The caret's turn (the style lab's instant variant passes 0ms).
+    in property <duration> caret-duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
+    // The style lab's state table forces it.
+    in property <bool> show-hover: false;
+    callback toggled();
+    out property <bool> hovered: touch.has-hover || root.show-hover;
+    property <color> ink: root.hovered ? Palette.text : Palette.muted;
+
+    height: Metrics.section-heading-height;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.expanded ? "Collapse" : "Expand";
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.toggled(); }
+    accessible-action-expand => { root.toggled(); }
+
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Caret {
+                open: root.expanded;
+                ink: root.ink;
+                duration: root.caret-duration;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            animate color { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+            font-size: Metrics.font-sm;
+            font-weight: Metrics.weight-strong;
+            letter-spacing: Metrics.heading-tracking;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// The space between two sections: a gap whose last pixel is a hairline,
+// right above the next heading.
+export component SectionRule inherits VerticalLayout {
+    padding-top: Metrics.section-gap - Metrics.divider-width;
+    Rectangle {
+        height: Metrics.divider-width;
+        background: Palette.border;
+    }
+}
+
+// A section's or a disclosure's body: its children grow open from the top
+// and shrink shut, in a clip, over Metrics.motion-expand, pushing what
+// follows smoothly (no jump). Children are made while `mounted` (open, or
+// still closing), so a closed body holds no controls: put them under
+// `if body.mounted:`. Content that changes while open (a disclosure
+// inside) resizes it at once.
+export component SectionBody inherits Rectangle {
+    in property <bool> open: true;
+    in property <duration> duration: Appearance.reduce-motion ? 0ms : Metrics.motion-expand;
+    out property <bool> mounted: root.open || root.openness > 0;
+    // 0 shut to 1 open; the height follows the content times it, so the
+    // animation never restarts as the content grows.
+    property <float> openness: root.open ? 1 : 0;
+    animate openness { duration: root.duration; easing: Motion.ease-expand; }
+
+    // Only while it moves: open, a row's hint (DevelopSlider) may rise
+    // above the body.
+    clip: root.openness < 1;
+    height: content.preferred-height * root.openness;
+    content := VerticalLayout {
+        y: 0px;
+        height: self.preferred-height;
+        spacing: 0px;
+        @children
+    }
+}

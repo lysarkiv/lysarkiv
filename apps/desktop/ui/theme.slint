@@ -19,6 +19,11 @@ export global Appearance {
     in-out property <bool> warm-checked: false;
     in-out property <bool> larger-text: false;
     in-out property <bool> larger-text-checked: false;
+    // The system asks for reduced motion (macOS Accessibility ▸ Display ▸
+    // Reduce motion, src/motion.rs): Develop's sections open and close at
+    // once (#264). The UI checks set it too, so they read the layout right
+    // after a toggle.
+    in-out property <bool> reduce-motion: false;
 }
 
 export global Palette {
@@ -111,12 +116,25 @@ export global Palette {
     out property <color> mask-line: #ffffffcc;
     out property <color> mask-overlay: #ff2a2a80;
 
-    // A Develop slider's track, its fill from its default, its knob while
-    // dragged or focused, and a value off its default.
+    // A Develop slider (sliders B, #264): its track, lighter under the
+    // pointer; a neutral fill from its default; its knob, brighter while
+    // hovered or dragged; the default's tick. A value off its default
+    // (a collapsed heading's summary, a changed band) shows in
+    // value-changed.
     out property <color> slider-track: self.warm ? #5a5146 : #555555;
-    out property <color> slider-fill: self.warm ? self.accent : #bdbdbd;
-    out property <color> slider-knob-active: self.accent;
+    out property <color> slider-track-hover: self.warm ? #6e6356 : #6a6a6a;
+    out property <color> slider-fill: self.warm ? #cbbfae : #bdbdbd;
+    out property <color> slider-knob: self.text;
+    out property <color> slider-knob-hover: self.warm ? #fff8ec : #ffffff;
+    out property <color> slider-tick: self.muted;
     out property <color> value-changed: self.accent;
+    // Coloured tracks where the colour is the meaning: Temp (cool to
+    // warm) and Tint (green to magenta), muted like the Colour Mixer's
+    // swatches; hues use the mixer's colours. The same in both themes.
+    out property <color> slider-temp-cool: #5b82c9;
+    out property <color> slider-temp-warm: #d9b24e;
+    out property <color> slider-tint-green: #62ad66;
+    out property <color> slider-tint-magenta: #bb64b4;
 
     // The button family (button.slint, #264): a pressed secondary button,
     // a primary one while hovered and pressed, and a ghost or icon
@@ -140,21 +158,12 @@ export global Palette {
     // and rolled out; then they move to the roles above.
     // The soft glow of the glow focus variant.
     out property <color> lab-focus-glow: self.accent.with-alpha(0.4);
-    // Slim sliders: the track while hovered, a neutral fill from the
-    // default, a muted accent fill (only while changed), the knob while
-    // hovered, and the default's tick.
-    out property <color> lab-slider-track-hover: self.warm ? #6e6356 : #6a6a6a;
-    out property <color> lab-slider-fill-neutral: self.warm ? #cbbfae : #bdbdbd;
+    // Sliders: A's (the slider before #264) accent fill in Warm and
+    // accent knob while dragged or focused, and C's muted accent fill
+    // (only while changed). B is the app's (slider-* above).
+    out property <color> lab-slider-fill-accent: self.warm ? self.accent : #bdbdbd;
+    out property <color> lab-slider-knob-active: self.accent;
     out property <color> lab-slider-fill-muted: self.warm ? #b98a4f : #7d94c2;
-    out property <color> lab-slider-knob-hover: self.warm ? #fff8ec : #ffffff;
-    out property <color> lab-slider-tick: self.muted;
-    // Coloured tracks for Temp (cool to warm) and Tint (green to
-    // magenta), muted like the Colour Mixer's swatches; a band's Hue track
-    // runs between its neighbours' mixer colours. The same in both themes.
-    out property <color> lab-temp-cool: #5b82c9;
-    out property <color> lab-temp-warm: #d9b24e;
-    out property <color> lab-tint-green: #62ad66;
-    out property <color> lab-tint-magenta: #bb64b4;
     // The style lab's own chrome: a variant's letter badge, and the
     // pointer drawn into its recordings (a real pointer is not captured).
     out property <color> lab-badge: self.selected;
@@ -445,9 +454,14 @@ export global Metrics {
     out property <length> scroll-thumb-width: 4px;
     out property <length> scroll-thumb-active-width: 6px;
     out property <length> scroll-thumb-min-length: 24px;
+    // A Develop slider (sliders B, #264): its knob at rest and under the
+    // pointer or dragged (which sets the slider's reach, so the track
+    // never moves), and a coloured track's height (Temp, Tint, hues).
     out property <length> slider-height: 24px;
-    out property <length> slider-handle-size: 12px;
+    out property <length> slider-knob: 10px;
+    out property <length> slider-knob-hover: 12px;
     out property <length> slider-track-height: 2px;
+    out property <length> slider-track-coloured-height: 3px;
     out property <length> slider-track-radius: 1px;
     // The default's tick across the track.
     out property <length> slider-tick-width: 1px;
@@ -474,18 +488,16 @@ export global Metrics {
     // the pointer exactly.
     out property <duration> motion-hover: 100ms;
     out property <duration> motion-press: 80ms;
+    // A section's or a disclosure's body growing open or shrinking shut,
+    // and its caret's turn (sections B, #264); both at once under
+    // Appearance.reduce-motion.
+    out property <duration> motion-expand: 175ms;
+    out property <duration> motion-caret: 120ms;
 
     // Style lab candidates (#260, for #158), like Palette's lab-* tokens:
     // unused by the app until a variant is rolled out.
-    // Slim sliders: the knob at rest, hovered or pressed, and a coloured
-    // track's height (Temp, Tint, Hue).
-    out property <length> lab-knob-small: 10px;
-    out property <length> lab-knob-large: 12px;
-    out property <length> lab-track-coloured-height: 3px;
     // The glow focus variant's blur.
     out property <length> lab-focus-glow-blur: 6px;
-    // Uppercase headings' tracking.
-    out property <length> lab-heading-tracking: 0.6px;
     // Phosphor icons (assets/icons/phosphor) at 16 and 20 pt, and the
     // square buttons that hold them.
     out property <length> lab-icon-16: 16px;
@@ -496,26 +508,22 @@ export global Metrics {
     out property <length> lab-state-cell-width: 56px;
     out property <length> lab-state-label-width: 56px;
     out property <length> lab-icon-button-20: 28px;
-    // Section rhythm: a roomier heading and the gap above it, and a
-    // banded heading.
-    out property <length> lab-heading-roomy: 26px;
-    out property <length> lab-section-gap: 6px;
+    // Section rhythm: A's tight heading (before #264) and C's band. B
+    // is the app's (section-heading-height and friends).
+    out property <length> lab-heading-tight: 19px;
     out property <length> lab-heading-band: 24px;
-    out property <length> lab-caret-size: 12px;
     // The pointer drawn into the lab's recordings.
     out property <length> lab-pointer-width: 14px;
     // The recording's caption beside the bench's panel.
     out property <length> lab-bench-caption-width: 200px;
     out property <length> lab-pointer-height: 20px;
-    // Motion (easings in the Motion global below): a smoothed knob, a
-    // section's expand and collapse and its chevron's turn. Instant
-    // variants use 0ms.
+    // Motion (easings in the Motion global below): a smoothed knob. A
+    // section's expand and collapse and its caret's turn are the app's
+    // (motion-expand, motion-caret); instant variants use 0ms.
     // The smoothed knob's time constant (it trails a steady drag by this
     // long), stepped at 120 Hz.
     out property <duration> lab-motion-knob: 50ms;
     out property <duration> lab-motion-knob-step: 8ms;
-    out property <duration> lab-motion-expand: 160ms;
-    out property <duration> lab-motion-chevron: 120ms;
     // Feel: Shift's fine adjustment while dragging (a tenth of the
     // speed); scroll-to-adjust's gain (value travel per scrolled point, as
     // a share of a knob drag) and how long after the panel scrolled a
@@ -650,11 +658,20 @@ export global Metrics {
     out property <length> curve-grab: 8px;
     out property <float> curve-histogram-opacity: 0.35;
 
-    // The Develop panel's section headings and slider rows (a row holds a
-    // 24px slider): compact, so with Presence (#128), the histogram heading
-    // and the collapsed LUT heading (#81) every control fits a 13" screen
-    // with the histogram collapsed (#106).
-    out property <length> section-heading-height: 19px;
+    // The Develop panel's section headings (sections B, #264): 26 px in
+    // tracked capitals with a caret, and a 6 px gap between sections whose
+    // last pixel is a hairline; a group's sub-heading within a section
+    // (Vignetting Correction, Post-Crop Vignette, Grain), a row of its
+    // own (Lens's Profile corrections) and the crop and mask panels'
+    // headings, which never fold, stay compact. Slider rows hold a 24px
+    // slider.
+    out property <length> section-heading-height: 26px;
+    out property <length> section-gap: 6px;
+    out property <length> heading-tracking: 0.6px;
+    out property <length> group-heading-height: 19px;
+    // The heading's caret: down while open, right while closed.
+    out property <length> caret-size: 12px;
+    out property <length> caret-stroke: 1.25px;
     out property <length> control-row-height: 24px;
     // A sub-control's row (Texture ▸ Threshold, Clarity ▸ Size; #172):
     // shorter and indented beneath the control it refines, shown only
@@ -671,13 +688,11 @@ export global Metrics {
     out property <length> mixer-edited-mark: 2px;
 }
 
-// The easings of the motion tokens (Metrics.motion-*, #264), and the
-// style lab's candidates (#260, Metrics.lab-motion-*, unused by the app
-// until a variant is rolled out). Not part of the Rust API (Slint cannot
-// pass an easing to Rust).
+// The easings of the motion tokens (Metrics.motion-*, #264). Not part of
+// the Rust API (Slint cannot pass an easing to Rust).
 export global Motion {
     out property <easing> ease-hover: ease-out;
     out property <easing> ease-press: ease-out;
-    out property <easing> lab-ease-expand: ease-in-out;
-    out property <easing> lab-ease-chevron: ease-out;
+    out property <easing> ease-expand: ease-in-out;
+    out property <easing> ease-caret: ease-out;
 }

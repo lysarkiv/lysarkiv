@@ -7,7 +7,7 @@ import { Metrics, Palette } from "../../desktop/ui/theme.slint";
 import { DropdownItem } from "../../desktop/ui/dropdown.slint";
 
 // A Develop control as the registry describes it, with a value to show.
-// `track` is "plain", "temp", "tint" or "hue" (a band's Hue).
+// `track` is "plain", "temp", "tint" or "hue-<band>" (a band's Hue).
 export struct LabControl {
     id: string,
     label: string,
@@ -56,12 +56,12 @@ export global LabData {
         - (Metrics.space-xs + Metrics.section-heading-height + Metrics.space-md);
     pure public function heading-cost(rhythm: int) -> length {
         if rhythm == 1 {
-            return Metrics.lab-heading-roomy + Metrics.lab-section-gap + Metrics.divider-width;
+            return Metrics.section-heading-height + Metrics.section-gap;
         }
         if rhythm == 2 {
-            return Metrics.lab-heading-band + Metrics.lab-section-gap;
+            return Metrics.lab-heading-band + Metrics.section-gap;
         }
-        Metrics.section-heading-height
+        Metrics.lab-heading-tight
     }
     pure public function panel-height(rhythm: int) -> length {
         self.section-count * self.heading-cost(rhythm) + self.row-count * Metrics.control-row-height
@@ -100,8 +100,8 @@ export global LabState {
 
     out property <duration> hover-duration: self.eased ? Metrics.motion-hover : 0ms;
     out property <duration> press-duration: self.eased ? Metrics.motion-press : 0ms;
-    out property <duration> expand-duration: self.animated-expand ? Metrics.lab-motion-expand : 0ms;
-    out property <duration> chevron-duration: self.animated-expand ? Metrics.lab-motion-chevron : 0ms;
+    out property <duration> expand-duration: self.animated-expand ? Metrics.motion-expand : 0ms;
+    out property <duration> chevron-duration: self.animated-expand ? Metrics.motion-caret : 0ms;
 }
 
 // A variant's letter.

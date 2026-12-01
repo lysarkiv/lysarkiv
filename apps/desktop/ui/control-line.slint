@@ -83,8 +83,42 @@ export struct ControlRow {
     // band, or a channel, other than the one shown; a Colour Grading row
     // (#267) of another range.
     filtered: bool,
-    // A hue (Colour Grading's, #267): the slider's track shows the hues.
-    hue-track: bool,
+    // The slider's track (sliders B, #264): "" plain, or coloured where
+    // the colour is the meaning: "temp", "tint", "hue" (every hue, Colour
+    // Grading's, #267) or a band's or a primary's hue, "hue-red" …
+    // "hue-magenta" (DevelopSlider).
+    track: string,
+}
+
+// One Develop panel heading and its rows (sections B, #264), laid out as
+// one section that opens and closes as one. The heading's fields are
+// copied from its first row (ControlRow), and `rows` is the section's own
+// model, its rows updated in place. Slint marks every reader of a
+// model's rows dirty when any one row changes, so a heading that read the
+// panel's shared rows would restart its section's expand animation (and
+// every knob's) with each value a drag sets. A span changes only when its
+// heading does, and a row's line only with its own row; neither rebuilds
+// the row under a drag's pointer.
+export struct SectionSpan {
+    first: int,
+    count: int,
+    heading: int,
+    section: string,
+    heading-id: string,
+    // The first row's id, which names the summaries a collapsed heading
+    // shows.
+    head-id: string,
+    needs-process: int,
+    // The first section that needs a newer process shows the Update
+    // button.
+    offers-update: bool,
+    hosts-disclosure: int,
+    disclosure-on-heading: bool,
+    disclosure-edited: bool,
+    disclosure-id: string,
+    disclosure-text: string,
+    disclosure-description: string,
+    rows: [ControlRow],
 }
 
 // One control's line: its label (double-click resets), slider and value.
@@ -142,7 +176,7 @@ export component ControlLine inherits HorizontalLayout {
             : root.control.preview == "vignette" ? "Option-drag (⌥, Alt) to preview the vignette's mask"
             : root.control.preview == "local" ? "Option-drag (⌥, Alt) to see the mask" : "";
         enabled: root.enabled && root.control.enabled;
-        hue-track: root.control.hue-track;
+        track: root.control.track;
         previewable: root.control.preview != "";
         preview-hint: root.control.preview == "mask" ? root.option-drag + " to preview the mask"
             : root.control.preview == "detail" ? root.option-drag + " to preview the detail"
@@ -170,7 +204,9 @@ export component ControlLine inherits HorizontalLayout {
         width: Metrics.control-value-width;
         text: root.control.display;
         font-family: Metrics.font-numeric;
-        color: !root.control.enabled ? Palette.faint : root.control.is-default ? Palette.muted : Palette.value-changed;
+        // Sliders B (#264): muted at its default, the text colour once
+        // changed.
+        color: !root.control.enabled ? Palette.faint : root.control.is-default ? Palette.muted : Palette.text;
         font-size: sub ? Metrics.font-sm : Metrics.font-body;
         font-weight: Metrics.weight-strong;
         horizontal-alignment: right;
