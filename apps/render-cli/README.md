@@ -31,6 +31,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--set color_mixer.*`, `calibration.*` | The Colour Mixer (#249): `color_mixer.<band>_hue`, `_saturation` and `_luminance` for the eight bands `red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple` and `magenta` (−100…100; off while the photo is black & white), and Calibration: `calibration.red_hue`, `red_saturation`, the same for `green` and `blue`, and `calibration.shadows_tint` (−100…100, + is magenta). E.g. `--set color_mixer.blue_saturation=-20 --set calibration.blue_saturation=30` |
 | `--black-white F` | Black & white (#130) with filter `F`: `neutral`, `red`, `orange`, `yellow`, `green` or `blue`; `off` is colour (the default). `--set black_white.blue=-40` (any of the eight `black_white.*` hues, −100…100) adjusts the mix and turns black & white on |
 | `--vignette-style S` | The post-crop vignette's style (#197): `exposure` (the default) changes the exposure of the frame's edges in scene-linear light, before the tone controls, the curve and the LUT, ±2 EV at `--set effects.vignette=±100` and ±4 EV at ±200 (#204); brightening rolls off below white, so it adds no clipping, and `effects.vignette_highlights` spares highlights from darkening. `paint` is #189's vignette, painted over the finished (display-referred) picture; settings saved before #197 with a vignette use it |
+| `--grain A[,S[,R]]` | Film grain (#265): Amount, and optionally Size and Roughness (left out, they keep their values: 25 and 50 by default), each 0…100 as in Lightroom (`--set effects.grain_amount=…` and `effects.grain_size`, `effects.grain_roughness` set them one at a time). The grain is luminance noise on the finished picture, strongest in the mid-tones, fixed to the photo (seeded by the RAW's content) in full-resolution pixels: a 1:1 render shows the export's grain, a smaller `--size` a finer, weaker version of it. `0` turns it off |
 | `--curve C=X:Y,…` | A Tone Curve point curve (#248) for channel `C`: `rgb` (the master curve, on all three channels), `red`, `green` or `blue`, its points as input:output pairs in 0…255 as Lightroom shows them, e.g. `--curve rgb=0:0,34:40,125:125,255:255`; `C=off` straightens it. Repeatable. `--set tone_curve.shadows=-20` (and `highlights`, `lights`, `darks`, −100…100; the full id, since `shadows` alone is Light's) shapes the parametric curve |
 | `--curve-splits S,M,H` | The parametric curve's three splits in percent (default `25,50,75`; increasing, 5…95, at least 5 apart) |
 | `--lut PATH` | Apply a `.cube` 3D LUT (#81), read from `PATH` (not imported into a catalog), at full strength, its input guessed from the file name (`F-Log2` or `F-Log` in it, else `display`); `off` is none (the default). `--set lut.strength=40` (0…100, after `--lut`) blends it in |
@@ -83,7 +84,7 @@ behind.
 | `--strip-gps` | Write metadata without the GPS position |
 | `--keywords K` | `hierarchy` (default): the file's keywords plus its `lr:hierarchicalSubject` paths; `leaves`: the keywords alone, no paths |
 
-`--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--curve`, `--curve-splits`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
+`--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--grain`, `--curve`, `--curve-splits`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
@@ -210,7 +211,7 @@ is identical on any worker count.
   their hue ranges in degrees, `lens.defringe_purple_hue_min` …
   `lens.defringe_green_hue_max`, #173); the creative post-crop
   vignette (`effects.vignette*`, #189, #197, relative to the output's
-  frame) at any process
+  frame) and film grain (`effects.grain_*`, #265) at any process
   and ISO-scaled chroma noise reduction at the output's scale; no distortion correction or luminance noise
   reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The

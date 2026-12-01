@@ -316,6 +316,9 @@ export global VignetteState {
     in property <[string]> styles: ["Exposure", "Paint"];
     in property <[string]> style-ids: ["exposure", "paint"];
     in-out property <int> style-index: 0;
+    // What a collapsed Effects heading says is changed: the vignette (and
+    // a painted one's style) and the grain (#265); "" at the defaults.
+    in property <string> summary: "";
 }
 
 // The Lens section's profile corrections switch (#92): the distortion
@@ -1096,10 +1099,11 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-id: "develop.tone_curve.summary";
                             }
                             // A collapsed Effects heading names a changed vignette
-                            // (#189), and a painted one's style (#197).
-                            if !expanded && row.id == "effects.vignette" && !row.is-default: Text {
+                            // (#189), a painted one's style (#197) and the grain
+                            // (#265).
+                            if !expanded && row.id == "effects.vignette" && VignetteState.summary != "": Text {
                                 horizontal-stretch: 1;
-                                text: row.label + " " + row.display + (VignetteState.style-index == 1 ? " (Paint)" : "");
+                                text: VignetteState.summary;
                                 color: Palette.value-changed;
                                 font-size: Metrics.font-sm;
                                 horizontal-alignment: right;

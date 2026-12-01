@@ -553,6 +553,14 @@ impl DevelopService {
         self.join();
     }
 
+    /// Stops the threads and hands them over without waiting (#234): a
+    /// decode in progress cannot be interrupted, and these threads write
+    /// nothing, so the caller may wait for them or leave them running.
+    pub fn stop_threads(mut self) -> Vec<JoinHandle<()>> {
+        self.request_shutdown();
+        std::mem::take(&mut self.threads)
+    }
+
     fn join(&mut self) {
         self.request_shutdown();
         for thread in self.threads.drain(..) {

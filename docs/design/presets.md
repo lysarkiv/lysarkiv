@@ -165,7 +165,7 @@ Settings' section picker (`ui/settings-sync.slint`), with a name and a group:
 | LUT | ticked | |
 | Detail (Sharpening, Presence) | ticked | |
 | Lens (profile, Distortion, Vignetting) | unticked | Describes a lens, not a look |
-| Effects (vignette, later grain) | ticked | |
+| Effects (vignette, grain) | ticked | |
 | Crop & Rotate, Spot Removal, Masks (#198) | unticked | Per picture |
 
 The dialog differs from Copy Settings in one way: it splits Light into
@@ -399,7 +399,7 @@ decision.
 | **Clarity** | `clarity` (`raw / 1000`) | Clarity (process 9) | Same sign | ≈ 10 per step |
 | **Sharpness** | `sharpness` | Sharpening Amount | Default 40, plus steps | ≈ 10 per step |
 | High ISO NR | `noise_reduction` | None yet (chroma NR is fixed; no luminance NR) | Kept in `recipe`, not mapped | — |
-| **Grain** (Off/Weak/Strong × Small/Large) | `grain_roughness`, `grain_size` | None yet: Effects ▸ Grain (later) | Kept in `recipe`; mapped once grain exists | — |
+| **Grain** (Off/Weak/Strong × Small/Large) | `grain_roughness`, `grain_size` | Effects ▸ Grain (#265) | Kept in `recipe`; suggested, not yet applied: Weak Amount 25, Strong 50; Small Size 25, Large 50 | To be measured against camera JPEGs |
 | **Colour Chrome**, **FX Blue** | `color_chrome`, `color_chrome_fx_blue` | None yet (later) | Kept in `recipe` | — |
 
 The camera applies Highlight and Shadow tone, Colour and Clarity on top of
@@ -510,19 +510,15 @@ flowchart LR
 These are separate issues once presets have landed. They are sketched here so
 that the recipe's fields have a destination.
 
-**Grain (Effects ▸ Grain: Amount, Size, Roughness).**
-
-- **Deterministic and resolution-aware.** The grain is a pattern fixed in the
-  as-shot frame (a hash of the position at a grain size given as a fraction
-  of the long side), so 1:1, Fit and an export at any size agree. Below 1:1
-  the pattern is band-limited to the screen's sampling, rather than aliased.
-- **Where.** Luminance-only, multiplicative and strongest in the mid-tones,
-  in scene-linear before the base curve or an F-Log LUT, so it rolls off in
-  highlights and shadows as film grain does.
-- **Exact no-op at Amount 0.** No process gate, by the same rule as the
-  vignette.
-- **Recipe mapping.** Weak/Strong and Small/Large become Amount and Size
-  values measured against camera JPEGs, like the other fields.
+**Grain (Effects ▸ Grain: Amount, Size, Roughness).** Landed in #265; see
+[Film grain](../technical-direction.md#film-grain-265). It is anchored in the
+full-resolution frame and seeded by the RAW's content, so 1:1 and the
+export agree pixel for pixel and smaller views show a finer, weaker version
+of the same grain; it is luminance grain on the display-encoded values after
+the tone stages (not in scene-linear as first sketched here), strongest in
+the mid-tones; and Amount 0 is an exact no-op with no process gate. The
+recipe's Weak/Strong and Small/Large have a suggested mapping (Amount 25 or
+50, Size 25 or 50) that is applied once measured against camera JPEGs.
 
 **Colour Chrome and FX Blue.** A saturation-dependent darkening of strongly
 saturated colours (all hues for Colour Chrome, blues for FX Blue). It goes in

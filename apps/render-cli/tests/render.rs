@@ -453,7 +453,7 @@ fn cli_imports_lightroom_presets_after_a_dry_run() {
         dry.contains("3 presets found, 2 to import into 1 group"),
         "{dry}"
     );
-    assert!(dry.contains("Grain: 1 preset"), "{dry}");
+    assert!(dry.contains("Dehaze: 1 preset"), "{dry}");
     assert!(!root.exists(), "a dry run writes nothing");
     let written = pwl(&[]);
     assert!(written.contains("wrote 2 presets"), "{written}");

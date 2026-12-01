@@ -608,15 +608,24 @@ impl IndexService {
     }
 }
 
-impl Drop for IndexService {
-    fn drop(&mut self) {
+impl IndexService {
+    /// Cancels the scan and the background synchronisations and hands their
+    /// threads over without waiting (#234). Each finishes only the file it
+    /// is on; thumbnails are written atomically and the catalog in whole
+    /// transactions, so a thread the process exits under leaves no half
+    /// record.
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
         self.cancel();
         self.background.stop.store(true, Ordering::Release);
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
-        let threads = std::mem::take(&mut *self.background.threads.lock().expect("sync threads"));
-        for thread in threads {
+        let mut threads: Vec<_> = self.threads.drain(..).collect();
+        threads.append(&mut self.background.threads.lock().expect("sync threads"));
+        threads
+    }
+}
+
+impl Drop for IndexService {
+    fn drop(&mut self) {
+        for thread in self.stop_threads() {
             let _ = thread.join();
         }
     }

@@ -28,6 +28,7 @@
 //! shape, the mask and the local exposure live in [`crate::mask`], for
 //! masked local adjustments (#198) to share.
 
+use crate::grain::{GrainField, GrainPlan, GrainPlans};
 use crate::local::{MaskFields, OverlayField};
 use crate::mask::{
     LocalExposure, MAX_DISTANCE, MaskedExposure, RadialMask, RadialShape, smoothstep,
@@ -509,6 +510,10 @@ pub struct Vignettes {
     pub preview: FalloffPreview,
     /// The Masks tool's tint over the photo on screen (#198), last.
     pub overlay: Option<OverlayField>,
+    /// Effects ▸ Grain (#265) in the stored frame, after the painted
+    /// vignette and before the overlay; each view resolves it for its
+    /// pixels' sizes ([`Self::grain_plans`]).
+    pub grain: Option<GrainField>,
 }
 
 impl Vignettes {
@@ -518,7 +523,26 @@ impl Vignettes {
         masks: MaskFields::NONE,
         preview: FalloffPreview::Off,
         overlay: None,
+        grain: None,
     };
+
+    /// The grain for pixels `footprint` stored pixels wide; `None` without
+    /// grain or while the falloff view shows instead of the photo.
+    pub fn grain_plan(&self, footprint: f64) -> Option<GrainPlan> {
+        self.grain_field().map(|grain| grain.plan(footprint))
+    }
+
+    /// [`Self::grain_plan`] for pixels all `footprint` stored pixels wide,
+    /// or (`None`) each its own (through a warp).
+    pub fn grain_plans(&self, footprint: Option<f64>) -> Option<GrainPlans> {
+        self.grain_field()
+            .map(|grain| GrainPlans::new(grain, footprint))
+    }
+
+    /// The grain's field, as [`Self::grain_plan`] shows it.
+    pub fn grain_field(&self) -> Option<GrainField> {
+        self.grain.filter(|_| self.preview == FalloffPreview::Off)
+    }
 
     /// The falloff view's grey at a pixel, when it is on: the lens
     /// falloff at `stored`, or the post-crop mask at `point`.
@@ -539,7 +563,8 @@ impl Vignettes {
 
     /// The vignettes over pixels `factor` times coarser in the drawn
     /// frame (a reduced CPU draft): the post-crop field scales with the
-    /// pixels, the lens field and the masks stay in the developed frame.
+    /// pixels, the lens field, the masks and the grain stay in the
+    /// developed frame.
     pub fn reduced(&self, factor: f64) -> Self {
         Self {
             post_crop: self.post_crop.map(|field| field.scaled(factor)),

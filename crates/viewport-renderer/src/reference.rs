@@ -1,6 +1,6 @@
 use image_domain::{
-    CurveTable, Dimensions, EditParameters, LookLut, PreparedTone, ProcessVersion, ProfileStage,
-    ToneCurve, Vignettes, WorkingLinearRgb,
+    CurveTable, Dimensions, EditParameters, GrainPlan, LookLut, PreparedTone, ProcessVersion,
+    ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -117,9 +117,11 @@ pub struct PixelAt {
 /// controls; the Masks tool's overlay tints the display values last. A
 /// camera profile's (#254) scene step follows the lens gain; range masks
 /// read the exposed pixel before it, as the spatial stage's ranges and the
-/// colour range eyedropper do. With
-/// [`Vignettes::OFF`] the bytes are exactly [`final_pass_rgb8`]'s. The CPU
-/// twin of `tiled.wgsl`'s final pass.
+/// colour range eyedropper do. The grain (#265), resolved for the pixel's
+/// size ([`Vignettes::grain_plans`]), offsets the display values after the
+/// painted vignette and before the overlay. With [`Vignettes::OFF`] and no
+/// grain the bytes are exactly [`final_pass_rgb8`]'s. The CPU twin of
+/// `tiled.wgsl`'s final pass.
 // The final pass's per-render parts, each passed as the GPU's uniforms are.
 #[allow(clippy::too_many_arguments)]
 pub fn final_pass_at_rgb8(
@@ -132,6 +134,7 @@ pub fn final_pass_at_rgb8(
     vignettes: &Vignettes,
     at: PixelAt,
     profile: Option<&ProfileStage>,
+    grain: Option<&GrainPlan>,
 ) -> [u8; 3] {
     let linear = match (vignettes.lens, at.stored) {
         (Some(lens), Some(stored)) => lens.apply(linear, stored),
@@ -153,9 +156,10 @@ pub fn final_pass_at_rgb8(
         _ => (exposed, tone),
     };
     let overlay = vignettes.overlay.zip(at.stored);
-    match (vignettes.post_crop, overlay) {
-        (None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut, curves, profile),
-        (post_crop, overlay) => {
+    let grain = grain.zip(at.stored);
+    match (vignettes.post_crop, overlay, grain) {
+        (None, None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut, curves, profile),
+        (post_crop, overlay, grain) => {
             let adjusted = match post_crop {
                 Some(vignette) => tone.apply(vignette.apply_exposed(exposed, at.frame)),
                 None => tone.apply(exposed),
@@ -163,6 +167,9 @@ pub fn final_pass_at_rgb8(
             let mut shown = display_rgb(adjusted, tone_curve, lut, curves, profile);
             if let Some(vignette) = post_crop {
                 shown = vignette.apply_display(shown, at.frame);
+            }
+            if let Some((grain, stored)) = grain {
+                shown = grain.apply(shown, stored);
             }
             if let Some((overlay, stored)) = overlay {
                 shown = overlay.apply(shown, stored, scene);
@@ -316,6 +323,7 @@ mod tests {
                 vignettes,
                 at,
                 Some(&stage),
+                None,
             )
         };
         let (mut selected, mut unselected, mut crossing) = (0, 0, 0);

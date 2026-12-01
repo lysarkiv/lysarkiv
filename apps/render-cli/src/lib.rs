@@ -9,9 +9,9 @@ use std::fmt;
 use std::path::Path;
 
 use develop_settings::{
-    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, CurveChannel, DevelopSettings,
-    Geometry, LutAdjustments, LutInput, ProfileAdjustments, Section, SettingsError,
-    WhiteBalanceMode, luts,
+    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, CropRect, CurveChannel,
+    DevelopSettings, Geometry, LutAdjustments, LutInput, ProfileAdjustments, Section,
+    SettingsError, WhiteBalanceMode, control, luts,
 };
 use image_domain::MAX_CURVE_POINTS;
 use raw_loader::PixelRect;
@@ -540,6 +540,40 @@ pub fn apply_vignette_style(settings: &mut DevelopSettings, name: &str) -> Resul
     Ok(())
 }
 
+/// Sets film grain (#265) from `AMOUNT[,SIZE[,ROUGHNESS]]`, each `0..=100`
+/// as in Lightroom; Size and Roughness keep their values (25 and 50 by
+/// default) when left out. `0` turns the grain off.
+pub fn apply_grain(settings: &mut DevelopSettings, text: &str) -> Result<(), CliError> {
+    let invalid = || {
+        CliError::InvalidGrain(format!(
+            "expected --grain AMOUNT[,SIZE[,ROUGHNESS]], each 0..100, got '{text}'"
+        ))
+    };
+    let values: Vec<f32> = text
+        .split(',')
+        .map(|part| part.trim().parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid())?;
+    if values.is_empty() || values.len() > 3 {
+        return Err(invalid());
+    }
+    for (id, value) in [
+        ControlId::GRAIN_AMOUNT,
+        ControlId::GRAIN_SIZE,
+        ControlId::GRAIN_ROUGHNESS,
+    ]
+    .into_iter()
+    .zip(values)
+    {
+        let spec = control(id.as_str()).ok_or_else(invalid)?;
+        if !(spec.minimum..=spec.maximum).contains(&value) {
+            return Err(invalid());
+        }
+        spec.set(&mut settings.adjustments, value)?;
+    }
+    Ok(())
+}
+
 /// Sets a Tone Curve point curve (#248) from `CHANNEL=X:Y,X:Y,…`:
 /// `CHANNEL` is `rgb` (the master curve), `red`, `green` or `blue`, and
 /// each point an input and output in `0..=255`, as Lightroom shows them.
@@ -629,6 +663,7 @@ pub enum CliError {
     InvalidSpot(String),
     InvalidMask(String),
     InvalidCurve(String),
+    InvalidGrain(String),
     /// A `--preset` file that cannot be read.
     Preset {
         path: String,
@@ -721,7 +756,8 @@ impl fmt::Display for CliError {
             Self::InvalidGeometry(message)
             | Self::InvalidSpot(message)
             | Self::InvalidMask(message)
-            | Self::InvalidCurve(message) => formatter.write_str(message),
+            | Self::InvalidCurve(message)
+            | Self::InvalidGrain(message) => formatter.write_str(message),
             Self::Preset { path, reason } => write!(formatter, "preset {path}: {reason}"),
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
@@ -1149,6 +1185,29 @@ mod tests {
             "heal,0.2,x,0.01,0.3,0.3",
         ] {
             assert!(parse_spot(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn grain_takes_an_amount_and_optionally_size_and_roughness() {
+        let mut settings = DevelopSettings::default();
+        apply_grain(&mut settings, "35").expect("amount");
+        let grain = settings.adjustments.effects.grain();
+        assert_eq!(
+            (grain.amount, grain.size, grain.roughness),
+            (35.0, 25.0, 50.0)
+        );
+        apply_grain(&mut settings, "40, 60,80").expect("all three");
+        let grain = settings.adjustments.effects.grain();
+        assert_eq!(
+            (grain.amount, grain.size, grain.roughness),
+            (40.0, 60.0, 80.0)
+        );
+        apply_grain(&mut settings, "0").expect("off");
+        assert!(!settings.adjustments.effects.grain().is_active());
+        for bad in ["", "x", "101", "-1", "10,20,30,40", "10,,20", "10,200"] {
+            let error = apply_grain(&mut settings, bad).unwrap_err();
+            assert!(error.to_string().contains("--grain"), "{bad}: {error}");
         }
     }
 

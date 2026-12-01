@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rawler::RawImage;
 use rawler::decoders::RawDecodeParams;
@@ -68,8 +69,28 @@ impl RawDecoder {
     /// case-insensitively; every other extension is rejected before any file
     /// content is read.
     pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
+        self.decode_with(path, None)
+    }
+
+    /// [`Self::decode`], returning [`RawDecodeError::Cancelled`] once
+    /// `cancel` is set (#234). `rawler`'s decompression is one call that
+    /// cannot be interrupted, so `cancel` is checked before the file is
+    /// read and between the decoder's stages.
+    pub fn decode_with(
+        &self,
+        path: impl AsRef<Path>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<CameraRaw, RawDecodeError> {
         let path = path.as_ref();
+        let checkpoint = || {
+            if cancelled(cancel) {
+                Err(RawDecodeError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
         supported_extension(path)?;
+        checkpoint()?;
 
         let source = RawSource::new(path).map_err(|source| RawDecodeError::Io {
             path: path.to_path_buf(),
@@ -84,10 +105,12 @@ impl RawDecoder {
         }
         let decoder = contain_panic(path, || rawler::get_decoder(&source))?
             .map_err(|source| classify_rawler_error(source, path))?;
+        checkpoint()?;
         let raw = contain_panic(path, || {
             decoder.raw_image(&source, &RawDecodeParams::default(), false)
         })?
         .map_err(|source| classify_rawler_error(source, path))?;
+        checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
         // read still develops, shown as stored and denoised as base ISO.
         let exif = decoder
@@ -123,6 +146,7 @@ impl RawDecoder {
             in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
             embedded_lens: Box::new(crate::raf::embedded_lens_data(source.buf())),
             dynamic_range: crate::raf::as_shot_dynamic_range(source.buf()),
+            fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),
         };
 
@@ -134,8 +158,51 @@ impl RawDecoder {
     }
 }
 
+/// Mosaic samples [`fingerprint`] reads, spread evenly over the mosaic.
+const FINGERPRINT_SAMPLES: usize = 4096;
+
+/// The photo's content identity (#265, [`CameraMetadata::fingerprint`]):
+/// FNV-1a over the camera's names, the mosaic's size and
+/// [`FINGERPRINT_SAMPLES`] samples of the decoded mosaic, read before any
+/// correction changes it.
+fn fingerprint(raw: &RawImage) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(PRIME);
+        }
+    };
+    feed(raw.clean_make.as_bytes());
+    feed(&[0]);
+    feed(raw.clean_model.as_bytes());
+    feed(&[0]);
+    feed(&(raw.width as u64).to_le_bytes());
+    feed(&(raw.height as u64).to_le_bytes());
+    match &raw.data {
+        rawler::rawimage::RawImageData::Integer(samples) => {
+            let stride = (samples.len() / FINGERPRINT_SAMPLES).max(1);
+            for sample in samples.iter().step_by(stride) {
+                feed(&sample.to_le_bytes());
+            }
+        }
+        rawler::rawimage::RawImageData::Float(samples) => {
+            let stride = (samples.len() / FINGERPRINT_SAMPLES).max(1);
+            for sample in samples.iter().step_by(stride) {
+                feed(&sample.to_bits().to_le_bytes());
+            }
+        }
+    }
+    hash
+}
+
 /// Rejects every extension except `.pef` and `.raf` (case-insensitive)
 /// before any file content is read.
+/// Whether `cancel` is set.
+pub(crate) fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+}
+
 pub(crate) fn supported_extension(path: &Path) -> Result<(), RawDecodeError> {
     let extension = path
         .extension()
@@ -182,6 +249,8 @@ pub enum RawDecodeError {
     /// The decoded frame's metadata did not satisfy this crate's domain
     /// invariants (for example, dimensions too large to be addressable).
     InvalidDomain(DomainError),
+    /// The decode was cancelled ([`RawDecoder::decode_with`]).
+    Cancelled,
 }
 
 impl RawDecodeError {
@@ -199,6 +268,7 @@ impl RawDecodeError {
             Self::Malformed { message, .. } if is_truncation(message) => "file truncated",
             Self::Malformed { .. } => "file corrupt",
             Self::InvalidDomain(_) => "invalid image data",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -231,6 +301,7 @@ impl fmt::Display for RawDecodeError {
                 path.display()
             ),
             Self::InvalidDomain(source) => write!(formatter, "invalid decoded RAW: {source}"),
+            Self::Cancelled => write!(formatter, "RAW decode cancelled"),
         }
     }
 }

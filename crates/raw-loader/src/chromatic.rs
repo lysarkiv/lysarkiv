@@ -55,6 +55,7 @@
 
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
+use std::sync::atomic::AtomicBool;
 
 use image_domain::{Dimensions, ProcessVersion};
 use rawler::rawimage::RawImageData;
@@ -238,7 +239,11 @@ impl LateralShift {
     /// written back once the next one is corrected: no later batch reads its
     /// rows. The work therefore needs two batches of memory, not a second
     /// mosaic.
-    pub(crate) fn apply(&self, camera: &mut CameraRaw) -> Result<(), DevelopError> {
+    pub(crate) fn apply(
+        &self,
+        camera: &mut CameraRaw,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), DevelopError> {
         let mosaic = camera.cfa_mosaic()?;
         let (width, height) = (mosaic.width(), mosaic.height());
         let developed = mosaic.developed_rect();
@@ -281,15 +286,26 @@ impl LateralShift {
             site_weights: site_weights(),
             tap_weights: tap_weights(),
         };
-        self.correct_in_place(data, &plane, self.reach(frame, centre).max(MIN_BATCH_ROWS));
+        let batch = self.reach(frame, centre).max(MIN_BATCH_ROWS);
+        if !self.correct_in_place(data, &plane, batch, cancel) {
+            // Half corrected: the caller drops the frame.
+            return Err(DevelopError::Cancelled);
+        }
         camera.chromatic_corrected = true;
         Ok(())
     }
 
     /// Corrects `data`, laid out as `layout` describes (its `samples` are
     /// ignored), in batches of `batch` rows, which must be at least
-    /// [`Self::reach`].
-    fn correct_in_place(&self, data: &mut [u16], layout: &Plane, batch: usize) {
+    /// [`Self::reach`]. Returns `false`, with `data` partly corrected, when
+    /// `cancel` was set before a batch.
+    fn correct_in_place(
+        &self,
+        data: &mut [u16],
+        layout: &Plane,
+        batch: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
         let (width, frame) = (layout.width, layout.frame);
         let workers = std::thread::available_parallelism()
             .map_or(1, NonZeroUsize::get)
@@ -299,6 +315,9 @@ impl LateralShift {
         let (mut pending, mut spare): (Option<(usize, Vec<u16>)>, Vec<u16>) = (None, Vec::new());
         let mut y = frame.y;
         while y < end {
+            if crate::decoder::cancelled(cancel) {
+                return false;
+            }
             let rows = batch.min(end - y);
             let mut corrected = std::mem::take(&mut spare);
             corrected.clear();
@@ -331,6 +350,7 @@ impl LateralShift {
         if let Some((first, done)) = pending {
             write_rows(data, width, &span, first, &done);
         }
+        true
     }
 
     /// How many rows away from a corrected sample the correction reads: the
@@ -716,9 +736,14 @@ mod tests {
         assert_ne!(expected, samples);
         for batch in [reach, reach + 7, frame.height] {
             let mut data = samples.clone();
-            shift.correct_in_place(&mut data, &layout, batch);
+            assert!(shift.correct_in_place(&mut data, &layout, batch, None));
             assert!(data == expected, "batches of {batch} rows");
         }
+        // Cancelled (#234): it stops before the next batch.
+        let cancel = AtomicBool::new(true);
+        let mut data = samples.clone();
+        assert!(!shift.correct_in_place(&mut data, &layout, reach, Some(&cancel)));
+        assert!(data == samples, "cancelled before the first batch");
     }
 
     #[test]
