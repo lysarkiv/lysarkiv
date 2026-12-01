@@ -1013,7 +1013,7 @@ encoding dominate) and 2.75 s per developed one. Thomas's share:
 ### Videos
 
 The catalog does not hold videos: the indexer registers only the RAW
-formats the app opens (NEF, PEF and RAF today), and the Lightroom import counts
+formats the app opens (`raw_loader::formats`), and the Lightroom import counts
 videos with the other skipped formats. Video files on the NAS are listed
 by the folder walk (one directory entry each, which is cheap) and are
 never read, previewed or counted, so the 2.8 TB of the share is not what

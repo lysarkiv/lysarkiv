@@ -59,9 +59,12 @@ Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [--preset
                              [RAW_PATH | FOLDER]
        photo-workflow-desktop --commands
 
-Open a supported NEF, PEF or RAF file in the zoomable Develop view (a binned
-draft appears first, then regional 1:2 and 1:1 tiles as you zoom), or a
-FOLDER in the Library. When no path is given, a source-checkout run opens the
+Open a camera RAW file in the zoomable Develop view (a binned draft appears
+first, then regional 1:2 and 1:1 tiles as you zoom), or a FOLDER in the
+Library. Every format rawler reads is accepted (CR2, CR3, CRW, DNG, NEF, RAF,
+ARW, ORF, RW2 and more); cameras outside the reviewed fixtures open with a
+\"Camera not validated\" note, and files that cannot be developed (Sigma
+X3F, film-scanner NEFs, LinearRaw DNGs) say why. When no path is given, a source-checkout run opens the
 reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 (File > Open Folder… and recent folders) and logs to
 ~/Library/Logs/Photo Workflow Lab/.
@@ -1379,7 +1382,13 @@ mod tests {
             options(&["-psn_0_12345"]).expect("finder launch"),
             Some(default)
         );
-        for name in ["photo.nef", "photo.pef", "photo.raf"] {
+        for name in [
+            "photo.nef",
+            "photo.pef",
+            "photo.raf",
+            "photo.CR2",
+            "photo.dng",
+        ] {
             assert_eq!(
                 options(&[name]).expect("argument"),
                 Some(LaunchOptions {
@@ -1469,7 +1478,8 @@ mod tests {
                     .is_none()
             );
         }
-        assert!(HELP.contains("NEF, PEF or RAF"));
+        assert!(HELP.contains("camera RAW file"));
+        assert!(HELP.contains("Camera not validated"));
         assert!(HELP.contains("--catalog"));
         assert!(HELP.contains("Cmd-Z"));
     }

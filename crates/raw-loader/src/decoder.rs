@@ -1,5 +1,5 @@
-//! `.nef`, `.pef` and `.raf` RAW decoding, wrapping `rawler` behind an opaque, project-owned
-//! boundary.
+//! RAW decoding of the formats in [`crate::formats::RAW_FORMATS`], wrapping
+//! `rawler` behind an opaque, project-owned boundary.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,9 +12,10 @@ use rawler::rawsource::RawSource;
 use image_domain::{Dimensions, DomainError};
 
 use crate::developer::DevelopError;
+use crate::formats::{RawFormat, extension_list, raw_format};
 use crate::inspect::contain_panic;
-use crate::lens::EmbeddedLensData;
-use crate::metadata::{AspectRatio, CameraMetadata, ExifOrientation};
+use crate::maker::Maker;
+use crate::metadata::{CameraMetadata, ExifOrientation};
 use crate::region::PixelRect;
 
 /// An opaquely decoded RAW frame plus its project-owned metadata.
@@ -66,9 +67,11 @@ pub struct RawDecoder;
 impl RawDecoder {
     /// Decodes the RAW file at `path`.
     ///
-    /// Only `.nef`, `.pef` and `.raf` extensions are accepted, matched
-    /// case-insensitively; every other extension is rejected before any file
-    /// content is read.
+    /// Only the extensions in [`crate::formats::RAW_FORMATS`] are accepted,
+    /// matched case-insensitively; every other extension is rejected before
+    /// any file content is read. A file that does not decode to a mosaic the
+    /// developer reads is refused as [`RawDecodeError::UnsupportedCamera`]
+    /// with the reason (#275).
     pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
         self.decode_with(path, None)
     }
@@ -104,7 +107,8 @@ impl RawDecoder {
                 message: format!("file is only {length} bytes"),
             });
         }
-        unsupported_mode(source.buf())?;
+        let maker = Maker::of_file(source.buf());
+        unsupported_mode(maker, source.buf())?;
         let decoder = contain_panic(path, || rawler::get_decoder(&source))?
             .map_err(|source| classify_rawler_error(source, path))?;
         checkpoint()?;
@@ -112,6 +116,9 @@ impl RawDecoder {
             decoder.raw_image(&source, &RawDecodeParams::default(), false)
         })?
         .map_err(|source| classify_rawler_error(source, path))?;
+        if let Some(message) = crate::support::develop_input_refusal(&raw) {
+            return Err(RawDecodeError::UnsupportedCamera { message });
+        }
         checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
         // read still develops, shown as stored and denoised as base ISO.
@@ -145,9 +152,9 @@ impl RawDecoder {
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
             iso,
-            in_camera_aspect: in_camera_aspect(source.buf()),
-            embedded_lens: Box::new(embedded_lens_data(source.buf())),
-            dynamic_range: crate::raf::as_shot_dynamic_range(source.buf()),
+            in_camera_aspect: maker.in_camera_aspect(source.buf()),
+            embedded_lens: Box::new(maker.embedded_lens_data(source.buf())),
+            dynamic_range: maker.as_shot_dynamic_range(source.buf()),
             fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),
         };
@@ -203,44 +210,23 @@ pub(crate) fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
 }
 
-/// Rejects every extension except `.nef`, `.pef` and `.raf`
+/// Rejects every extension not in [`crate::formats::RAW_FORMATS`]
 /// (case-insensitive) before any file content is read.
-pub(crate) fn supported_extension(path: &Path) -> Result<(), RawDecodeError> {
+pub(crate) fn supported_extension(path: &Path) -> Result<&'static RawFormat, RawDecodeError> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    if ["nef", "pef", "raf"]
-        .iter()
-        .any(|supported| extension.eq_ignore_ascii_case(supported))
-    {
-        Ok(())
-    } else {
-        Err(RawDecodeError::UnsupportedFormat {
-            extension: extension.to_string(),
-        })
-    }
+    raw_format(extension).ok_or_else(|| RawDecodeError::UnsupportedFormat {
+        extension: extension.to_string(),
+    })
 }
 
-/// The aspect ratio set in the camera, for the formats that record it.
-pub(crate) fn in_camera_aspect(file: &[u8]) -> Option<AspectRatio> {
-    crate::raf::aspect_ratio(file).or_else(|| crate::nef::aspect_ratio(file))
-}
-
-/// The lens corrections recorded in the file that this crate applies.
-fn embedded_lens_data(file: &[u8]) -> EmbeddedLensData {
-    let raf = crate::raf::embedded_lens_data(file);
-    if raf == EmbeddedLensData::default() {
-        crate::nef::embedded_lens_data(file)
-    } else {
-        raf
-    }
-}
-
-/// Rejects, as an unsupported mode, a file whose compression `rawler`
-/// cannot decode (High Efficiency NEFs, #274), before it is decoded.
-pub(crate) fn unsupported_mode(file: &[u8]) -> Result<(), RawDecodeError> {
-    match crate::nef::unsupported_compression(file) {
+/// Rejects, as an unsupported mode, a file its maker's reader refuses
+/// before it is decoded: a High Efficiency NEF (#274), a Nikon Scan film
+/// scan or a Sigma X3F (#275).
+pub(crate) fn unsupported_mode(maker: Maker, file: &[u8]) -> Result<(), RawDecodeError> {
+    match maker.unsupported_mode(file) {
         Some(message) => Err(RawDecodeError::UnsupportedCamera { message }),
         None => Ok(()),
     }
@@ -325,7 +311,8 @@ impl fmt::Display for RawDecodeError {
             }
             Self::UnsupportedFormat { extension } => write!(
                 formatter,
-                "unsupported RAW format '.{extension}'; accepted formats are NEF, PEF and RAF"
+                "unsupported RAW format '.{extension}'; accepted formats are {}",
+                extension_list()
             ),
             Self::UnsupportedCamera { message } => {
                 write!(formatter, "unsupported RAW camera or mode: {message}")

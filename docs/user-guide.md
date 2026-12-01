@@ -30,7 +30,8 @@ their menus and keys, as JSON.
 
 ## Opening photos and the catalog
 
-Photo Workflow Lab opens Fujifilm RAF, Nikon NEF and Pentax PEF files (see
+Photo Workflow Lab opens the camera RAW files rawler decodes, such as Canon
+CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
 [Supported cameras and files](../README.md#supported-cameras-and-files)).
 
 - **File ▸ Open Folder…** (Cmd-O) or **File ▸ Open Recent** opens a folder
@@ -547,7 +548,11 @@ colour chrome, white balance and shift, tone, sharpness, noise reduction
 and dynamic range) or the **Nikon Picture Control** for a NEF (its name,
 and the one a custom Picture Control is based on), **IPTC** when the file, its XMP sidecar or your edits
 have any, and **File**. Its **Collections** row lists the
-[collections](#collections) the photo is in.
+[collections](#collections) the photo is in. For a camera that opens but
+has no reference file in the test suite, **Camera & Lens** has a
+**Support: Camera not validated** row: the photo develops fully, but
+without the in-file lens corrections a validated camera gets (see
+[Supported cameras and files](../README.md#supported-cameras-and-files)).
 
 ### Editing metadata
 
@@ -587,8 +592,8 @@ lock file is ever changed, and nothing is written to this app's catalog
 until you click **Import**.
 
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
-   **dry run**: how many photos Lightroom has, how many are NEF, PEF and RAF
-   (the formats this app opens), how many are other formats or virtual
+   **dry run**: how many photos Lightroom has, how many are RAW files
+   this app opens, how many are other formats or virtual
    copies (both skipped), how many it found **on disk** by their full path,
    how many are **missing**, how many are new to this catalog and how many
    would change. **Lightroom previews** counts the matched photos

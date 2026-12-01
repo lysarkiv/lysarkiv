@@ -25,7 +25,7 @@ use photo_workflow_render_cli::{
 };
 
 const RENDER_USAGE: &str = "\
-Usage: pwl render <INPUT.nef|INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
+Usage: pwl render <INPUT> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
 
 `render` renders one RAW through the app's develop path (raw-loader develop,
@@ -33,7 +33,8 @@ the process's sharpening and chroma noise reduction, then exposure, the tone
 and colour controls, its tone curve and the sRGB display conversion) to an
 8-bit sRGB PNG. `export` renders each input the same way and writes an sRGB
 JPEG with an embedded sRGB ICC profile and basic EXIF, exactly as the app's
-File > Export does.
+File > Export does. An INPUT is a RAW file in one of these formats:
+{formats}
 
 Common options:
       --preset FILE    Apply a preset first, as the app's Apply Preset does
@@ -242,7 +243,7 @@ Examples:
 const USAGE: &str = "\
 pwl: Photo Workflow Lab's command line tool.
 
-Usage: pwl render <INPUT.nef|INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
+Usage: pwl render <INPUT> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
        pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
                                  [--verbose]
@@ -520,12 +521,31 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
 }
 
 /// The help for the command `arguments` name: the overview without one.
-fn usage_for(arguments: &[String]) -> &'static str {
+/// The accepted RAW formats come from `raw-loader`'s list (#275).
+fn usage_for(arguments: &[String]) -> String {
     match arguments.first().map(String::as_str) {
-        Some("render" | "export") => RENDER_USAGE,
-        Some("presets") => PRESETS_USAGE,
-        _ => USAGE,
+        Some("render" | "export") => RENDER_USAGE.replace(
+            "{formats}",
+            &wrap(&raw_loader::formats::extension_list(), 78),
+        ),
+        Some("presets") => PRESETS_USAGE.to_owned(),
+        _ => USAGE.to_owned(),
     }
+}
+
+/// `text` broken at spaces into lines of at most `width` characters.
+fn wrap(text: &str, width: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line) if line.len() + 1 + word.len() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines.join("\n")
 }
 
 fn run(arguments: &[String]) -> Result<(), Failure> {

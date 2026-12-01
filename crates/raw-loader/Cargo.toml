@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 image-domain = { path = "../image-domain" }
+image.workspace = true
 photo-metadata = { path = "../photo-metadata" }
 rawler.workspace = true
 

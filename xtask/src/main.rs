@@ -4,6 +4,7 @@ mod alignment;
 mod bench;
 mod bundle;
 mod control_demo;
+mod format_drift;
 mod help;
 mod icon;
 

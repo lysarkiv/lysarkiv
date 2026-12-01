@@ -1,6 +1,6 @@
 # RAW fixture provenance
 
-These five files are exact samples published by the DNGLab RawDB under CC0
+These six files are exact samples published by the DNGLab RawDB under CC0
 1.0. The public set records are committed beside the fixtures, and RawDB's
 [sample contribution policy](https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md)
 requires submitters to own their images and license every sample set under CC0.
@@ -14,6 +14,7 @@ specific authorship claim.
 | `fujifilm-gfx-50r-iso100-compressed.raf` | [`Fujifilm/GFX 50R`](https://rawdb.dnglab.org/api/sets/Fujifilm/GFX%2050R): `compressed/GFX 50R_ISO_100_Bitdepth_14_50 MiB.RAF` | 52,148,704 | `35109fc20a849026c43c47674902431ef5a2d54b09b616995263dc75df17912f` |
 | `nikon-z-50-iso250-12bit-lossless.nef` | [`Nikon/Z 50`](https://rawdb.dnglab.org/api/sets/Nikon/Z%2050): `raw_modes/NIKON Z 50_Large_ISO_250_12bits_Lossless.NEF` | 26,472,394 | `b25081cf9adcd51fec020b6d227ff094bc0327cbd26d76bad7e1dee3fb4c034a` |
 | `nikon-z-50-iso250-14bit-lossless.nef` | [`Nikon/Z 50`](https://rawdb.dnglab.org/api/sets/Nikon/Z%2050): `raw_modes/NIKON Z 50_Large_ISO_250_14bits_Lossless.NEF` | 31,261,568 | `5e93735923229117abee2779d81f114f180f361e8ae553c9dd9bdaaedb0d9e02` |
+| `canon-eos-10d.crw` | [`Canon/EOS 10D`](https://rawdb.dnglab.org/api/sets/Canon/EOS%2010D): `raw_modes/EOS 10D.CRW` | 7,787,330 | `b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02` |
 
 Download endpoints:
 
@@ -22,10 +23,12 @@ Download endpoints:
 - <https://rawdb.dnglab.org/api/download/Fujifilm/GFX%2050R/compressed/GFX%2050R_ISO_100_Bitdepth_14_50%20MiB.RAF>
 - <https://rawdb.dnglab.org/api/download/Nikon/Z%2050/raw_modes/NIKON%20Z%2050_Large_ISO_250_12bits_Lossless.NEF>
 - <https://rawdb.dnglab.org/api/download/Nikon/Z%2050/raw_modes/NIKON%20Z%2050_Large_ISO_250_14bits_Lossless.NEF>
+- <https://rawdb.dnglab.org/api/download/Canon/EOS%2010D/raw_modes/EOS%2010D.CRW>
 
 The Pentax and Fujifilm files were acquired on 2026-08-18, the Nikon Z 50
-files on 2026-12-01 (#274). The Z 50's set record is
-`nikon-z-50-rawdb-set.json`. Verify the committed bytes from
+files on 2026-12-01 (#274), and the Canon EOS 10D file on 2026-12-01 (#275).
+The Z 50's set record is `nikon-z-50-rawdb-set.json` and the 10D's
+`canon-eos-10d-rawdb-set.json`. Verify the committed bytes from
 this directory with:
 
 ```sh
@@ -37,6 +40,14 @@ X-Trans RAF, Fujifilm Bayer RAF and Nikon Bayer NEF (the Z 50's two bit
 depths, both lossless, shot on the NIKKOR Z DX 16-50mm kit lens at 20 mm,
 whose in-file distortion polynomial the loader applies) inputs. They do not establish broad camera
 compatibility or production RAW quality.
+
+The first five are the validated bodies (`raw_loader::VALIDATED_BODIES`,
+#275). The Canon EOS 10D CRW (ISO 200, 3088x2056 developed) is the one
+fixture of the **Opens** tier: a camera rawler decodes as a Bayer mosaic that
+develops fully with rawler's colour matrix and no in-file corrections, and
+that the Info panel marks "Camera not validated". Its develop is pinned too
+(FNV-1a `df1fa24b00b09dbb`, process 4) so a change to the generic path is
+seen, but that does not make the body validated.
 
 The isolated `spikes/raw-region/` experiment also uses the first three sources for
 LibRaw 0.22.2 metadata/full-half discovery, exact cropbox core/seam evidence,

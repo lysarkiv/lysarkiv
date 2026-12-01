@@ -71,6 +71,7 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
             .join(" ")
     });
     camera.row("Camera", body);
+    camera.row("Support", support_note(photo));
     if let Some(details) = details {
         camera
             .row("Serial", details.camera.serial_number.clone())
@@ -330,6 +331,21 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
     file.row("Status", status);
     file.finish(&mut sections);
     sections
+}
+
+/// The quiet "Camera not validated" line of a photo whose camera opens
+/// but has no pinned fixture (#275): only for an indexed photo, since an
+/// unsupported one says why in Status instead.
+fn support_note(photo: &LibraryPhoto) -> Option<String> {
+    let metadata = photo.metadata.as_ref()?;
+    if photo.index_state != IndexState::Indexed {
+        return None;
+    }
+    let tier = raw_loader::camera_tier(
+        metadata.make.as_deref().unwrap_or_default(),
+        metadata.model.as_deref().unwrap_or_default(),
+    );
+    tier.note().map(str::to_owned)
 }
 
 /// The Lightroom section of a photo imported from a Lightroom catalog
@@ -624,6 +640,25 @@ pub(crate) mod tests {
             Some("MY PC-1")
         );
         assert_eq!(value(&rows, PICTURE_CONTROL, "Based on"), Some("Landscape"));
+    }
+
+    #[test]
+    fn an_unvalidated_camera_has_a_quiet_note() {
+        let validated = sections(&photo(IndexState::Indexed), None);
+        assert_eq!(value(&validated, CAMERA, "Support"), None);
+        let mut canon = photo(IndexState::Indexed);
+        let metadata = canon.metadata.as_mut().expect("metadata");
+        metadata.make = Some("Canon".into());
+        metadata.model = Some("EOS 10D".into());
+        let opens = sections(&canon, None);
+        assert_eq!(
+            value(&opens, CAMERA, "Support"),
+            Some("Camera not validated")
+        );
+        let report = report(&canon, None, &opens, true);
+        assert_eq!(report["sections"][0]["rows"][1]["label"], "Support");
+        canon.index_state = IndexState::Unsupported;
+        assert_eq!(value(&sections(&canon, None), CAMERA, "Support"), None);
     }
 
     #[test]

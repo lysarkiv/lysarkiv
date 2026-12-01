@@ -11,24 +11,18 @@ use sha2::{Digest, Sha256};
 
 use crate::listing::{EntryKind, Method, list};
 
-/// File extensions the library indexes (compared case-insensitively). These
-/// are exactly the formats `raw-loader` can open in Develop.
-pub const SUPPORTED_EXTENSIONS: [&str; 3] = ["raf", "pef", "nef"];
-
 /// Bytes hashed from each end of a file for its fingerprint.
 pub const FINGERPRINT_SPAN: u64 = 64 * 1024;
 /// Prefix naming the fingerprint algorithm, so a later full-content hash can
 /// coexist with older values.
 pub const FINGERPRINT_SCHEME: &str = "sha256-headtail-v1";
 
+/// Whether the library indexes `path`: its extension (compared
+/// case-insensitively) is one of `raw-loader`'s formats
+/// ([`raw_loader::RAW_FORMATS`], #275). A file of an unsupported camera or
+/// mode is indexed as unsupported, with the reason, not left out.
 pub fn is_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
-        })
+    raw_loader::formats::is_raw_path(path)
 }
 
 /// The identity of the file version at `path`: size, modification time and
@@ -223,6 +217,7 @@ mod tests {
             "a-b.raf",
             "b.raf",
             "b.nrw",
+            "b.jpg",
             "notes.txt",
             ".hidden/x.raf",
             "a/.y.raf",
@@ -247,6 +242,7 @@ mod tests {
                 "a/c/e.Nef",
                 "a-b.raf",
                 "a.raf",
+                "b.nrw",
                 "b.raf"
             ]
             .map(PathBuf::from)

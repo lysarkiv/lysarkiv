@@ -1,5 +1,6 @@
-//! Fixture-backed tests for supported NEF, PEF and RAF decoding and
-//! development.
+//! Fixture-backed tests for RAW decoding and development: the reviewed
+//! (validated) NEF, PEF and RAF fixtures, and the refusals that make a file
+//! unsupported rather than broken (#275).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
     AsShotDynamicRange, BaselineExposure, CameraMetadata, ChromaticCorrection, DevelopOptions,
     DynamicRangeMode, ExifOrientation, HIGHLIGHT_ROLLOFF_START, InspectOptions, MosaicSource,
-    PixelRect, RawDecodeError, RawDecoder, RawDeveloper,
+    PixelRect, RawDecodeError, RawDecoder, RawDeveloper, SupportTier,
 };
 use sha2::{Digest, Sha256};
 
@@ -753,21 +754,217 @@ fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {
     assert_eq!(metadata.source, path, "{} source", fixture.file_name);
 }
 
+/// Every reviewed fixture is a validated body, and the bodies' fixture
+/// list is exactly these files (#275).
+#[test]
+fn reviewed_fixtures_are_the_validated_bodies() {
+    let mut listed: Vec<&str> = raw_loader::VALIDATED_BODIES
+        .iter()
+        .flat_map(|body| body.fixtures.iter().copied())
+        .collect();
+    listed.sort_unstable();
+    let mut reviewed: Vec<&str> = FIXTURES.iter().map(|fixture| fixture.file_name).collect();
+    reviewed.sort_unstable();
+    assert_eq!(listed, reviewed);
+    for fixture in &FIXTURES {
+        let path = fixture_path(fixture);
+        let inspection = RawDecoder
+            .inspect(
+                &path,
+                InspectOptions {
+                    embedded_preview: false,
+                },
+            )
+            .expect("inspects");
+        assert_eq!(
+            inspection.capture.support_tier(),
+            SupportTier::Validated,
+            "{}",
+            fixture.file_name
+        );
+        assert_eq!(
+            raw_loader::camera_tier(fixture.make, fixture.model),
+            SupportTier::Validated,
+            "{}",
+            fixture.file_name
+        );
+        assert_eq!(SupportTier::Validated.note(), None);
+    }
+    assert_eq!(
+        raw_loader::camera_tier("Canon", "EOS 10D").note(),
+        Some("Camera not validated")
+    );
+}
+
+/// A camera outside the validated bodies opens and develops fully at the
+/// Opens tier, with no in-file corrections (#275): the Canon EOS 10D CRW,
+/// RawDB CC0 like the reviewed fixtures. Its develop is pinned too, so a
+/// change to the generic path is seen, but the body is not validated.
+#[test]
+fn an_unvalidated_camera_opens_and_develops() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/canon-eos-10d.crw");
+    let bytes = fs::read(&path).expect("fixture reads");
+    let hex: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02"
+    );
+    let inspection = RawDecoder
+        .inspect(
+            &path,
+            InspectOptions {
+                embedded_preview: true,
+            },
+        )
+        .expect("inspects");
+    assert_eq!(
+        (
+            inspection.capture.make.as_str(),
+            inspection.capture.model.as_str()
+        ),
+        ("Canon", "EOS 10D")
+    );
+    assert_eq!(inspection.capture.support_tier(), SupportTier::Opens);
+    // rawler exposes no CRW preview; the loader reads the CIFF JpgFromRaw.
+    assert_eq!(
+        inspection
+            .preview
+            .as_ref()
+            .map(|preview| preview.dimensions()),
+        Some(Dimensions::new(1536, 1024).expect("dimensions"))
+    );
+    let camera = RawDecoder.decode(&path).expect("decodes");
+    assert_eq!(camera.support_tier(), SupportTier::Opens);
+    assert_eq!(camera.metadata().support_tier(), SupportTier::Opens);
+    assert_eq!(
+        *camera.metadata().embedded_lens,
+        raw_loader::EmbeddedLensData::default()
+    );
+    assert_eq!(camera.in_camera_aspect_crop().expect("a mosaic"), None);
+    let developed = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V4)
+        .expect("develops");
+    assert_eq!(
+        developed.dimensions(),
+        Dimensions::new(3088, 2056).expect("dimensions")
+    );
+    assert!(
+        developed
+            .pixels()
+            .iter()
+            .all(|pixel| pixel.iter().all(|value| value.is_finite()))
+    );
+    assert_eq!(
+        developed.checksum(),
+        0xdf1f_a24b_00b0_9dbb,
+        "Canon EOS 10D developed checksum"
+    );
+}
+
+/// A little-endian TIFF whose IFD0 holds `Make`, `Model` and an RGB
+/// `PhotometricInterpretation`: the shape of a Nikon Scan NEF.
+fn rgb_tiff(make: &str, model: &str) -> Vec<u8> {
+    let ascii = |text: &str| {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    };
+    let (make, model) = (ascii(make), ascii(model));
+    let entries = 3_u16;
+    let data = 8 + 2 + 12 * u32::from(entries) + 4;
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8_u32.to_le_bytes());
+    tiff.extend_from_slice(&entries.to_le_bytes());
+    let mut entry = |tag: u16, kind: u16, count: u32, value: u32| {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&kind.to_le_bytes());
+        tiff.extend_from_slice(&count.to_le_bytes());
+        tiff.extend_from_slice(&value.to_le_bytes());
+    };
+    entry(0x0106, 3, 1, 2);
+    entry(0x010F, 2, make.len() as u32, data);
+    entry(0x0110, 2, model.len() as u32, data + make.len() as u32);
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    tiff.extend_from_slice(&make);
+    tiff.extend_from_slice(&model);
+    tiff
+}
+
+fn assert_refused(file_name: &str, bytes: &[u8], expected: &str) {
+    let path = temp_path("refused", file_name);
+    fs::write(&path, bytes).expect("write");
+    let decoded = RawDecoder.decode(&path).err();
+    let inspected = RawDecoder
+        .inspect(
+            &path,
+            InspectOptions {
+                embedded_preview: true,
+            },
+        )
+        .err();
+    fs::remove_file(&path).expect("cleanup");
+    for error in [decoded, inspected] {
+        let error = error.expect("refused");
+        assert!(
+            matches!(&error, RawDecodeError::UnsupportedCamera { message } if message.contains(expected)),
+            "{file_name}: {error}"
+        );
+        assert_eq!(error.reason(), "unsupported camera", "{file_name}");
+    }
+}
+
+/// Files whose extension is accepted but that cannot be developed are an
+/// unsupported camera or mode, with a reason for the banner, never a panic
+/// or a corrupt file (#275): Sigma's Foveon X3F, which rawler 0.7.2 reads
+/// only as far as its metadata, and the RGB film scans Nikon Scan saves as
+/// `.nef`.
+#[test]
+fn foveon_and_film_scan_files_are_unsupported() {
+    let mut x3f = b"FOVb".to_vec();
+    x3f.resize(4096, 0);
+    assert_refused("SDIM0001.X3F", &x3f, "Sigma X3F (Foveon)");
+    assert_refused(
+        "ROLL1_8.nef",
+        &rgb_tiff("Nikon", "Nikon COOLSCAN V ED"),
+        "Nikon COOLSCAN V ED is a film scan from Nikon Scan, not a camera raw",
+    );
+    assert_refused(
+        "scan.NEF",
+        &rgb_tiff("NIKON", "LS-5000"),
+        "LS-5000 is a film scan",
+    );
+}
+
 #[test]
 fn unsupported_extension_is_rejected_before_reading_content() {
     let path = temp_path("unsupported", "not-raw.txt");
     fs::write(&path, b"not a raw file").expect("write unsupported file");
     let result = RawDecoder.decode(&path);
     fs::remove_file(&path).expect("cleanup");
-    assert!(matches!(
-        result,
-        Err(RawDecodeError::UnsupportedFormat { .. })
-    ));
+    let error = result.err().expect("refused");
+    assert!(matches!(error, RawDecodeError::UnsupportedFormat { .. }));
+    let message = error.to_string();
+    assert!(
+        message.contains(&raw_loader::formats::extension_list()),
+        "{message}"
+    );
 }
 
 #[test]
 fn malformed_supported_raws_are_distinct_from_unsupported_formats() {
-    for file_name in ["truncated.nef", "truncated.pef", "truncated.raf"] {
+    for file_name in [
+        "truncated.nef",
+        "truncated.pef",
+        "truncated.raf",
+        "truncated.cr2",
+        "truncated.crw",
+        "truncated.dng",
+        "truncated.arw",
+        "truncated.rw2",
+    ] {
         let path = temp_path("malformed", file_name);
         fs::write(&path, b"II").expect("write malformed file");
         let result = RawDecoder.decode(&path);
@@ -783,6 +980,8 @@ fn supported_extensions_are_case_insensitive() {
         "truncated.Nef",
         "truncated.PEF",
         "truncated.RAF",
+        "truncated.CR2",
+        "truncated.Dng",
     ] {
         let path = temp_path("case-insensitive", file_name);
         fs::write(&path, b"II").expect("write malformed file");

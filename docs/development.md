@@ -239,14 +239,14 @@ crates/
   develop-settings/      Settings document, control registry, and undo history
   catalog-sqlite/        The durable catalog: library, metadata, previews, culling, edits
   library-index/         Background folder indexing and embedded-preview thumbnails
-  raw-loader/            NEF/PEF/RAF rawler adapter; whole-frame, regional and binned develop
+  raw-loader/            rawler adapter, format registry and support tiers; develops
   viewport-renderer/     Slint-free wgpu renderer
   render-core/           The one RAW + settings to output pixels path (render, export)
   preview-service/       Off-thread decode/render scheduling
   slint-render-bridge/   Narrow unstable Slint/wgpu integration
 
 fixtures/
-  raw/                   Reviewed NEF/PEF/RAF fixtures and provenance
+  raw/                   CC0 RAW fixtures (CRW, NEF, PEF, RAF) and provenance
 
 spikes/                  Disposable experiments (see below)
 
