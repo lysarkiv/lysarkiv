@@ -3079,28 +3079,30 @@ fn lens_profile_gated(
     Ok(Some((corrected, plain, camera)))
 }
 
-/// Nikon Z 50 NEFs (#274), 12- and 14-bit lossless: each opens in
-/// Develop from the Library (`03-nef-<file stem>.png`) with the in-file
-/// distortion polynomial corrected from import, and goes through
-/// [`lens_profile_gated`] under [`NEF_LENS`] (`03-nef-lens-on.png` and
-/// `-off.png` are the last file's). Beside the exports, `corners-<stem>.png`
-/// puts the top-left corner of the camera's JPEG, the uncorrected export
-/// and the corrected one side by side, magnified. Skipped when the folder
-/// has no NEF.
+/// The committed Z 50 NEFs (#274) whose in-file distortion the demo
+/// checks. Other NEFs, from other bodies, other image areas or in High
+/// Efficiency, have no profile by design (#274), so a `--folder` run never
+/// gates them.
+const NEF_FIXTURES: [&str; 2] = [
+    "nikon-z-50-iso250-12bit-lossless.nef",
+    "nikon-z-50-iso250-14bit-lossless.nef",
+];
+
+/// Nikon Z 50 NEFs (#274), 12- and 14-bit lossless: each of
+/// [`NEF_FIXTURES`] in the folder opens in Develop from the Library
+/// (`03-nef-<file stem>.png`) with the in-file distortion polynomial
+/// corrected from import, and goes through [`lens_profile_gated`] under
+/// [`NEF_LENS`] (`03-nef-lens-on.png` and `-off.png` are the last file's).
+/// Beside the exports, `corners-<stem>.png` puts the top-left corner of the
+/// camera's JPEG, the uncorrected export and the corrected one side by
+/// side, magnified. Skipped when the folder has none of them.
 fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
-    let mut names: Vec<String> = fs::read_dir(folder)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| {
-            Path::new(name)
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("nef"))
-        })
+    let names: Vec<&str> = NEF_FIXTURES
+        .into_iter()
+        .filter(|name| folder.join(name).is_file())
         .collect();
-    names.sort();
     if names.is_empty() {
-        eprintln!("nef: the folder has no NEF; skipping the NEF step");
+        eprintln!("nef: the folder has none of the Z 50 fixtures; skipping the NEF step");
         return Ok(());
     }
     fs::create_dir_all(dir)?;
@@ -3135,7 +3137,7 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
         }
         Ok(false)
     };
-    for name in &names {
+    for &name in &names {
         grid(client)?;
         check(select(client, name)?, &format!("the Library lists {name}"))?;
         client.execute("library.open", json!({}))?;
@@ -3153,7 +3155,7 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
             inspect["mode"] == "develop"
                 && inspect["file"]
                     .as_str()
-                    .is_some_and(|file| file.ends_with(name.as_str())),
+                    .is_some_and(|file| file.ends_with(name)),
             &format!("{name} opens in Develop"),
         )?;
         check(

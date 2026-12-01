@@ -6353,15 +6353,30 @@ fn tile_at(app: &AppWindow, index: i32) -> LibraryTile {
 /// PEF), hard-linked (or copied) into a folder of their own: the fixtures
 /// folder also holds the Z 50's NEFs (#274), which the Library checks of
 /// every format cover, and the checks' indices and counts stay as they
-/// were.
+/// were. The folder is this process's own, like the other workspaces here,
+/// so test binaries running at once never set up the same folder.
 fn three_fixtures() -> PathBuf {
     static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
+            const PREFIX: &str = "photo-workflow-three-fixtures-";
             let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+            let temp = std::env::temp_dir();
+            // Earlier runs' folders: hard links, unless the copy fallback ran.
+            let day = Duration::from_secs(24 * 60 * 60);
+            for entry in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
+                let stale = entry.file_name().to_string_lossy().starts_with(PREFIX)
+                    && entry
+                        .metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > day));
+                if stale {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
             // Named like the fixtures folder, which some checks show.
-            let folder = std::env::temp_dir()
-                .join("photo-workflow-three-fixtures")
+            let folder = temp
+                .join(format!("{PREFIX}{}", std::process::id()))
                 .join("fixtures")
                 .join("raw");
             std::fs::create_dir_all(&folder).expect("folder");
@@ -6370,21 +6385,91 @@ fn three_fixtures() -> PathBuf {
                 "fujifilm-x-pro2-iso500-compressed.raf",
                 "pentax-k10d-iso100.pef",
             ] {
-                let (source, link) = (fixtures.join(name), folder.join(name));
-                let same = |a: &Path, b: &Path| {
-                    std::fs::metadata(a).ok().map(|metadata| metadata.len())
-                        == std::fs::metadata(b).ok().map(|metadata| metadata.len())
-                };
-                if !same(&source, &link) {
-                    let _ = std::fs::remove_file(&link);
-                    if std::fs::hard_link(&source, &link).is_err() {
-                        std::fs::copy(&source, &link).expect("copy");
-                    }
-                }
+                place_fixture(&fixtures.join(name), &folder.join(name)).expect("fixture");
             }
             folder.canonicalize().expect("folder")
         })
         .clone()
+}
+
+/// Puts `source` at `dest` without ever writing through `dest`, which may
+/// already be a hard link to `source`: copying onto it would truncate the
+/// committed fixture. A hard link that is already there is kept; anything
+/// else is replaced by a copy staged under a name of its own and renamed
+/// into place.
+fn place_fixture(source: &Path, dest: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(source, dest) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if same_file(source, dest)? {
+                return Ok(());
+            }
+        }
+        Err(_) => {}
+    }
+    let name = dest
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?
+        .to_string_lossy();
+    let staging = dest.with_file_name(format!(".{name}.{}.partial", std::process::id()));
+    let _ = std::fs::remove_file(&staging);
+    std::fs::copy(source, &staging)?;
+    std::fs::rename(&staging, dest)
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (std::fs::metadata(a)?, std::fs::metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+#[test]
+fn placing_a_fixture_never_writes_through_an_existing_link() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-place-fixture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(workspace.join("folder")).expect("workspace");
+    let source = workspace.join("photo.raf");
+    let dest = workspace.join("folder").join("photo.raf");
+    std::fs::write(&source, b"committed fixture").expect("source");
+
+    // The race of #276's review: another process linked it first.
+    std::fs::hard_link(&source, &dest).expect("link");
+    place_fixture(&source, &dest).expect("place over a link");
+    assert_eq!(
+        std::fs::read(&source).expect("source"),
+        b"committed fixture"
+    );
+    assert_eq!(std::fs::read(&dest).expect("dest"), b"committed fixture");
+
+    // A stale file of other contents is replaced, the source untouched.
+    std::fs::remove_file(&dest).expect("unlink");
+    std::fs::write(&dest, b"stale").expect("stale");
+    place_fixture(&source, &dest).expect("place over a stale file");
+    assert_eq!(
+        std::fs::read(&source).expect("source"),
+        b"committed fixture"
+    );
+    assert_eq!(std::fs::read(&dest).expect("dest"), b"committed fixture");
+
+    // Placing again leaves no staging file behind.
+    place_fixture(&source, &dest).expect("place again");
+    assert_eq!(
+        std::fs::read(&source).expect("source"),
+        b"committed fixture"
+    );
+    let names: Vec<_> = std::fs::read_dir(workspace.join("folder"))
+        .expect("folder")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["photo.raf"]);
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 fn wait_for_grid(ui: &mut Harness, library: &RefCell<LibraryController>, count: usize) {
