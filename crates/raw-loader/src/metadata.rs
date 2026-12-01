@@ -43,7 +43,19 @@ pub struct CameraMetadata {
     /// `None` for PEF and for RAF files without readable maker notes.
     /// Process 8 applies its baseline exposure.
     pub dynamic_range: Option<AsShotDynamicRange>,
+    /// The photo's identity from its own content (#265): a hash of the
+    /// camera, the mosaic's size and samples spread over the decoded mosaic,
+    /// before any correction. The same file, or a copy of it, gets the same
+    /// fingerprint in every catalog and process; it seeds the film grain.
+    pub fingerprint: u64,
     pub source: PathBuf,
+}
+
+impl CameraMetadata {
+    /// The grain's seed (#265): the fingerprint folded to 32 bits.
+    pub const fn grain_seed(&self) -> u32 {
+        (self.fingerprint ^ (self.fingerprint >> 32)) as u32
+    }
 }
 
 /// An image aspect ratio, `width:height`, as the camera records it.

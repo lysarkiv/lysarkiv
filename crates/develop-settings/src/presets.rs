@@ -791,6 +791,10 @@ fn clamp_amount(amount: f32) -> f32 {
 ///   [`blend_tone_curve`]);
 /// - the post-crop vignette's style is that of the end with the larger
 ///   share of the blended vignette;
+/// - film grain (#265) fades by its Amount alone when one end has none:
+///   the grain's Size and Roughness are those of the end with grain, so a
+///   preset's grain fades in (or the photo's out) without changing
+///   character;
 /// - the other switches and choices (black & white, the camera profile
 ///   (#254), the crop, the profile corrections, spots and masks, a LUT
 ///   that replaces the photo's) are
@@ -840,6 +844,12 @@ pub fn blend(
         } else {
             before.effects.vignette_style
         };
+    }
+    for (without, with) in [(before, full), (full, before)] {
+        if without.effects.grain_amount == 0.0 && with.effects.grain_amount != 0.0 {
+            blended.effects.grain_size = with.effects.grain_size;
+            blended.effects.grain_roughness = with.effects.grain_roughness;
+        }
     }
     if before.lut.id != full.lut.id {
         match full.lut.id {

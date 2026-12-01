@@ -250,12 +250,12 @@ fn vignette_styles_and_out_of_range_values_are_approximated() {
 fn missing_tools_are_reported_unless_neutral() {
     let neutral = preset(
         "SplitToningShadowHue = 200, SplitToningShadowSaturation = 0, \
-         SplitToningBalance = 0, ColorGradeBlending = 50, GrainAmount = 0, \
-         GrainSize = 25, Dehaze = 0, LuminanceSmoothing = 0, CropTop = 0, \
+         SplitToningBalance = 0, ColorGradeBlending = 50, \
+         Dehaze = 0, LuminanceSmoothing = 0, CropTop = 0, \
          LensProfileEnable = 0, LensProfileName = \"Some Lens\"",
     );
     assert!(neutral.missing_tools().is_empty());
-    assert_eq!(neutral.counts().neutral, 11);
+    assert_eq!(neutral.counts().neutral, 9);
     assert!(neutral.is_empty());
 
     let used = preset(
@@ -269,7 +269,6 @@ fn missing_tools_are_reported_unless_neutral() {
         vec![
             Tool::CreativeProfiles,
             Tool::ColourGrading,
-            Tool::Grain,
             Tool::Dehaze,
             Tool::NoiseReduction,
             Tool::AutoTone,
@@ -284,7 +283,44 @@ fn missing_tools_are_reported_unless_neutral() {
         outcome(&used, "MysteryField"),
         Outcome::Skipped(Skip::Unknown)
     ));
-    assert!(matches!(outcome(&used, "GrainSize"), Outcome::Skipped(_)));
+    assert!(matches!(
+        outcome(&used, "GrainSize"),
+        Outcome::Mapped { .. }
+    ));
+}
+
+/// Effects ▸ Grain (#265): Amount and Size on the same scale, Frequency as
+/// Roughness (the slider Lightroom shows for it), all three into Effects;
+/// a preset at Amount 0 turns a photo's grain off, as in Lightroom.
+#[test]
+fn grain_is_carried_into_effects() {
+    let grained = preset("GrainAmount = 35, GrainSize = 60, GrainFrequency = 80");
+    assert_eq!(value(&grained.preset, "effects.grain_amount"), Some(35.0));
+    assert_eq!(value(&grained.preset, "effects.grain_size"), Some(60.0));
+    assert_eq!(
+        value(&grained.preset, "effects.grain_roughness"),
+        Some(80.0)
+    );
+    assert!(matches!(
+        outcome(&grained, "GrainAmount"),
+        Outcome::Mapped { to } if to.contains("Grain Amount")
+    ));
+    assert!(matches!(
+        outcome(&grained, "GrainFrequency"),
+        Outcome::Approximated { to, .. } if to.contains("Grain Roughness")
+    ));
+    assert!(grained.missing_tools().is_empty());
+    assert_eq!(grained.preset.controls().count(), 3);
+
+    let off = preset("GrainAmount = 0, GrainSize = 25, GrainFrequency = 50");
+    assert_eq!(value(&off.preset, "effects.grain_amount"), Some(0.0));
+    assert!(!off.is_empty());
+
+    let panel_off = preset("EnableEffects = false, GrainAmount = 35");
+    assert!(matches!(
+        outcome(&panel_off, "GrainAmount"),
+        Outcome::Skipped(Skip::PanelOff(_))
+    ));
 }
 
 #[test]

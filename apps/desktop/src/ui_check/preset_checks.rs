@@ -755,7 +755,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         .iter()
         .map(|usage| usage["tool"].as_str().expect("tool"))
         .collect();
-    assert!(tools.contains(&"Grain"), "{tools:?}");
+    assert!(tools.contains(&"Dehaze"), "{tools:?}");
     assert!(!presets.exists(), "a dry run writes nothing");
 
     // A pack opens with its presets, a preset with its fields.
@@ -767,7 +767,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
             "group Synthetic Pack",
             "preset Synthetic Fade",
             "preset Synthetic Film",
-            "preset Synthetic Grain",
+            "preset Synthetic Haze",
             "group Synthetic Camera Raw Pack",
         ]
     );
@@ -835,7 +835,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     for path in &imported {
         assert!(path.is_file(), "{} is missing", path.display());
     }
-    assert!(!presets.join("Synthetic Pack/Synthetic Grain.json").exists());
+    assert!(!presets.join("Synthetic Pack/Synthetic Haze.json").exists());
     let listed = crate::presets::inspect(&ui.app, &ui.editor)["folders"].clone();
     assert!(
         listed

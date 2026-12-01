@@ -127,6 +127,11 @@
 //!    painted, each re-running only the final pass; the falloff and
 //!    vignette previews are not edits; in Warm a collapsed Effects heading
 //!    names the vignette; back at 0 the export is exactly as before;
+//!    `03-grain-on.png` and `03-grain-collapsed.png`: Effects ▸ Grain
+//!    (#265) Amount 50, Size 40, Roughness 70 at 100 % re-runs only the
+//!    final pass and roughens the export, the same grain on a second
+//!    export; the collapsed Effects heading names it; back at 0 the export
+//!    is exactly as before;
 //!    `03-defringe-before.png`, `03-defringe-on.png` and
 //!    `03-defringe-collapsed.png`: Lens ▸ Defringe (#173) Purple 20 and
 //!    Green 20 at 100 %, set with `develop.defringe` as one step, re-run
@@ -288,7 +293,7 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 12] = [
+const DEFAULT_COLLAPSED: [&str; 13] = [
     "lut",
     "transform",
     "lens",
@@ -300,6 +305,7 @@ const DEFAULT_COLLAPSED: [&str; 12] = [
     "lens_vignetting",
     "lens_defringe",
     "effects_detail",
+    "effects_grain",
     "color_mixer",
 ];
 
@@ -810,6 +816,7 @@ fn demo(
     sharpening(&mut client, &dir.join("sharpening"))?;
     presence(&mut client, &dir.join("presence"))?;
     vignetting(&mut client, &dir.join("vignetting"))?;
+    grain(&mut client, &dir.join("grain"))?;
     defringe(&mut client, &dir.join("defringe"))?;
     black_white(&mut client, &dir.join("black-white"))?;
     colour_mixer(&mut client, &dir.join("colour-mixer"))?;
@@ -1431,7 +1438,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
             && shown["filmstrip"] == true
             // LUT (#81), Transform and Effects (#189), Tone Curve (#248),
             // Calibration (#249), Profile (#254) and the disclosures
-            // (#172, #189) start collapsed.
+            // (#172, #189, #265) start collapsed.
             && shown["collapsed"] == json!(DEFAULT_COLLAPSED),
         &format!("Develop shows its panels: {shown}"),
     )?;
@@ -1484,6 +1491,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "lens_vignetting",
                 "lens_defringe",
                 "effects_detail",
+                "effects_grain",
                 "color_mixer"
             ]),
         &format!("the clicked heading collapses and Lens opens: {collapsed}"),
@@ -3690,6 +3698,119 @@ fn defringe(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Film grain (#265): Effects ▸ Grain's Amount, Size and Roughness re-run
+/// only the final pass, roughen the export the same way every time, show
+/// in the collapsed Effects heading, and back at 0 the export is
+/// byte-identical to the one before.
+fn grain(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const AMOUNT: &str = "effects.grain_amount";
+    const SIZE: &str = "effects.grain_size";
+    const ROUGHNESS: &str = "effects.grain_roughness";
+    const EDGE: &str = "1024";
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [
+            &runs["source"],
+            &runs["linear"],
+            &runs["spatial"],
+            &runs["final"],
+        ]
+        .map(|value| value.as_u64())
+    };
+    // The mean absolute difference between horizontal neighbours' luma:
+    // grain raises it.
+    let roughness = |jpeg: &[u8]| -> Result<f64, Box<dyn Error>> {
+        let image = image::load_from_memory(jpeg)?.to_luma8();
+        let (width, height) = image.dimensions();
+        let mut sum = 0.0;
+        for y in 0..height {
+            for x in 1..width {
+                let pair = (image.get_pixel(x - 1, y).0[0], image.get_pixel(x, y).0[0]);
+                sum += f64::from(pair.0.abs_diff(pair.1));
+            }
+        }
+        Ok(sum / f64::from((width - 1) * height))
+    };
+    for section in ["effects", "effects_grain"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": true }),
+        )?;
+    }
+    show_panel_row(client, "slider.effects.grain_roughness")?;
+    client.execute("view.zoom", json!({ "preset": "full" }))?;
+    let before = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let controls = &before["inspect"]["controls"];
+    check(
+        controls[AMOUNT].as_f64() == Some(0.0)
+            && controls[SIZE].as_f64() == Some(25.0)
+            && controls[ROUGHNESS].as_f64() == Some(50.0),
+        "Grain starts off, Size 25 and Roughness 50",
+    )?;
+    let plain = export_once(client, &dir.join("before"), EDGE)?;
+
+    client.execute(
+        "develop.set",
+        json!({ AMOUNT: 50.0, SIZE: 40.0, ROUGHNESS: 70.0 }),
+    )?;
+    let on = client.screenshot("03-grain-on")?;
+    eprintln!("grain: stage runs {:?} -> {:?}", runs(&before), runs(&on));
+    let (plain_runs, on_runs) = (runs(&before), runs(&on));
+    check(
+        plain_runs[..3] == on_runs[..3] && on_runs[3] > plain_runs[3],
+        "Grain re-runs the final pass and nothing before it",
+    )?;
+    let grained = export_once(client, &dir.join("on"), EDGE)?;
+    let again = export_once(client, &dir.join("again"), EDGE)?;
+    let (smooth, rough) = (roughness(&plain)?, roughness(&grained)?);
+    check(
+        rough > smooth + 0.5,
+        &format!("the export shows the grain (neighbour difference {smooth:.2} -> {rough:.2})"),
+    )?;
+    check(
+        again == grained,
+        "a second export has the same grain, byte for byte",
+    )?;
+
+    client.execute(
+        "develop.section",
+        json!({ "section": "effects", "expanded": false }),
+    )?;
+    show_panel_row(client, "develop.section.effects")?;
+    client.screenshot("03-grain-collapsed")?;
+    let summary = client.call(
+        "ui.widgets",
+        json!({ "contains": "develop.effects.summary" }),
+    )?;
+    check(
+        summary["widgets"].as_array().is_some_and(|widgets| {
+            widgets.len() == 1
+                && widgets[0]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains("Grain 50"))
+        }),
+        &format!("a collapsed Effects heading names the grain: {summary}"),
+    )?;
+
+    client.execute(
+        "develop.set",
+        json!({ AMOUNT: 0.0, SIZE: 25.0, ROUGHNESS: 50.0 }),
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "effects_grain", "expanded": false }),
+    )?;
+    let restored = export_once(client, &dir.join("restored"), EDGE)?;
+    check(
+        restored == plain,
+        "back at 0 the export is byte-identical to the one before",
+    )?;
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    eprintln!("grain: neighbour difference {smooth:.2} -> {rough:.2}, deterministic, restored");
+    Ok(())
+}
+
 /// The GFX fixture's lamp post (x 5060, y 4560 of 8256 × 6192), as a
 /// fraction of the framed image.
 const LAMP_POST: (f64, f64) = (0.613, 0.736);
@@ -5118,9 +5239,9 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
             ),
         ),
         (
-            "Synthetic Pack/Synthetic Grain.lrtemplate",
+            "Synthetic Pack/Synthetic Haze.lrtemplate",
             include_str!(
-                "../../crates/preset-import/tests/fixtures/Synthetic Pack/Synthetic Grain.lrtemplate"
+                "../../crates/preset-import/tests/fixtures/Synthetic Pack/Synthetic Haze.lrtemplate"
             ),
         ),
         (
@@ -5170,7 +5291,7 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
     check(
         done["inspect"]["presets"]["import"].is_null()
             && imported.iter().all(|path| path.is_file())
-            && !group.join("Synthetic Grain.json").exists(),
+            && !group.join("Synthetic Haze.json").exists(),
         "Import writes the presets that set something PWL has",
     )?;
     client.execute("library.undo", json!({}))?;
@@ -6252,8 +6373,10 @@ fn nonzero_default(id: &str) -> Option<f64> {
     match id {
         "detail.sharpen_amount" => Some(40.0),
         "detail.sharpen_radius" => Some(1.0),
-        "detail.sharpen_detail" => Some(25.0),
-        "detail.texture_threshold" | "detail.clarity_size" => Some(50.0),
+        "detail.sharpen_detail" | "effects.grain_size" => Some(25.0),
+        "detail.texture_threshold" | "detail.clarity_size" | "effects.grain_roughness" => {
+            Some(50.0)
+        }
         "lut.strength" | "lens.vignetting_roundness" => Some(100.0),
         "lens.vignetting_midpoint" | "effects.vignette_midpoint" | "effects.vignette_feather" => {
             Some(50.0)

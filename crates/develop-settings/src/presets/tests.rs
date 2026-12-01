@@ -597,6 +597,67 @@ fn the_vignette_takes_the_style_of_its_larger_share() {
     assert_eq!(style(50.0), VignetteStyle::Paint);
 }
 
+/// Film grain (#265) fades in and out by its Amount alone: the grain that
+/// shows keeps its Size and Roughness; between two grains every control
+/// blends.
+#[test]
+fn grain_fades_by_its_amount_and_keeps_its_character() {
+    let before = Adjustments::default();
+    let mut full = before.clone();
+    full.effects.grain_amount = 40.0;
+    full.effects.grain_size = 75.0;
+    full.effects.grain_roughness = 10.0;
+    let half = blend(&before, &full, 50.0, &no_resolve).effects.grain();
+    assert_eq!(
+        (half.amount, half.size, half.roughness),
+        (20.0, 75.0, 10.0),
+        "a preset's grain fades in"
+    );
+    let half = blend(&full, &before, 50.0, &no_resolve).effects.grain();
+    assert_eq!(
+        (half.amount, half.size, half.roughness),
+        (20.0, 75.0, 10.0),
+        "the photo's grain fades out"
+    );
+    let mut grained = before.clone();
+    grained.effects.grain_amount = 20.0;
+    let half = blend(&grained, &full, 50.0, &no_resolve).effects.grain();
+    assert_eq!((half.amount, half.size, half.roughness), (30.0, 50.0, 30.0));
+    assert!(switched_parts(&before, &full).is_empty());
+}
+
+/// Grain (#265) travels with Effects: a preset holding Effects, and Copy
+/// Settings or Sync with Effects ticked, carry all three controls.
+#[test]
+fn grain_travels_with_effects() {
+    let mut photo = Adjustments::default();
+    photo.effects.grain_amount = 35.0;
+    photo.effects.grain_size = 60.0;
+    photo.effects.grain_roughness = 80.0;
+    let effects = PresetGroup::Section(Section::Effects);
+    assert!(effects.saved_by_default());
+    let preset = Preset::capture("Grain", &photo, &[effects]);
+    let applied = preset.apply_to(&Adjustments::default()).effects.grain();
+    assert_eq!(
+        (applied.amount, applied.size, applied.roughness),
+        (35.0, 60.0, 80.0)
+    );
+    let copied = crate::SettingsTransfer::new(photo.clone(), [Section::Effects])
+        .apply_to(&Adjustments::default())
+        .effects
+        .grain();
+    assert_eq!(
+        (copied.amount, copied.size, copied.roughness),
+        (35.0, 60.0, 80.0)
+    );
+    assert!(crate::SettingsTransfer::default_sections().contains(&Section::Effects));
+    let light = crate::SettingsTransfer::new(photo, [Section::Light])
+        .apply_to(&Adjustments::default())
+        .effects
+        .grain();
+    assert!(!light.is_active(), "grain stays with Effects");
+}
+
 #[test]
 fn switched_parts_name_what_does_not_fade() {
     let photo = Adjustments::default();

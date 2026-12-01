@@ -5,6 +5,7 @@
 //! perspective and distortion warp (and the guided-perspective solve), process
 //! version, the base tone curve, the tone controls, black & white, the
 //! Colour Mixer and Calibration (#249), the Tone Curve (#248), 3D LUTs (#81),
+//! film grain (#265),
 //! spot removal (#131), the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
@@ -24,6 +25,7 @@ mod exposure;
 mod frame_request;
 mod frame_session;
 mod geometry;
+mod grain;
 mod guides;
 mod ids;
 mod local;
@@ -73,6 +75,10 @@ pub use exposure::{EditParameters, ExposureEv};
 pub use frame_request::FrameRequest;
 pub use frame_session::{FrameSession, FrameSessionError};
 pub use geometry::{CropRect, Geometry};
+pub use grain::{
+    GRAIN_STRENGTH, GRAIN_UNIFORM_LEN, Grain, GrainField, GrainPlan, GrainPlans,
+    MINIFIED_AMPLITUDE, MINIFIED_KNEE, SIZE_PER_OCTAVE, mix32,
+};
 pub use guides::{
     CONSISTENT_DEGREES, Guide, GuideAxis, GuideError, GuidedSolution, MAX_GUIDES_PER_AXIS,
     MIN_GUIDE_LENGTH, solve_guides,
