@@ -432,6 +432,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     );
 
     register_colour_mixer(registry, app, editor);
+    register_colour_grading(registry, app, editor);
     registry.register(
         CommandSpec::new(
             "develop.undo",
@@ -2147,6 +2148,33 @@ fn register_colour_mixer(registry: &Registry, app: &AppWindow, editor: &Rc<Edito
         },
         on_editor(editor, |editor, _| {
             editor.set_mixer_target(false);
+            Ok(())
+        }),
+    );
+}
+
+/// Colour Grading's range view (#267). Its sliders are `develop.set`'s
+/// `color_grading.*`.
+fn register_colour_grading(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    use crate::colour_grading::GradingView;
+
+    registry.register(
+        CommandSpec::new(
+            "develop.color_grading.view",
+            "Colour Grading Range",
+            "Shows one range's Hue, Saturation and Luminance in Colour Grading \
+             (shadows, midtones, highlights or global), above Blending and Balance.",
+        )
+        .param(ParamSpec::required(
+            "view",
+            ParamKind::Choice(GradingView::ids()),
+            "A range.",
+        )),
+        when(app, in_develop),
+        on_editor(editor, |editor, params| {
+            let id = params.text("view").unwrap_or_default();
+            let view = GradingView::from_id(id).ok_or_else(|| format!("unknown range {id}"))?;
+            editor.set_grading_view(view);
             Ok(())
         }),
     );

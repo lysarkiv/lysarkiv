@@ -372,6 +372,38 @@ fn a_reset_photo_renders_exactly_like_a_never_edited_one() {
     assert!(reset.rgb == never_edited.rgb, "byte-identical");
 }
 
+/// Colour Grading (#267) without a saturation or luminance and film grain
+/// (#265) without an amount render byte for byte like neither, whatever
+/// their other sliders say; with both on, the picture changes.
+#[test]
+fn neutral_grading_and_grain_render_exactly_like_none() {
+    let Some(path) = fixture(PEF) else { return };
+    let request = |settings: &DevelopSettings| RenderRequest {
+        long_edge: Some(400),
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let plain = render_ok(&path, &request(&DevelopSettings::default()));
+    let mut neutral = DevelopSettings::default();
+    let grading = &mut neutral.adjustments.color_grading;
+    grading.shadow_hue = 210.0;
+    grading.highlight_hue = 45.0;
+    grading.blending = 80.0;
+    grading.balance = 30.0;
+    neutral.adjustments.effects.grain_size = 80.0;
+    neutral.adjustments.effects.grain_roughness = 10.0;
+    assert!(
+        render_ok(&path, &request(&neutral)).rgb == plain.rgb,
+        "byte-identical"
+    );
+    let mut on = neutral.clone();
+    on.adjustments.color_grading.shadow_saturation = 40.0;
+    on.adjustments.effects.grain_amount = 30.0;
+    assert!(
+        render_ok(&path, &request(&on)).rgb != plain.rgb,
+        "both show"
+    );
+}
+
 /// A darkening linear mask over the top 40 % of the as-shot frame and a
 /// brightening, more saturated radial one right of centre (#198).
 fn masks() -> Vec<develop_settings::Mask> {
@@ -1198,6 +1230,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
         clip: None,
         lut: None,
         curves: None,
+        grading: None,
         vignettes,
         profile: None,
     };
@@ -1231,6 +1264,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
                 &stages.final_pass.tone.prepare(),
                 stages.final_pass.tone_curve,
                 stages.final_pass.lut,
+                None,
                 None,
                 &vignettes,
                 PixelAt {
@@ -2518,6 +2552,7 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
                 final_pass.tone_curve,
                 final_pass.lut,
                 None,
+                None,
                 &vignettes,
                 PixelAt {
                     stored: Some(point),
@@ -2615,6 +2650,7 @@ fn grain_at_one_to_one_equals_the_cpu_twin_and_is_anchored() {
                 &tone,
                 final_pass.tone_curve,
                 final_pass.lut,
+                None,
                 None,
                 &vignettes,
                 PixelAt {

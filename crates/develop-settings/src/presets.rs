@@ -175,6 +175,7 @@ impl PresetGroup {
                 Section::Color => "Colour",
                 Section::ColorMixer => "Mixer",
                 Section::ToneCurve => "Curve",
+                Section::ColorGrading => "Grading",
                 Section::BlackWhite => "B&W",
                 Section::Lut => "LUT",
                 Section::Detail => "Detail",
@@ -789,6 +790,9 @@ fn clamp_amount(amount: f32) -> f32 {
 ///   strength; a preset without a LUT fades the photo's out;
 /// - the Tone Curve's point curves and splits fade (#256,
 ///   [`blend_tone_curve`]);
+/// - Colour Grading's hues (#267) turn along the shorter way round the
+///   wheel while both ends tint that range, and otherwise are the hue of
+///   the end that does ([`blend_grading_hues`]);
 /// - the post-crop vignette's style is that of the end with the larger
 ///   share of the blended vignette;
 /// - film grain (#265) fades by its Amount alone when one end has none:
@@ -837,6 +841,7 @@ pub fn blend(
         a,
         &mut blended.tone_curve,
     );
+    blend_grading_hues(before, full, a, &mut blended);
     if before.effects.vignette_style != full.effects.vignette_style {
         let (from, to) = (before.effects.vignette.abs(), full.effects.vignette.abs());
         blended.effects.vignette_style = if a * to >= (1.0 - a) * from {
@@ -875,6 +880,50 @@ pub fn blend(
             WhiteBalanceAdjustments::custom(TemperatureTint::new(temperature, tint));
     }
     blended
+}
+
+/// Colour Grading's ranges (#267) as `(hue, saturation)` control pairs.
+const GRADE_HUES: [(&str, &str); 4] = [
+    (
+        "color_grading.shadow_hue",
+        "color_grading.shadow_saturation",
+    ),
+    (
+        "color_grading.midtone_hue",
+        "color_grading.midtone_saturation",
+    ),
+    (
+        "color_grading.highlight_hue",
+        "color_grading.highlight_saturation",
+    ),
+    (
+        "color_grading.global_hue",
+        "color_grading.global_saturation",
+    ),
+];
+
+/// Colour Grading's hues (#267) at share `a` into `blended`, which holds
+/// the linear blend of every control: a hue is an angle, so while both
+/// ends give its range a saturation it turns the shorter way round the
+/// wheel (from 350 to 10 through 0, not through 180); while only one end
+/// does, the hue is that end's, since the other's tints nothing; with
+/// neither, the preset's.
+fn blend_grading_hues(before: &Adjustments, full: &Adjustments, a: f32, blended: &mut Adjustments) {
+    for (hue, saturation) in GRADE_HUES {
+        let (Some(hue), Some(saturation)) = (control(hue), control(saturation)) else {
+            continue;
+        };
+        let (from, to) = (hue.get(before), hue.get(full));
+        let value = match (saturation.get(before) > 0.0, saturation.get(full) > 0.0) {
+            (true, true) => {
+                let turn = (to - from + 180.0).rem_euclid(360.0) - 180.0;
+                (from + a * turn).round().rem_euclid(360.0)
+            }
+            (true, false) => from,
+            (false, _) => to,
+        };
+        hue.store_clamped(blended, value);
+    }
 }
 
 /// The point curves [`blend_tone_curve`] fades.
@@ -976,6 +1025,7 @@ fn switches(section: Section, before: &Adjustments, full: &Adjustments) -> bool 
         | Section::Color
         | Section::ColorMixer
         | Section::ToneCurve
+        | Section::ColorGrading
         | Section::Detail
         | Section::Effects
         | Section::Calibration => false,

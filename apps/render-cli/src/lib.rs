@@ -627,6 +627,39 @@ pub fn apply_curve_splits(settings: &mut DevelopSettings, text: &str) -> Result<
     Ok(())
 }
 
+/// Sets one Colour Grading range (#267) from `RANGE=HUE,SAT[,LUM]`:
+/// `shadows`, `midtones`, `highlights` or `global`, the hue in degrees
+/// (0..360), the saturation (0..100) and the luminance (-100..100, 0 when
+/// left out). Blending and Balance are `--set color_grading.blending` and
+/// `balance`.
+pub fn apply_grade(settings: &mut DevelopSettings, text: &str) -> Result<(), CliError> {
+    let invalid = || {
+        CliError::InvalidGrade(format!(
+            "expected --grade RANGE=HUE,SAT[,LUM] with RANGE shadows, midtones, highlights or \
+             global, got '{text}'"
+        ))
+    };
+    let (range, values) = text.split_once('=').ok_or_else(invalid)?;
+    let prefix = match range.trim() {
+        "shadows" => "shadow",
+        "midtones" => "midtone",
+        "highlights" => "highlight",
+        "global" => "global",
+        _ => return Err(invalid()),
+    };
+    let values: Vec<&str> = values.split(',').map(str::trim).collect();
+    if !(2..=3).contains(&values.len()) {
+        return Err(invalid());
+    }
+    for (channel, value) in ["hue", "saturation", "luminance"].iter().zip(values) {
+        apply_assignment(
+            settings,
+            &format!("color_grading.{prefix}_{channel}={value}"),
+        )?;
+    }
+    Ok(())
+}
+
 fn white_balance_name(mode: WhiteBalanceMode) -> String {
     mode.label().to_lowercase().replace(' ', "_")
 }
@@ -663,6 +696,7 @@ pub enum CliError {
     InvalidSpot(String),
     InvalidMask(String),
     InvalidCurve(String),
+    InvalidGrade(String),
     InvalidGrain(String),
     /// A `--preset` file that cannot be read.
     Preset {
@@ -757,7 +791,8 @@ impl fmt::Display for CliError {
             | Self::InvalidSpot(message)
             | Self::InvalidMask(message)
             | Self::InvalidCurve(message)
-            | Self::InvalidGrain(message) => formatter.write_str(message),
+            | Self::InvalidGrade(message) => formatter.write_str(message),
+            Self::InvalidGrain(message) => formatter.write_str(message),
             Self::Preset { path, reason } => write!(formatter, "preset {path}: {reason}"),
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
@@ -927,6 +962,47 @@ mod tests {
         for bad in ["18,40", "40,18,70", "2,40,70", "18,20,70", "a,b,c"] {
             assert!(apply_curve_splits(&mut settings, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn grade_sets_a_colour_grading_range() {
+        let mut settings = DevelopSettings::default();
+        apply_grade(&mut settings, "shadows=210,25").expect("shadows");
+        apply_grade(&mut settings, "global=40, 10, -5").expect("global");
+        apply_assignment(&mut settings, "color_grading.blending=80").expect("blending");
+        apply_assignment(&mut settings, "balance=-20").expect("balance");
+        let grading = &settings.adjustments.color_grading;
+        assert_eq!(
+            (
+                grading.shadow_hue,
+                grading.shadow_saturation,
+                grading.shadow_luminance
+            ),
+            (210.0, 25.0, 0.0)
+        );
+        assert_eq!(
+            (
+                grading.global_hue,
+                grading.global_saturation,
+                grading.global_luminance
+            ),
+            (40.0, 10.0, -5.0)
+        );
+        assert_eq!((grading.blending, grading.balance), (80.0, -20.0));
+        assert!(!settings.adjustments.color_grading.grading().is_identity());
+        for bad in ["shadows=210", "teal=1,2", "midtones=1,2,3,4", "highlights"] {
+            assert!(
+                matches!(
+                    apply_grade(&mut settings, bad),
+                    Err(CliError::InvalidGrade(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            apply_grade(&mut settings, "highlights=400,10"),
+            Err(CliError::OutOfRange { .. })
+        ));
     }
 
     #[test]

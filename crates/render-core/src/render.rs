@@ -727,6 +727,7 @@ fn develop_to_rgb8(
         f64::from(plan.region.height) / f64::from(shown.height()),
     );
     let curves = final_pass.curves.map(|curves| curves.table());
+    let grading = final_pass.grading.map(|grading| grading.prepare());
     // The grain (#265) for output pixels of `shown_step` plane pixels.
     let grain =
         vignettes.grain_plan((shown_step.0 * shown_step.1).sqrt() * f64::from(source.factor()));
@@ -746,6 +747,7 @@ fn develop_to_rgb8(
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
+                        grading.as_ref(),
                         final_pass.profile.as_ref(),
                     );
                 }
@@ -761,6 +763,7 @@ fn develop_to_rgb8(
                     final_pass.tone_curve,
                     final_pass.lut,
                     curves.as_ref(),
+                    grading.as_ref(),
                     &vignettes,
                     PixelAt {
                         stored: Some(stored),
@@ -1243,6 +1246,7 @@ fn develop_rotated_to_rgb8(
     let vignettes = plan.vignettes(source, &final_pass);
     let no_vignettes = vignettes == Vignettes::OFF;
     let curves = final_pass.curves.map(|curves| curves.table());
+    let grading = final_pass.grading.map(|grading| grading.prepare());
     // The grain (#265) for each output pixel's own footprint (one for the
     // frame unless it warps), as the Develop view plans it.
     let factor = f64::from(source.factor());
@@ -1269,6 +1273,7 @@ fn develop_rotated_to_rgb8(
                         final_pass.tone_curve,
                         final_pass.lut,
                         curves.as_ref(),
+                        grading.as_ref(),
                         final_pass.profile.as_ref(),
                     );
                 }
@@ -1281,6 +1286,7 @@ fn develop_rotated_to_rgb8(
                     final_pass.tone_curve,
                     final_pass.lut,
                     curves.as_ref(),
+                    grading.as_ref(),
                     &vignettes,
                     PixelAt {
                         stored: to_stored

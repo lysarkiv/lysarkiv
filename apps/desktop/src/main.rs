@@ -1,6 +1,7 @@
 mod appearance;
 mod browse;
 mod camera_profile;
+mod colour_grading;
 mod colour_mixer;
 mod commands;
 mod compare;
@@ -494,6 +495,8 @@ struct Editor {
     presets: RefCell<presets::PresetController>,
     /// The Colour Mixer's view and target tool (#249), for the app session.
     mixer: RefCell<colour_mixer::MixerUi>,
+    /// The Colour Grading range shown (#267), for the app session.
+    grading_view: Cell<colour_grading::GradingView>,
     /// The Tone Curve editor's drag, on the plot or the photo (#248).
     curve_tool: tone_curve::CurveTool,
 }
@@ -549,6 +552,7 @@ impl Editor {
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             presets: RefCell::new(presets::PresetController::default()),
             mixer: RefCell::new(colour_mixer::MixerUi::default()),
+            grading_view: Cell::new(colour_grading::GradingView::default()),
             curve_tool: tone_curve::CurveTool::default(),
         }
     }
@@ -849,14 +853,20 @@ impl Editor {
         let views = edits.controls();
         let headings = edits::panel_headings();
         let mixer_view = self.mixer.borrow().view;
+        let grading_view = self.grading_view.get();
         for (index, view) in views.iter().enumerate() {
-            // The Colour Mixer shows one band, or one slider of each (#249).
-            let (shown, short_label) = mixer_view.row(view.id).unwrap_or((true, view.short_label));
+            // The Colour Mixer shows one band, or one slider of each (#249);
+            // Colour Grading one range (#267).
+            let (shown, short_label) = mixer_view
+                .row(view.id)
+                .or_else(|| grading_view.row(view.id))
+                .unwrap_or((true, view.short_label));
             let row = ControlRow {
                 id: view.id.into(),
                 label: view.label.into(),
                 short_label: short_label.into(),
                 filtered: !shown,
+                hue_track: colour_grading::is_hue(view.id),
                 section: view.section.to_uppercase().into(),
                 heading: i32::try_from(view.heading).unwrap_or_default(),
                 heading_id: headings
@@ -917,6 +927,7 @@ impl Editor {
             .set_mode_index(i32::try_from(index).unwrap_or_default());
         sync_black_white(app, &edits);
         self.publish_mixer(app, &edits);
+        self.publish_grading(app, &edits.document().live().adjustments);
         let style = edits.vignette_style();
         let index = image_domain::VignetteStyle::ALL
             .iter()

@@ -87,6 +87,12 @@ impl ControlId {
     pub const RED_PRIMARY_HUE: Self = Self("calibration.red_hue");
     pub const GREEN_PRIMARY_HUE: Self = Self("calibration.green_hue");
     pub const BLUE_PRIMARY_HUE: Self = Self("calibration.blue_hue");
+    /// Colour Grading's controls (#267): each range's
+    /// `color_grading.{shadow,midtone,highlight,global}_{hue,saturation,
+    /// luminance}`, then Blending and Balance.
+    pub const GRADE_SHADOW_HUE: Self = Self("color_grading.shadow_hue");
+    pub const GRADE_BLENDING: Self = Self("color_grading.blending");
+    pub const GRADE_BALANCE: Self = Self("color_grading.balance");
     /// A masked local adjustment's controls (#198, [`crate::MASK_EDITS`]),
     /// read from and written to one mask rather than the adjustments.
     pub const MASK_AMOUNT: Self = Self("mask.amount");
@@ -123,6 +129,10 @@ pub enum Section {
     /// curve's four region amounts (controls), its splits and the point
     /// curves (structured values, edited on the curve).
     ToneCurve,
+    /// Colour Grading (#267, [`Adjustments::color_grading`]): split toning
+    /// plus the shadows, midtones, highlights and global tints, with
+    /// Blending and Balance.
+    ColorGrading,
     /// Black & white (#130): whether the photo is converted, and the
     /// per-hue mix ([`Adjustments::black_white`]).
     BlackWhite,
@@ -162,12 +172,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
         Self::ColorMixer,
         Self::ToneCurve,
+        Self::ColorGrading,
         Self::BlackWhite,
         Self::Lut,
         Self::Detail,
@@ -188,6 +199,7 @@ impl Section {
             Self::Color => "color",
             Self::ColorMixer => "color_mixer",
             Self::ToneCurve => "tone_curve",
+            Self::ColorGrading => "color_grading",
             Self::BlackWhite => "black_white",
             Self::Lut => "lut",
             Self::Detail => "detail",
@@ -208,6 +220,7 @@ impl Section {
             Self::Color => "Colour",
             Self::ColorMixer => "Colour Mixer",
             Self::ToneCurve => "Tone Curve",
+            Self::ColorGrading => "Colour Grading",
             Self::BlackWhite => "Black & White",
             Self::Lut => "LUT",
             Self::Detail => "Detail",
@@ -280,7 +293,12 @@ impl Section {
             // The mode travels with the values: As Shot and Auto resolve on
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
-            Self::Light | Self::Color | Self::ColorMixer | Self::Detail | Self::Calibration => {}
+            Self::Light
+            | Self::Color
+            | Self::ColorMixer
+            | Self::ColorGrading
+            | Self::Detail
+            | Self::Calibration => {}
             // The vignette's style travels with its amount (#197).
             Self::Effects => to.effects.vignette_style = from.effects.vignette_style,
             // Whether the photo is black and white travels with its mix.
@@ -326,9 +344,12 @@ impl Section {
             | Self::Lens
             | Self::Spots
             | Self::Masks => true,
-            Self::Light | Self::Color | Self::ColorMixer | Self::Detail | Self::Calibration => {
-                false
-            }
+            Self::Light
+            | Self::Color
+            | Self::ColorMixer
+            | Self::ColorGrading
+            | Self::Detail
+            | Self::Calibration => false,
         }
     }
 
@@ -474,6 +495,38 @@ macro_rules! calibration_control {
             getter: |adjustments| adjustments.calibration.$field,
             setter: |adjustments, value| adjustments.calibration.$field = value,
         }
+    };
+}
+
+/// A Colour Grading slider (#267), stored in [`Adjustments::color_grading`]
+/// and evaluated by `image_domain::ColourGrading` on the display values:
+/// a Hue in degrees, a Saturation or a Luminance, in whole steps.
+macro_rules! grading_control {
+    ($label:literal, $field:ident, $minimum:expr, $maximum:expr, $default:expr, $unit:literal) => {
+        ControlSpec {
+            id: ControlId(concat!("color_grading.", stringify!($field))),
+            label: $label,
+            section: Section::ColorGrading,
+            group: Section::ColorGrading.label(),
+            minimum: $minimum,
+            maximum: $maximum,
+            default: $default,
+            step: 5.0,
+            precision: 0,
+            unit: $unit,
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.color_grading.$field,
+            setter: |adjustments, value| adjustments.color_grading.$field = value,
+        }
+    };
+    (hue $label:literal, $field:ident) => {
+        grading_control!($label, $field, 0.0, 360.0, 0.0, "°")
+    };
+    (saturation $label:literal, $field:ident) => {
+        grading_control!($label, $field, 0.0, 100.0, 0.0, "")
+    };
+    (luminance $label:literal, $field:ident) => {
+        grading_control!($label, $field, -100.0, 100.0, 0.0, "")
     };
 }
 
@@ -1046,6 +1099,23 @@ pub static CONTROLS: &[ControlSpec] = &[
     curve_control!(ControlId::CURVE_LIGHTS, "Curve Lights", lights),
     curve_control!(ControlId::CURVE_DARKS, "Curve Darks", darks),
     curve_control!(ControlId::CURVE_SHADOWS, "Curve Shadows", shadows),
+    // Colour Grading (#267) after the Tone Curve, as it renders and as in
+    // Lightroom (not after Colour: its heading would push Effects off a
+    // 13" screen, as the Tone Curve's would). One range shows at a time.
+    grading_control!(hue "Shadows Hue", shadow_hue),
+    grading_control!(saturation "Shadows Saturation", shadow_saturation),
+    grading_control!(luminance "Shadows Luminance", shadow_luminance),
+    grading_control!(hue "Midtones Hue", midtone_hue),
+    grading_control!(saturation "Midtones Saturation", midtone_saturation),
+    grading_control!(luminance "Midtones Luminance", midtone_luminance),
+    grading_control!(hue "Highlights Hue", highlight_hue),
+    grading_control!(saturation "Highlights Saturation", highlight_saturation),
+    grading_control!(luminance "Highlights Luminance", highlight_luminance),
+    grading_control!(hue "Global Hue", global_hue),
+    grading_control!(saturation "Global Saturation", global_saturation),
+    grading_control!(luminance "Global Luminance", global_luminance),
+    grading_control!("Blending", blending, 0.0, 100.0, 50.0, ""),
+    grading_control!("Balance", balance, -100.0, 100.0, 0.0, ""),
     calibration_control!("Shadows Tint", shadows_tint),
     calibration_control!("Red Primary Hue", red_hue),
     calibration_control!("Red Primary Saturation", red_saturation),
@@ -1438,6 +1508,7 @@ mod tests {
                 "color",
                 "color_mixer",
                 "tone_curve",
+                "color_grading",
                 "black_white",
                 "lut",
                 "detail",

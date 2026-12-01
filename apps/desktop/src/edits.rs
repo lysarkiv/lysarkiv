@@ -902,8 +902,8 @@ impl EditController {
             CONTROLS
                 .iter()
                 .filter(|spec| spec.kind == ControlKind::Value)
-                // Perspective, distortion, sharpening, the Colour Mixer and
-                // Calibration only once they are changed; the LUT's
+                // Perspective, distortion, sharpening, the Colour Mixer,
+                // Colour Grading and Calibration only once they are changed; the LUT's
                 // strength with the LUT, below.
                 .filter(|spec| spec.section != Section::Lut)
                 .filter(|spec| {
@@ -914,6 +914,7 @@ impl EditController {
                             | Section::Detail
                             | Section::Effects
                             | Section::ColorMixer
+                            | Section::ColorGrading
                             | Section::Calibration
                             | Section::ToneCurve
                     ) || !spec.is_default(adjustments)
@@ -1631,6 +1632,7 @@ mod tests {
                 ("lens", "Lens"),
                 ("effects", "Effects"),
                 ("tone_curve", "Tone Curve"),
+                ("color_grading", "Colour Grading"),
                 ("calibration", "Calibration"),
                 ("profile", "Profile"),
                 // The disclosures (#172, #189): no heading rows.

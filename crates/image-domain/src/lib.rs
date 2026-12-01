@@ -4,8 +4,8 @@
 //! validated dimensions, exposure, white balance, framing geometry and its
 //! perspective and distortion warp (and the guided-perspective solve), process
 //! version, the base tone curve, the tone controls, black & white, the
-//! Colour Mixer and Calibration (#249), the Tone Curve (#248), 3D LUTs (#81),
-//! film grain (#265),
+//! Colour Mixer and Calibration (#249), the Tone Curve (#248), Colour
+//! Grading (#267), 3D LUTs (#81), film grain (#265),
 //! spot removal (#131), the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
@@ -16,6 +16,7 @@
 mod admission;
 mod black_white;
 mod brush;
+mod colour_grading;
 mod colour_mixer;
 mod curves;
 mod defringe;
@@ -53,6 +54,11 @@ pub use brush::{
     BrushStroke, BrushStrokes, LiveStroke, MAX_BRUSH_RADIUS, MAX_BRUSH_STROKES, MAX_STROKE_POINTS,
     MIN_BRUSH_RADIUS, RasterKey, brush_raster, cached_raster_bytes, interned_bytes, raster_size,
     rasterise,
+};
+pub use colour_grading::{
+    ColourGrading, GRADE_BALANCE_REACH, GRADE_CHROMA, GRADE_DARK_FADE, GRADE_LIGHT_FADE,
+    GRADE_LIGHTNESS, GRADE_MIDTONE_MAX, GRADE_MIDTONE_MIN, GRADE_PIVOT, GRADE_SPLIT_MAX,
+    GRADE_SPLIT_MIN, GRADING_UNIFORM_LEN, GradeRange, PreparedGrading,
 };
 pub use colour_mixer::{
     CALIBRATION_HUE_DEGREES, CALIBRATION_SATURATION, CALIBRATION_UNIFORM_LEN,

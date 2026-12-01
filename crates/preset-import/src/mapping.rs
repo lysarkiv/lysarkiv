@@ -20,8 +20,8 @@ use std::fmt;
 
 use develop_settings::presets::Preset;
 use develop_settings::{
-    Adjustments, ControlSpec, CurveChannel, ProfileAdjustments, Section, WhiteBalanceAdjustments,
-    WhiteBalanceMode, control, sanitized_points,
+    Adjustments, ControlId, ControlSpec, CurveChannel, ProfileAdjustments, Section,
+    WhiteBalanceAdjustments, WhiteBalanceMode, control, sanitized_points,
 };
 use image_domain::{TemperatureTint, VignetteStyle};
 
@@ -34,7 +34,6 @@ pub enum Tool {
     /// XMP looks on top of a camera profile. DCP camera profiles
     /// (`CameraProfile`) are carried (#254).
     CreativeProfiles,
-    ColourGrading,
     Dehaze,
     NoiseReduction,
     AutoTone,
@@ -45,7 +44,6 @@ impl Tool {
     pub const fn label(self) -> &'static str {
         match self {
             Self::CreativeProfiles => "Creative profiles (Look)",
-            Self::ColourGrading => "Colour grading / split toning",
             Self::Dehaze => "Dehaze",
             Self::NoiseReduction => "Noise reduction",
             Self::AutoTone => "Auto tone",
@@ -215,6 +213,33 @@ const SAME_SCALE: &[(&str, &str)] = &[
     ("BlueHue", "calibration.blue_hue"),
     ("BlueSaturation", "calibration.blue_saturation"),
     ("ShadowTint", "calibration.shadows_tint"),
+    // Split Toning's shadow and highlight hue and saturation, and its
+    // balance, are Colour Grading's (Lightroom writes no
+    // `ColorGradeShadowSat` or `ColorGradeHighlightSat`).
+    ("SplitToningShadowHue", "color_grading.shadow_hue"),
+    (
+        "SplitToningShadowSaturation",
+        "color_grading.shadow_saturation",
+    ),
+    ("SplitToningHighlightHue", "color_grading.highlight_hue"),
+    (
+        "SplitToningHighlightSaturation",
+        "color_grading.highlight_saturation",
+    ),
+    ("SplitToningBalance", "color_grading.balance"),
+    ("ColorGradeBalance", "color_grading.balance"),
+    ("ColorGradeShadowLum", "color_grading.shadow_luminance"),
+    ("ColorGradeMidtoneHue", "color_grading.midtone_hue"),
+    ("ColorGradeMidtoneSat", "color_grading.midtone_saturation"),
+    ("ColorGradeMidtoneLum", "color_grading.midtone_luminance"),
+    (
+        "ColorGradeHighlightLum",
+        "color_grading.highlight_luminance",
+    ),
+    ("ColorGradeGlobalHue", "color_grading.global_hue"),
+    ("ColorGradeGlobalSat", "color_grading.global_saturation"),
+    ("ColorGradeGlobalLum", "color_grading.global_luminance"),
+    ("ColorGradeBlending", "color_grading.blending"),
     ("VignetteMidpoint", "lens.vignetting_midpoint"),
     ("DefringePurpleAmount", "lens.defringe_purple_amount"),
     ("DefringeGreenAmount", "lens.defringe_green_amount"),
@@ -453,6 +478,20 @@ impl Builder<'_> {
                 .fields
                 .iter()
                 .any(|(field, _)| field.ends_with("2012") && field != "ToneCurveName2012")
+    }
+
+    /// Whether the settings are Split Toning's from before Colour Grading,
+    /// in use: a split toning tint carried, but no Colour Grading field.
+    /// (Lightroom keeps Blending 50 for split toning left at 0.)
+    fn is_legacy_split_toning(&self) -> bool {
+        !self
+            .settings
+            .fields
+            .iter()
+            .any(|(field, _)| field.starts_with("ColorGrade"))
+            && self.controls.iter().any(|(id, value)| {
+                id.starts_with("color_grading.") && id.ends_with("_saturation") && *value > 0.0
+            })
     }
 
     fn part(&mut self, section: Section) {
@@ -803,48 +842,6 @@ impl Builder<'_> {
                 neutral_number(*neutral),
             );
         }
-        let colour_grade_neutral = || {
-            [
-                "SplitToningShadowSaturation",
-                "SplitToningHighlightSaturation",
-                "ColorGradeShadowSat",
-                "ColorGradeMidtoneSat",
-                "ColorGradeHighlightSat",
-                "ColorGradeGlobalSat",
-                "ColorGradeShadowLum",
-                "ColorGradeMidtoneLum",
-                "ColorGradeHighlightLum",
-                "ColorGradeGlobalLum",
-            ]
-            .iter()
-            .all(|field| self.is_zero(field))
-        };
-        if field.starts_with("SplitToning") || field.starts_with("ColorGrade") {
-            let neutral = if field.ends_with("Hue") {
-                // A hue without its saturation shows nothing.
-                let saturation = field
-                    .strip_suffix("Hue")
-                    .map(|stem| {
-                        if stem.starts_with("ColorGrade") {
-                            format!("{stem}Sat")
-                        } else {
-                            format!("{stem}Saturation")
-                        }
-                    })
-                    .unwrap_or_default();
-                self.is_zero(&saturation)
-            } else if field == "SplitToningBalance" || field == "ColorGradeBlending" {
-                colour_grade_neutral()
-                    || neutral_number(if field == "ColorGradeBlending" {
-                        50.0
-                    } else {
-                        0.0
-                    })
-            } else {
-                off()
-            };
-            return skip(Skip::MissingTool(Tool::ColourGrading), neutral);
-        }
         match field {
             "Dehaze" => return skip(Skip::MissingTool(Tool::Dehaze), off()),
             "LuminanceSmoothing" | "ColorNoiseReduction" => {
@@ -922,6 +919,12 @@ impl Builder<'_> {
                 split("ParametricHighlightSplit", 75.0),
             ];
             self.source.tone_curve.set_splits(splits);
+        }
+        if self.is_legacy_split_toning() {
+            // Split Toning blended its two tints across the whole range;
+            // Colour Grading shows such settings at Blending 100.
+            self.controls
+                .push((ControlId::GRADE_BLENDING.as_str(), 100.0));
         }
         let mut preset = Preset::from_parts(name, &self.controls, &self.parts, &self.source);
         if self.parts.contains(&Section::ToneCurve) {
