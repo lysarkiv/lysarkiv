@@ -19,6 +19,9 @@ export component DevelopSlider inherits Rectangle {
     in property <float> step: 0.1;
     in property <bool> enabled: true;
     in property <bool> previewable: false;
+    // A hue from 0° to 360° (#267): the track shows the hues, red to red,
+    // and has no fill.
+    in property <bool> hue-track: false;
     // What an Alt/Option-drag previews, shown while hovering ("" for none).
     in property <string> preview-hint: "";
     callback changed(float);
@@ -78,7 +81,49 @@ export component DevelopSlider inherits Rectangle {
         border-radius: Metrics.slider-track-radius;
         background: Palette.slider-track;
     }
-    Rectangle {
+    // The hues as two-stop segments (one per mixer band, stretched by its
+    // share of the wheel), which every renderer draws on a thin track.
+    if root.hue-track: HorizontalLayout {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2;
+        width: root.travel;
+        height: Metrics.slider-track-height;
+        spacing: 0;
+        opacity: root.enabled ? 1 : 0.4;
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(90deg, Palette.mixer-red 0%, Palette.mixer-orange 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(90deg, Palette.mixer-orange 0%, Palette.mixer-yellow 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 2;
+            background: @linear-gradient(90deg, Palette.mixer-yellow 0%, Palette.mixer-green 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 2;
+            background: @linear-gradient(90deg, Palette.mixer-green 0%, Palette.mixer-aqua 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 2;
+            background: @linear-gradient(90deg, Palette.mixer-aqua 0%, Palette.mixer-blue 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(90deg, Palette.mixer-blue 0%, Palette.mixer-purple 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: @linear-gradient(90deg, Palette.mixer-purple 0%, Palette.mixer-magenta 100%);
+        }
+        Rectangle {
+            horizontal-stretch: 2;
+            background: @linear-gradient(90deg, Palette.mixer-magenta 0%, Palette.mixer-red 100%);
+        }
+    }
+    if !root.hue-track: Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.handle-size / 2 + min(root.fraction, root.default-fraction) * root.travel;
         width: abs(root.fraction - root.default-fraction) * root.travel;

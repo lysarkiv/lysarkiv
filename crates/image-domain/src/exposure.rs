@@ -1,5 +1,6 @@
 //! Exposure adjustment and the edit parameters applied to a frame.
 
+use crate::colour_grading::ColourGrading;
 use crate::curves::ToneCurves;
 use crate::defringe::DefringeControls;
 use crate::error::DomainError;
@@ -82,6 +83,9 @@ pub struct EditParameters {
     /// values, after the LUT, under every process; the identity is skipped,
     /// an exact no-op.
     pub curves: ToneCurves,
+    /// Colour Grading (#267) on the display values after the Tone Curve,
+    /// under every process; the identity is skipped, an exact no-op.
+    pub grading: ColourGrading,
     /// Lens ▸ Vignetting (#189): applied by process 10 and later only, so
     /// earlier processes ignore it; at an amount of 0 it is an exact no-op.
     pub lens_vignetting: LensVignetting,
@@ -129,6 +133,7 @@ impl EditParameters {
             spots: Spots::NONE,
             lut: None,
             curves: ToneCurves::IDENTITY,
+            grading: ColourGrading::NEUTRAL,
             lens_vignetting: LensVignetting::OFF,
             defringe: DefringeControls::OFF,
             post_crop_vignette: PostCropVignette::OFF,
@@ -181,6 +186,11 @@ impl EditParameters {
 
     pub const fn with_curves(mut self, curves: ToneCurves) -> Self {
         self.curves = curves;
+        self
+    }
+
+    pub const fn with_grading(mut self, grading: ColourGrading) -> Self {
+        self.grading = grading;
         self
     }
 

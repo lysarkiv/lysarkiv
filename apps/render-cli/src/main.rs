@@ -18,10 +18,10 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_camera_profile_dirs, apply_curve, apply_curve_splits, apply_grain, apply_lut,
-    apply_lut_input, apply_preset_file, apply_profile, apply_vignette_style, apply_white_balance,
-    parse_crop, parse_frame, parse_mask, parse_mask_component, parse_rotation, parse_spot,
-    parse_straighten, profile_warning, render_scaled_with, write_png,
+    apply_camera_profile_dirs, apply_curve, apply_curve_splits, apply_grade, apply_grain,
+    apply_lut, apply_lut_input, apply_preset_file, apply_profile, apply_vignette_style,
+    apply_white_balance, parse_crop, parse_frame, parse_mask, parse_mask_component, parse_rotation,
+    parse_spot, parse_straighten, profile_warning, render_scaled_with, write_png,
 };
 
 const RENDER_USAGE: &str = "\
@@ -77,7 +77,9 @@ Common options:
                        calibration; lut.strength
                        (0..100, after --lut) blends the LUT in;
                        tone_curve.highlights, lights, darks and shadows
-                       (-100..100) shape the parametric Tone Curve
+                       (-100..100) shape the parametric Tone Curve;
+                       color_grading.blending (0..100, default 50) and
+                       balance (-100..100) shape Colour Grading
       --white-balance M
                        as_shot (default), auto, daylight, cloudy, shade,
                        tungsten, fluorescent or flash
@@ -100,6 +102,11 @@ Common options:
       --curve-splits S,M,H
                        The parametric Tone Curve's splits in percent
                        (default 25,50,75)
+      --grade R=H,S[,L]
+                       Colour Grading range R (shadows, midtones,
+                       highlights or global): hue H (0..360), saturation
+                       S (0..100) and luminance L (-100..100, default 0).
+                       Repeatable
       --lut PATH       Apply a .cube 3D LUT (read, not imported), at full
                        strength, its input guessed from the file name
                        (F-Log2 or F-Log in it, else display); off: none
@@ -388,6 +395,10 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (_, "--curve-splits") => {
                 apply_curve_splits(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--grade") => {
+                apply_grade(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
             (_, "--lut") => {

@@ -247,6 +247,61 @@ component MixerBar inherits HorizontalLayout {
     }
 }
 
+// Colour Grading (#267): which range's sliders show. Its 14 sliders are
+// ordinary registry rows; Rust filters them to the range shown
+// (ControlRow.filtered) and names them for it, as the Colour Mixer's.
+export global ColourGradingState {
+    // "shadows", "midtones", "highlights" or "global": that range's Hue,
+    // Saturation and Luminance show, above Blending and Balance.
+    in property <string> view: "shadows";
+    // Which ranges tint or lift, in the same order.
+    in property <[bool]> edited: [false, false, false, false];
+    // What a collapsed heading says is changed ("Shadows, Global"), ""
+    // at its defaults.
+    in property <string> summary: "";
+}
+
+// Colour Grading's range buttons (#267), above its sliders. Wheels can
+// replace them after the #264 restyle.
+component GradingBar inherits HorizontalLayout {
+    in property <bool> enabled;
+
+    spacing: Metrics.toolbar-spacing;
+    padding-bottom: Metrics.space-xs;
+    for range[index] in [
+        { id: "shadows", label: "Shadows" },
+        { id: "midtones", label: "Midtones" },
+        { id: "highlights", label: "Highlights" },
+        { id: "global", label: "Global" },
+    ]: Rectangle {
+        horizontal-stretch: 1;
+        height: Metrics.tool-button-height;
+        ToolButton {
+            width: parent.width;
+            text: range.label;
+            enabled: root.enabled;
+            checkable: true;
+            checked: ColourGradingState.view == range.id;
+            accessible-description: ColourGradingState.edited[index]
+                ? "Shows the " + range.label + " range's Hue, Saturation and Luminance (changed)"
+                : "Shows the " + range.label + " range's Hue, Saturation and Luminance";
+            accessible-id: "develop.color_grading.range." + range.id;
+            clicked => {
+                Commands.run("develop.color_grading.view", "{\"view\":\"" + range.id + "\"}");
+            }
+        }
+        // A changed range carries a dot, as the Tone Curve's channels do.
+        if ColourGradingState.edited[index]: Rectangle {
+            width: Metrics.spinner-dot-size;
+            height: Metrics.spinner-dot-size;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - Metrics.toolbar-spacing / 2;
+            border-radius: self.width / 2;
+            background: Palette.value-changed;
+        }
+    }
+}
+
 // The Black & White section's switch and filter preset (#130). The eight
 // mix sliders are ordinary registry rows.
 export global BlackWhiteState {
@@ -1079,6 +1134,19 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-role: text;
                                 accessible-id: "develop.calibration.summary";
                             }
+                            // A collapsed Colour Grading heading names its
+                            // tinted ranges (#267).
+                            if !expanded && row.id == "color_grading.shadow_hue" && ColourGradingState.summary != "": Text {
+                                horizontal-stretch: 1;
+                                text: ColourGradingState.summary;
+                                color: Palette.value-changed;
+                                font-size: Metrics.font-sm;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-id: "develop.color_grading.summary";
+                            }
                             // A collapsed Tone Curve heading names its edited
                             // curves (#248).
                             if !expanded && row.id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
@@ -1174,6 +1242,9 @@ export component DevelopPanel inherits Rectangle {
                             enabled: root.enabled;
                             histogram: HistogramState.image;
                             histogram-ready: HistogramState.ready;
+                        }
+                        if expanded && row.id == "color_grading.shadow_hue": GradingBar {
+                            enabled: root.enabled;
                         }
                         if expanded && row.id == "white_balance.temperature": HorizontalLayout {
                             spacing: Metrics.space-sm;

@@ -6,8 +6,6 @@ s = {
 	value = {
 		settings = {
 			Dehaze = 20,
-			SplitToningShadowHue = 210,
-			SplitToningShadowSaturation = 12,
 		},
 	},
 }

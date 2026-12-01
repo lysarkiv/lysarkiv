@@ -106,7 +106,7 @@ fn the_dry_run_names_groups_and_writes_nothing() {
         .into_iter()
         .map(|usage| (usage.tool, usage.presets))
         .collect();
-    assert_eq!(tools, vec![(Tool::ColourGrading, 1), (Tool::Dehaze, 1)]);
+    assert_eq!(tools, vec![(Tool::Dehaze, 1)]);
     let text = report(&plan, true);
     assert!(
         text.contains("4 presets found, 3 to import into 2 groups"),

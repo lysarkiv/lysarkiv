@@ -72,7 +72,7 @@ fn icon_of(section: Section, group: &str) -> &'static str {
         Section::WhiteBalance => "thermometer-simple",
         Section::Light => "sun",
         Section::Color => "drop-half",
-        Section::ColorMixer => "palette",
+        Section::ColorMixer | Section::ColorGrading => "palette",
         Section::ToneCurve => "chart-line",
         Section::BlackWhite => "circle-half",
         Section::Lut => "squares-four",
@@ -87,8 +87,9 @@ fn icon_of(section: Section, group: &str) -> &'static str {
 }
 
 /// The Develop panel's slider sections in order, one per heading. The
-/// Colour Mixer shows one band (Red), as the panel does by default; spots
-/// and masks have their own tools.
+/// Colour Mixer shows one band (Red) and Colour Grading one range
+/// (Shadows), as the panel does by default; spots and masks have their own
+/// tools.
 pub fn sections() -> Vec<(String, Section, Vec<&'static ControlSpec>)> {
     let mut sections: Vec<(String, Section, Vec<&'static ControlSpec>)> = Vec::new();
     for spec in CONTROLS.iter() {
@@ -96,6 +97,13 @@ pub fn sections() -> Vec<(String, Section, Vec<&'static ControlSpec>)> {
             continue;
         }
         if spec.section == Section::ColorMixer && !spec.id.as_str().starts_with("color_mixer.red_")
+        {
+            continue;
+        }
+        if spec.section == Section::ColorGrading
+            && ["midtone_", "highlight_", "global_"]
+                .iter()
+                .any(|range| spec.id.as_str()["color_grading.".len()..].starts_with(range))
         {
             continue;
         }

@@ -471,6 +471,7 @@ fn regional_reference_with(
             clip: None,
             lut: None,
             curves: None,
+            grading: None,
             vignettes: harness.view.vignettes(),
             profile: None,
         },

@@ -1,6 +1,6 @@
 use image_domain::{
-    CurveTable, Dimensions, EditParameters, GrainPlan, LookLut, PreparedTone, ProcessVersion,
-    ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
+    CurveTable, Dimensions, EditParameters, GrainPlan, LookLut, PreparedGrading, PreparedTone,
+    ProcessVersion, ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -14,23 +14,24 @@ pub fn linear_to_srgb(value: f32) -> f32 {
 
 /// The final pass on one pixel: exposed, adjusted scene-linear RGB through
 /// the process's tone curve, if any, to 8-bit sRGB, then the LUT look
-/// (#81), if any, then the Tone Curve (#248), if any. Without a curve,
-/// values are clipped by the display encoding alone (processes 1 to 3).
-/// Without a LUT, or at a strength of 0, the LUT step is skipped, and
-/// without a Tone Curve table its step is, so the bytes are exactly those
-/// of a render without them. A camera profile (#254) first applies its
+/// (#81), if any, then the Tone Curve (#248), if any, then Colour Grading
+/// (#267), if any. Without a curve, values are clipped by the display
+/// encoding alone (processes 1 to 3). Without a LUT, or at a strength of 0,
+/// the LUT step is skipped, and without a Tone Curve table or a grade their
+/// steps are, so the bytes are exactly those of a render without them. A camera profile (#254) first applies its
 /// LookTable to `adjusted` and, when it has one, its tone curve in place of
 /// the process's. This is the CPU twin of `display()` and `look()` in
 /// `display.wgsl`, `profile_look` and `profile_tone` in `profile.wgsl` and
-/// `tone_curves` in `tiled.wgsl`.
+/// `tone_curves` and `grade` in `tiled.wgsl`.
 pub fn display_rgb8(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
 ) -> [u8; 3] {
-    display_rgb(adjusted, tone_curve, lut, curves, profile).map(quantize)
+    display_rgb(adjusted, tone_curve, lut, curves, grading, profile).map(quantize)
 }
 
 /// [`display_rgb8`] before the 8-bit quantisation: encoded sRGB in
@@ -40,6 +41,7 @@ pub fn display_rgb(
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
 ) -> [f32; 3] {
     let (adjusted, curved) = match profile {
@@ -62,8 +64,12 @@ pub fn display_rgb(
         Some(lut) => lut.apply(display, adjusted, tone_curve),
         None => display,
     };
-    match curves {
+    let shown = match curves {
         Some(table) => table.apply(shown),
+        None => shown,
+    };
+    match grading {
+        Some(grading) => grading.apply(shown),
         None => shown,
     }
 }
@@ -75,12 +81,15 @@ pub fn quantize(value: f32) -> u8 {
 
 /// The final pass on one scene-linear pixel: `2^EV` exposure, the tone
 /// controls (#56) and black & white (#130), then [`display_rgb8`] (tone
-/// curve, sRGB, the LUT, #81, and the Tone Curve's table, #248, which
-/// callers sample once per render with `ToneCurves::table`), with a camera
+/// curve, sRGB, the LUT, #81, the Tone Curve's table, #248, which callers
+/// sample once per render with `ToneCurves::table`, and Colour Grading,
+/// #267, prepared once with `ColourGrading::prepare`), with a camera
 /// profile's (#254) scene step before exposure. This is the per-pixel body of
 /// [`render_reference`] and the final pass of `render-core`'s export render,
 /// so the two agree exactly. `tone` is prepared once per render
 /// ([`image_domain::ToneAdjustments::prepare`]), not per pixel.
+// The final pass's per-render parts, each passed as the GPU's uniforms are.
+#[allow(clippy::too_many_arguments)]
 pub fn final_pass_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
@@ -88,6 +97,7 @@ pub fn final_pass_rgb8(
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
 ) -> [u8; 3] {
     let linear = profile.map_or(linear, |profile| profile.scene(linear));
@@ -96,6 +106,7 @@ pub fn final_pass_rgb8(
         tone_curve,
         lut,
         curves,
+        grading,
         profile,
     )
 }
@@ -131,6 +142,7 @@ pub fn final_pass_at_rgb8(
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
     curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
     vignettes: &Vignettes,
     at: PixelAt,
     profile: Option<&ProfileStage>,
@@ -158,13 +170,20 @@ pub fn final_pass_at_rgb8(
     let overlay = vignettes.overlay.zip(at.stored);
     let grain = grain.zip(at.stored);
     match (vignettes.post_crop, overlay, grain) {
-        (None, None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut, curves, profile),
+        (None, None, None) => display_rgb8(
+            tone.apply(exposed),
+            tone_curve,
+            lut,
+            curves,
+            grading,
+            profile,
+        ),
         (post_crop, overlay, grain) => {
             let adjusted = match post_crop {
                 Some(vignette) => tone.apply(vignette.apply_exposed(exposed, at.frame)),
                 None => tone.apply(exposed),
             };
-            let mut shown = display_rgb(adjusted, tone_curve, lut, curves, profile);
+            let mut shown = display_rgb(adjusted, tone_curve, lut, curves, grading, profile);
             if let Some(vignette) = post_crop {
                 shown = vignette.apply_display(shown, at.frame);
             }
@@ -234,6 +253,7 @@ pub fn render_reference(
         ),
     };
     let curves = edits.curves.active().map(|curves| curves.table());
+    let grading = edits.grading.active().map(|grading| grading.prepare());
     let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
 
     for y in 0..output.height() {
@@ -254,6 +274,7 @@ pub fn render_reference(
                 tone_curve,
                 edits.lut,
                 curves.as_ref(),
+                grading.as_ref(),
                 None,
             ));
             bytes.push(255);
@@ -317,6 +338,7 @@ mod tests {
                 rgb,
                 1.0,
                 &tone,
+                None,
                 None,
                 None,
                 None,
@@ -488,6 +510,7 @@ mod tests {
             display_rgb8(
                 [0.18; 3],
                 ToneCurve::for_process(ProcessVersion::V4),
+                None,
                 None,
                 None,
                 None

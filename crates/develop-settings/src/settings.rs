@@ -3,10 +3,10 @@
 use std::fmt;
 
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, Calibration, ColourMixer, DefringeControls, EditParameters,
-    ExposureEv, Geometry, Grain, LensVignetting, LookLut, LutInput, PostCropVignette,
-    PresenceControls, ProcessVersion, ProfileChoice, SharpeningControls, Spot, Spots,
-    TemperatureTint, ToneAdjustments, VignetteStyle, WhiteBalance, WhiteBalancePreset,
+    BlackWhite, BlackWhiteFilter, Calibration, ColourGrading, ColourMixer, DefringeControls,
+    EditParameters, ExposureEv, Geometry, GradeRange, Grain, LensVignetting, LookLut, LutInput,
+    PostCropVignette, PresenceControls, ProcessVersion, ProfileChoice, SharpeningControls, Spot,
+    Spots, TemperatureTint, ToneAdjustments, VignetteStyle, WhiteBalance, WhiteBalancePreset,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -174,12 +174,21 @@ use crate::tone_curve::ToneCurveAdjustments;
 ///   documents migrate unchanged, without grain (a stray `grain_*` in
 ///   `effects` is dropped); the defaults are not written, so documents
 ///   keep their shape (and their render keys).
+/// - 23: adds Colour Grading (#267),
+///   `adjustments.color_grading.{shadow,midtone,highlight,global}_{hue,
+///   saturation,luminance}`, `blending` and `balance`, in Lightroom's
+///   units (see [`ColorGradingAdjustments`]). It applies under every
+///   process, after the Tone Curve. Older builds must not load these
+///   documents, since dropping the grade would change the picture. Older
+///   documents migrate unchanged, neutral (a stray `color_grading` is
+///   dropped); the defaults are not written, so documents keep their shape
+///   (and their render keys).
 ///
 /// Steps 3–5 of #198 add to the masks without a bump: the mask edits Temp,
 /// Tint, Texture and Clarity (absent while 0), and brush masks (`"kind":
 /// "brush"` with their `strokes`), which a build before step 5 rejects as
 /// an unknown kind.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 22;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 23;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -240,6 +249,9 @@ pub struct Adjustments {
     /// The Tone Curve (#248). Omitted while it is the default.
     #[serde(skip_serializing_if = "ToneCurveAdjustments::is_default")]
     pub tone_curve: ToneCurveAdjustments,
+    /// Colour Grading (#267). Omitted while it is the default.
+    #[serde(skip_serializing_if = "ColorGradingAdjustments::is_default")]
+    pub color_grading: ColorGradingAdjustments,
     /// Black & white (#130). Omitted while off with a neutral mix.
     #[serde(skip_serializing_if = "BlackWhiteAdjustments::is_default")]
     pub black_white: BlackWhiteAdjustments,
@@ -682,6 +694,108 @@ impl ColorMixerAdjustments {
             hue: self.hue(),
             saturation: self.saturation(),
             luminance: self.luminance(),
+        }
+    }
+}
+
+/// Colour Grading (#267): the Shadows, Midtones, Highlights and Global
+/// ranges' Hue (`0..=360` degrees), Saturation (`0..=100`) and Luminance
+/// (`-100..=100`), with Blending (`0..=100`, default 50) and Balance
+/// (`-100..=100`), stored 1:1 with Lightroom's `SplitToning*` and
+/// `ColorGrade*` values. The defaults are not written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorGradingAdjustments {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub shadow_hue: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub shadow_saturation: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub shadow_luminance: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub midtone_hue: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub midtone_saturation: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub midtone_luminance: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub highlight_hue: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub highlight_saturation: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub highlight_luminance: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub global_hue: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub global_saturation: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub global_luminance: f32,
+    #[serde(skip_serializing_if = "is_default_grading_blending")]
+    pub blending: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub balance: f32,
+}
+
+impl Default for ColorGradingAdjustments {
+    fn default() -> Self {
+        Self {
+            shadow_hue: 0.0,
+            shadow_saturation: 0.0,
+            shadow_luminance: 0.0,
+            midtone_hue: 0.0,
+            midtone_saturation: 0.0,
+            midtone_luminance: 0.0,
+            highlight_hue: 0.0,
+            highlight_saturation: 0.0,
+            highlight_luminance: 0.0,
+            global_hue: 0.0,
+            global_saturation: 0.0,
+            global_luminance: 0.0,
+            blending: ColourGrading::NEUTRAL.blending,
+            balance: 0.0,
+        }
+    }
+}
+
+fn is_default_grading_blending(value: &f32) -> bool {
+    *value == ColourGrading::NEUTRAL.blending
+}
+
+impl ColorGradingAdjustments {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The render-facing grade.
+    pub fn grading(&self) -> ColourGrading {
+        let range = |hue, saturation, luminance| GradeRange {
+            hue,
+            saturation,
+            luminance,
+        };
+        ColourGrading {
+            shadows: range(
+                self.shadow_hue,
+                self.shadow_saturation,
+                self.shadow_luminance,
+            ),
+            midtones: range(
+                self.midtone_hue,
+                self.midtone_saturation,
+                self.midtone_luminance,
+            ),
+            highlights: range(
+                self.highlight_hue,
+                self.highlight_saturation,
+                self.highlight_luminance,
+            ),
+            global: range(
+                self.global_hue,
+                self.global_saturation,
+                self.global_luminance,
+            ),
+            blending: self.blending,
+            balance: self.balance,
         }
     }
 }
@@ -1412,6 +1526,9 @@ impl DevelopSettings {
         if found <= 21 {
             value = migrate_21_to_22(value);
         }
+        if found <= 22 {
+            value = migrate_22_to_23(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -1463,6 +1580,7 @@ impl DevelopSettings {
         .with_spots(Spots::new(&self.adjustments.spots)?)
         .with_lut(self.adjustments.lut.look())
         .with_curves(self.adjustments.tone_curve.curves())
+        .with_grading(self.adjustments.color_grading.grading())
         .with_lens_vignetting(self.adjustments.lens.vignetting())
         .with_defringe(self.adjustments.lens.defringe())
         .with_post_crop_vignette(self.adjustments.effects.vignette())
@@ -1910,6 +2028,19 @@ fn migrate_21_to_22(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 22 → 23 adds Colour Grading (#267), neutral when absent; a stray
+/// `color_grading` that older schemas ignored is dropped.
+fn migrate_22_to_23(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("color_grading");
+    }
+    value["schema_version"] = 23.into();
+    value
+}
+
 /// Canonicalises a loaded LUT reference: the id lower-case, the name
 /// bounded and cleared without a LUT. An id that is not a SHA-256 cannot
 /// name any LUT and fails the document rather than being dropped.
@@ -2035,7 +2166,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":23,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
@@ -2045,7 +2176,7 @@ mod tests {
         let encoded = custom.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":23,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
     }
@@ -2073,7 +2204,7 @@ mod tests {
                 migrated.encode(),
                 document.replace(
                     &format!("\"schema_version\":{schema}"),
-                    "\"schema_version\":22"
+                    "\"schema_version\":23"
                 )
             );
         }
@@ -2093,7 +2224,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
+            r#"{"schema_version":23,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2208,7 +2339,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":23,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2245,7 +2376,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
+            r#"{"schema_version":23,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2264,7 +2395,7 @@ mod tests {
         assert!(!geometry.is_warped());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
+            r#"{"schema_version":23,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
         );
         // An uncorrected schema 4 document keeps its render key.
         let level = DevelopSettings::decode(
@@ -2305,7 +2436,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":7,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"profile_corrections":false}}}"#
+            r#"{"schema_version":23,"process_version":7,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"profile_corrections":false}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2318,7 +2449,7 @@ mod tests {
         );
         assert_ne!(decoded.render_key(), plain_key);
         let on = DevelopSettings::decode(
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"geometry":{"profile_corrections":true}}}"#,
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"geometry":{"profile_corrections":true}}}"#,
         )
         .expect("decode");
         assert!(on.adjustments.geometry.is_default());
@@ -2334,7 +2465,7 @@ mod tests {
 
         // Schema 11 had no switch: a stray value is dropped, the photo is
         // corrected, and the document keeps its shape and render key.
-        let schema_11 = encoded.replace(r#""schema_version":22"#, r#""schema_version":11"#);
+        let schema_11 = encoded.replace(r#""schema_version":23"#, r#""schema_version":11"#);
         let migrated = DevelopSettings::decode(&schema_11).expect("migrate");
         assert!(migrated.adjustments.geometry.profile_corrections);
         let mut corrected = settings.clone();
@@ -2354,7 +2485,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"texture":-35.0,"clarity":40.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"texture":-35.0,"clarity":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2429,7 +2560,7 @@ mod tests {
         let plain_key = settings.render_key();
         assert_eq!(
             plain,
-            r#"{"schema_version":22,"process_version":9,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+            r#"{"schema_version":23,"process_version":9,"adjustments":{"light":{"exposure_ev":0.0}}}"#
         );
         settings.adjustments.detail.texture = 40.0;
         settings.adjustments.detail.texture_threshold = 20.0;
@@ -2437,7 +2568,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":9,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"texture":40.0,"texture_threshold":20.0,"clarity_size":75.0}}}"#
+            r#"{"schema_version":23,"process_version":9,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"texture":40.0,"texture_threshold":20.0,"clarity_size":75.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2455,7 +2586,7 @@ mod tests {
         assert_eq!(settings.render_key(), plain_key);
 
         // Schema 12 had neither: stray values are dropped.
-        let schema_12 = encoded.replace(r#""schema_version":22"#, r#""schema_version":12"#);
+        let schema_12 = encoded.replace(r#""schema_version":23"#, r#""schema_version":12"#);
         let migrated = DevelopSettings::decode(&schema_12).expect("migrate");
         assert_eq!(migrated.adjustments.detail.texture, 40.0);
         assert_eq!(
@@ -2467,7 +2598,7 @@ mod tests {
         );
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"detail":{"texture_threshold":-5,"clarity_size":400}}}"#,
+            r#"{"schema_version":23,"adjustments":{"detail":{"texture_threshold":-5,"clarity_size":400}}}"#,
         )
         .expect("decode");
         assert_eq!(
@@ -2490,7 +2621,7 @@ mod tests {
         let plain_key = settings.render_key();
         assert_eq!(
             plain,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
         );
         settings.adjustments.lens.vignetting = 40.0;
         settings.adjustments.lens.vignetting_roundness = 30.0;
@@ -2500,7 +2631,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":40.0,"vignetting_roundness":30.0,"vignetting_x":-12.0},"effects":{"vignette":-25.0,"vignette_feather":80.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":40.0,"vignetting_roundness":30.0,"vignetting_x":-12.0},"effects":{"vignette":-25.0,"vignette_feather":80.0}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
         assert_ne!(settings.render_key(), plain_key);
@@ -2525,7 +2656,7 @@ mod tests {
         assert_eq!(migrated.render_key(), plain_key);
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"lens":{"vignetting":400,"vignetting_midpoint":-5,"vignetting_y":-300},"effects":{"vignette":-250,"vignette_highlights":101}}}"#,
+            r#"{"schema_version":23,"adjustments":{"lens":{"vignetting":400,"vignetting_midpoint":-5,"vignetting_y":-300},"effects":{"vignette":-250,"vignette_highlights":101}}}"#,
         )
         .expect("clamps");
         assert_eq!(clamped.adjustments.lens.vignetting, 200.0);
@@ -2551,7 +2682,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"defringe_purple_amount":6.0,"defringe_purple_hue_max":330.0,"defringe_green_amount":3.0,"defringe_green_hue_min":75.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"defringe_purple_amount":6.0,"defringe_purple_hue_max":330.0,"defringe_green_amount":3.0,"defringe_green_hue_min":75.0}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
         assert_ne!(settings.render_key(), plain_key);
@@ -2585,11 +2716,11 @@ mod tests {
         assert!(migrated.adjustments.lens.defringe().is_default());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":20.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":20.0}}}"#
         );
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"lens":{"defringe_purple_amount":40,"defringe_purple_hue_min":-5,"defringe_green_hue_max":400,"defringe_green_amount":-1}}}"#,
+            r#"{"schema_version":23,"adjustments":{"lens":{"defringe_purple_amount":40,"defringe_purple_hue_min":-5,"defringe_green_hue_max":400,"defringe_green_amount":-1}}}"#,
         )
         .expect("clamps");
         let lens = clamped.adjustments.lens;
@@ -2597,6 +2728,73 @@ mod tests {
         assert_eq!(lens.defringe_purple_hue_min, 0.0);
         assert_eq!(lens.defringe_green_hue_max, 360.0);
         assert_eq!(lens.defringe_green_amount, 0.0);
+    }
+
+    /// Colour Grading (#267, schema 23) is pinned, omitted at its defaults
+    /// (Blending 50), dropped from older documents, clamped into range
+    /// and carried with its section.
+    #[test]
+    fn colour_grading_is_pinned_omitted_at_defaults_and_migrates() {
+        let mut settings = DevelopSettings::default();
+        let plain = settings.encode();
+        let plain_key = settings.render_key();
+        settings.adjustments.color_grading.shadow_hue = 220.0;
+        settings.adjustments.color_grading.shadow_saturation = 25.0;
+        settings.adjustments.color_grading.midtone_luminance = -10.0;
+        settings.adjustments.color_grading.global_hue = 40.0;
+        settings.adjustments.color_grading.blending = 80.0;
+        settings.adjustments.color_grading.balance = -30.0;
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"color_grading":{"shadow_hue":220.0,"shadow_saturation":25.0,"midtone_luminance":-10.0,"global_hue":40.0,"blending":80.0,"balance":-30.0}}}"#
+        );
+        assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
+        assert_ne!(settings.render_key(), plain_key);
+        let grading = settings.to_edit_parameters().expect("edits").grading;
+        assert_eq!(grading.shadows.hue, 220.0);
+        assert_eq!(grading.shadows.saturation, 25.0);
+        assert_eq!(grading.midtones.luminance, -10.0);
+        assert_eq!(grading.global.hue, 40.0);
+        assert_eq!((grading.blending, grading.balance), (80.0, -30.0));
+        let mut copied = Adjustments::default();
+        crate::Section::ColorGrading.copy(&settings.adjustments, &mut copied);
+        assert_eq!(copied.color_grading, settings.adjustments.color_grading);
+        assert!(!crate::Section::ColorGrading.is_default(&settings.adjustments));
+        crate::Section::ColorGrading.reset(&mut settings.adjustments);
+        assert!(crate::Section::ColorGrading.is_default(&settings.adjustments));
+        assert_eq!(settings.encode(), plain);
+        assert_eq!(settings.render_key(), plain_key);
+        // The default Blending is not written; any other is.
+        settings.adjustments.color_grading.blending = 0.0;
+        assert!(
+            settings
+                .encode()
+                .contains(r#""color_grading":{"blending":0.0}"#)
+        );
+
+        // Schemas 21 and 22 had none: a stray grade is dropped.
+        for schema in [20, 21, 22] {
+            let old = format!(
+                r#"{{"schema_version":{schema},"process_version":13,"adjustments":{{"light":{{"exposure_ev":0.5}},"color_grading":{{"shadow_saturation":40}}}}}}"#
+            );
+            let migrated = DevelopSettings::decode(&old).expect("migrate");
+            assert!(migrated.adjustments.color_grading.is_default());
+            assert_eq!(
+                migrated.encode(),
+                r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.5}}}"#
+            );
+        }
+
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":23,"adjustments":{"color_grading":{"shadow_hue":400,"midtone_saturation":-5,"highlight_luminance":-101,"blending":120,"balance":300}}}"#,
+        )
+        .expect("clamps");
+        let grade = &clamped.adjustments.color_grading;
+        assert_eq!(grade.shadow_hue, 360.0);
+        assert_eq!(grade.midtone_saturation, 0.0);
+        assert_eq!(grade.highlight_luminance, -100.0);
+        assert_eq!((grade.blending, grade.balance), (100.0, 100.0));
     }
 
     /// The Colour Mixer and Calibration (#249, schema 20): pinned, omitted
@@ -2616,7 +2814,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"color_mixer":{"red_hue":10.0,"blue_luminance":-15.0,"magenta_saturation":-30.0},"calibration":{"red_hue":10.0,"green_saturation":5.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"color_mixer":{"red_hue":10.0,"blue_luminance":-15.0,"magenta_saturation":-30.0},"calibration":{"red_hue":10.0,"green_saturation":5.0}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
         assert_ne!(settings.render_key(), plain_key);
@@ -2646,12 +2844,12 @@ mod tests {
             assert!(migrated.adjustments.calibration.is_default());
             assert_eq!(
                 migrated.encode(),
-                r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.5}}}"#
+                r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.5}}}"#
             );
         }
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"color_mixer":{"aqua_hue":400,"green_luminance":-101},"calibration":{"blue_saturation":250}}}"#,
+            r#"{"schema_version":23,"adjustments":{"color_mixer":{"aqua_hue":400,"green_luminance":-101},"calibration":{"blue_saturation":250}}}"#,
         )
         .expect("clamps");
         assert_eq!(clamped.adjustments.color_mixer.aqua_hue, 100.0);
@@ -2668,7 +2866,7 @@ mod tests {
         assert!(migrated.adjustments.calibration.is_default());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"tone_curve":{"shadows":-20.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"tone_curve":{"shadows":-20.0}}}"#
         );
         let curve_18 = curve_19.replace(r#""schema_version":19"#, r#""schema_version":18"#);
         let migrated = DevelopSettings::decode(&curve_18).expect("migrate 18");
@@ -2676,7 +2874,7 @@ mod tests {
         assert!(migrated.adjustments.color_mixer.is_default());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
         );
     }
 
@@ -2747,7 +2945,7 @@ mod tests {
         assert!(migrated.adjustments.tone_curve.is_default());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
         );
     }
 
@@ -2765,7 +2963,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":10,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":150.0},"effects":{"vignette":-200.0}}}"#
+            r#"{"schema_version":23,"process_version":10,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":150.0},"effects":{"vignette":-200.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2784,8 +2982,8 @@ mod tests {
 
         let within = r#"{"schema_version":15,"process_version":10,"adjustments":{"light":{"exposure_ev":0.0},"lens":{"vignetting":-60.0},"effects":{"vignette":35.0}}}"#;
         let migrated = DevelopSettings::decode(within).expect("migrate");
-        assert_eq!(migrated.encode(), within.replace(":15,", ":22,"));
-        let current = DevelopSettings::decode(&within.replace(":15,", ":22,")).expect("decode");
+        assert_eq!(migrated.encode(), within.replace(":15,", ":23,"));
+        let current = DevelopSettings::decode(&within.replace(":15,", ":23,")).expect("decode");
         assert_eq!(migrated.render_key(), current.render_key());
     }
 
@@ -2812,7 +3010,7 @@ mod tests {
         let painted = settings.encode();
         assert_eq!(
             painted,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette":-25.0,"vignette_style":"paint"}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette":-25.0,"vignette_style":"paint"}}}"#
         );
         assert_ne!(settings.render_key(), exposure_key);
         assert_eq!(DevelopSettings::decode(&painted).expect("decode"), settings);
@@ -2833,11 +3031,11 @@ mod tests {
         );
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette_feather":80.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette_feather":80.0}}}"#
         );
         assert!(
             DevelopSettings::decode(
-                r#"{"schema_version":22,"adjustments":{"effects":{"vignette_style":"overlay"}}}"#
+                r#"{"schema_version":23,"adjustments":{"effects":{"vignette_style":"overlay"}}}"#
             )
             .is_err()
         );
@@ -2877,7 +3075,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-20.0}},"guides":{"guides":[{"axis":"vertical","start":[0.25,0.9],"end":[0.3125,0.1]},{"axis":"vertical","start":[0.75,0.9],"end":[0.6875,0.1]}],"base":{"straighten_degrees":1.5}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-20.0}},"guides":{"guides":[{"axis":"vertical","start":[0.25,0.9],"end":[0.3125,0.1]},{"axis":"vertical","start":[0.75,0.9],"end":[0.6875,0.1]}],"base":{"straighten_degrees":1.5}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2887,7 +3085,7 @@ mod tests {
         assert_eq!(settings.encode(), plain);
 
         // Schema 8 had no guides: a stray `guides` is dropped.
-        let schema_8 = encoded.replace(r#""schema_version":22"#, r#""schema_version":8"#);
+        let schema_8 = encoded.replace(r#""schema_version":23"#, r#""schema_version":8"#);
         let migrated = DevelopSettings::decode(&schema_8).expect("migrate");
         assert!(migrated.guides.is_empty());
         assert_eq!(migrated.encode(), plain);
@@ -2923,7 +3121,7 @@ mod tests {
         // An empty list is byte-identical to schema 9's document, apart
         // from the version, and keeps the render key every unspotted
         // photo had (#131).
-        let schema_9 = plain.replace(r#""schema_version":22"#, r#""schema_version":9"#);
+        let schema_9 = plain.replace(r#""schema_version":23"#, r#""schema_version":9"#);
         assert_eq!(
             DevelopSettings::decode(&schema_9)
                 .expect("decode")
@@ -2955,7 +3153,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"spots":[{"mode":"heal","x":0.25,"y":0.5,"source_x":0.3125,"source_y":0.5,"radius":0.0078125,"feather":0.5,"opacity":1.0},{"mode":"clone","x":0.75,"y":0.25,"source_x":0.75,"source_y":0.375,"radius":0.015625,"feather":0.0,"opacity":0.5}]}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"spots":[{"mode":"heal","x":0.25,"y":0.5,"source_x":0.3125,"source_y":0.5,"radius":0.0078125,"feather":0.5,"opacity":1.0},{"mode":"clone","x":0.75,"y":0.25,"source_x":0.75,"source_y":0.375,"radius":0.015625,"feather":0.0,"opacity":0.5}]}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -2967,29 +3165,29 @@ mod tests {
         );
 
         // Schema 9 had no spots: a stray `spots` is dropped.
-        let schema_9 = encoded.replace(r#""schema_version":22"#, r#""schema_version":9"#);
+        let schema_9 = encoded.replace(r#""schema_version":23"#, r#""schema_version":9"#);
         let migrated = DevelopSettings::decode(&schema_9).expect("migrate");
         assert!(migrated.adjustments.spots.is_empty());
         assert_eq!(migrated.encode(), plain);
 
         // Loaded spots are clamped and capped; garbage is rejected.
         let loaded = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"spots":[{"mode":"heal","x":1.5,"y":-1,"source_x":0.5,"source_y":0.5,"radius":4,"feather":2,"opacity":-1}]}}"#,
+            r#"{"schema_version":23,"adjustments":{"spots":[{"mode":"heal","x":1.5,"y":-1,"source_x":0.5,"source_y":0.5,"radius":4,"feather":2,"opacity":-1}]}}"#,
         )
         .expect("decode");
         let spot = loaded.adjustments.spots[0];
         assert_eq!((spot.x, spot.y, spot.radius), (1.0, 0.0, 0.1));
         assert_eq!((spot.feather, spot.opacity), (1.0, 0.0));
         let many = format!(
-            r#"{{"schema_version":22,"adjustments":{{"spots":[{}]}}}}"#,
+            r#"{{"schema_version":23,"adjustments":{{"spots":[{}]}}}}"#,
             vec![r#"{"mode":"clone","x":0.5,"y":0.5,"source_x":0.1,"source_y":0.1,"radius":0.01,"feather":0,"opacity":1}"#; 150].join(",")
         );
         let capped = DevelopSettings::decode(&many).expect("decode");
         assert_eq!(capped.adjustments.spots.len(), image_domain::MAX_SPOTS);
         for malformed in [
-            r#"{"schema_version":22,"adjustments":{"spots":[{"mode":"smudge","x":0,"y":0,"source_x":0,"source_y":0,"radius":0.01,"feather":0,"opacity":1}]}}"#,
-            r#"{"schema_version":22,"adjustments":{"spots":[{"mode":"heal"}]}}"#,
-            r#"{"schema_version":22,"adjustments":{"spots":{}}}"#,
+            r#"{"schema_version":23,"adjustments":{"spots":[{"mode":"smudge","x":0,"y":0,"source_x":0,"source_y":0,"radius":0.01,"feather":0,"opacity":1}]}}"#,
+            r#"{"schema_version":23,"adjustments":{"spots":[{"mode":"heal"}]}}"#,
+            r#"{"schema_version":23,"adjustments":{"spots":{}}}"#,
         ] {
             assert!(
                 matches!(
@@ -3016,7 +3214,7 @@ mod tests {
         let plain = settings.encode();
         let plain_key = settings.render_key();
         assert!(!plain.contains("masks"), "{plain}");
-        let schema_16 = plain.replace(r#""schema_version":22"#, r#""schema_version":16"#);
+        let schema_16 = plain.replace(r#""schema_version":23"#, r#""schema_version":16"#);
         let migrated = DevelopSettings::decode(&schema_16).expect("decode");
         assert_eq!(migrated.render_key(), plain_key);
         assert_eq!(migrated.encode(), plain);
@@ -3065,7 +3263,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":11,"adjustments":{"light":{"exposure_ev":0.0},"masks":[{"name":"Sky","kind":"linear","start":{"x":0.5,"y":0.125},"end":{"x":0.5,"y":0.5},"edits":{"exposure":-0.75,"highlights":-40.0}},{"kind":"radial","centre":{"x":0.25,"y":0.75},"radius":{"x":0.125,"y":0.25},"angle":-30.0,"feather":25.0,"roundness":50.0,"amount":50.0,"invert":true,"edits":{"shadows":30.0}}]}}"#
+            r#"{"schema_version":23,"process_version":11,"adjustments":{"light":{"exposure_ev":0.0},"masks":[{"name":"Sky","kind":"linear","start":{"x":0.5,"y":0.125},"end":{"x":0.5,"y":0.5},"edits":{"exposure":-0.75,"highlights":-40.0}},{"kind":"radial","centre":{"x":0.25,"y":0.75},"radius":{"x":0.125,"y":0.25},"angle":-30.0,"feather":25.0,"roundness":50.0,"amount":50.0,"invert":true,"edits":{"shadows":30.0}}]}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -3113,7 +3311,7 @@ mod tests {
         assert!(hidden.to_edit_parameters().expect("edits").masks.is_empty());
 
         // Schema 16 had no masks: a stray `masks` is dropped.
-        let schema_16 = encoded.replace(r#""schema_version":22"#, r#""schema_version":16"#);
+        let schema_16 = encoded.replace(r#""schema_version":23"#, r#""schema_version":16"#);
         let migrated = DevelopSettings::decode(&schema_16).expect("migrate");
         assert!(migrated.adjustments.masks.is_empty());
         assert_eq!(migrated.encode(), plain);
@@ -3121,7 +3319,7 @@ mod tests {
         // Loaded masks are clamped and capped at 16; an unknown kind is
         // rejected.
         let loaded = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"masks":[{"kind":"linear","start":{"x":-5,"y":0},"end":{"x":0.5,"y":9}, "amount":140,"edits":{"exposure":-7,"saturation":250}}]}}"#,
+            r#"{"schema_version":23,"adjustments":{"masks":[{"kind":"linear","start":{"x":-5,"y":0},"end":{"x":0.5,"y":9}, "amount":140,"edits":{"exposure":-7,"saturation":250}}]}}"#,
         )
         .expect("decode");
         let mask = &loaded.adjustments.masks[0];
@@ -3135,15 +3333,15 @@ mod tests {
         assert_eq!(mask.amount, 100.0);
         assert_eq!((mask.edits.exposure, mask.edits.saturation), (-4.0, 100.0));
         let many = format!(
-            r#"{{"schema_version":22,"adjustments":{{"masks":[{}]}}}}"#,
+            r#"{{"schema_version":23,"adjustments":{{"masks":[{}]}}}}"#,
             vec![r#"{"kind":"radial","centre":{"x":0.5,"y":0.5},"radius":{"x":0.1,"y":0.1},"edits":{"exposure":0.1}}"#; 40].join(",")
         );
         let capped = DevelopSettings::decode(&many).expect("decode");
         assert_eq!(capped.adjustments.masks.len(), image_domain::MAX_MASKS);
         for malformed in [
-            r#"{"schema_version":22,"adjustments":{"masks":[{"kind":"lasso"}]}}"#,
-            r#"{"schema_version":22,"adjustments":{"masks":[{"kind":"radial"}]}}"#,
-            r#"{"schema_version":22,"adjustments":{"masks":{}}}"#,
+            r#"{"schema_version":23,"adjustments":{"masks":[{"kind":"lasso"}]}}"#,
+            r#"{"schema_version":23,"adjustments":{"masks":[{"kind":"radial"}]}}"#,
+            r#"{"schema_version":23,"adjustments":{"masks":{}}}"#,
         ] {
             assert!(
                 matches!(
@@ -3166,7 +3364,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -3229,7 +3427,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"black_white":{"enabled":true,"red":28.0,"orange":16.0,"yellow":3.0,"green":-10.0,"aqua":-13.0,"blue":-99.0,"purple":25.0,"magenta":17.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"black_white":{"enabled":true,"red":28.0,"orange":16.0,"yellow":3.0,"green":-10.0,"aqua":-13.0,"blue":-99.0,"purple":25.0,"magenta":17.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -3305,7 +3503,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":22,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":23,"#));
     }
 
     #[test]
@@ -3374,10 +3572,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":23}"#),
+            DevelopSettings::decode(r#"{"schema_version":24}"#),
             Err(SettingsError::NewerSchema {
-                found: 23,
-                supported: 22
+                found: 24,
+                supported: 23
             })
         ));
         assert!(matches!(
@@ -3482,7 +3680,7 @@ mod tests {
         assert_eq!(
             encoded,
             format!(
-                r#"{{"schema_version":22,"process_version":13,"adjustments":{{"profile":{{"name":"PWL Synthetic","hash":"{}"}},"light":{{"exposure_ev":0.0}}}}}}"#,
+                r#"{{"schema_version":23,"process_version":13,"adjustments":{{"profile":{{"name":"PWL Synthetic","hash":"{}"}},"light":{{"exposure_ev":0.0}}}}}}"#,
                 "ab".repeat(32)
             )
         );
@@ -3542,7 +3740,7 @@ mod tests {
             ProfileAdjustments::default()
         );
         let loaded = DevelopSettings::decode(
-            r#"{"schema_version":22,"adjustments":{"profile":{"name":"Adobe Standard","hash":"nope"}}}"#,
+            r#"{"schema_version":23,"adjustments":{"profile":{"name":"Adobe Standard","hash":"nope"}}}"#,
         )
         .expect("decode");
         assert_eq!(loaded.adjustments.profile, named);
@@ -3553,7 +3751,7 @@ mod tests {
         assert!(migrated.adjustments.profile.is_default());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
         );
     }
 
@@ -3571,7 +3769,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"grain_amount":35.0,"grain_roughness":70.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"grain_amount":35.0,"grain_roughness":70.0}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
         assert_ne!(settings.render_key(), plain_key);
@@ -3605,7 +3803,7 @@ mod tests {
         let migrated = DevelopSettings::decode(schema_21).expect("migrate 21");
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":22,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette":-30.0}}}"#
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette":-30.0}}}"#
         );
         let only_grain = r#"{"schema_version":21,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"grain_amount":60}}}"#;
         let migrated = DevelopSettings::decode(only_grain).expect("migrate 21");
@@ -3638,7 +3836,7 @@ mod tests {
         assert_eq!(
             encoded,
             format!(
-                r#"{{"schema_version":22,"process_version":6,"adjustments":{{"light":{{"exposure_ev":0.0}},"lut":{{"id":"{LUT_ID}","name":"Teal F-Log2","strength":65.0,"input":"f_log2"}}}}}}"#
+                r#"{{"schema_version":23,"process_version":6,"adjustments":{{"light":{{"exposure_ev":0.0}},"lut":{{"id":"{LUT_ID}","name":"Teal F-Log2","strength":65.0,"input":"f_log2"}}}}}}"#
             )
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
@@ -3659,7 +3857,7 @@ mod tests {
     #[test]
     fn schema_ten_migrates_without_a_lut_and_drops_a_stray_one() {
         let plain = exposure(0.5).encode();
-        let schema_10 = plain.replace(r#""schema_version":22"#, r#""schema_version":10"#);
+        let schema_10 = plain.replace(r#""schema_version":23"#, r#""schema_version":10"#);
         let migrated = DevelopSettings::decode(&schema_10).expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert_eq!(migrated.render_key(), exposure(0.5).render_key());
@@ -3674,21 +3872,21 @@ mod tests {
     #[test]
     fn loaded_luts_are_clamped_canonical_or_rejected() {
         let loud = format!(
-            r#"{{"schema_version":22,"adjustments":{{"lut":{{"id":"{}","name":"X","strength":250}}}}}}"#,
+            r#"{{"schema_version":23,"adjustments":{{"lut":{{"id":"{}","name":"X","strength":250}}}}}}"#,
             LUT_ID.to_ascii_uppercase()
         );
         let loaded = DevelopSettings::decode(&loud).expect("clamp");
         assert_eq!(loaded.adjustments.lut.id.as_deref(), Some(LUT_ID));
         assert_eq!(loaded.adjustments.lut.strength, 100.0);
         let nameless =
-            r#"{"schema_version":22,"adjustments":{"lut":{"name":"orphan","strength":20}}}"#;
+            r#"{"schema_version":23,"adjustments":{"lut":{"name":"orphan","strength":20}}}"#;
         let loaded = DevelopSettings::decode(nameless).expect("canonical");
         assert!(loaded.adjustments.lut.is_default(), "no LUT, no strength");
         for bad in [
-            r#"{"schema_version":22,"adjustments":{"lut":{"id":"../../etc/passwd"}}}"#,
-            r#"{"schema_version":22,"adjustments":{"lut":{"id":"abc"}}}"#,
-            r#"{"schema_version":22,"adjustments":{"lut":{"input":"s_log3"}}}"#,
-            r#"{"schema_version":22,"adjustments":{"lut":{"strength":"x"}}}"#,
+            r#"{"schema_version":23,"adjustments":{"lut":{"id":"../../etc/passwd"}}}"#,
+            r#"{"schema_version":23,"adjustments":{"lut":{"id":"abc"}}}"#,
+            r#"{"schema_version":23,"adjustments":{"lut":{"input":"s_log3"}}}"#,
+            r#"{"schema_version":23,"adjustments":{"lut":{"strength":"x"}}}"#,
         ] {
             assert!(DevelopSettings::decode(bad).is_err(), "{bad}");
         }

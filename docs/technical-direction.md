@@ -157,6 +157,7 @@ means does.
 | 20 | Colour Mixer and Calibration (#249): `adjustments.color_mixer.{red,orange,yellow,green,aqua,blue,purple,magenta}_{hue,saturation,luminance}` and `adjustments.calibration.{red,green,blue}_{hue,saturation}` and `shadows_tint`, all −100…100, 0 neutral. See [Colour Mixer and Calibration](#colour-mixer-and-calibration-249). Each section is omitted while neutral, so documents keep their shape, render key and pixels; no process bump, since neutral values skip the stage under every process. They are edits (`EditParameters`, `render_key()` while not neutral, `edited_everywhere()`), copied and reset with Copy Settings' Colour (the mixer) and its new Calibration box, and presets carry them. The bump makes older builds refuse a document they would re-save without its colours. Migration 19 → 20 (after 18 → 19) drops a stray `color_mixer` or `calibration` |
 | 21 | Camera profiles (#254): `adjustments.profile.{name, hash}`, the DNG camera profile (`.dcp`) the photo's colour starts from: its ProfileName (up to 256 characters) and the SHA-256 of the file chosen (64 lower-case hex digits, or empty for "whichever file the camera has"). See [Camera profiles](#camera-profiles-254). Omitted while there is none (PWL's own colour, the default), so documents keep their shape, render key and pixels; no process bump, since no profile skips the stage under every process. It is an edit (`EditParameters.profile`, `render_key()` while chosen; `render_key_for(camera)` also keys the file it resolves to, or that it is missing), copied (ticked by default), reset and saved in presets (unticked by default, so a preset saved from a photo without one does not take every photo's profile away; an imported preset that names one sets it) with the new Profile section. On read a name is trimmed and bounded and a malformed hash dropped. The bump makes older builds refuse a profile they would drop on re-save. Migration 20 → 21 drops a stray `adjustments.profile` |
 | 22 | Film grain (#265): `adjustments.effects.{grain_amount, grain_size, grain_roughness}`, 0…100 (defaults 0, 25, 50; Amount 0 is off). See [Film grain](#film-grain-265). Each is omitted while at its default, so documents without grain keep their shape, render key and pixels; no process bump, since Amount 0 is an exact no-op under every process. Grain is an edit (`EditParameters`, `render_key()` while on, `edited_everywhere()`), copied, synced and saved in presets with Effects, and fades with a preset's Amount. Migration 21 → 22 drops a stray `effects.grain_*` (schema 21 ignored them) |
+| 23 | Colour Grading (#267): `adjustments.color_grading.{shadow,midtone,highlight,global}_{hue,saturation,luminance}` (Hue 0…360, 360 the same as 0; Saturation 0…100; Luminance −100…100; all default 0), `blending` (0…100, default 50) and `balance` (−100…100, default 0). See [Colour Grading](#colour-grading-267). Each value is omitted while at its default and the group while all are, so documents keep their shape, render key and pixels; no process bump, since the stage is skipped under every process while every saturation and luminance is 0 (a hue alone does not grade). It is an edit (`EditParameters.grading`, `render_key()` while not at its defaults, `edited_everywhere()`), copied (its own Copy Settings box), reset and saved in presets with its own section. On read non-finite values fail the document and the rest are clamped into range. The bump makes older builds refuse a grade they would drop on re-save. Migration 22 → 23 drops a stray `adjustments.color_grading` (22 is #265's grain) |
 
 ### Control registry
 
@@ -237,6 +238,7 @@ colour controls (#56) are such controls. Per control:
 | Temperature, tint, presets, Auto, eyedropper (#59) | Source calibration, every process. As Shot takes the unchanged develop path, so no process was added |
 | Contrast, highlights, shadows, whites, blacks (#56) | Final pass after exposure and before the process's base curve (none in processes 1–3, `BASE_V4` from process 4), every process. Skipped while all controls are 0, so no process was added |
 | Vibrance, saturation (#56) | Final pass, same place and rule as the tone controls |
+| Colour Grading (#267) | Final pass, on the encoded display values after the Tone Curve and before the post-crop vignette's Paint style; every process. Skipped while every saturation and luminance is 0, so no process was added |
 | Camera profile (#254) | Final pass: the matrices and HueSatMap after the lens vignetting gain and before exposure, the LookTable after the tone and colour controls, and the profile's tone curve (when it has one) in place of the process's base curve; every process. Skipped while no profile is chosen (or it is missing for the camera), so no process was added |
 
 So in process 4 or later, a tone control reshapes the scene-linear values the
@@ -497,7 +499,7 @@ pass on exposed scene-linear RGB (linear sRGB primaries, D65), before the
 tone controls:
 
 ```
-… exposure → calibration → black & white | colour mixer → contrast … saturation → base curve → sRGB → LUT → Tone Curve (#248)
+… exposure → calibration → black & white | colour mixer → contrast … saturation → base curve → sRGB → LUT → Tone Curve (#248) → Colour Grading (#267)
 ```
 
 `image_domain::colour_mixer` is the model (`ColourMixer`, `Calibration`,
@@ -639,7 +641,7 @@ with and without one:
 ```
 lens vignetting → profile: M⁻¹ → forward matrix (or colour matrix + Bradford) → ProPhoto → HueSatMap → Rec. 709, × 2^BaselineExposureOffset
   → exposure → masks / vignette → calibration → black & white | colour mixer → tone controls
-  → profile: LookTable (ProPhoto) → ProfileToneCurve, else the base curve → sRGB → LUT → Tone Curve (#248)
+  → profile: LookTable (ProPhoto) → ProfileToneCurve, else the base curve → sRGB → LUT → Tone Curve (#248) → Colour Grading (#267)
 ```
 
 1. **Matrices**, before exposure: the working pixel is taken back to
@@ -753,7 +755,7 @@ control demo generate theirs.
 **Where it applies.** The final pass is
 
 ```
-linear → exposure → black & white → tone & colour → base curve → sRGB → LUT → blend → Tone Curve (#248)
+linear → exposure → black & white → tone & colour → base curve → sRGB → LUT → blend → Tone Curve (#248) → Colour Grading (#267)
 ```
 
 and the LUT's input encoding chooses what the table reads:
@@ -928,6 +930,81 @@ it (6.5 with exposure matched), and DSCF1577's histogram intersection
 rises from 0.80 to 0.90 at matched exposure. The gap left is the HSL and
 calibration of #249, the Adobe Standard profile and how Lightroom's Basic
 sliders differ from ours. The images are private.
+
+### Colour Grading (#267)
+
+Lightroom's Colour Grading (and the split toning it replaced), so a
+Lightroom or VSCO preset's tints can be typed in and imported: four
+ranges, **Shadows**, **Midtones**, **Highlights** and **Global**, each
+with Hue (0…360°), Saturation (0…100) and Luminance (−100…100), plus
+**Blending** (0…100, default 50) and **Balance** (−100…100). The maths
+is the project's own (`image_domain::colour_grading`, module doc);
+Lightroom's behaviour was only observed, through its previews.
+
+```
+… Tone Curve (#248) → Colour Grading → post-crop vignette (Paint style) → film grain (#265)
+```
+
+It runs in the final pass on the encoded display values, after the Tone
+Curve, so a grade sees the photo's finished tones and a change re-runs
+only the per-pixel final pass. In OKLab:
+
+- **Tonal position.** The pixel's OKLab lightness is remapped piecewise
+  linearly so that the pivot lands on 0.5: mid-grey's lightness (0.6),
+  lowered by up to 0.3 at Balance +100 (more of the photo counts as
+  highlights) and raised at −100.
+- **Masks.** Highlights weigh a smoothstep across the pivot whose half
+  width grows with Blending (0.05 → 0.5), Shadows the rest, so the two
+  sum to 1. Midtones weigh a bell around the pivot (half width 0.15 →
+  0.5). Global weighs 1.
+- **Tint.** A range's hue is the OKLab hue of the fully saturated sRGB
+  colour at that HSV hue, so the slider's hue track and the result
+  agree; Saturation 100 adds 0.08 of OKLab chroma that way. The weighted
+  tints are summed and faded out towards black (over 0.45 of lightness)
+  and white (0.1), so blacks and whites stay neutral.
+- **Luminance** moves lightness by up to 0.12 at ±100, weighted the same
+  way and shaped by `4·L·(1 − L)` so black and white stay put.
+
+`tiled.wgsl`'s `grade()` is the GPU twin, fed by four uniform `vec4`s
+that `PreparedGrading` builds once per render (each range's tint and
+lightness step, the pivot and widths). All saturations and luminances at
+0 skip the stage, so default output is bit-identical. It applies in black
+& white too (split-toned black and white is its classic use).
+
+- **No process bump**, settings schema 23 (on #265's grain, 22).
+- **Parity:** `tiled_gpu.rs` grades the hue wheel (a split tone, a
+  three-way grade at extremes, and Blending 0) at three exposures, with
+  and without the Tone Curve, against the CPU reference within one code.
+  The image-domain tests check the identity, that hue directions follow
+  the wheel, that each range tints its own tones, that Shadows and
+  Highlights sum to one and Balance moves the split, that black and white
+  keep their ends, Luminance, and smoothness over a lightness ramp.
+- **Presets.** The section is its own preset part ("Grading"). The
+  Amount blends Saturation, Luminance, Blending and Balance linearly and
+  a hue along the shorter arc when both ends tint (saturation above 0);
+  otherwise the hue of the end that tints, so fading in a tint never
+  sweeps through other hues.
+- **Desktop.** One section after the Tone Curve (Lightroom's order, and
+  above Calibration so its heading fits a 13" screen), collapsed by
+  default; the heading's note names the ranges that tint
+  ("Shadows, Highlights"). A row of four range buttons, each with a dot
+  while its range grades, shows one range's Hue, Saturation and
+  Luminance at a time (per session), then Blending and Balance; Hue
+  sliders show a hue track. Colour wheels are a follow-up once the UI
+  rollout (#264) has restyled the sliders. The command
+  `develop.color_grading.view` {view} and `ui.inspect`'s
+  `color_grading` object ({view, changed}) drive and report it.
+- **CLI.** `pwl render --grade RANGE=HUE,SAT[,LUM]` (RANGE shadows,
+  midtones, highlights or global; repeatable); Blending and Balance with
+  `--set color_grading.blending=…`.
+
+**Measured against Lightroom.** On two virtual copies in Thomas's catalog
+that differ from their masters by a grade (and white balance), the
+predicted Lightroom render (its master plus our grade's change) falls
+from a mean CIEDE2000 of 3.35 and 2.61 without the grade to 2.21 and 1.57
+with it; that measurement set the chroma (0.08) and the dark fade (0.45).
+Directly against Lightroom's previews, the grade closes 14–16 % of the
+remaining error on those photos. The images are private.
 
 ### Edit history
 
@@ -1157,7 +1234,8 @@ balance (if they cannot be resolved, the preset's white balance applies).
 A different LUT applies at the Amount times its strength; a preset
 without a LUT fades the photo's LUT by (1 − Amount). Switches, the camera
 profile (#254), the crop, spots and masks are the preset's at any Amount
-above 0. While the application is the photo's latest step, changing the
+above 0. A Colour Grading hue (#267) takes the shorter way round the
+wheel while both ends tint, and otherwise the hue of the end that tints. While the application is the photo's latest step, changing the
 Amount amends that step (`EditDocument::amend_latest`: the step is replaced under a new
 sequence number, since the catalog treats saved steps as immutable;
 Amount 0 removes it), and the label gains the Amount ("Apply Preset
@@ -1284,14 +1362,24 @@ Lightroom-field → PWL table. Highlights of the mapping:
 - The Colour Mixer and Calibration by Lightroom's names (#249):
   `HueAdjustmentRed` … `LuminanceAdjustmentMagenta`, `RedHue`,
   `RedSaturation`, … `ShadowTint`.
+- Colour Grading and split toning (#267): `ColorGradeMidtone*`,
+  `ColorGradeGlobal*`, `ColorGradeShadowLum`, `ColorGradeHighlightLum`,
+  `ColorGradeBlending`; the shadows' and highlights' Hue and Saturation
+  come from `SplitToningShadowHue`, `…Saturation`, `SplitToningHighlight…`
+  (Lightroom writes no `ColorGradeShadowSat`), and Balance from
+  `SplitToningBalance` (or `ColorGradeBalance`). A preset with a split
+  toning tint (a saturation above 0) but no `ColorGrade*` field (made
+  before Lightroom 10) gets Blending 100: Lightroom writes 100 when it
+  upgrades split toning in use, as 510 of the 856 graded photos in
+  Thomas's catalog show, and keeps 50 for split toning left at 0 (all 627
+  such photos).
 - Process 2010 fields without a 2012 one, local corrections, Defringe's
   hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
   with why.
 
 **Missing tools** are reported, not built: creative profiles (`Look`;
 `CameraProfile` maps to the Profile section since #254, see [Camera
-profiles](#camera-profiles-254)), colour grading and split toning
-(`SplitToning*`, `ColorGrade*`), dehaze, noise reduction, auto
+profiles](#camera-profiles-254)), dehaze, noise reduction, auto
 tone and manual chromatic aberration. The review and the CLI's report
 count the presets that use each, which is how the next tools for #175
 are chosen.
@@ -2749,7 +2837,7 @@ Effects ▸ **Grain** has Lightroom's three sliders: **Amount** (0…100, 0 is
 off), **Size** (0…100, default 25) and **Roughness** (0…100, default 50).
 
 - **Where.** In the final pass, after the Tone Curve, the profile's look
-  table, the LUT and the painted post-crop vignette, on the display-encoded
+  table, the LUT, Colour Grading (#267) and the painted post-crop vignette, on the display-encoded
   (sRGB) values, before the Masks overlay tint and the 8-bit encode. Grain
   is texture on the finished picture: placed earlier, Contrast, the Tone
   Curve or a LUT would reshape it, and a preset's grain would look different
@@ -5881,7 +5969,7 @@ operators as the viewport reference:
 | Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
 | Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
 | Spatial (sharpening, chroma noise reduction; process 6) | `image_domain::SpatialKernel`, the CPU twin of `TiledCompositor::apply_spatial`, resampled to the output scale | Level renders: per output row after the linear stage, once every resampled row within the kernel's reach is in; a 1:1 render develops that reach around the region, so a 1:1 crop equals the same pixels of a full-size render. Straightened renders: at 1:1 on each developed strip (with the reach) before the bilinear resample |
-| Final (exposure, black & white, tone controls, base tone curve, sRGB, LUT, Tone Curve) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
+| Final (exposure, black & white, tone controls, base tone curve, sRGB, LUT, Tone Curve, Colour Grading) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
 
 A new setting therefore lands by extending `EditParameters`, assigning it a
 stage in `StageParams::from_edits` and implementing its operator once in the
