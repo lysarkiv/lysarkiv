@@ -1,10 +1,14 @@
 //! Compiles the style lab's UI, with the Phosphor icons (#260) turned into
 //! a Slint global of SVG path commands, so they draw as `Path`s in any
-//! colour like the app's own icons.
+//! colour like the app's own icons. The app's components it draws import
+//! `@icons` (Icons B, #264), which here holds every icon in the folder.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
+
+#[path = "../desktop/build/icons.rs"]
+mod app_icons;
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
@@ -26,6 +30,8 @@ fn main() {
         slint.push_str("}\n");
         weights.push((global, paths));
     }
+    // The lab's candidates, which both weights hold.
+    let candidates: Vec<&String> = weights[1].1.iter().map(|(name, _)| name).collect();
     // A lookup by name, for icons named in data (section headings).
     slint.push_str(
         "export global PhosphorIcons {\n    pure public function path(name: string, light: bool) -> string {\n",
@@ -41,10 +47,9 @@ fn main() {
         }
     }
     slint.push_str("        \"\"\n    }\n");
-    let names: Vec<String> = weights[0]
-        .1
+    let names: Vec<String> = candidates
         .iter()
-        .map(|(name, _)| format!("\"{name}\""))
+        .map(|name| format!("\"{name}\""))
         .collect();
     writeln!(
         slint,
@@ -53,10 +58,26 @@ fn main() {
     )
     .unwrap();
     slint.push_str("}\n");
-    fs::write(generated.join("icons.slint"), slint).expect("write icons.slint");
+    app_icons::write_if_changed(&generated.join("icons.slint"), &slint);
 
-    let config = slint_build::CompilerConfiguration::new()
-        .with_library_paths([("lab-icons".to_string(), generated.join("icons.slint"))].into());
+    // The app's `Icons`: every regular and fill icon, and the turned ones
+    // the app's components use.
+    let mut every = app_icons::names_in(&icons.join("regular"));
+    every.extend(app_icons::names_in(&icons.join("fill")));
+    every.extend(app_icons::names_used(&manifest.join("../desktop/ui")));
+    println!("cargo:rerun-if-changed={}", icons.join("fill").display());
+    app_icons::write_if_changed(
+        &generated.join("app-icons.slint"),
+        &app_icons::global(&icons, &every),
+    );
+
+    let config = slint_build::CompilerConfiguration::new().with_library_paths(
+        [
+            ("lab-icons".to_string(), generated.join("icons.slint")),
+            ("icons".to_string(), generated.join("app-icons.slint")),
+        ]
+        .into(),
+    );
     slint_build::compile_with_config("ui/style-lab.slint", config)
         .expect("Slint UI compilation failed");
 }

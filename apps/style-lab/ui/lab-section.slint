@@ -24,14 +24,14 @@ export component LabSectionHeading inherits Rectangle {
     // A Phosphor icon's name beside the title, or "" for none.
     in property <string> icon;
     in property <bool> icon-light: false;
-    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <length> icon-size: Metrics.icon-size;
     in-out property <bool> expanded: true;
     in property <bool> show-hover: false;
     in property <string> family: "";
     callback toggled();
 
-    // B without an icon is the app's heading.
-    property <bool> app: root.rhythm == 1 && root.icon == "";
+    // B is the app's heading, with a Regular icon or none (Icons B).
+    property <bool> app: root.rhythm == 1 && !root.icon-light;
     property <bool> hovered: touch.has-hover || root.show-hover;
     property <color> ink: root.hovered || root.rhythm == 2 ? Palette.text : Palette.muted;
 
@@ -55,6 +55,7 @@ export component LabSectionHeading inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.text;
+        icon: root.icon == "" ? "" : PhosphorIcons.path(root.icon, false);
         expanded: root.expanded;
         show-hover: root.show-hover;
         caret-duration: LabState.chevron-duration;
@@ -132,7 +133,7 @@ export component LabSection inherits VerticalLayout {
     in property <bool> first: false;
     in property <bool> icons: false;
     in property <bool> icon-light: false;
-    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <length> icon-size: Metrics.icon-size;
     in property <string> label-family: "";
     in property <string> value-family: "";
     in property <length> label-size: Metrics.font-body;
@@ -237,7 +238,7 @@ export component LabDevelopPanel inherits Rectangle {
     in property <int> variant: 0;
     in property <bool> icons: false;
     in property <bool> icon-light: false;
-    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <length> icon-size: Metrics.icon-size;
     in property <string> label-family: "";
     in property <string> value-family: "";
     in property <length> label-size: Metrics.font-body;

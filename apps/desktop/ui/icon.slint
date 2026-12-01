@@ -1,0 +1,48 @@
+// Icons B (#264): Phosphor Icons 2.1.1 Regular (MIT; assets/icons/phosphor),
+// the style lab's chosen icons (#260). `Icons.<name>` is an icon's path on
+// Phosphor's 256 × 256 box; the build script (build/icons.rs) embeds only
+// the icons the UI names. An `Icon` fills one in a Palette colour, so it
+// follows Graphite and Warm, at Metrics.icon-size (16 px: panels, rows,
+// compact buttons) or icon-size-large (20 px: regular buttons). Inside a
+// Button, the button's ink colours it for each state.
+
+import { Metrics, Palette } from "theme.slint";
+import { Icons } from "@icons";
+
+export { Icons }
+
+export component Icon inherits Path {
+    in property <string> icon;
+    in property <length> size: Metrics.icon-size;
+    in property <color> ink: Palette.text;
+
+    width: root.size;
+    height: root.size;
+    viewbox-width: 256;
+    viewbox-height: 256;
+    commands: root.icon;
+    fill: root.ink;
+    accessible-role: none;
+}
+
+// The Develop panel's headings' icons (the style lab's, apps/style-lab
+// data.rs), by heading id; "" for none.
+export global HeadingIcons {
+    pure public function of(id: string) -> string {
+        if id == "histogram" { return Icons.chart-bar; }
+        if id == "presets" { return Icons.bookmark-simple; }
+        if id == "profile" || id == "lens" { return Icons.aperture; }
+        if id == "white_balance" { return Icons.thermometer-simple; }
+        if id == "light" { return Icons.sun; }
+        if id == "color" { return Icons.drop-half; }
+        if id == "color_mixer" || id == "color_grading" { return Icons.palette; }
+        if id == "tone_curve" { return Icons.chart-line; }
+        if id == "black_white" { return Icons.circle-half; }
+        if id == "lut" { return Icons.squares-four; }
+        if id == "detail" || id == "sharpening" || id == "presence" { return Icons.magnifying-glass-plus; }
+        if id == "transform" { return Icons.ruler; }
+        if id == "effects" { return Icons.sparkle; }
+        if id == "calibration" { return Icons.sliders-horizontal; }
+        ""
+    }
+}

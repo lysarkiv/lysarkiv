@@ -5,6 +5,7 @@
 
 import { Metrics, Palette } from "theme.slint";
 import { Button } from "button.slint";
+import { Icon, Icons } from "icon.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState, RotateCursor } from "crop.slint";
 import { RulerOverlay, RulerState } from "ruler.slint";
@@ -389,6 +390,11 @@ export component DevelopViewport inherits Rectangle {
         zoom-row := HorizontalLayout {
             padding: Metrics.toolbar-spacing;
             spacing: Metrics.toolbar-spacing;
+            VerticalLayout {
+                alignment: center;
+                padding-left: Metrics.space-xs;
+                Icon { icon: Icons.magnifying-glass; ink: Palette.muted; }
+            }
             Text {
                 min-width: Metrics.zoom-label-min-width;
                 text: root.zoom-label;

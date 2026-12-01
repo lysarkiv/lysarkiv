@@ -6,6 +6,7 @@
 // it out of the survey.
 
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { CullState, FlagMark, TileBadges } from "culling.slint";
 
 // One surveyed photo: its cell in the stage and the photo fitted in it
@@ -128,13 +129,16 @@ component SurveyCell inherits Rectangle {
             padding-left: Metrics.space-sm;
             padding-right: Metrics.space-sm;
             spacing: Metrics.space-sm;
-            if root.tile.in-target: Text {
-                text: "●";
-                color: Palette.accent-text;
-                font-size: Metrics.font-sm;
-                vertical-alignment: center;
+            if root.tile.in-target: Rectangle {
+                width: Metrics.target-dot-size;
                 accessible-role: text;
                 accessible-label: "In the target collection";
+                Rectangle {
+                    width: Metrics.target-dot-size;
+                    height: Metrics.target-dot-size;
+                    border-radius: Metrics.target-dot-size / 2;
+                    background: Palette.accent-text;
+                }
             }
             Text {
                 text: root.tile.name;
@@ -184,13 +188,8 @@ component SurveyCell inherits Rectangle {
         accessible-id: "survey.remove." + root.tile.index;
         accessible-action-default => { root.removed(root.tile.index); }
 
-        Text {
-            text: "×";
-            color: Palette.text;
-            font-size: Metrics.font-title;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
+        Icon {
+            icon: Icons.x;
         }
         remove-touch := TouchArea {
             clicked => { root.removed(root.tile.index); }

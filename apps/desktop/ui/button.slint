@@ -11,6 +11,7 @@
 
 import { Metrics, Motion, Palette } from "theme.slint";
 import { HintAlign, HoverHint } from "layout.slint";
+import { Icon } from "icon.slint";
 
 export enum ButtonKind { primary, secondary, ghost, icon }
 
@@ -87,10 +88,9 @@ export component Button inherits Rectangle {
     in property <string> text;
     // A muted key hint after the label ("Esc").
     in property <string> key;
-    // An icon kind's drawing: SVG path commands in a 16 x 16 box, stroked,
-    // and `icon-fill` more of them, filled as well.
+    // A Phosphor icon (`Icons.<name>`, icon.slint): an icon kind's only
+    // content, or before another kind's label. It takes the button's ink.
     in property <string> icon;
-    in property <string> icon-fill;
     in property <bool> compact: true;
     // One of a bar of segments that share its width (Colour Grading's
     // ranges): narrower padding, and the label elides rather than
@@ -123,6 +123,7 @@ export component Button inherits Rectangle {
     property <bool> key-down: false;
     property <bool> focused: ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled;
     property <length> side: root.compact ? Metrics.button-compact : Metrics.button-regular;
+    property <length> icon-size: root.compact ? Metrics.icon-size : Metrics.icon-size-large;
     property <length> pad: root.segment ? Metrics.space-xs : root.compact ? Metrics.space-sm : Metrics.space-md;
     property <length> content-width: root.square ? root.side
         : max(row.preferred-width, root.compact ? 0px : Metrics.dialog-button-min-width);
@@ -175,29 +176,12 @@ export component Button inherits Rectangle {
         animate opacity { duration: Metrics.motion-press; easing: Motion.ease-press; }
     }
 
-    if root.square && root.icon-fill != "": Path {
+    if root.square: Icon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: Metrics.icon-size;
-        height: Metrics.icon-size;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        commands: root.icon-fill;
-        fill: root.ink;
-        stroke: root.ink;
-        stroke-width: Metrics.icon-stroke-width;
-    }
-    if root.square: Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: Metrics.icon-size;
-        height: Metrics.icon-size;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        commands: root.icon;
-        fill: transparent;
-        stroke: root.ink;
-        stroke-width: Metrics.icon-stroke-width;
+        icon: root.icon;
+        size: root.icon-size;
+        ink: root.ink;
     }
     row := HorizontalLayout {
         visible: !root.square;
@@ -205,6 +189,14 @@ export component Button inherits Rectangle {
         padding-right: root.pad;
         alignment: center;
         spacing: Metrics.space-sm;
+        if root.icon != "" && !root.square: VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: root.icon;
+                size: root.icon-size;
+                ink: root.ink;
+            }
+        }
         Text {
             text: root.square ? "" : root.text;
             color: root.ink;

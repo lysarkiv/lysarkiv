@@ -1,4 +1,5 @@
 import { Metrics, Palette } from "theme.slint";
+import { HeadingIcons, Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign, LayoutState } from "layout.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -236,7 +237,7 @@ component MixerBar inherits HorizontalLayout {
         Button {
             kind: ButtonKind.icon;
             // A target: drag on the photo.
-            icon: "M 3 8 A 5 5 0 1 1 13 8 A 5 5 0 1 1 3 8 M 8 1 L 8 5 M 8 11 L 8 15 M 1 8 L 5 8 M 11 8 L 15 8";
+            icon: Icons.crosshair-simple;
             enabled: root.live;
             checkable: true;
             checked: ColourMixerState.targeting;
@@ -512,13 +513,10 @@ component HintedCheckBox inherits Rectangle {
             border-width: Metrics.outline-width;
             border-color: !root.enabled ? Palette.faint : root.checked ? Palette.selected : Palette.muted;
             background: root.checked && root.enabled ? Palette.selected : transparent;
-            if root.checked: Text {
-                text: "✓";
-                color: root.enabled ? Palette.on-selected : Palette.faint;
-                font-size: Metrics.font-body;
-                font-weight: Metrics.weight-strong;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            if root.checked: Icon {
+                icon: Icons.check;
+                size: Metrics.icon-size-small;
+                ink: root.enabled ? Palette.on-selected : Palette.faint;
             }
         }
         Text {
@@ -767,6 +765,7 @@ component ProfileSection inherits VerticalLayout {
         SectionHeading {
             horizontal-stretch: 1;
             text: "PROFILE";
+            icon: HeadingIcons.of("profile");
             expanded: root.expanded;
             accessible-id: "develop.section.profile";
             toggled => { Commands.run("develop.section", "{\"section\":\"profile\"}"); }
@@ -893,8 +892,7 @@ export component DevelopPanel inherits Rectangle {
                         alignment: center;
                         Button {
                             kind: ButtonKind.icon;
-                            icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8";
-                            icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z";
+                            icon: Icons.circle-half;
                             enabled: root.enabled;
                             checkable: true;
                             checked: root.masking;
@@ -928,18 +926,28 @@ export component DevelopPanel inherits Rectangle {
                 if !root.cropping: VerticalLayout {
                     alignment: center;
                     Button {
+                        kind: ButtonKind.icon;
+                        icon: Icons.arrow-u-up-left;
                         text: "Undo";
                         enabled: root.enabled && root.can-undo;
                         accessible-id: "develop.undo";
+                        hint: "Undo";
+                        hint-key: "⌘Z";
+                        hint-align: HintAlign.end;
                         clicked => { root.undo(); }
                     }
                 }
                 if !root.cropping: VerticalLayout {
                     alignment: center;
                     Button {
+                        kind: ButtonKind.icon;
+                        icon: Icons.arrow-u-up-right;
                         text: "Redo";
                         enabled: root.enabled && root.can-redo;
                         accessible-id: "develop.redo";
+                        hint: "Redo";
+                        hint-key: "⇧⌘Z";
+                        hint-align: HintAlign.end;
                         clicked => { root.redo(); }
                     }
                 }
@@ -964,6 +972,7 @@ export component DevelopPanel inherits Rectangle {
                     spacing: 0px;
                     SectionHeading {
                         text: "HISTOGRAM";
+                        icon: HeadingIcons.of("histogram");
                         expanded: expanded;
                         accessible-id: "develop.section.histogram";
                         toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
@@ -1049,6 +1058,7 @@ export component DevelopPanel inherits Rectangle {
                                 SectionHeading {
                                     horizontal-stretch: 1;
                                     text: span.section;
+                                    icon: HeadingIcons.of(span.heading-id);
                                     expanded: expanded;
                                     accessible-id: "develop.section." + span.heading-id;
                                     toggled => {
@@ -1251,7 +1261,12 @@ export component DevelopPanel inherits Rectangle {
                                                 // The app's Button never toggles itself, so this
                                                 // follows W, Esc and a pick (#113).
                                                 checked: WhiteBalanceState.picking;
+                                                kind: ButtonKind.icon;
+                                                icon: Icons.eyedropper;
                                                 text: "Pick";
+                                                hint: "Pick white balance from a neutral area";
+                                                hint-key: "W";
+                                                hint-align: HintAlign.end;
                                                 accessible-label: "Pick White Balance";
                                                 accessible-id: "develop.white_balance.pick";
                                                 accessible-description: "White balance eyedropper: click a neutral area of the photo (W; Esc cancels)";

@@ -4,6 +4,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { LayoutState, Splitter } from "layout.slint";
 import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
@@ -209,19 +210,10 @@ component Tile inherits Rectangle {
             accessible-role: text;
             accessible-label: root.tile.offline-badge == "↻" ? "Preview shows earlier settings" : "Thumbnail only";
             accessible-id: "grid." + root.tile.index + ".offline_badge";
-            // Drawn so every font shows them: a dashed ring (◌) and a
-            // clockwise arrow (↻).
-            Path {
-                width: parent.width;
-                height: parent.height;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                fill: transparent;
-                stroke: Palette.text;
-                stroke-width: Metrics.icon-stroke-width;
-                commands: root.tile.offline-badge == "↻"
-                    ? "M 7.31 2.24 A 3.6 3.6 0 1 1 3.77 1.62 M 2.77 3.26 L 3.77 1.62 L 1.95 1.00"
-                    : "M 8.42 5.73 A 3.5 3.5 0 0 1 7.60 7.34 M 6.08 8.33 A 3.5 3.5 0 0 1 4.27 8.42 M 2.66 7.60 A 3.5 3.5 0 0 1 1.67 6.08 M 1.58 4.27 A 3.5 3.5 0 0 1 2.40 2.66 M 3.92 1.67 A 3.5 3.5 0 0 1 5.73 1.58 M 7.34 2.40 A 3.5 3.5 0 0 1 8.33 3.92";
+            // A clockwise arrow (↻) or a dashed ring (◌).
+            Icon {
+                size: Metrics.icon-size-small;
+                icon: root.tile.offline-badge == "↻" ? Icons.arrow-clockwise : Icons.circle-dashed;
             }
         }
         if root.tile.flag != 0: Rectangle {
@@ -282,7 +274,11 @@ component FilterChip inherits Rectangle {
     in property <color> text-color: Palette.text;
     // False when the children take the clicks (the stars).
     in property <bool> clickable: true;
+    // A Phosphor icon before the text, or after it (a keyword's ×).
+    in property <string> icon;
+    in property <bool> icon-after: false;
     callback clicked();
+    property <color> ink: root.on ? root.text-color : Palette.muted;
     height: Metrics.chip-height;
     width: row.preferred-width;
     border-radius: Metrics.radius-sm;
@@ -299,12 +295,20 @@ component FilterChip inherits Rectangle {
         padding-left: Metrics.space-sm;
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-xs;
+        if root.icon != "" && !root.icon-after: VerticalLayout {
+            alignment: center;
+            Icon { icon: root.icon; size: Metrics.icon-size-small; ink: root.ink; }
+        }
         @children
         if root.text != "": Text {
             text: root.text;
-            color: root.on ? root.text-color : Palette.muted;
+            color: root.ink;
             font-size: Metrics.font-sm;
             vertical-alignment: center;
+        }
+        if root.icon != "" && root.icon-after: VerticalLayout {
+            alignment: center;
+            Icon { icon: root.icon; size: Metrics.icon-size-small; ink: root.ink; }
         }
     }
     touch := TouchArea {
@@ -557,7 +561,9 @@ component FilterBar inherits Rectangle {
         }
         for keyword in LibraryState.filter.keywords: FilterChip {
             on: true;
-            text: keyword + "  ×";
+            text: keyword;
+            icon: Icons.x;
+            icon-after: true;
             accessible-label: "Keyword " + keyword;
             accessible-description: "Stop filtering on this keyword";
             accessible-id: "filter.keyword." + keyword;
@@ -566,7 +572,8 @@ component FilterBar inherits Rectangle {
         }
         for keyword in LibraryState.keyword-suggestions: FilterChip {
             on: false;
-            text: "+ " + keyword;
+            text: keyword;
+            icon: Icons.plus;
             accessible-label: "Filter on keyword " + keyword;
             accessible-id: "filter.suggestion." + keyword;
             accessible-checkable: false;

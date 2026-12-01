@@ -5,6 +5,7 @@
 // panels. Every button runs a command.
 
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { DiagnosticsToggle } from "diagnostics.slint";
 import { Commands } from "commands.slint";
 import { CompareState } from "compare.slint";
@@ -46,6 +47,7 @@ export component AppHeader inherits Rectangle {
             alignment: center;
             Button {
                 text: "Library";
+                icon: Icons.squares-four;
                 checkable: true;
                 checked: root.in-library;
                 accessible-id: "mode.library";
@@ -61,6 +63,7 @@ export component AppHeader inherits Rectangle {
             alignment: center;
             Button {
                 text: "Loupe";
+                icon: Icons.image;
                 checkable: true;
                 checked: root.in-loupe;
                 enabled: root.in-loupe || Commands.is-enabled("view.loupe");
@@ -77,6 +80,7 @@ export component AppHeader inherits Rectangle {
             alignment: center;
             Button {
                 text: "Develop";
+                icon: Icons.sliders-horizontal;
                 checkable: true;
                 checked: !root.in-library && !root.in-loupe;
                 enabled: (!root.in-library && !root.in-loupe)

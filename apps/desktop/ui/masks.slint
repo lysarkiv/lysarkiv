@@ -8,6 +8,7 @@
 
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign } from "layout.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -206,16 +207,16 @@ export component MaskOverlay inherits Rectangle {
     }
 }
 
-// The kinds' glyphs on a 16 × 16 box.
+// The kinds' icons: a circle for a radial mask, a brush, a sun for a
+// luminance range, a drop for a colour range and a gradient for a linear
+// mask.
 global MaskGlyph {
     pure public function of(kind: string) -> string {
-        return kind == "radial" ? "M 2 8 A 6 4.5 0 1 1 14 8 A 6 4.5 0 1 1 2 8"
-            : kind == "brush" ? "M 2 12 C 4 6 7 13 9 8 C 10 5 12 4 14 4"
-            // A sun: the luminance range.
-            : kind == "luminance" ? "M 5 8 A 3 3 0 1 1 11 8 A 3 3 0 1 1 5 8 M 8 1 L 8 3 M 8 13 L 8 15 M 1 8 L 3 8 M 13 8 L 15 8"
-            // A drop: the colour range.
-            : kind == "colour" ? "M 8 2 C 11 6 13 8 13 10 A 5 5 0 0 1 3 10 C 3 8 5 6 8 2 Z"
-            : "M 2 3 L 14 3 M 2 8 L 14 8 M 2 13 L 4 13 M 6 13 L 8 13 M 10 13 L 12 13";
+        return kind == "radial" ? Icons.circle
+            : kind == "brush" ? Icons.paint-brush
+            : kind == "luminance" ? Icons.sun
+            : kind == "colour" ? Icons.drop
+            : Icons.gradient;
     }
 }
 
@@ -254,12 +255,9 @@ component ComponentRow inherits Rectangle {
             accessible-label: "Component Mode";
             accessible-value: root.item.mode;
             accessible-id: "mask.component.mode." + root.index;
-            Text {
-                text: root.item.mode == "add" ? "+" : root.item.mode == "subtract" ? "−" : root.item.mode == "intersect" ? "∩" : "";
-                color: root.item.selected ? Palette.on-selected : Palette.text;
-                font-size: Metrics.font-body;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            if root.item.mode != "": Icon {
+                icon: root.item.mode == "add" ? Icons.plus : root.item.mode == "subtract" ? Icons.minus : Icons.intersect;
+                ink: root.item.selected ? Palette.on-selected : Palette.text;
             }
             mode-touch := TouchArea {
                 enabled: root.item.mode != "";
@@ -269,16 +267,10 @@ component ComponentRow inherits Rectangle {
                 }
             }
         }
-        Path {
-            width: Metrics.icon-size;
-            height: Metrics.icon-size;
+        Icon {
             y: (parent.height - self.height) / 2;
-            viewbox-width: 16;
-            viewbox-height: 16;
-            fill: transparent;
-            stroke: root.item.selected ? Palette.on-selected : Palette.text;
-            stroke-width: Metrics.icon-stroke-width;
-            commands: MaskGlyph.of(root.item.kind);
+            icon: MaskGlyph.of(root.item.kind);
+            ink: root.item.selected ? Palette.on-selected : Palette.text;
         }
         Text {
             horizontal-stretch: 1;
@@ -292,7 +284,7 @@ component ComponentRow inherits Rectangle {
             alignment: center;
             Button {
                 kind: ButtonKind.icon;
-                icon: "M 4 4 L 12 12 M 12 4 L 4 12";
+                icon: Icons.x;
                 accessible-label: "Delete Component";
                 accessible-id: "mask.component.remove." + root.index;
                 hint: "Delete the component";
@@ -329,16 +321,10 @@ component MaskRow inherits Rectangle {
         padding-left: Metrics.space-xs;
         padding-right: Metrics.space-xs;
         spacing: Metrics.space-xs;
-        Path {
-            width: Metrics.icon-size;
-            height: Metrics.icon-size;
+        Icon {
             y: (parent.height - self.height) / 2;
-            viewbox-width: 16;
-            viewbox-height: 16;
-            fill: transparent;
-            stroke: root.item.selected ? Palette.on-selected : root.item.renders ? Palette.text : Palette.muted;
-            stroke-width: Metrics.icon-stroke-width;
-            commands: MaskGlyph.of(root.item.kind);
+            icon: MaskGlyph.of(root.item.kind);
+            ink: root.item.selected ? Palette.on-selected : root.item.renders ? Palette.text : Palette.muted;
         }
         if !root.renaming: Text {
             horizontal-stretch: 1;
@@ -369,17 +355,23 @@ component MaskRow inherits Rectangle {
             }
         }
         Text {
-            text: root.item.label + (root.item.invert ? " ⇄" : "");
+            text: root.item.label;
             color: root.item.selected ? Palette.on-selected : Palette.muted;
             font-size: Metrics.font-sm;
             vertical-alignment: center;
+        }
+        // Inverted.
+        if root.item.invert: Icon {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.arrows-left-right;
+            size: Metrics.icon-size-small;
+            ink: root.item.selected ? Palette.on-selected : Palette.muted;
         }
         VerticalLayout {
             alignment: center;
             Button {
                 kind: ButtonKind.icon;
-                icon: "M 1 8 C 4 3 12 3 15 8 C 12 13 4 13 1 8 Z M 6 8 A 2 2 0 1 1 10 8 A 2 2 0 1 1 6 8"
-                    + (root.item.visible ? "" : " M 2 14 L 14 2");
+                icon: root.item.visible ? Icons.eye : Icons.eye-slash;
                 checkable: true;
                 checked: !root.item.visible;
                 accessible-label: root.item.visible ? "Hide Mask" : "Show Mask";
@@ -394,7 +386,7 @@ component MaskRow inherits Rectangle {
             alignment: center;
             Button {
                 kind: ButtonKind.icon;
-                icon-fill: "M 2 8 A 1.2 1.2 0 1 1 4.4 8 A 1.2 1.2 0 1 1 2 8 M 6.8 8 A 1.2 1.2 0 1 1 9.2 8 A 1.2 1.2 0 1 1 6.8 8 M 11.6 8 A 1.2 1.2 0 1 1 14 8 A 1.2 1.2 0 1 1 11.6 8";
+                icon: Icons.dots-three;
                 accessible-label: "Mask Actions";
                 accessible-id: "mask.menu." + root.index;
                 clicked => { menu.show(); }
@@ -675,7 +667,7 @@ export component MasksPanel inherits VerticalLayout {
                         alignment: center;
                         Button {
                             kind: ButtonKind.icon;
-                            icon: "M 8 3 L 8 13 M 3 8 L 13 8";
+                            icon: Icons.plus;
                             accessible-label: "Add Component";
                             accessible-description: "Combines the mask with a range, a shape or the brush";
                             accessible-id: "mask.component.add";
@@ -750,7 +742,11 @@ export component MasksPanel inherits VerticalLayout {
                         accessible-id: "mask.section.shape";
                     }
                     if MaskState.pickable: Button {
+                        kind: ButtonKind.icon;
+                        icon: Icons.eyedropper;
                         text: "Pick";
+                        hint: "Pick the colour range from the photo";
+                        hint-align: HintAlign.end;
                         checkable: true;
                         checked: MaskState.picking;
                         accessible-label: "Pick Colour";

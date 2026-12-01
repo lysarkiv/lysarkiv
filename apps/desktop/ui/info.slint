@@ -7,6 +7,7 @@
 // descriptive fields (src/library/describe.rs): they edit the catalog only,
 // for the selection in the grid or the Loupe's photo.
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { FocusRing } from "button.slint";
 import { PanelScrollView } from "primitives.slint";
 import { CollectionState, InfoCollections } from "collections.slint";
@@ -113,14 +114,11 @@ component EditToggle inherits Rectangle {
         HorizontalLayout {
             spacing: Metrics.space-xs;
             alignment: start;
-            Path {
-                width: Metrics.chevron-size;
-                height: Metrics.chevron-size;
+            Icon {
                 y: (parent.height - self.height) / 2;
-                viewbox-width: 8;
-                viewbox-height: 8;
-                fill: touch.has-hover ? Palette.text : Palette.accent-text;
-                commands: InfoState.editing ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+                icon: InfoState.editing ? Icons.caret-down : Icons.caret-right;
+                size: Metrics.chevron-size;
+                ink: touch.has-hover ? Palette.text : Palette.accent-text;
             }
             Text {
                 text: "EDIT METADATA";

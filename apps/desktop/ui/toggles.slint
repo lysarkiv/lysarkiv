@@ -5,6 +5,7 @@
 // its owner keeps, and reports `toggled` with the state asked for.
 
 import { Metrics, Motion, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { FocusRing } from "button.slint";
 
 // Its label, then the switch: accent while on. Give it an `accessible-id`.
@@ -142,15 +143,10 @@ export component Checkbox inherits Rectangle {
                 border-color: root.hovered ? Palette.text : Palette.muted;
                 background: root.checked ? Palette.selected : transparent;
                 opacity: root.enabled ? 1 : 0.4;
-                if root.checked: Path {
-                    width: parent.width;
-                    height: parent.height;
-                    viewbox-width: 16;
-                    viewbox-height: 16;
-                    commands: "M 4 8.5 L 7 11.5 L 12.5 5";
-                    fill: transparent;
-                    stroke: Palette.on-selected;
-                    stroke-width: Metrics.icon-stroke-width;
+                if root.checked: Icon {
+                    icon: Icons.check;
+                    size: Metrics.icon-size-small;
+                    ink: Palette.on-selected;
                 }
                 if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
                     radius: parent.border-radius;

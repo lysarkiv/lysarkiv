@@ -6,10 +6,11 @@ import { Button, ButtonKind } from "../../desktop/ui/button.slint";
 import { Dropdown } from "../../desktop/ui/dropdown.slint";
 import { Switch } from "../../desktop/ui/toggles.slint";
 import { Caption, Group, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
-import { LabButton, LabIcon, LabSwitch } from "lab-controls.slint";
+import { LabButton, LabSwitch } from "lab-controls.slint";
 import { LabDevelopPanel, LabSection, LabSectionHeading } from "lab-section.slint";
 import { PanelSample } from "pages-look.slint";
 import { PhosphorIcons } from "@lab-icons";
+import { Icon } from "../../desktop/ui/icon.slint";
 
 // --- Icons ----------------------------------------------------------------
 
@@ -42,13 +43,30 @@ component IconToolbar inherits HorizontalLayout {
     in property <length> size;
     spacing: Metrics.outline-width;
     alignment: start;
-    for tool[index] in Toolbar.icons: LabButton {
+    // B (Regular) is the app's own: Button's icon kind, compact (22 px)
+    // at 16 px and regular (26 px) at 20 px.
+    if !root.light: HorizontalLayout {
+        spacing: Metrics.outline-width;
+        for tool[index] in Toolbar.icons: Button {
+            kind: ButtonKind.icon;
+            icon: PhosphorIcons.path(tool.name, false);
+            compact: root.size <= Metrics.icon-size;
+            text: tool.label;
+            hint: tool.label;
+            checkable: true;
+            checked: index == 1;
+        }
+    }
+    if root.light: HorizontalLayout {
+      spacing: Metrics.outline-width;
+      for tool[index] in Toolbar.icons: LabButton {
         kind: "icon";
         icon: PhosphorIcons.path(tool.name, root.light);
         icon-size: root.size;
         text: tool.label;
         checkable: true;
         checked: index == 1;
+      }
     }
 }
 
@@ -57,11 +75,11 @@ component IconSample inherits VerticalLayout {
     spacing: Metrics.space-md;
     Group {
         label: "Toolbar, 16 px";
-        IconToolbar { light: root.light; size: Metrics.lab-icon-16; }
+        IconToolbar { light: root.light; size: Metrics.icon-size; }
     }
     Group {
         label: "Toolbar, 20 px";
-        IconToolbar { light: root.light; size: Metrics.lab-icon-20; }
+        IconToolbar { light: root.light; size: Metrics.icon-size-large; }
     }
     HorizontalLayout {
         spacing: Metrics.space-md;
@@ -84,14 +102,13 @@ component IconSample inherits VerticalLayout {
             label: "Every icon, 20 px";
             Rectangle {
                 property <int> columns: 4;
-                width: self.columns * (Metrics.lab-icon-20 + Metrics.space-sm);
-                height: ceil(PhosphorIcons.names.length / self.columns) * (Metrics.lab-icon-20 + Metrics.space-sm);
-                for name[index] in PhosphorIcons.names: LabIcon {
-                    x: mod(index, parent.columns) * (Metrics.lab-icon-20 + Metrics.space-sm);
-                    y: floor(index / parent.columns) * (Metrics.lab-icon-20 + Metrics.space-sm);
+                width: self.columns * (Metrics.icon-size-large + Metrics.space-sm);
+                height: ceil(PhosphorIcons.names.length / self.columns) * (Metrics.icon-size-large + Metrics.space-sm);
+                for name[index] in PhosphorIcons.names: Icon {
+                    x: mod(index, parent.columns) * (Metrics.icon-size-large + Metrics.space-sm);
+                    y: floor(index / parent.columns) * (Metrics.icon-size-large + Metrics.space-sm);
                     icon: PhosphorIcons.path(name, root.light);
-                    size: Metrics.lab-icon-20;
-                    ink: Palette.text;
+                    size: Metrics.icon-size-large;
                 }
             }
         }
@@ -122,7 +139,22 @@ export component IconsPage inherits VerticalLayout {
                     Button { text: "Develop"; checked: true; }
                     Button { text: "Undo"; }
                     Button { text: "Redo"; }
-                    Button { kind: ButtonKind.icon; icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; accessible-label: "Masks"; }
+                    // The Masks button's half circle, drawn as before.
+                    Rectangle {
+                        width: Metrics.button-compact;
+                        height: Metrics.button-compact;
+                        accessible-role: image;
+                        accessible-label: "Masks";
+                        Path {
+                            width: Metrics.icon-size;
+                            height: Metrics.icon-size;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8 M 8 2 A 6 6 0 0 1 8 14 Z";
+                            stroke: Palette.muted;
+                            stroke-width: Metrics.icon-stroke-width;
+                        }
+                    }
                 }
             }
             Group {
@@ -140,7 +172,7 @@ export component IconsPage inherits VerticalLayout {
         VariantCard {
             letter: "B";
             title: "Phosphor Regular";
-            note: "Reads at a glance at 16 px; 20 px for the main toolbar. Headings get an icon each (optional, with rhythm B or C).";
+            note: "Reads at a glance at 16 px; 20 px for the main toolbar. Headings get an icon each (optional, with rhythm B or C). Chosen (#264): the app's own Icon, Button and SectionHeading.";
             IconSample { light: false; }
         }
         VariantCard {

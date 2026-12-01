@@ -10,6 +10,7 @@
 // registered commands (`crop.*`).
 
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { DevelopSlider } from "develop-slider.slint";
 import { HintAlign } from "layout.slint";
@@ -247,25 +248,6 @@ component RatioField inherits Rectangle {
     }
 }
 
-// Icons in a 16 x 16 box (Button, icon kind).
-global CropIcons {
-    // An arc turning left or right with its arrowhead at the top.
-    out property <string> rotate-left: "M 3 9 A 5 5 0 1 0 8 4 M 10 2 L 8 4 L 10 6";
-    out property <string> rotate-right: "M 13 9 A 5 5 0 1 1 8 4 M 6 2 L 8 4 L 6 6";
-    // Flip (#186): a solid triangle pointing left and its outlined mirror
-    // image pointing right, across a dashed axis; `flip-fill` is the solid
-    // one. (A two-way arrow as well does not read at 14 px.)
-    out property <string> flip: "M 8 0.5 L 8 2.5 M 8 4.5 L 8 6.5 M 8 8.5 L 8 10.5 M 8 12.5 L 8 14.5"
-        + " M 10 2.5 L 15.2 8 L 10 13.5 Z";
-    out property <string> flip-fill: "M 6 2.5 L 0.8 8 L 6 13.5 Z";
-    // The crop's orientation: a frame on its side, or standing.
-    out property <string> landscape: "M 1.5 4.5 L 14.5 4.5 L 14.5 11.5 L 1.5 11.5 Z";
-    out property <string> portrait: "M 4.5 1.5 L 11.5 1.5 L 11.5 14.5 L 4.5 14.5 Z";
-    // A padlock, shut or open.
-    out property <string> locked: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 7.5";
-    out property <string> unlocked: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 5.5";
-}
-
 // The rotate pointer (#186): Slint has no custom cursor images, so over
 // the rotate zone (outside the crop, where a drag straightens) the
 // viewport hides the system pointer and draws this curved double arrow,
@@ -403,7 +385,7 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 Button {
                     kind: ButtonKind.icon;
-                    icon: CropState.portrait ? CropIcons.portrait : CropIcons.landscape;
+                    icon: CropState.portrait ? Icons.rectangle-turned : Icons.rectangle;
                     hint: CropState.portrait ? "Portrait: swap to landscape" : "Landscape: swap to portrait";
                     hint-key: "X";
                     hint-align: HintAlign.end;
@@ -417,7 +399,7 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 Button {
                     kind: ButtonKind.icon;
-                    icon: CropState.locked ? CropIcons.locked : CropIcons.unlocked;
+                    icon: CropState.locked ? Icons.lock-simple : Icons.lock-simple-open;
                     checkable: true;
                     checked: CropState.locked;
                     hint: CropState.locked ? "Aspect locked: handles keep the ratio" : "Aspect unlocked: handles crop freely";
@@ -552,7 +534,7 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 Button {
                     kind: ButtonKind.icon;
-                    icon: CropIcons.rotate-left;
+                    icon: Icons.arrow-counter-clockwise;
                     hint: "Rotate Left";
                     hint-key: ",";
                     hint-align: HintAlign.start;
@@ -566,7 +548,7 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 Button {
                     kind: ButtonKind.icon;
-                    icon: CropIcons.rotate-right;
+                    icon: Icons.arrow-clockwise;
                     hint: "Rotate Right";
                     hint-key: ".";
                     hint-align: HintAlign.start;
@@ -580,8 +562,7 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 Button {
                     kind: ButtonKind.icon;
-                    icon: CropIcons.flip;
-                    icon-fill: CropIcons.flip-fill;
+                    icon: Icons.flip-horizontal;
                     hint: "Flip Horizontal: mirror left to right";
                     accessible-label: "Flip Horizontal";
                     accessible-description: "Mirrors the photo left to right";

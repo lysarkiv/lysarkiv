@@ -4,10 +4,11 @@
 // the lab and the app cannot drift.
 
 import { Appearance, Metrics, Motion, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 
-// A caret that points down while open and right while closed: two stroked
-// chevrons cross-faded, which every renderer draws alike (the software
-// renderer does not rotate a Path).
+// A caret that points down while open and right while closed: Phosphor's
+// caret-down and caret-right cross-faded, which every renderer draws alike
+// (the software renderer does not rotate a Path).
 export component Caret inherits Rectangle {
     in property <bool> open: true;
     in property <color> ink: Palette.muted;
@@ -15,35 +16,29 @@ export component Caret inherits Rectangle {
 
     width: Metrics.caret-size;
     height: Metrics.caret-size;
-    Path {
-        width: root.width;
-        height: root.height;
-        viewbox-width: 12;
-        viewbox-height: 12;
-        stroke: root.ink;
-        stroke-width: Metrics.caret-stroke;
-        commands: "M 2.5 4.5 L 6 8 L 9.5 4.5";
+    Icon {
+        icon: Icons.caret-down;
+        size: root.width;
+        ink: root.ink;
         opacity: root.open ? 1 : 0;
         animate opacity { duration: root.duration; easing: Motion.ease-caret; }
     }
-    Path {
-        width: root.width;
-        height: root.height;
-        viewbox-width: 12;
-        viewbox-height: 12;
-        stroke: root.ink;
-        stroke-width: Metrics.caret-stroke;
-        commands: "M 4.5 2.5 L 8 6 L 4.5 9.5";
+    Icon {
+        icon: Icons.caret-right;
+        size: root.width;
+        ink: root.ink;
         opacity: root.open ? 0 : 1;
         animate opacity { duration: root.duration; easing: Motion.ease-caret; }
     }
 }
 
-// A Develop panel heading: tracked capitals after a caret, muted until
-// the pointer is over it. A click collapses or expands its section
+// A Develop panel heading: tracked capitals after a caret and the
+// section's icon (HeadingIcons), muted until the pointer is over it. A click collapses or expands its section
 // (`develop.section`, remembered with the panels; #106).
 export component SectionHeading inherits Rectangle {
     in property <string> text;
+    // A Phosphor icon (`Icons.<name>`) between the caret and the text.
+    in property <string> icon;
     in property <bool> expanded: true;
     // The caret's turn (the style lab's instant variant passes 0ms).
     in property <duration> caret-duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
@@ -71,6 +66,14 @@ export component SectionHeading inherits Rectangle {
                 open: root.expanded;
                 ink: root.ink;
                 duration: root.caret-duration;
+            }
+        }
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                icon: root.icon;
+                ink: root.ink;
+                animate ink { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
             }
         }
         Text {

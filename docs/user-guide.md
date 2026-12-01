@@ -1533,6 +1533,11 @@ panel and the filmstrip.
   fits a 13" MacBook's screen's width (the Develop panel scrolls for its
   lower sections). Like the theme, it applies at once and is
   remembered next to the catalog.
+- The app's icons are [Phosphor Icons](https://phosphoricons.com) (MIT
+  License), drawn in the theme's colours. Each Develop heading has one.
+  An icon-only button names what it does to VoiceOver, and Undo, Redo
+  and the White Balance and colour pickers also say it, with their keys,
+  when the pointer rests on them.
 - Buttons, dropdowns, sliders and switches show a ring in the accent
   colour when you reach them with **Tab** or an arrow key, never when you
   click. **Space** or **Return** presses a focused button or opens a

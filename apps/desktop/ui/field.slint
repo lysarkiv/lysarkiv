@@ -8,6 +8,7 @@
 // While it takes typing, the focus ring (B, #264) shows around it.
 
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 
 export component Field inherits Rectangle {
@@ -149,7 +150,7 @@ export component NumberField inherits HorizontalLayout {
         alignment: center;
         Button {
             kind: ButtonKind.icon;
-            icon: "M 3.5 8 L 12.5 8";
+            icon: Icons.minus;
             enabled: root.enabled && root.value > root.minimum;
             accessible-label: "Decrease " + root.label;
             accessible-id: root.field-id + ".down";
@@ -160,7 +161,7 @@ export component NumberField inherits HorizontalLayout {
         alignment: center;
         Button {
             kind: ButtonKind.icon;
-            icon: "M 3.5 8 L 12.5 8 M 8 3.5 L 8 12.5";
+            icon: Icons.plus;
             enabled: root.enabled && root.value < root.maximum;
             accessible-label: "Increase " + root.label;
             accessible-id: root.field-id + ".up";

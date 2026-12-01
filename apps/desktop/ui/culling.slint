@@ -2,6 +2,7 @@
 // Develop view, and the global that carries culling keys, menu commands and
 // the culling undo state between Slint and Rust (src/library/culling.rs).
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 
 // One photo's culling as badges: flag -1 reject, 0 none, 1 pick; rating
 // 0-5; label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
@@ -57,42 +58,32 @@ export global CullState {
     }
 }
 
-// A five-pointed star drawn as a path, so it never depends on a font.
-export component Star inherits Path {
+// A rating star (Phosphor's): filled in `color` when set, an outline in
+// Palette.faint when not.
+export component Star inherits Icon {
     in property <bool> filled: true;
     in property <color> color: Palette.text;
-    width: Metrics.star-size;
-    height: Metrics.star-size;
-    viewbox-width: 10;
-    viewbox-height: 10;
-    commands: "M5 0 L6.18 3.45 L9.76 3.45 L6.86 5.59 L7.94 9.05 L5 6.9 L2.06 9.05 L3.14 5.59 L0.24 3.45 L3.82 3.45 Z";
-    fill: root.filled ? root.color : transparent;
-    stroke: root.filled ? transparent : Palette.faint;
-    stroke-width: Metrics.outline-width;
+    size: Metrics.star-size;
+    icon: root.filled ? Icons.star-fill : Icons.star;
+    ink: root.filled ? root.color : Palette.faint;
 }
 
-// A pick flag or a reject cross.
+// A pick flag or a reject cross (Phosphor's fill weight, which reads on
+// any thumbnail).
 export component FlagMark inherits Rectangle {
     in property <int> flag;
     width: Metrics.flag-mark-size;
     height: Metrics.flag-mark-size;
 
-    if root.flag > 0: Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        commands: "M1 0 L2.4 0 L2.4 0.8 L9.5 0.8 L7.4 3.4 L9.5 6 L2.4 6 L2.4 10 L1 10 Z";
-        fill: Palette.pick;
+    if root.flag > 0: Icon {
+        size: parent.width;
+        icon: Icons.flag-fill;
+        ink: Palette.pick;
     }
-    if root.flag < 0: Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        commands: "M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5";
-        stroke: Palette.reject;
-        stroke-width: Metrics.mark-stroke-width;
+    if root.flag < 0: Icon {
+        size: parent.width;
+        icon: Icons.x-circle-fill;
+        ink: Palette.reject;
     }
 }
 
@@ -173,14 +164,19 @@ export component DevelopCullStatus inherits Rectangle {
             font-size: Metrics.font-sm;
             vertical-alignment: center;
         }
-        if root.info.in-target: Text {
-            text: "  ●";
-            color: Palette.accent-text;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
+        // The target collection's dot, as in the sidebar.
+        if root.info.in-target: Rectangle {
+            width: Metrics.space-sm + Metrics.target-dot-size;
             accessible-role: text;
             accessible-label: "In the target collection";
             accessible-id: "cull.status.target";
+            Rectangle {
+                x: Metrics.space-sm;
+                width: Metrics.target-dot-size;
+                height: Metrics.target-dot-size;
+                border-radius: Metrics.target-dot-size / 2;
+                background: Palette.accent-text;
+            }
         }
         if CullState.auto-advance: Text {
             text: "  AUTO-ADVANCE";

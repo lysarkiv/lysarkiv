@@ -149,12 +149,18 @@ fn assemble(app: &Path, parts: &Parts, info: &BundleInfo) -> Result<(), Box<dyn 
             .map_err(|error| format!("copy {}: {error}", from.display()))?;
     }
     help::write(parts.docs, &resources.join("Help"))?;
-    // The app embeds Inter (#264); the OFL asks for its notice alongside.
+    // The app embeds Inter and Phosphor's icons (#264); their licences ask
+    // for their notices alongside.
     let licenses = resources.join("Licenses");
     fs::create_dir_all(&licenses)?;
-    let ofl = parts.assets.join("fonts/inter/OFL.txt");
-    fs::copy(&ofl, licenses.join("Inter-OFL.txt"))
-        .map_err(|error| format!("copy {}: {error}", ofl.display()))?;
+    for (from, name) in [
+        ("fonts/inter/OFL.txt", "Inter-OFL.txt"),
+        ("icons/phosphor/LICENSE", "Phosphor-MIT.txt"),
+    ] {
+        let from = parts.assets.join(from);
+        fs::copy(&from, licenses.join(name))
+            .map_err(|error| format!("copy {}: {error}", from.display()))?;
+    }
     fs::write(contents.join("Info.plist"), info_plist(info))?;
     fs::write(contents.join("PkgInfo"), "APPL????")?;
     fs::write(resources.join("AppIcon.icns"), icon::icns()?)?;
@@ -311,6 +317,7 @@ mod tests {
             "Contents/PkgInfo",
             "Contents/Resources/AppIcon.icns",
             "Contents/Resources/Licenses/Inter-OFL.txt",
+            "Contents/Resources/Licenses/Phosphor-MIT.txt",
         ] {
             assert!(app.join(file).is_file(), "{file}");
         }

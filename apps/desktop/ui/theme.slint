@@ -251,9 +251,8 @@ export global Metrics {
     out property <length> sidebar-indent: 14px;
     out property <length> sidebar-count-width: 52px;
     out property <length> sidebar-add-size: 18px;
-    // FOLDERS (#227): a volume's or folder's glyph, and the three dots of a
-    // volume's spinner while it is scanned, stepped every spinner-step.
-    out property <length> sidebar-glyph-size: 13px;
+    // FOLDERS (#227): the three dots of a volume's spinner while it is
+    // scanned, stepped every spinner-step. (A row's icons are icon-size.)
     out property <length> spinner-dot-size: 4px;
     out property <length> spinner-gap: 2px;
     out property <duration> spinner-step: 250ms;
@@ -399,13 +398,11 @@ export global Metrics {
     out property <length> recent-folder-height: 28px;
 
     // Culling badges (culling.slint).
-    out property <length> star-size: 10px;
+    out property <length> star-size: 12px;
     // A star's click target in the filter bar.
-    out property <length> star-target-width: 12px;
+    out property <length> star-target-width: 14px;
     out property <length> label-dot-size: 10px;
     out property <length> flag-mark-size: 12px;
-    // The reject cross's stroke.
-    out property <length> mark-stroke-width: 2px;
     // A row of tile badges, and the gap between them.
     out property <length> badge-row-height: 12px;
     out property <length> badge-spacing: 2px;
@@ -444,7 +441,8 @@ export global Metrics {
     out property <length> value-width-larger: 66px;
     out property <length> control-value-width: Appearance.larger-text ? self.value-width-larger : self.value-width;
     out property <length> widget-row-height: 28px;
-    out property <length> chevron-size: 8px;
+    // A tree row's or a dropdown's caret (Phosphor's, #264).
+    out property <length> chevron-size: 12px;
     // A side panel's scroll bar (PanelScrollView, #204) sits in a gutter
     // of its own at the panel's right, so it never covers a control: the
     // content's right padding is space-xs, so gutter + space-xs keeps the
@@ -498,10 +496,8 @@ export global Metrics {
     // unused by the app until a variant is rolled out.
     // The glow focus variant's blur.
     out property <length> lab-focus-glow-blur: 6px;
-    // Phosphor icons (assets/icons/phosphor) at 16 and 20 pt, and the
-    // square buttons that hold them.
-    out property <length> lab-icon-16: 16px;
-    out property <length> lab-icon-20: 20px;
+    // The lab's square buttons for Phosphor icons at icon-size and
+    // icon-size-large (Icons B is the app's, icon.slint).
     out property <length> lab-icon-button-16: 24px;
     // The button page's state table: a state's column, and the row
     // captions' (three variants side by side fit 1440 px).
@@ -558,17 +554,22 @@ export global Metrics {
     // cut each side (1 - 1/phi from either end).
     out property <length> crop-grid-cell: 40px;
     out property <float> crop-golden-fraction: 0.382;
-    // The crop panel (#177): an icon button's icon and its stroke, the
-    // dropdowns (dropdown.slint) and their lists, and the typed ratio
-    // field.
-    out property <length> icon-size: 14px;
+    // Icons B (#264, icon.slint): Phosphor Regular at 16 px in panels,
+    // rows and compact buttons, and 20 px in regular (26 px) ones. Then the
+    // dropdowns (dropdown.slint) and their lists, and the crop panel's
+    // typed ratio field (#177).
+    out property <length> icon-size: 16px;
+    out property <length> icon-size-large: 20px;
+    // In a check box, a dropdown's row and a small remove button.
+    out property <length> icon-size-small: 12px;
+    // The line icons before Icons B (#264), drawn on the style lab's A card.
     out property <length> icon-stroke-width: 1.5px;
     out property <length> dropdown-height: 22px;
     out property <length> dropdown-row-height: 22px;
     // The most rows a dropdown's list shows; the rest scroll (a LUT
     // library, a camera's profiles).
     out property <int> dropdown-max-rows: 16;
-    out property <length> dropdown-check-width: 10px;
+    out property <length> dropdown-check-width: 12px;
     out property <length> dropdown-remove-size: 18px;
     out property <length> dropdown-popup-gap: 2px;
     out property <length> dropdown-shadow-blur: 8px;
@@ -598,7 +599,6 @@ export global Metrics {
     out property <length> preset-indent: 12px;
     // At most this share of a row for the summary of what a preset sets.
     out property <float> preset-summary-share: 0.5;
-    out property <length> preset-icon-size: 12px;
     out property <length> preset-menu-width: 190px;
     out property <length> preset-dialog-width: 320px;
     out property <length> preset-label-width: 52px;
@@ -671,7 +671,6 @@ export global Metrics {
     out property <length> group-heading-height: 19px;
     // The heading's caret: down while open, right while closed.
     out property <length> caret-size: 12px;
-    out property <length> caret-stroke: 1.25px;
     out property <length> control-row-height: 24px;
     // A sub-control's row (Texture ▸ Threshold, Clarity ▸ Size; #172):
     // shorter and indented beneath the control it refines, shown only

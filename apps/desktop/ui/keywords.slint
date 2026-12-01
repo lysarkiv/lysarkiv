@@ -7,6 +7,7 @@
 import { ListView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { GroupRow } from "settings-sync.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -77,13 +78,10 @@ export component KeywordCheck inherits Rectangle {
     accessible-checked: root.state == "all";
     accessible-description: root.state == "some" ? "Some selected photos have it" : "";
     accessible-action-default => { root.toggled(); }
-    if root.state != "none": Text {
-        text: root.state == "all" ? "✓" : "–";
-        color: Palette.on-selected;
-        font-size: Metrics.font-sm;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if root.state != "none": Icon {
+        icon: root.state == "all" ? Icons.check : Icons.minus;
+        size: Metrics.icon-size-small;
+        ink: Palette.on-selected;
     }
     touch := TouchArea {
         clicked => { root.toggled(); }

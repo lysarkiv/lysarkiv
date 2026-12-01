@@ -13,6 +13,7 @@ import { LabButton, LabSwitch } from "lab-controls.slint";
 import { LabSectionHeading } from "lab-section.slint";
 import { LabSliderRow } from "lab-slider.slint";
 import { PhosphorRegular } from "@lab-icons";
+import { Icons } from "../../desktop/ui/icon.slint";
 
 // A strip of the Develop panel, as wide as its controls.
 export component PanelSample inherits Rectangle {
@@ -398,8 +399,8 @@ component ButtonGrid inherits VerticalLayout {
             LabButton { variant: root.variant; kind: "primary"; text: "Done"; compact: false; }
             LabButton { variant: root.variant; text: "Cancel"; compact: false; }
             LabButton { variant: root.variant; kind: "ghost"; text: "Reset All"; compact: false; }
-            LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-u-up-left; icon-size: Metrics.lab-icon-20; text: "Undo"; }
-            LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-u-up-right; icon-size: Metrics.lab-icon-20; text: "Redo"; }
+            LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-u-up-left; icon-size: Metrics.icon-size-large; text: "Undo"; }
+            LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.arrow-u-up-right; icon-size: Metrics.icon-size-large; text: "Redo"; }
         }
     }
     Group {
@@ -433,7 +434,7 @@ component ButtonGrid inherits VerticalLayout {
 // C, chosen (#264): the app's own Button in the same table.
 component AppButtonGrid inherits VerticalLayout {
     // A crop frame's corners, in the app's 16 x 16 icon box.
-    property <string> crop-icon: "M 4.5 1.5 L 4.5 11.5 L 14.5 11.5 M 1.5 4.5 L 11.5 4.5 L 11.5 14.5";
+    property <string> crop-icon: Icons.crop;
     spacing: Metrics.space-md;
     Group {
         label: "Compact (22 px), every state";
@@ -553,7 +554,7 @@ export component ButtonsPage inherits VerticalLayout {
                     Button { text: "Library"; }
                     Button { text: "Develop"; checked: true; }
                     Button { text: "Export"; enabled: false; }
-                    Button { kind: ButtonKind.icon; icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8"; icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z"; accessible-label: "Masks"; }
+                    Button { kind: ButtonKind.icon; icon: Icons.circle-half; accessible-label: "Masks"; }
                     Button { kind: ButtonKind.primary; text: "Done"; key: "Enter"; compact: false; }
                     Switch { text: "B&W"; checked: true; }
                 }
@@ -628,7 +629,7 @@ component FocusSample inherits VerticalLayout {
             Button { kind: ButtonKind.primary; text: "Export"; show-focus: true; }
             Button { text: "Reset"; show-focus: true; }
             Button { kind: ButtonKind.ghost; text: "Cancel"; show-focus: true; }
-            Button { kind: ButtonKind.icon; icon: "M 4.5 1.5 L 4.5 11.5 L 14.5 11.5 M 1.5 4.5 L 11.5 4.5 L 11.5 14.5"; accessible-label: "Crop"; show-focus: true; }
+            Button { kind: ButtonKind.icon; icon: Icons.crop; accessible-label: "Crop"; show-focus: true; }
         }
         if root.style == 2: HorizontalLayout {
             spacing: Metrics.space-md;

@@ -13,7 +13,7 @@ import { LabState } from "lab-common.slint";
 // A Phosphor icon (256-unit path commands), filled in `ink`.
 export component LabIcon inherits Path {
     in property <string> icon;
-    in property <length> size: Metrics.lab-icon-16;
+    in property <length> size: Metrics.icon-size;
     in property <color> ink: Palette.text;
     width: root.size;
     height: root.size;
@@ -30,7 +30,7 @@ export component LabButton inherits Rectangle {
     in property <string> kind: "secondary";
     in property <string> text;
     in property <string> icon;
-    in property <length> icon-size: Metrics.lab-icon-16;
+    in property <length> icon-size: Metrics.icon-size;
     in property <bool> compact: true;
     in property <bool> checkable: false;
     in-out property <bool> checked: false;
@@ -51,7 +51,7 @@ export component LabButton inherits Rectangle {
     property <bool> ghost: root.kind == "ghost" || root.kind == "icon";
     property <bool> square: root.kind == "icon";
     property <length> side: !root.square ? (root.compact ? Metrics.button-compact : Metrics.button-regular)
-        : root.icon-size > Metrics.lab-icon-16 ? Metrics.lab-icon-button-20 : Metrics.lab-icon-button-16;
+        : root.icon-size > Metrics.icon-size ? Metrics.lab-icon-button-20 : Metrics.lab-icon-button-16;
 
     property <brush> fill: !root.enabled ? (root.primary ? Palette.accent-fill.with-alpha(0.35) : root.ghost || root.variant == 1 ? transparent : Palette.raised)
         : root.primary ? (root.down ? Palette.accent-pressed : root.hovered ? Palette.accent-hover : Palette.accent-fill)

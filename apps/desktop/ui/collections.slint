@@ -9,6 +9,7 @@
 import { ListView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow } from "settings-sync.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -267,14 +268,11 @@ component SidebarRowView inherits Rectangle {
         spacing: Metrics.space-xs;
         Rectangle {
             width: Metrics.chevron-size + Metrics.space-xs;
-            if root.entry.expandable: Path {
+            if root.entry.expandable: Icon {
                 x: 0px;
-                width: Metrics.chevron-size;
-                height: Metrics.chevron-size;
-                viewbox-width: 8;
-                viewbox-height: 8;
-                fill: Palette.muted;
-                commands: root.entry.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+                icon: root.entry.expanded ? Icons.caret-down : Icons.caret-right;
+                size: Metrics.chevron-size;
+                ink: Palette.muted;
             }
             if root.entry.expandable: TouchArea {
                 clicked => { CollectionState.expand(root.index, !root.entry.expanded); }
@@ -290,42 +288,32 @@ component SidebarRowView inherits Rectangle {
                 toggled => { KeywordState.check(root.index); }
             }
         }
-        // FOLDERS' glyphs (#227): a laptop for this Mac, a drive for a
+        // FOLDERS' icons (#227): a laptop for this Mac, a drive for a
         // disk, a globe for a share, a question mark for a volume known
         // only by its path, and a folder.
         if root.place: Rectangle {
-            width: Metrics.sidebar-glyph-size;
-            Path {
-                width: Metrics.sidebar-glyph-size;
-                height: Metrics.sidebar-glyph-size;
-                viewbox-width: 16;
-                viewbox-height: 16;
-                fill: transparent;
-                stroke: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.faint : Palette.muted;
-                stroke-width: Metrics.icon-stroke-width;
-                commands: root.entry.kind == "volume-system" ? "M 3 4 L 13 4 L 13 11 L 3 11 Z M 1 13 L 15 13"
-                    : root.entry.kind == "volume-disk" ? "M 2 5 L 14 5 L 14 12 L 2 12 Z M 4 9.5 L 7 9.5 M 11 9.5 L 12 9.5"
-                    : root.entry.kind == "volume-share" ? "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 Z M 2 8 L 14 8 M 8 2 C 5 5 5 11 8 14 M 8 2 C 11 5 11 11 8 14"
-                    : root.entry.kind == "volume-unknown" ? "M 5.5 6 C 5.5 3 10.5 3 10.5 6 C 10.5 8 8 8 8 10.5 M 8 12.5 L 8 13.5"
-                    : "M 1.5 4 L 6 4 L 7.5 5.5 L 14.5 5.5 L 14.5 13 L 1.5 13 Z";
+            width: Metrics.icon-size;
+            Icon {
+                size: Metrics.icon-size;
+                ink: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.faint : Palette.muted;
+                icon: root.entry.kind == "volume-system" ? Icons.laptop
+                    : root.entry.kind == "volume-disk" ? Icons.hard-drive
+                    : root.entry.kind == "volume-share" ? Icons.globe
+                    : root.entry.kind == "volume-unknown" ? Icons.question
+                    : Icons.folder-simple;
             }
         }
         // A smart collection (#228 step 5): a gear, as its photos follow
         // its rules.
         if root.smart: Rectangle {
-            width: Metrics.sidebar-glyph-size;
+            width: Metrics.icon-size;
             accessible-role: image;
             accessible-label: "Smart collection";
             accessible-id: "sidebar.smart." + root.entry.key;
-            Path {
-                width: Metrics.sidebar-glyph-size;
-                height: Metrics.sidebar-glyph-size;
-                viewbox-width: 16;
-                viewbox-height: 16;
-                fill: transparent;
-                stroke: root.entry.current ? Palette.on-selected : Palette.muted;
-                stroke-width: Metrics.icon-stroke-width;
-                commands: "M 8 5 A 3 3 0 1 0 8 11 A 3 3 0 1 0 8 5 Z M 8 1 L 8 4 M 8 12 L 8 15 M 1 8 L 4 8 M 12 8 L 15 8 M 3 3 L 5.2 5.2 M 10.8 10.8 L 13 13 M 13 3 L 10.8 5.2 M 5.2 10.8 L 3 13";
+            Icon {
+                size: Metrics.icon-size;
+                ink: root.entry.current ? Palette.on-selected : Palette.muted;
+                icon: Icons.gear;
             }
         }
         Text {
@@ -340,33 +328,23 @@ component SidebarRowView inherits Rectangle {
         // Offline previews (#227 step 3): an arrow into a tray for
         // Available Offline, a barred circle for Not Offline.
         if root.entry.offline != "": Rectangle {
-            width: Metrics.sidebar-glyph-size;
+            width: Metrics.icon-size;
             accessible-role: image;
             accessible-label: root.entry.offline == "pin" ? "Available offline" : "Not offline";
             accessible-id: "sidebar.offline." + root.entry.key;
-            Path {
-                width: Metrics.sidebar-glyph-size;
-                height: Metrics.sidebar-glyph-size;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                commands: root.entry.offline == "pin" ? "M 5 0.5 L 5 6.5 M 2.5 4 L 5 6.5 L 7.5 4 M 1 9 L 9 9"
-                    : "M 5 1 A 4 4 0 1 0 5 9 A 4 4 0 1 0 5 1 Z M 2.2 2.2 L 7.8 7.8";
-                fill: transparent;
-                stroke: root.entry.current ? Palette.on-selected : root.entry.offline == "pin" ? Palette.accent-text : Palette.muted;
-                stroke-width: Metrics.icon-stroke-width;
+            Icon {
+                size: Metrics.icon-size;
+                icon: root.entry.offline == "pin" ? Icons.tray-arrow-down : Icons.prohibit;
+                ink: root.entry.current ? Palette.on-selected : root.entry.offline == "pin" ? Palette.accent-text : Palette.muted;
             }
         }
         // 🔒: left out on export.
         if root.entry.locked: Rectangle {
-            width: Metrics.chevron-size + Metrics.space-xs;
-            // A padlock, drawn so every font shows it.
-            Path {
-                width: Metrics.chevron-size;
-                height: Metrics.chevron-size;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                commands: "M 1.5 4.5 L 8.5 4.5 L 8.5 10 L 1.5 10 Z M 3 4.5 L 3 3 A 2 2 0 0 1 7 3 L 7 4.5 L 6 4.5 L 6 3 A 1 1 0 0 0 4 3 L 4 4.5 Z";
-                fill: root.entry.current ? Palette.on-selected : Palette.muted;
+            width: Metrics.icon-size;
+            Icon {
+                size: Metrics.icon-size;
+                icon: Icons.lock-simple;
+                ink: root.entry.current ? Palette.on-selected : Palette.muted;
             }
         }
         if root.entry.badge != "": Text {
@@ -419,15 +397,10 @@ component SidebarRowView inherits Rectangle {
             accessible-label: "Filter Keywords";
             accessible-id: "sidebar.find." + root.entry.key;
             accessible-action-default => { CollectionState.row-action(root.index, "filter-keywords"); }
-            // A magnifier, drawn so every font shows it.
-            Path {
-                width: Metrics.chevron-size + 2px;
-                height: Metrics.chevron-size + 2px;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                commands: "M 4.2 0.8 A 3.4 3.4 0 1 1 4.19 0.8 M 6.6 6.6 L 9.4 9.4";
-                stroke: Palette.text;
-                stroke-width: Metrics.mark-stroke-width;
+            Icon {
+                size: Metrics.icon-size;
+                icon: Icons.magnifying-glass;
+                ink: find-touch.has-hover ? Palette.text : Palette.muted;
             }
             find-touch := TouchArea {
                 clicked => { CollectionState.row-action(root.index, "filter-keywords"); }
@@ -441,13 +414,10 @@ component SidebarRowView inherits Rectangle {
             accessible-label: root.entry.key == "section.keywords" ? "New Keyword" : "New Collection, Smart Collection or Set";
             accessible-id: "sidebar.add." + root.entry.key;
             accessible-action-default => { add-menu.show(); }
-            Text {
-                text: "+";
-                color: Palette.text;
-                font-size: Metrics.font-body;
-                font-weight: Metrics.weight-strong;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            Icon {
+                size: Metrics.icon-size;
+                icon: Icons.plus;
+                ink: add-touch.has-hover ? Palette.text : Palette.muted;
             }
             add-touch := TouchArea {
                 clicked => { add-menu.show(); }
@@ -564,7 +534,9 @@ component SidebarRowView inherits Rectangle {
                 clicked => { CollectionState.row-action(root.index, "sync"); }
             }
             if !root.volume: MenuRow {
-                label: (CollectionState.include-subfolders ? "✓ " : "") + "Include Subfolders";
+                label: "Include Subfolders";
+                checkable: true;
+                checked: CollectionState.include-subfolders;
                 clicked => { CollectionState.row-action(root.index, "subfolders"); }
             }
             if root.volume: MenuRow {
@@ -574,12 +546,16 @@ component SidebarRowView inherits Rectangle {
             // Offline previews (#227 step 3), on network and external
             // volumes only: ✓ shows the row's own mark.
             if root.entry.offline-capable: MenuRow {
-                label: (root.entry.offline == "pin" ? "✓ " : "") + "Available Offline";
+                label: "Available Offline";
+                checkable: true;
+                checked: root.entry.offline == "pin";
                 accessible-id: "sidebar.menu.offline-pin";
                 clicked => { CollectionState.row-action(root.index, "offline-pin"); }
             }
             if root.entry.offline-capable: MenuRow {
-                label: (root.entry.offline == "exclude" ? "✓ " : "") + "Not Offline";
+                label: "Not Offline";
+                checkable: true;
+                checked: root.entry.offline == "exclude";
                 accessible-id: "sidebar.menu.offline-exclude";
                 clicked => { CollectionState.row-action(root.index, "offline-exclude"); }
             }
@@ -658,7 +634,9 @@ component SidebarRowView inherits Rectangle {
                 clicked => { CollectionState.row-action(root.index, "move"); }
             }
             if root.entry.offline-capable: MenuRow {
-                label: (root.entry.offline == "pin" ? "✓ " : "") + "Available Offline";
+                label: "Available Offline";
+                checkable: true;
+                checked: root.entry.offline == "pin";
                 accessible-id: "sidebar.menu.offline-pin";
                 clicked => { CollectionState.row-action(root.index, "offline-pin"); }
             }
@@ -1104,12 +1082,9 @@ export component InfoCollections inherits VerticalLayout {
             accessible-label: "Add to Collection…";
             accessible-id: "info.collections.add";
             accessible-action-default => { CollectionState.pick(); }
-            Text {
-                text: "+";
-                color: Palette.text;
-                font-size: Metrics.font-body;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            Icon {
+                size: Metrics.icon-size;
+                icon: Icons.plus;
             }
             add-touch := TouchArea {
                 clicked => { CollectionState.pick(); }
@@ -1136,12 +1111,10 @@ export component InfoCollections inherits VerticalLayout {
             accessible-label: "Remove from " + chip.name;
             accessible-id: "info.collections.remove." + chip.id;
             accessible-action-default => { CollectionState.remove-from(chip.id); }
-            Text {
-                text: "×";
-                color: Palette.muted;
-                font-size: Metrics.font-body;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            Icon {
+                size: Metrics.icon-size-small;
+                icon: Icons.x;
+                ink: remove-touch.has-hover ? Palette.text : Palette.muted;
             }
             remove-touch := TouchArea {
                 clicked => { CollectionState.remove-from(chip.id); }
