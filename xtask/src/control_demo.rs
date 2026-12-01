@@ -3104,6 +3104,17 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
         return Ok(());
     }
     fs::create_dir_all(dir)?;
+    // The steps after this one expect the photo and view it found.
+    let before = client.call("ui.inspect", json!({}))?;
+    let was_develop = before["mode"] == "develop";
+    let was_file = before["library"]["current"]["file"]
+        .as_str()
+        .or_else(|| {
+            before["file"]
+                .as_str()
+                .and_then(|file| Path::new(file).file_name()?.to_str())
+        })
+        .map(str::to_owned);
     let grid = |client: &mut Client| -> Result<(), Box<dyn Error>> {
         if client.call("ui.inspect", json!({}))?["mode"] != "library" {
             client.execute("view.grid", json!({}))?;
@@ -3114,18 +3125,19 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
     let photos = client.call("ui.inspect", json!({}))?["library"]["photos"]
         .as_u64()
         .unwrap_or(0);
-    for name in &names {
-        grid(client)?;
-        let mut found = false;
+    let select = |client: &mut Client, name: &str| -> Result<bool, Box<dyn Error>> {
         for index in 0..photos {
             client.execute("library.select", json!({ "index": index }))?;
             let inspect = client.call("ui.inspect", json!({}))?;
-            if inspect["library"]["current"]["file"] == name.as_str() {
-                found = true;
-                break;
+            if inspect["library"]["current"]["file"] == name {
+                return Ok(true);
             }
         }
-        check(found, &format!("the Library lists {name}"))?;
+        Ok(false)
+    };
+    for name in &names {
+        grid(client)?;
+        check(select(client, name)?, &format!("the Library lists {name}"))?;
         client.execute("library.open", json!({}))?;
         show_panel_row(client, "slider.light.exposure")?;
         let stem = name
@@ -3187,7 +3199,15 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
         eprintln!("nef: wrote {} (camera JPEG | off | on)", path.display());
     }
     grid(client)?;
-    client.execute("library.select", json!({ "index": 0 }))?;
+    match was_file {
+        Some(file) => check(select(client, &file)?, &format!("the Library lists {file}"))?,
+        None => {
+            client.execute("library.select", json!({ "index": 0 }))?;
+        }
+    }
+    if was_develop {
+        client.execute("library.open", json!({}))?;
+    }
     Ok(())
 }
 
