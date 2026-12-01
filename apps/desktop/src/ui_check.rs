@@ -39,6 +39,7 @@ mod offline_checks;
 mod preset_checks;
 mod profile_checks;
 mod relink_checks;
+mod sliders_sections_checks;
 mod tone_curve_checks;
 mod volume_checks;
 
@@ -138,6 +139,10 @@ impl Harness {
         window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         let app = AppWindow::new().expect("window");
         let editor = Rc::new(Editor::new(&app, Some(catalog.to_path_buf())));
+        // Sections open and shut at once, so a check reads the layout
+        // right after a toggle; `sections_grow_open_and_shrink_shut` turns
+        // the motion back on.
+        app.global::<crate::Appearance>().set_reduce_motion(true);
         app.set_controls(editor.controls.clone().into());
         editor.sync_ui(&app);
         install_edit_callbacks(&app, &editor);
@@ -180,6 +185,17 @@ impl Harness {
         self.window.set_size(PhysicalSize::new(size.0, size.1));
         self.size = size;
         self.pixels = vec![PremultipliedRgbaColor::default(); (size.0 * size.1) as usize];
+        self.render();
+    }
+
+    /// Resizes the window to `width` by `height` logical pixels at scale 1,
+    /// with a buffer to draw it in.
+    fn resize(&mut self, width: u32, height: u32) {
+        self.app
+            .window()
+            .set_size(slint::LogicalSize::new(width as f32, height as f32));
+        self.size = (width, height);
+        self.pixels = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
         self.render();
     }
 
@@ -541,10 +557,39 @@ fn develop_panel_drag_reset_and_undo_redo_end_to_end() {
 }
 
 /// Scrolls the develop panel until the widget `id` is in view: the
-/// Transform and Lens rows sit below the fold of the check's window.
+/// Transform and Lens rows sit below the fold of the check's window. A
+/// slider under a collapsed heading (Sharpening starts collapsed, #264) is
+/// expanded first, as a click on its heading would.
 fn scroll_panel_to(ui: &mut Harness, id: &str) -> crate::control::widgets::Widget {
     use crate::control::widgets;
-    let over = LogicalPosition::new(WIDTH as f32 - 130.0, HEIGHT as f32 / 2.0);
+    let window = ui.app.window();
+    let size = window.size().to_logical(window.scale_factor());
+    let over = LogicalPosition::new(size.width - 130.0, size.height / 2.0);
+    if let Some(control) = id.strip_prefix("slider.") {
+        let collapsed = ui.app.global::<LayoutState>().get_collapsed();
+        let heading = ui
+            .app
+            .get_controls()
+            .iter()
+            .find(|row| row.id == control)
+            .filter(|row| {
+                usize::try_from(row.heading)
+                    .ok()
+                    .and_then(|index| collapsed.row_data(index))
+                    .unwrap_or(false)
+            })
+            .map(|row| row.heading_id.to_string());
+        if let Some(heading) = heading {
+            ui.editor
+                .commands
+                .execute(
+                    "develop.section",
+                    &serde_json::json!({ "section": heading, "expanded": true }),
+                )
+                .expect("develop.section");
+            ui.render();
+        }
+    }
     let mut last = None;
     for _ in 0..40 {
         // Let any scroll animation settle before reading where it is.
@@ -553,7 +598,7 @@ fn scroll_panel_to(ui: &mut Harness, id: &str) -> crate::control::widgets::Widge
         if let Ok(widget) = widgets::find(&ui.app, id) {
             let y = widget.point(0.5, 0.5).y;
             // Well clear of the bottom edge, or the panel's end.
-            if y < HEIGHT as f32 * 0.7 || last == Some(y) {
+            if y < size.height * 0.7 || last == Some(y) {
                 return widget;
             }
             last = Some(y);
@@ -565,6 +610,32 @@ fn scroll_panel_to(ui: &mut Harness, id: &str) -> crate::control::widgets::Widge
         ui.render();
     }
     panic!("{id} never scrolled into view");
+}
+
+/// Scrolls the develop panel back to its top, where the Presets heading
+/// is (the histogram above it never scrolls).
+fn scroll_panel_home(ui: &mut Harness) {
+    use crate::control::widgets;
+    let window = ui.app.window();
+    let size = window.size().to_logical(window.scale_factor());
+    let over = LogicalPosition::new(size.width - 130.0, size.height / 2.0);
+    let mut last = None;
+    for _ in 0..80 {
+        ui.wait(1_000);
+        ui.render();
+        let at = widgets::find(&ui.app, "develop.section.presets")
+            .ok()
+            .map(|widget| widget.rect().1);
+        if at.is_some() && at == last {
+            return;
+        }
+        last = at;
+        for (delay, event) in widgets::scroll(over, 0.0, 600.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+    }
+    panic!("the panel never scrolled back to its top");
 }
 
 #[test]
@@ -1655,7 +1726,11 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     let (_, top, _, height) = widgets::find(&ui.app, CHECKBOX).expect("checkbox").rect();
     assert_eq!(
         (top, height),
-        (heading_top + heading_height, heading_height)
+        (
+            heading_top + heading_height,
+            ui.app.global::<Metrics>().get_group_heading_height()
+        ),
+        "a sub-heading's height under the heading"
     );
     assert!(
         right(&ui, CHECKBOX) <= panel_right + 0.5,
@@ -2884,21 +2959,30 @@ fn every_interactive_element_has_a_role_and_a_label() {
     // compact rows named for themselves, with full accessible labels; each
     // previews its falloff or mask only on an Option-drag (#197), and both
     // amounts reach ±200.
-    scroll_panel_to(&mut ui, "slider.effects.vignette_highlights");
-    let list = check(
+    // Two screens: sections B's headings (#264) leave them taller than the
+    // check's window.
+    scroll_panel_to(&mut ui, "slider.lens.vignetting");
+    let mut list = check(
         &mut ui,
-        "develop, vignetting",
+        "develop, vignetting correction",
         &[
             "develop.section.lens_vignetting",
+            "slider.lens.vignetting",
+            "slider.lens.vignetting_y",
+        ],
+    );
+    scroll_panel_to(&mut ui, "slider.effects.vignette_highlights");
+    list.extend(check(
+        &mut ui,
+        "develop, post-crop vignette",
+        &[
             "develop.section.effects",
             "develop.group.effects.vignette",
             "develop.section.effects_detail",
-            "slider.lens.vignetting",
-            "slider.lens.vignetting_y",
             "slider.effects.vignette",
             "slider.effects.vignette_highlights",
         ],
-    );
+    ));
     for (id, label, expanded) in [
         (
             "develop.section.lens_vignetting",
@@ -4096,7 +4180,7 @@ fn mask_sliders_follow_the_pointer_through_a_drag_like_develop_sliders() {
     layout::install(&ui.app, &ui.editor.commands, None, || {});
     let commands = Rc::clone(&ui.editor.commands);
     ui.render();
-    let handle = ui.app.global::<Metrics>().get_slider_handle_size();
+    let handle = ui.app.global::<Metrics>().get_slider_knob_hover();
     // Drags `id` by 30 % of its track in 5 px moves and returns the value
     // it should reach, the value it reached and its span.
     let drag = |ui: &mut Harness, id: &str| {
@@ -7943,30 +8027,22 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
 
     // On a 13" MacBook (1440x900 less the title bar) the histogram (#144),
     // the Presets section (#188; open, here with no presets) and the
-    // first sections show above the filmstrip, and the rest scroll
-    // beneath it; with the histogram collapsed every control fits without
-    // scrolling, down to the Effects heading (#189; Transform, Lens and
-    // Effects start collapsed, and the vignetting rows and the Colour
-    // Mixer (#249) behind their disclosures; the collapsed Tone Curve
-    // (#248), Calibration and Profile (#254) headings, Calibration last of
-    // the controls as in Lightroom,
-    // scroll just beneath the filmstrip),
-    // and with Presets collapsed too, so does Lens opened,
-    // down to its own Vignetting Correction (#204; its Defringe (#173) and
-    // the Effects heading scroll beneath, about a heading's height below
-    // the filmstrip). All of it holds with Larger Text (#264) too.
-    ui.app
-        .window()
-        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    // first sections show above the filmstrip, and the rest scroll beneath
+    // it: sections B (#264) are roomy, and Thomas: "we don't need to
+    // squeeze everything in on 13"". With every section open, each heading
+    // scrolls into view and opens, nothing in the panel spills past its
+    // sides or runs into the next part of its row, and the panel scrolls
+    // down to its last control. All of it holds with Larger Text (#264).
+    ui.resize(1440, 891);
     for larger in [false, true] {
         appearance::apply_text_size(&ui.app, larger);
+        ui.render();
+        let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
         let bottom = |ui: &Harness, id: &str| {
-            let (_, top, _, height) = widgets::find(&ui.app, id).expect(id).rect();
+            let (_, top, _, height) = rect(ui, id);
             top + height
         };
-        let (_, filmstrip_top, ..) = widgets::find(&ui.app, "filmstrip")
-            .expect("filmstrip")
-            .rect();
+        let (_, filmstrip_top, ..) = rect(&ui, "filmstrip");
         for id in [
             "develop.section.presets",
             "preset.empty",
@@ -7976,67 +8052,131 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         ] {
             assert!(bottom(&ui, id) <= filmstrip_top, "{id} shows");
         }
+        // The scrolling content's sides, beneath the panel's title bar.
+        let (panel_left, content_top, panel_width, _) = rect(&ui, "develop.section.histogram");
+        let panel_right = panel_left + panel_width;
+        // What the panel shows now stays between its sides, a label
+        // before its slider.
+        let fits = |ui: &Harness, at: &str| {
+            let list = widgets::list(&ui.app);
+            for widget in &list {
+                let (left, top, width, _) = widget.rect();
+                let panel_part = ["slider.", "reset.", "develop."]
+                    .iter()
+                    .any(|prefix| widget.id.starts_with(prefix));
+                if !panel_part
+                    || left + width <= panel_left
+                    || top < content_top - 0.5
+                    || top >= filmstrip_top
+                {
+                    continue;
+                }
+                assert!(
+                    left >= panel_left - 0.5 && left + width <= panel_right + 0.5,
+                    "{} at {left}..{} leaves the panel's {panel_left}..{panel_right} \
+                     ({at}; larger text: {larger})",
+                    widget.id,
+                    left + width
+                );
+                if let Some(control) = widget.id.strip_prefix("slider.")
+                    && let Some(label) = list
+                        .iter()
+                        .find(|other| other.id == format!("reset.{control}"))
+                {
+                    let (label_left, _, label_width, _) = label.rect();
+                    assert!(
+                        label_left + label_width <= left + 0.5,
+                        "{}'s label runs into its slider ({at}; larger text: {larger})",
+                        widget.id
+                    );
+                }
+            }
+        };
         commands
             .execute(
                 "develop.section",
-                &serde_json::json!({ "section": "histogram", "expanded": false }),
+                &serde_json::json!({ "section": "all", "expanded": true }),
             )
-            .expect("collapse the histogram");
-        assert!(
-            bottom(&ui, "develop.section.effects") <= filmstrip_top,
-            "the last heading ends at {} below the filmstrip at {filmstrip_top}",
-            bottom(&ui, "develop.section.effects")
-        );
-        let top = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect().1;
-        assert!(
-            top(&ui, "develop.section.effects") < top(&ui, "develop.section.tone_curve")
-                && top(&ui, "develop.section.tone_curve")
-                    < top(&ui, "develop.section.color_grading")
-                && top(&ui, "develop.section.color_grading")
-                    < top(&ui, "develop.section.calibration"),
-            "Effects, then the Tone Curve, Colour Grading and Calibration"
-        );
-        for (section, expanded) in [("presets", false), ("lens", true)] {
-            commands
-                .execute(
-                    "develop.section",
-                    &serde_json::json!({ "section": section, "expanded": expanded }),
-                )
-                .expect(section);
-        }
-        for id in [
-            "develop.section.presets",
-            "develop.lens.profile",
-            "slider.geometry.distortion",
-            "develop.section.lens_vignetting",
-        ] {
+            .expect("open every section");
+        let headings: Vec<String> = edits::panel_headings()
+            .into_iter()
+            .map(|heading| heading.id)
+            .take_while(|id| id != edits::PROFILE_HEADING)
+            .chain([edits::PROFILE_HEADING.to_owned()])
+            .collect();
+        for id in &headings {
+            scroll_panel_home(&mut ui);
+            let heading = format!("develop.section.{id}");
+            let at = scroll_panel_to(&mut ui, &heading);
             assert!(
-                bottom(&ui, id) <= filmstrip_top,
-                "{id} ends at {} below the filmstrip at {filmstrip_top}",
-                bottom(&ui, id)
+                bottom(&ui, &heading) <= filmstrip_top,
+                "{heading} scrolls into view (larger text: {larger})"
             );
+            fits(&ui, &heading);
+            let expanded = |ui: &Harness| {
+                widgets::find(&ui.app, &heading).expect("heading").to_json()["expanded"].clone()
+            };
+            assert_eq!(expanded(&ui), true, "{heading}: open");
+            let point = at.point(0.5, 0.5);
+            ui.click(point.x, point.y);
+            ui.render();
+            assert_eq!(expanded(&ui), false, "{heading}: a click closes it");
+            // Near the end the shorter panel scrolls back, moving it.
+            let point = rect(&ui, &heading);
+            let point = (point.0 + point.2 / 2.0, point.1 + point.3 / 2.0);
+            ui.click(point.0, point.1);
+            ui.render();
+            assert_eq!(expanded(&ui), true, "{heading}: and opens it");
         }
-        for (section, expanded) in [("presets", true), ("lens", false)] {
-            commands
-                .execute(
-                    "develop.section",
-                    &serde_json::json!({ "section": section, "expanded": expanded }),
-                )
-                .expect(section);
+        // The panel's end: the last control, Profile's menu or its note,
+        // scrolls above the filmstrip.
+        let last = scroll_panel_to(&mut ui, "develop.section.profile");
+        let mut end = last.rect().1;
+        for _ in 0..40 {
+            for (delay, event) in widgets::scroll(last.point(0.5, 0.5), 0.0, -600.0) {
+                ui.wait(delay.as_millis() as u64);
+                ui.dispatch(event);
+            }
+            ui.wait(1_000);
+            ui.render();
+            let now = rect(&ui, "develop.section.profile").1;
+            if now == end {
+                break;
+            }
+            end = now;
         }
+        let (_, top, _, height) = widgets::list(&ui.app)
+            .into_iter()
+            .filter(|widget| widget.id.starts_with("develop.profile."))
+            .map(|widget| widget.rect())
+            .max_by(|a, b| (a.1 + a.3).total_cmp(&(b.1 + b.3)))
+            .unwrap_or_else(|| rect(&ui, "develop.section.profile"));
+        assert!(
+            top + height <= filmstrip_top,
+            "the panel's last control ends at {} above the filmstrip at {filmstrip_top} \
+             (larger text: {larger})",
+            top + height
+        );
+        fits(&ui, "the panel's end");
 
+        scroll_panel_home(&mut ui);
         commands
             .execute(
                 "develop.section",
-                &serde_json::json!({ "section": "histogram", "expanded": true }),
+                &serde_json::json!({ "section": "all", "expanded": true }),
             )
-            .expect("expand the histogram");
+            .expect("open every section");
+        for id in layout::COLLAPSED_BY_DEFAULT {
+            commands
+                .execute(
+                    "develop.section",
+                    &serde_json::json!({ "section": id, "expanded": false }),
+                )
+                .expect(id);
+        }
     }
     appearance::apply_text_size(&ui.app, false);
-    ui.app
-        .window()
-        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
-    ui.render();
+    ui.resize(WIDTH, HEIGHT);
 
     // A click on a heading collapses its controls; `develop.section`
     // collapses or expands one or all of them.

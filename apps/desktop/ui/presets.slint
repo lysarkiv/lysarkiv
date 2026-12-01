@@ -10,6 +10,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, LayoutState } from "layout.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
+import { SectionBody, SectionHeading } from "section.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow, SettingsGroup } from "settings-sync.slint";
 
@@ -515,41 +516,12 @@ export component PresetsSection inherits VerticalLayout {
     spacing: 0px;
     HorizontalLayout {
         spacing: Metrics.space-xs;
-        Rectangle {
+        SectionHeading {
             horizontal-stretch: 1;
-            height: Metrics.section-heading-height;
-            accessible-role: button;
-            accessible-label: "PRESETS";
-            accessible-description: root.expanded ? "Collapse" : "Expand";
-            accessible-expandable: true;
-            accessible-expanded: root.expanded;
+            text: "PRESETS";
+            expanded: root.expanded;
             accessible-id: "develop.section.presets";
-            accessible-action-default => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
-            accessible-action-expand => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
-            HorizontalLayout {
-                spacing: Metrics.space-xs;
-                alignment: start;
-                Path {
-                    width: Metrics.chevron-size;
-                    height: Metrics.chevron-size;
-                    y: (parent.height - self.height) / 2;
-                    viewbox-width: 8;
-                    viewbox-height: 8;
-                    fill: Palette.muted;
-                    commands: root.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
-                }
-                Text {
-                    text: "PRESETS";
-                    color: heading-touch.has-hover ? Palette.text : Palette.muted;
-                    font-size: Metrics.font-sm;
-                    font-weight: Metrics.weight-strong;
-                    vertical-alignment: center;
-                }
-            }
-            heading-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
-            }
+            toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
         }
         // Collapsed, the heading names the preset just applied (#188).
         if !root.expanded && PresetState.summary != "": Text {
@@ -601,67 +573,68 @@ export component PresetsSection inherits VerticalLayout {
             }
         }
     }
-    // Kept while collapsed (with no height), so L can give it the keys
-    // as it expands the section. With no presets there is nothing to
-    // filter, so the empty section stays one line.
     property <bool> filterable: PresetState.rows.length > 0 || PresetState.filter != "";
-    filter := PresetFilter {
-        height: root.expanded && root.filterable ? Metrics.field-height : 0px;
-        visible: root.expanded && root.filterable;
-    }
-    if root.expanded && root.filterable: Rectangle {
-        height: Metrics.space-xs;
-    }
-    // The list keeps its hover while the pointer passes over its rows, so
-    // leaving it (not passing to another preset) takes a preview the
-    // pointer showed off the photo at once, with no timer to wait for.
-    if root.expanded: TouchArea {
-        changed has-hover => {
-            if (!self.has-hover) {
-                PresetState.hovered(-1);
+    body := SectionBody {
+        open: root.expanded;
+        // Kept while collapsed (with no height), so L can give it the keys
+        // as it expands the section. With no presets there is nothing to
+        // filter, so the empty section stays one line.
+        filter := PresetFilter {
+            height: root.filterable ? Metrics.field-height : 0px;
+            visible: body.mounted && root.filterable;
+        }
+        if body.mounted && root.filterable: Rectangle {
+            height: Metrics.space-xs;
+        }
+        // The list keeps its hover while the pointer passes over its rows, so
+        // leaving it (not passing to another preset) takes a preview the
+        // pointer showed off the photo at once, with no timer to wait for.
+        if body.mounted: TouchArea {
+            changed has-hover => {
+                if (!self.has-hover) {
+                    PresetState.hovered(-1);
+                }
+            }
+            VerticalLayout {
+                spacing: 0px;
+                for row[index] in PresetState.rows: PresetRowView {
+                    item: row;
+                    index: index;
+                    enabled: root.enabled;
+                }
+                if PresetState.rows.length == 0: Text {
+                    min-height: Metrics.preset-row-height;
+                    text: PresetState.empty-text;
+                    color: Palette.faint;
+                    font-size: Metrics.font-sm;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "preset.empty";
+                }
             }
         }
-        VerticalLayout {
-            spacing: 0px;
-            for row[index] in PresetState.rows: PresetRowView {
-                item: row;
-                index: index;
-                enabled: root.enabled;
-            }
-            if PresetState.rows.length == 0: Text {
-                min-height: Metrics.preset-row-height;
-                text: PresetState.empty-text;
-                color: Palette.faint;
-                font-size: Metrics.font-sm;
-                vertical-alignment: center;
-                wrap: word-wrap;
-                accessible-role: text;
-                accessible-label: self.text;
-                accessible-id: "preset.empty";
-            }
+        // After applying, while it is the photo's latest step (#188).
+        if body.mounted && PresetState.amount-shown: ControlLine {
+            control: PresetState.amount;
+            enabled: root.enabled;
+            option-drag: root.option-drag;
+            latest-process: root.latest-process;
+            control-changed(_, value) => { PresetState.amount-changed(value); }
+            control-released(_) => { PresetState.amount-released(); }
+            control-reset(_) => { PresetState.amount-reset(); }
         }
-    }
-    // After applying, while it is the photo's latest step (#188).
-    if root.expanded && PresetState.amount-shown: ControlLine {
-        control: PresetState.amount;
-        enabled: root.enabled;
-        option-drag: root.option-drag;
-        latest-process: root.latest-process;
-        control-changed(_, value) => { PresetState.amount-changed(value); }
-        control-released(_) => { PresetState.amount-released(); }
-        control-reset(_) => { PresetState.amount-reset(); }
-    }
-    if root.expanded && PresetState.amount-shown && PresetState.amount-note != "": Text {
-        text: PresetState.amount-note;
-        color: Palette.muted;
-        font-size: Metrics.font-sm;
-        wrap: word-wrap;
-        accessible-role: text;
-        accessible-label: self.text;
-        accessible-id: "preset.amount.note";
-    }
-    if root.expanded: Rectangle {
-        height: Metrics.space-sm;
+        if body.mounted && PresetState.amount-shown && PresetState.amount-note != "": Text {
+            text: PresetState.amount-note;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "preset.amount.note";
+        }
+        // Then the next section's gap (sections B, #264).
     }
 }
 

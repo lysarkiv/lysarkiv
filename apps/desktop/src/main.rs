@@ -384,6 +384,9 @@ fn run_window(
     slint_render_bridge::select_wgpu_backend()?;
     let app = AppWindow::new()?;
     app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
+    // Sections open and close at once under Reduce Motion (#264).
+    app.global::<Appearance>()
+        .set_reduce_motion(motion::reduced());
 
     let editor = Rc::new(Editor::new(&app, catalog_path));
     editor
@@ -866,7 +869,7 @@ impl Editor {
                 label: view.label.into(),
                 short_label: short_label.into(),
                 filtered: !shown,
-                hue_track: colour_grading::is_hue(view.id),
+                track: edits::slider_track(view.id).into(),
                 section: view.section.to_uppercase().into(),
                 heading: i32::try_from(view.heading).unwrap_or_default(),
                 heading_id: headings
@@ -917,6 +920,24 @@ impl Editor {
             } else if self.controls.row_data(index).as_ref() != Some(&row) {
                 self.controls.set_row_data(index, row);
             }
+        }
+        // One span per heading's run of rows, set once: the rows change
+        // with every value, the spans only with the registry.
+        let mut spans: Vec<SectionSpan> = Vec::new();
+        for (index, view) in views.iter().enumerate() {
+            match spans.last_mut() {
+                Some(span) if views[index - 1].heading == view.heading => span.count += 1,
+                _ => spans.push(SectionSpan {
+                    first: i32::try_from(index).unwrap_or_default(),
+                    count: 1,
+                }),
+            }
+        }
+        let current = app.get_sections();
+        if current.row_count() != spans.len()
+            || current.iter().zip(&spans).any(|(old, new)| old != *new)
+        {
+            app.set_sections(Rc::new(VecModel::from(spans)).into());
         }
         let mode = edits.white_balance_mode();
         let index = WhiteBalanceMode::ALL

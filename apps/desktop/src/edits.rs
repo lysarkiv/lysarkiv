@@ -546,6 +546,37 @@ pub fn black_white_filter_label(black_white: &BlackWhiteAdjustments) -> &'static
         .map_or("Custom", BlackWhiteFilter::label)
 }
 
+/// A slider's track (sliders B, #264; `DevelopSlider.track`): coloured
+/// where the colour is what the slider changes. Temp runs cool to warm,
+/// Tint green to magenta (Calibration's Shadows tint too), a mixer band's
+/// or a primary's Hue from its neighbour through it to the other, and a
+/// hue that turns all the way round (Colour Grading's, a colour range
+/// mask's) shows every hue. Every other slider is plain ("").
+pub fn slider_track(id: &str) -> &'static str {
+    const BANDS: [(&str, &str); 8] = [
+        ("red", "hue-red"),
+        ("orange", "hue-orange"),
+        ("yellow", "hue-yellow"),
+        ("green", "hue-green"),
+        ("aqua", "hue-aqua"),
+        ("purple", "hue-purple"),
+        ("blue", "hue-blue"),
+        ("magenta", "hue-magenta"),
+    ];
+    match id {
+        "white_balance.temperature" | "mask.temperature" => "temp",
+        "white_balance.tint" | "mask.tint" | "calibration.shadows_tint" => "tint",
+        "mask.hue" => "hue",
+        _ if crate::colour_grading::is_hue(id) => "hue",
+        _ => id
+            .strip_prefix("color_mixer.")
+            .or_else(|| id.strip_prefix("calibration."))
+            .and_then(|rest| rest.strip_suffix("_hue"))
+            .and_then(|band| BANDS.iter().find(|(name, _)| *name == band))
+            .map_or("", |(_, track)| track),
+    }
+}
+
 /// What `spec`'s slider previews while Option/Alt is held during a drag
 /// (#127, #189, #197).
 pub fn preview_mode(spec: &ControlSpec) -> &'static str {

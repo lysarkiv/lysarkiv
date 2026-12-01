@@ -30,7 +30,11 @@ fn row(ui: &Harness, control: &str) -> (String, bool, bool) {
         .iter()
         .find(|row| row.id == control)
         .expect(control);
-    (row.short_label.to_string(), row.filtered, row.hue_track)
+    (
+        row.short_label.to_string(),
+        row.filtered,
+        row.track == "hue",
+    )
 }
 
 #[test]

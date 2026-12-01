@@ -5,14 +5,15 @@ import { Button, ButtonKind } from "button.slint";
 import { Dropdown } from "dropdown.slint";
 import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
-import { ControlLine, ControlRow } from "control-line.slint";
+import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
+import { Caret, SectionBody, SectionHeading, SectionRule } from "section.slint";
 import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
 import { ToneCurveEditor, ToneCurveState } from "tone-curve.slint";
 
-export { ControlRow }
+export { ControlRow, SectionSpan }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
 // "off", "mask" (the edge mask) or "detail" (the detail Sharpening, Texture
@@ -582,7 +583,7 @@ component DisclosureToggle inherits Rectangle {
     in property <bool> edited: false;
     callback toggled();
 
-    height: Metrics.section-heading-height;
+    min-height: Metrics.group-heading-height;
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: root.text;
@@ -603,14 +604,13 @@ component DisclosureToggle inherits Rectangle {
             font-size: Metrics.font-sm;
             vertical-alignment: center;
         }
-        Path {
-            width: Metrics.chevron-size;
-            height: Metrics.chevron-size;
-            y: (parent.height - self.height) / 2;
-            viewbox-width: 8;
-            viewbox-height: 8;
-            fill: !root.open && root.edited ? Palette.value-changed : Palette.muted;
-            commands: root.open ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        VerticalLayout {
+            alignment: center;
+            Caret {
+                open: root.open;
+                ink: !root.open && root.edited ? Palette.value-changed
+                    : touch.has-hover ? Palette.text : Palette.muted;
+            }
         }
     }
     touch := TouchArea {
@@ -640,7 +640,7 @@ component GroupHeading inherits Rectangle {
     property <bool> hint-due: false;
     property <bool> hovered: false;
 
-    height: Metrics.section-heading-height;
+    height: Metrics.group-heading-height;
 
     // Beneath the children, so a toggle at the right takes its own clicks.
     // Only one that opens its group takes clicks; either shows its hint.
@@ -664,14 +664,13 @@ component GroupHeading inherits Rectangle {
     }
     HorizontalLayout {
         spacing: Metrics.space-xs;
-        if root.opens: Path {
-            width: Metrics.chevron-size;
-            height: Metrics.chevron-size;
-            y: (parent.height - self.height) / 2;
-            viewbox-width: 8;
-            viewbox-height: 8;
-            fill: !root.open && root.edited ? Palette.value-changed : Palette.muted;
-            commands: root.open ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        if root.opens: VerticalLayout {
+            alignment: center;
+            Caret {
+                open: root.open;
+                ink: !root.open && root.edited ? Palette.value-changed
+                    : root.hovered ? Palette.text : Palette.muted;
+            }
         }
         Text {
             text: root.text;
@@ -740,53 +739,10 @@ component GroupTitle inherits GroupHeading {
     accessible-description: root.description;
 }
 
-// A Develop panel heading: a click collapses or expands its controls
-// (`develop.section`, remembered with the panels; #106).
-component SectionHeading inherits Rectangle {
-    in property <string> text;
-    in property <bool> expanded: true;
-    callback toggled();
-
-    height: Metrics.section-heading-height;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-description: root.expanded ? "Collapse" : "Expand";
-    accessible-expandable: true;
-    accessible-expanded: root.expanded;
-    accessible-action-default => { root.toggled(); }
-    accessible-action-expand => { root.toggled(); }
-
-    HorizontalLayout {
-        spacing: Metrics.space-xs;
-        alignment: start;
-        Path {
-            width: Metrics.chevron-size;
-            height: Metrics.chevron-size;
-            y: (parent.height - self.height) / 2;
-            viewbox-width: 8;
-            viewbox-height: 8;
-            fill: Palette.muted;
-            // Pointing down when expanded, right when collapsed.
-            commands: root.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
-        }
-        Text {
-            text: root.text;
-            color: touch.has-hover ? Palette.text : Palette.muted;
-            font-size: Metrics.font-sm;
-            font-weight: Metrics.weight-strong;
-            vertical-alignment: center;
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggled(); }
-    }
-}
-
 // Lens's profile switch (#92), its own row above Distortion in the Develop
 // panel and the crop panel (#177, #204).
 component LensProfileCheck inherits HintedCheckBox {
-    height: Metrics.section-heading-height;
+    height: Metrics.group-heading-height;
     text: "Profile corrections";
     // Two-way, as BlackWhiteState.checked (#113).
     checked <=> LensState.checked;
@@ -805,6 +761,7 @@ component ProfileSection inherits VerticalLayout {
     in property <bool> enabled;
     property <bool> expanded: !LayoutState.collapsed[ProfileState.heading];
     spacing: 0px;
+    SectionRule { }
     HorizontalLayout {
         spacing: Metrics.space-xs;
         SectionHeading {
@@ -827,42 +784,47 @@ component ProfileSection inherits VerticalLayout {
             accessible-id: "develop.profile.summary";
         }
     }
-    if root.expanded: HorizontalLayout {
-        spacing: Metrics.space-sm;
-        padding-bottom: Metrics.space-xs;
-        height: Metrics.widget-row-height + Metrics.space-xs;
-        Dropdown {
-            focusable: true;
-            id-prefix: "develop.profile.choice";
-            horizontal-stretch: 1;
-            min-width: 0px;
-            enabled: root.enabled;
-            accessible-label: "Camera Profile";
-            accessible-id: "develop.profile.choice";
-            accessible-description: ProfileState.loading
-                ? "Reading the installed camera profiles"
-                : "The camera profile the photo's colour starts from; None for Photo Workflow Lab's own";
-            labels: ProfileState.names;
-            current-index <=> ProfileState.index;
-            index-selected(index) => {
-                if (self.current-index < ProfileState.params.length) {
-                    Commands.run("develop.profile.set", ProfileState.params[self.current-index]);
+    body := SectionBody {
+        open: root.expanded;
+        if body.mounted: HorizontalLayout {
+            spacing: Metrics.space-sm;
+            padding-bottom: Metrics.space-xs;
+            height: Metrics.widget-row-height + Metrics.space-xs;
+            Dropdown {
+                focusable: true;
+                id-prefix: "develop.profile.choice";
+                horizontal-stretch: 1;
+                min-width: 0px;
+                enabled: root.enabled;
+                accessible-label: "Camera Profile";
+                accessible-id: "develop.profile.choice";
+                accessible-description: ProfileState.loading
+                    ? "Reading the installed camera profiles"
+                    : "The camera profile the photo's colour starts from; None for Photo Workflow Lab's own";
+                labels: ProfileState.names;
+                current-index <=> ProfileState.index;
+                index-selected(index) => {
+                    if (self.current-index < ProfileState.params.length) {
+                        Commands.run("develop.profile.set", ProfileState.params[self.current-index]);
+                    }
                 }
             }
         }
-    }
-    if root.expanded && ProfileState.missing: Text {
-        text: "This profile is not installed for the photo's camera, so the photo shows without it. Install it (in Camera Raw's profile folder) to restore it.";
-        color: Palette.danger;
-        font-size: Metrics.font-sm;
-        wrap: word-wrap;
-        accessible-role: text;
-        accessible-id: "develop.profile.missing";
+        if body.mounted && ProfileState.missing: Text {
+            text: "This profile is not installed for the photo's camera, so the photo shows without it. Install it (in Camera Raw's profile folder) to restore it.";
+            color: Palette.danger;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-id: "develop.profile.missing";
+        }
     }
 }
 
 export component DevelopPanel inherits Rectangle {
     in property <[ControlRow]> controls;
+    // Its headings' rows, one span each (sections B, #264).
+    in property <[SectionSpan]> sections;
     property <string> option-drag: Platform.os == OperatingSystemType.macos ? "⌥-drag" : "Alt-drag";
     in property <bool> enabled: false;
     in property <bool> can-undo: false;
@@ -999,7 +961,7 @@ export component DevelopPanel inherits Rectangle {
                     padding-left: Metrics.space-md;
                     padding-right: Metrics.space-md;
                     padding-top: Metrics.space-xs;
-                    spacing: Metrics.space-xs;
+                    spacing: 0px;
                     SectionHeading {
                         text: "HISTOGRAM";
                         expanded: expanded;
@@ -1008,44 +970,48 @@ export component DevelopPanel inherits Rectangle {
                     }
                     // Short (Metrics.histogram-height); collapsed, every control
                     // fits on a 13" screen (#106).
-                    if expanded: Rectangle {
-                        height: Metrics.histogram-height;
-                        background: Palette.histogram-background;
-                        border-radius: Metrics.radius-sm;
-                        Image {
-                            width: parent.width;
-                            height: parent.height;
-                            source: HistogramState.image;
-                            image-fit: fill;
-                            visible: HistogramState.ready;
-                            accessible-role: image;
-                            accessible-label: "Histogram";
-                            accessible-description: HistogramState.summary;
-                            accessible-id: "develop.histogram";
-                        }
-                        ClippingTriangle {
-                            x: Metrics.clipping-target-margin;
-                            y: Metrics.clipping-target-margin;
-                            right: false;
-                            clipped: HistogramState.shadows-clipped;
-                            lit: HistogramState.shadows-color;
-                            on: HistogramState.show-shadows;
-                            label: HistogramState.shadows-label;
-                            accessible-id: "develop.histogram.shadows";
-                            toggle => { Commands.run("view.clipping", "{\"side\":\"shadows\"}"); }
-                            hovered(on) => { HistogramState.hover("shadows", on); }
-                        }
-                        ClippingTriangle {
-                            x: parent.width - self.width - Metrics.clipping-target-margin;
-                            y: Metrics.clipping-target-margin;
-                            right: true;
-                            clipped: HistogramState.highlights-clipped;
-                            lit: HistogramState.highlights-color;
-                            on: HistogramState.show-highlights;
-                            label: HistogramState.highlights-label;
-                            accessible-id: "develop.histogram.highlights";
-                            toggle => { Commands.run("view.clipping", "{\"side\":\"highlights\"}"); }
-                            hovered(on) => { HistogramState.hover("highlights", on); }
+                    histogram := SectionBody {
+                        open: expanded;
+                        if histogram.mounted: Rectangle { height: Metrics.space-xs; }
+                        if histogram.mounted: Rectangle {
+                            height: Metrics.histogram-height;
+                            background: Palette.histogram-background;
+                            border-radius: Metrics.radius-sm;
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: HistogramState.image;
+                                image-fit: fill;
+                                visible: HistogramState.ready;
+                                accessible-role: image;
+                                accessible-label: "Histogram";
+                                accessible-description: HistogramState.summary;
+                                accessible-id: "develop.histogram";
+                            }
+                            ClippingTriangle {
+                                x: Metrics.clipping-target-margin;
+                                y: Metrics.clipping-target-margin;
+                                right: false;
+                                clipped: HistogramState.shadows-clipped;
+                                lit: HistogramState.shadows-color;
+                                on: HistogramState.show-shadows;
+                                label: HistogramState.shadows-label;
+                                accessible-id: "develop.histogram.shadows";
+                                toggle => { Commands.run("view.clipping", "{\"side\":\"shadows\"}"); }
+                                hovered(on) => { HistogramState.hover("shadows", on); }
+                            }
+                            ClippingTriangle {
+                                x: parent.width - self.width - Metrics.clipping-target-margin;
+                                y: Metrics.clipping-target-margin;
+                                right: true;
+                                clipped: HistogramState.highlights-clipped;
+                                lit: HistogramState.highlights-color;
+                                on: HistogramState.show-highlights;
+                                label: HistogramState.highlights-label;
+                                accessible-id: "develop.histogram.highlights";
+                                toggle => { Commands.run("view.clipping", "{\"side\":\"highlights\"}"); }
+                                hovered(on) => { HistogramState.hover("highlights", on); }
+                            }
                         }
                     }
                 }
@@ -1069,383 +1035,421 @@ export component DevelopPanel inherits Rectangle {
                         latest-process: root.latest-process;
                     }
 
-                    // One line per control: label, slider, value (#106).
-                    for row[index] in root.controls: VerticalLayout {
-                        property <bool> expanded: !LayoutState.collapsed[row.heading];
-                        spacing: 0px;
-                        if index == 0 || root.controls[index - 1].heading != row.heading: HorizontalLayout {
-                            spacing: Metrics.space-xs;
-                            SectionHeading {
-                                horizontal-stretch: 1;
-                                text: row.section;
-                                expanded: expanded;
-                                accessible-id: "develop.section." + row.heading-id;
-                                toggled => {
-                                    Commands.run("develop.section", "{\"section\":\"" + row.heading-id + "\"}");
+                    // One section per heading (sections B, #264): a hairline
+                    // in a gap, the heading, and its rows, one line per
+                    // control (label, slider, value; #106), which grow open
+                    // and shrink shut as one.
+                    for span in root.sections: VerticalLayout {
+                        property <int> index: span.first;
+                        property <ControlRow> head: root.controls[span.first];
+                        VerticalLayout {
+                            property <bool> expanded: !LayoutState.collapsed[head.heading];
+                            spacing: 0px;
+                            SectionRule { }
+                            HorizontalLayout {
+                                spacing: Metrics.space-xs;
+                                SectionHeading {
+                                    horizontal-stretch: 1;
+                                    text: head.section;
+                                    expanded: expanded;
+                                    accessible-id: "develop.section." + head.heading-id;
+                                    toggled => {
+                                        Commands.run("develop.section", "{\"section\":\"" + head.heading-id + "\"}");
+                                    }
                                 }
-                            }
-                            // A collapsed LUT heading names the photo's LUT (#81).
-                            if !expanded && row.id == "lut.strength" && LutState.has-lut: Text {
-                                horizontal-stretch: 1;
-                                text: LutState.missing ? "Missing" : LutState.names[LutState.index];
-                                color: LutState.missing ? Palette.danger : Palette.muted;
-                                font-size: Metrics.font-sm;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            // A heading the photo's process disables (Sharpening
-                            // and Presence before process 6) says so; the first
-                            // such heading offers the update (#140).
-                            if row.needs-process > 0: Text {
-                                text: "Needs process " + row.needs-process;
-                                color: Palette.muted;
-                                font-size: Metrics.font-sm;
-                                vertical-alignment: center;
-                            }
-                            // The Light heading notes the camera's dynamic range
-                            // setting and the baseline it adds (#174), costing the
-                            // panel no row, collapsed or not.
-                            if row.heading-id == "light" && DynamicRangeState.shown: HintedNote {
-                                horizontal-stretch: 1;
-                                height: Metrics.section-heading-height;
-                                text: DynamicRangeState.text;
-                                description: DynamicRangeState.description;
-                                hint-width: root.width - 2 * Metrics.space-md;
-                                accessible-id: "develop.light.dynamic_range";
-                                hint-id: "develop.light.dynamic_range_hint";
-                            }
-                            // A collapsed Lens heading names what is changed in
-                            // it (#204), as the LUT's names its LUT.
-                            if !expanded && row.heading-id == "lens" && LensState.summary != "": Text {
-                                horizontal-stretch: 1;
-                                text: LensState.summary;
-                                color: Palette.value-changed;
-                                font-size: Metrics.font-sm;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: text;
-                                accessible-id: "develop.lens.summary";
-                            }
-                            // A collapsed Calibration heading names the
-                            // primaries changed (#249).
-                            if !expanded && row.id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
-                                horizontal-stretch: 1;
-                                text: ColourMixerState.calibration-summary;
-                                color: Palette.value-changed;
-                                font-size: Metrics.font-sm;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: text;
-                                accessible-id: "develop.calibration.summary";
-                            }
-                            // A collapsed Colour Grading heading names its
-                            // tinted ranges (#267).
-                            if !expanded && row.id == "color_grading.shadow_hue" && ColourGradingState.summary != "": Text {
-                                horizontal-stretch: 1;
-                                text: ColourGradingState.summary;
-                                color: Palette.value-changed;
-                                font-size: Metrics.font-sm;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: text;
-                                accessible-id: "develop.color_grading.summary";
-                            }
-                            // A collapsed Tone Curve heading names its edited
-                            // curves (#248).
-                            if !expanded && row.id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
-                                horizontal-stretch: 1;
-                                text: ToneCurveState.summary;
-                                color: Palette.value-changed;
-                                font-size: Metrics.font-sm;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: text;
-                                accessible-id: "develop.tone_curve.summary";
-                            }
-                            // A collapsed Effects heading names a changed vignette
-                            // (#189), a painted one's style (#197) and the grain
-                            // (#265).
-                            if !expanded && row.id == "effects.vignette" && VignetteState.summary != "": Text {
-                                horizontal-stretch: 1;
-                                text: VignetteState.summary;
-                                color: Palette.value-changed;
-                                font-size: Metrics.font-sm;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: text;
-                                accessible-id: "develop.effects.summary";
-                            }
-                            // Presence's Detail: Texture ▸ Threshold and Clarity ▸
-                            // Size (#172), on the heading so it costs no row.
-                            if expanded && row.hosts-disclosure >= 0 && row.disclosure-on-heading: DisclosureToggle {
-                                text: row.disclosure-text;
-                                shows: row.disclosure-description;
-                                open: !LayoutState.collapsed[row.hosts-disclosure];
-                                edited: row.disclosure-edited;
-                                accessible-id: "develop.section." + row.disclosure-id;
-                                toggled => {
-                                    Commands.run("develop.section", "{\"section\":\"" + row.disclosure-id + "\"}");
+                                // A collapsed LUT heading names the photo's LUT (#81).
+                                if !expanded && head.id == "lut.strength" && LutState.has-lut: Text {
+                                    horizontal-stretch: 1;
+                                    text: LutState.missing ? "Missing" : LutState.names[LutState.index];
+                                    color: LutState.missing ? Palette.danger : Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
-                            }
-                            if row.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
-                                alignment: center;
-                                Button {
-                                    text: "Update";
-                                    enabled: root.enabled;
-                                    accessible-label: "Update to Current Process";
-                                    accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
-                                    accessible-id: "develop.update_process";
-                                    clicked => { Commands.run("develop.update_process", ""); }
+                                // A heading the photo's process disables (Sharpening
+                                // and Presence before process 6) says so; the first
+                                // such heading offers the update (#140).
+                                if head.needs-process > 0: Text {
+                                    text: "Needs process " + head.needs-process;
+                                    color: Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    vertical-alignment: center;
                                 }
-                            }
-                        }
-                        // Lens's groups (#204): Profile corrections, its own row
-                        // (#92), above Distortion.
-                        if expanded && row.id == "geometry.distortion": LensProfileCheck {
-                            enabled: root.enabled && LensState.available;
-                        }
-                        // A group's sub-heading (#204): Vignetting Correction,
-                        // which opens its controls, and Post-Crop Vignette,
-                        // which carries its Detail.
-                        if expanded && row.group-title != "" && row.group-opens >= 0: GroupToggle {
-                            text: row.group-title;
-                            description: row.group-description;
-                            open: !LayoutState.collapsed[row.group-opens];
-                            summary: row.group-summary;
-                            edited: row.group-edited;
-                            hint-width: root.width - 2 * Metrics.space-md;
-                            accessible-id: "develop.section." + row.group-opens-id;
-                            hint-id: "develop.group." + row.id + "_hint";
-                            toggled => {
-                                Commands.run("develop.section", "{\"section\":\"" + row.group-opens-id + "\"}");
-                            }
-                        }
-                        if expanded && row.group-title != "" && row.group-opens < 0: GroupTitle {
-                            text: row.group-title;
-                            description: row.group-description;
-                            hint-width: root.width - 2 * Metrics.space-md;
-                            accessible-id: "develop.group." + row.id;
-                            hint-id: "develop.group." + row.id + "_hint";
-                            if row.hosts-disclosure >= 0 && !row.disclosure-on-heading: DisclosureToggle {
-                                text: row.disclosure-text;
-                                shows: row.disclosure-description;
-                                open: !LayoutState.collapsed[row.hosts-disclosure];
-                                edited: row.disclosure-edited;
-                                accessible-id: "develop.section." + row.disclosure-id;
-                                toggled => {
-                                    Commands.run("develop.section", "{\"section\":\"" + row.disclosure-id + "\"}");
+                                // The Light heading notes the camera's dynamic range
+                                // setting and the baseline it adds (#174), costing the
+                                // panel no row, collapsed or not.
+                                if head.heading-id == "light" && DynamicRangeState.shown: HintedNote {
+                                    horizontal-stretch: 1;
+                                    height: Metrics.section-heading-height;
+                                    text: DynamicRangeState.text;
+                                    description: DynamicRangeState.description;
+                                    hint-width: root.width - 2 * Metrics.space-md;
+                                    accessible-id: "develop.light.dynamic_range";
+                                    hint-id: "develop.light.dynamic_range_hint";
                                 }
-                            }
-                        }
-                        // The Tone Curve's editor (#248), above the parametric
-                        // curve's amounts.
-                        if expanded && row.id == "tone_curve.highlights": ToneCurveEditor {
-                            enabled: root.enabled;
-                            histogram: HistogramState.image;
-                            histogram-ready: HistogramState.ready;
-                        }
-                        if expanded && row.id == "color_grading.shadow_hue": GradingBar {
-                            enabled: root.enabled;
-                        }
-                        if expanded && row.id == "white_balance.temperature": HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            padding-bottom: Metrics.space-xs;
-                            height: Metrics.widget-row-height + Metrics.space-xs;
-                            Dropdown {
-                                focusable: true;
-                                id-prefix: "develop.white_balance.mode";
-                                horizontal-stretch: 1;
-                                enabled: root.enabled;
-                                accessible-label: "White Balance";
-                                accessible-id: "develop.white_balance.mode";
-                                labels: WhiteBalanceState.modes;
-                                current-index <=> WhiteBalanceState.mode-index;
-                                index-selected(index) => { WhiteBalanceState.mode-selected(self.current-index); }
-                            }
-                            Button {
-                                focusable: true;
-                                enabled: root.enabled;
-                                checkable: true;
-                                // The app's Button never toggles itself, so this
-                                // follows W, Esc and a pick (#113).
-                                checked: WhiteBalanceState.picking;
-                                text: "Pick";
-                                accessible-label: "Pick White Balance";
-                                accessible-id: "develop.white_balance.pick";
-                                accessible-description: "White balance eyedropper: click a neutral area of the photo (W; Esc cancels)";
-                                clicked => { WhiteBalanceState.toggle-picker(); }
-                            }
-                        }
-                        // The Colour Mixer's swatch row (#249), atop its
-                        // disclosure; a black & white photo has no colours
-                        // to mix.
-                        if expanded && row.id == "color_mixer.red_hue" && row.disclosure >= 0 && !LayoutState.collapsed[row.disclosure]: VerticalLayout {
-                            if ColourMixerState.available: MixerBar {
-                                enabled: root.enabled;
-                            }
-                            if !ColourMixerState.available: Text {
-                                height: Metrics.sub-control-row-height;
-                                text: "Off while the photo is black & white";
-                                color: Palette.muted;
-                                font-size: Metrics.font-sm;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: text;
-                                accessible-id: "develop.color_mixer.off";
-                            }
-                        }
-                        if expanded && row.id == "black_white.red": HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            padding-bottom: Metrics.space-xs;
-                            height: Metrics.widget-row-height + Metrics.space-xs;
-                            Switch {
-                                enabled: root.enabled;
-                                checked: BlackWhiteState.checked;
-                                text: "Black & White";
-                                accessible-id: "develop.black_white.enabled";
-                                accessible-description: "Converts the photo to black and white; its mix sliders show while it is on";
-                                toggled(on) => {
-                                    Commands.run("develop.black_white", on ? "{\"enabled\":true}" : "{\"enabled\":false}");
-                                    BlackWhiteState.checked = BlackWhiteState.on;
+                                // A collapsed Lens heading names what is changed in
+                                // it (#204), as the LUT's names its LUT.
+                                if !expanded && head.heading-id == "lens" && LensState.summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: LensState.summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.lens.summary";
                                 }
-                            }
-                            Dropdown {
-                                focusable: true;
-                                id-prefix: "develop.black_white.filter";
-                                horizontal-stretch: 1;
-                                // Fit beside the button within the panel's width.
-                                min-width: 0px;
-                                enabled: root.enabled;
-                                accessible-label: "Black & White Filter";
-                                accessible-id: "develop.black_white.filter";
-                                labels: BlackWhiteState.filters;
-                                current-index <=> BlackWhiteState.filter-index;
-                                // "Custom" has no id: choosing it changes nothing.
-                                index-selected(index) => {
-                                    if (self.current-index < BlackWhiteState.filter-ids.length) {
-                                        Commands.run("develop.black_white_filter", "{\"filter\":\"" + BlackWhiteState.filter-ids[self.current-index] + "\"}");
+                                // A collapsed Calibration heading names the
+                                // primaries changed (#249).
+                                if !expanded && head.id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: ColourMixerState.calibration-summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.calibration.summary";
+                                }
+                                // A collapsed Colour Grading heading names its
+                                // tinted ranges (#267).
+                                if !expanded && head.id == "color_grading.shadow_hue" && ColourGradingState.summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: ColourGradingState.summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.color_grading.summary";
+                                }
+                                // A collapsed Tone Curve heading names its edited
+                                // curves (#248).
+                                if !expanded && head.id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: ToneCurveState.summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.tone_curve.summary";
+                                }
+                                // A collapsed Effects heading names a changed vignette
+                                // (#189), a painted one's style (#197) and the grain
+                                // (#265).
+                                if !expanded && head.id == "effects.vignette" && VignetteState.summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: VignetteState.summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.effects.summary";
+                                }
+                                // Presence's Detail: Texture ▸ Threshold and Clarity ▸
+                                // Size (#172), on the heading so it costs no head.
+                                if expanded && head.hosts-disclosure >= 0 && head.disclosure-on-heading: DisclosureToggle {
+                                    text: head.disclosure-text;
+                                    shows: head.disclosure-description;
+                                    open: !LayoutState.collapsed[head.hosts-disclosure];
+                                    edited: head.disclosure-edited;
+                                    accessible-id: "develop.section." + head.disclosure-id;
+                                    toggled => {
+                                        Commands.run("develop.section", "{\"section\":\"" + head.disclosure-id + "\"}");
+                                    }
+                                }
+                                if head.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        text: "Update";
+                                        enabled: root.enabled;
+                                        accessible-label: "Update to Current Process";
+                                        accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
+                                        accessible-id: "develop.update_process";
+                                        clicked => { Commands.run("develop.update_process", ""); }
                                     }
                                 }
                             }
-                        }
-                        if expanded && row.id == "lut.strength": HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            padding-bottom: Metrics.space-xs;
-                            height: Metrics.widget-row-height + Metrics.space-xs;
-                            Dropdown {
-                                focusable: true;
-                                id-prefix: "develop.lut.choice";
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                enabled: root.enabled;
-                                accessible-label: "LUT";
-                                accessible-id: "develop.lut.choice";
-                                labels: LutState.names;
-                                current-index <=> LutState.index;
-                                index-selected(index) => {
-                                    if (self.current-index < LutState.ids.length) {
-                                        Commands.run("develop.lut.set", "{\"id\":\"" + LutState.ids[self.current-index] + "\"}");
+                            body := SectionBody {
+                                open: expanded;
+                                if body.mounted: VerticalLayout {
+                                    for offset in span.count: VerticalLayout {
+                                        property <ControlRow> line: root.controls[index + offset];
+                                        spacing: 0px;
+                                        // Lens's groups (#204): Profile corrections, its own row
+                                        // (#92), above Distortion.
+                                        if line.id == "geometry.distortion": LensProfileCheck {
+                                            enabled: root.enabled && LensState.available;
+                                        }
+                                        // A group's sub-heading (#204): Vignetting Correction,
+                                        // which opens its controls, and Post-Crop Vignette,
+                                        // which carries its Detail.
+                                        if line.group-title != "" && line.group-opens >= 0: GroupToggle {
+                                            text: line.group-title;
+                                            description: line.group-description;
+                                            open: !LayoutState.collapsed[line.group-opens];
+                                            summary: line.group-summary;
+                                            edited: line.group-edited;
+                                            hint-width: root.width - 2 * Metrics.space-md;
+                                            accessible-id: "develop.section." + line.group-opens-id;
+                                            hint-id: "develop.group." + line.id + "_hint";
+                                            toggled => {
+                                                Commands.run("develop.section", "{\"section\":\"" + line.group-opens-id + "\"}");
+                                            }
+                                        }
+                                        if line.group-title != "" && line.group-opens < 0: GroupTitle {
+                                            text: line.group-title;
+                                            description: line.group-description;
+                                            hint-width: root.width - 2 * Metrics.space-md;
+                                            accessible-id: "develop.group." + line.id;
+                                            hint-id: "develop.group." + line.id + "_hint";
+                                            if line.hosts-disclosure >= 0 && !line.disclosure-on-heading: DisclosureToggle {
+                                                text: line.disclosure-text;
+                                                shows: line.disclosure-description;
+                                                open: !LayoutState.collapsed[line.hosts-disclosure];
+                                                edited: line.disclosure-edited;
+                                                accessible-id: "develop.section." + line.disclosure-id;
+                                                toggled => {
+                                                    Commands.run("develop.section", "{\"section\":\"" + line.disclosure-id + "\"}");
+                                                }
+                                            }
+                                        }
+                                        // The Tone Curve's editor (#248), above the parametric
+                                        // curve's amounts.
+                                        if line.id == "tone_curve.highlights": ToneCurveEditor {
+                                            enabled: root.enabled;
+                                            histogram: HistogramState.image;
+                                            histogram-ready: HistogramState.ready;
+                                        }
+                                        if line.id == "color_grading.shadow_hue": GradingBar {
+                                            enabled: root.enabled;
+                                        }
+                                        if line.id == "white_balance.temperature": HorizontalLayout {
+                                            spacing: Metrics.space-sm;
+                                            padding-bottom: Metrics.space-xs;
+                                            height: Metrics.widget-row-height + Metrics.space-xs;
+                                            Dropdown {
+                                                focusable: true;
+                                                id-prefix: "develop.white_balance.mode";
+                                                horizontal-stretch: 1;
+                                                enabled: root.enabled;
+                                                accessible-label: "White Balance";
+                                                accessible-id: "develop.white_balance.mode";
+                                                labels: WhiteBalanceState.modes;
+                                                current-index <=> WhiteBalanceState.mode-index;
+                                                index-selected(index) => { WhiteBalanceState.mode-selected(self.current-index); }
+                                            }
+                                            Button {
+                                                focusable: true;
+                                                enabled: root.enabled;
+                                                checkable: true;
+                                                // The app's Button never toggles itself, so this
+                                                // follows W, Esc and a pick (#113).
+                                                checked: WhiteBalanceState.picking;
+                                                text: "Pick";
+                                                accessible-label: "Pick White Balance";
+                                                accessible-id: "develop.white_balance.pick";
+                                                accessible-description: "White balance eyedropper: click a neutral area of the photo (W; Esc cancels)";
+                                                clicked => { WhiteBalanceState.toggle-picker(); }
+                                            }
+                                        }
+                                        // The Colour Mixer's swatch row (#249), atop its
+                                        // disclosure; a black & white photo has no colours
+                                        // to mix.
+                                        if line.id == "color_mixer.red_hue" && line.disclosure >= 0: swatches := SectionBody {
+                                            open: !LayoutState.collapsed[line.disclosure];
+                                            if swatches.mounted && ColourMixerState.available: MixerBar {
+                                                enabled: root.enabled;
+                                            }
+                                            if swatches.mounted && !ColourMixerState.available: Text {
+                                                height: Metrics.sub-control-row-height;
+                                                text: "Off while the photo is black & white";
+                                                color: Palette.muted;
+                                                font-size: Metrics.font-sm;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                accessible-role: text;
+                                                accessible-id: "develop.color_mixer.off";
+                                            }
+                                        }
+                                        if line.id == "black_white.red": HorizontalLayout {
+                                            spacing: Metrics.space-sm;
+                                            padding-bottom: Metrics.space-xs;
+                                            height: Metrics.widget-row-height + Metrics.space-xs;
+                                            Switch {
+                                                enabled: root.enabled;
+                                                checked: BlackWhiteState.checked;
+                                                text: "Black & White";
+                                                accessible-id: "develop.black_white.enabled";
+                                                accessible-description: "Converts the photo to black and white; its mix sliders show while it is on";
+                                                toggled(on) => {
+                                                    Commands.run("develop.black_white", on ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                                                    BlackWhiteState.checked = BlackWhiteState.on;
+                                                }
+                                            }
+                                            Dropdown {
+                                                focusable: true;
+                                                id-prefix: "develop.black_white.filter";
+                                                horizontal-stretch: 1;
+                                                // Fit beside the button within the panel's width.
+                                                min-width: 0px;
+                                                enabled: root.enabled;
+                                                accessible-label: "Black & White Filter";
+                                                accessible-id: "develop.black_white.filter";
+                                                labels: BlackWhiteState.filters;
+                                                current-index <=> BlackWhiteState.filter-index;
+                                                // "Custom" has no id: choosing it changes nothing.
+                                                index-selected(index) => {
+                                                    if (self.current-index < BlackWhiteState.filter-ids.length) {
+                                                        Commands.run("develop.black_white_filter", "{\"filter\":\"" + BlackWhiteState.filter-ids[self.current-index] + "\"}");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if line.id == "lut.strength": HorizontalLayout {
+                                            spacing: Metrics.space-sm;
+                                            padding-bottom: Metrics.space-xs;
+                                            height: Metrics.widget-row-height + Metrics.space-xs;
+                                            Dropdown {
+                                                focusable: true;
+                                                id-prefix: "develop.lut.choice";
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                enabled: root.enabled;
+                                                accessible-label: "LUT";
+                                                accessible-id: "develop.lut.choice";
+                                                labels: LutState.names;
+                                                current-index <=> LutState.index;
+                                                index-selected(index) => {
+                                                    if (self.current-index < LutState.ids.length) {
+                                                        Commands.run("develop.lut.set", "{\"id\":\"" + LutState.ids[self.current-index] + "\"}");
+                                                    }
+                                                }
+                                            }
+                                            Button {
+                                                focusable: true;
+                                                enabled: root.enabled;
+                                                text: "Import…";
+                                                accessible-label: "Import LUT";
+                                                accessible-id: "develop.lut.import";
+                                                accessible-description: "Copies a .cube 3D LUT into the catalog and applies it";
+                                                clicked => { Commands.run("develop.lut.import", ""); }
+                                            }
+                                        }
+                                        if line.id == "lut.strength" && LutState.has-lut: HorizontalLayout {
+                                            spacing: Metrics.space-sm;
+                                            padding-bottom: Metrics.space-xs;
+                                            height: Metrics.widget-row-height + Metrics.space-xs;
+                                            Text {
+                                                width: Metrics.control-label-width;
+                                                text: "Input";
+                                                color: Palette.text;
+                                                font-size: Metrics.font-body;
+                                                vertical-alignment: center;
+                                            }
+                                            Dropdown {
+                                                focusable: true;
+                                                id-prefix: "develop.lut.input";
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                enabled: root.enabled;
+                                                accessible-label: "LUT Input";
+                                                accessible-id: "develop.lut.input";
+                                                accessible-description: "What the LUT expects: display values, or Fujifilm F-Log or F-Log2 from the scene";
+                                                labels: LutState.inputs;
+                                                current-index <=> LutState.input-index;
+                                                index-selected(index) => {
+                                                    if (self.current-index < LutState.input-ids.length) {
+                                                        Commands.run("develop.lut.set", "{\"input\":\"" + LutState.input-ids[self.current-index] + "\"}");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        // The vignette's style heads its Detail disclosure (#197).
+                                        if line.id == "effects.vignette_midpoint" && line.disclosure >= 0: style := SectionBody {
+                                            open: !LayoutState.collapsed[line.disclosure];
+                                            if style.mounted: HorizontalLayout {
+                                                spacing: Metrics.space-sm;
+                                                padding-bottom: Metrics.space-xs;
+                                                height: Metrics.widget-row-height + Metrics.space-xs;
+                                                Text {
+                                                    width: Metrics.control-label-width;
+                                                    text: "Style";
+                                                    color: Palette.text;
+                                                    font-size: Metrics.font-body;
+                                                    vertical-alignment: center;
+                                                }
+                                                Dropdown {
+                                                    focusable: true;
+                                                    id-prefix: "develop.effects.vignette_style";
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    enabled: root.enabled;
+                                                    accessible-label: "Post-Crop Vignette Style";
+                                                    accessible-id: "develop.effects.vignette_style";
+                                                    accessible-description: "Exposure changes the edges' exposure in the scene, before the tone controls; Paint paints them darker or lighter over the finished picture";
+                                                    labels: VignetteState.styles;
+                                                    current-index <=> VignetteState.style-index;
+                                                    index-selected(index) => {
+                                                        if (self.current-index < VignetteState.style-ids.length) {
+                                                            Commands.run("develop.vignette_style", "{\"style\":\"" + VignetteState.style-ids[self.current-index] + "\"}");
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if line.id == "lut.strength" && LutState.missing: Text {
+                                            text: "The LUT file is missing from the catalog, so the photo shows without it. Import the same file again to restore it.";
+                                            color: Palette.danger;
+                                            font-size: Metrics.font-sm;
+                                            wrap: word-wrap;
+                                            accessible-role: text;
+                                            accessible-id: "develop.lut.missing";
+                                        }
+                                        // The mix sliders show while the photo is black and white,
+                                        // so the panel still fits a 13" screen in colour.
+                                        // A sub-control shows while its disclosure is open (#172).
+                                        // The parametric curve's amounts show under it alone.
+                                        if !line.filtered && (line.heading-id != "black_white" || BlackWhiteState.on)
+                                            && (line.heading-id != "lut" || LutState.has-lut)
+                                            && (line.heading-id != "tone_curve" || ToneCurveState.channel == 0)
+                                            && line.disclosure < 0: ControlLine {
+                                            control: line;
+                                            enabled: root.enabled;
+                                            option-drag: root.option-drag;
+                                            latest-process: root.latest-process;
+                                            control-changed(id, value) => { root.control-changed(id, value); }
+                                            control-released(id) => { root.control-released(id); }
+                                            control-reset(id) => { root.control-reset(id); }
+                                        }
+                                        // A disclosure's row grows open and shrinks shut
+                                        // with it.
+                                        if !line.filtered && (line.heading-id != "black_white" || BlackWhiteState.on)
+                                            && (line.heading-id != "lut" || LutState.has-lut)
+                                            && (line.heading-id != "tone_curve" || ToneCurveState.channel == 0)
+                                            && line.disclosure >= 0 && !line.hidden: sub := SectionBody {
+                                            open: !LayoutState.collapsed[line.disclosure];
+                                            if sub.mounted: ControlLine {
+                                                control: line;
+                                                enabled: root.enabled;
+                                                option-drag: root.option-drag;
+                                                latest-process: root.latest-process;
+                                                control-changed(id, value) => { root.control-changed(id, value); }
+                                                control-released(id) => { root.control-released(id); }
+                                                control-reset(id) => { root.control-reset(id); }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            Button {
-                                focusable: true;
-                                enabled: root.enabled;
-                                text: "Import…";
-                                accessible-label: "Import LUT";
-                                accessible-id: "develop.lut.import";
-                                accessible-description: "Copies a .cube 3D LUT into the catalog and applies it";
-                                clicked => { Commands.run("develop.lut.import", ""); }
-                            }
-                        }
-                        if expanded && row.id == "lut.strength" && LutState.has-lut: HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            padding-bottom: Metrics.space-xs;
-                            height: Metrics.widget-row-height + Metrics.space-xs;
-                            Text {
-                                width: Metrics.control-label-width;
-                                text: "Input";
-                                color: Palette.text;
-                                font-size: Metrics.font-body;
-                                vertical-alignment: center;
-                            }
-                            Dropdown {
-                                focusable: true;
-                                id-prefix: "develop.lut.input";
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                enabled: root.enabled;
-                                accessible-label: "LUT Input";
-                                accessible-id: "develop.lut.input";
-                                accessible-description: "What the LUT expects: display values, or Fujifilm F-Log or F-Log2 from the scene";
-                                labels: LutState.inputs;
-                                current-index <=> LutState.input-index;
-                                index-selected(index) => {
-                                    if (self.current-index < LutState.input-ids.length) {
-                                        Commands.run("develop.lut.set", "{\"input\":\"" + LutState.input-ids[self.current-index] + "\"}");
-                                    }
-                                }
-                            }
-                        }
-                        // The vignette's style heads its Detail disclosure (#197).
-                        if expanded && row.id == "effects.vignette_midpoint" && row.disclosure >= 0 && !LayoutState.collapsed[row.disclosure]: HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            padding-bottom: Metrics.space-xs;
-                            height: Metrics.widget-row-height + Metrics.space-xs;
-                            Text {
-                                width: Metrics.control-label-width;
-                                text: "Style";
-                                color: Palette.text;
-                                font-size: Metrics.font-body;
-                                vertical-alignment: center;
-                            }
-                            Dropdown {
-                                focusable: true;
-                                id-prefix: "develop.effects.vignette_style";
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                enabled: root.enabled;
-                                accessible-label: "Post-Crop Vignette Style";
-                                accessible-id: "develop.effects.vignette_style";
-                                accessible-description: "Exposure changes the edges' exposure in the scene, before the tone controls; Paint paints them darker or lighter over the finished picture";
-                                labels: VignetteState.styles;
-                                current-index <=> VignetteState.style-index;
-                                index-selected(index) => {
-                                    if (self.current-index < VignetteState.style-ids.length) {
-                                        Commands.run("develop.vignette_style", "{\"style\":\"" + VignetteState.style-ids[self.current-index] + "\"}");
-                                    }
-                                }
-                            }
-                        }
-                        if expanded && row.id == "lut.strength" && LutState.missing: Text {
-                            text: "The LUT file is missing from the catalog, so the photo shows without it. Import the same file again to restore it.";
-                            color: Palette.danger;
-                            font-size: Metrics.font-sm;
-                            wrap: word-wrap;
-                            accessible-role: text;
-                            accessible-id: "develop.lut.missing";
-                        }
-                        // The mix sliders show while the photo is black and white,
-                        // so the panel still fits a 13" screen in colour.
-                        // A sub-control shows while its disclosure is open (#172).
-                        // The parametric curve's amounts show under it alone.
-                        if expanded && !row.filtered && (row.heading-id != "black_white" || BlackWhiteState.on)
-                            && (row.heading-id != "lut" || LutState.has-lut)
-                            && (row.heading-id != "tone_curve" || ToneCurveState.channel == 0)
-                            && (row.disclosure < 0 || (!row.hidden && !LayoutState.collapsed[row.disclosure])): ControlLine {
-                            control: row;
-                            enabled: root.enabled;
-                            option-drag: root.option-drag;
-                            latest-process: root.latest-process;
-                            control-changed(id, value) => { root.control-changed(id, value); }
-                            control-released(id) => { root.control-released(id); }
-                            control-reset(id) => { root.control-reset(id); }
                         }
                     }
 
@@ -1496,11 +1500,12 @@ export component DevelopPanel inherits Rectangle {
                             spacing: Metrics.space-xs;
                             Text {
                                 horizontal-stretch: 1;
-                                height: Metrics.section-heading-height;
+                                height: Metrics.group-heading-height;
                                 text: row.section;
                                 color: Palette.muted;
                                 font-size: Metrics.font-sm;
                                 font-weight: Metrics.weight-strong;
+                                letter-spacing: Metrics.heading-tracking;
                                 vertical-alignment: center;
                                 accessible-role: text;
                                 accessible-label: row.section;
