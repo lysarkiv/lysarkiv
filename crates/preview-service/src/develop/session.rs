@@ -1284,7 +1284,7 @@ impl DevelopView {
     /// The vignettes the final pass applies to the frame on screen: the
     /// lens correction over the developed frame and the post-crop vignette
     /// over the output's screen rectangle, with the falloff view's field
-    /// present at any amount.
+    /// present at any amount, and the photo's grain (#265).
     pub fn vignettes(&self) -> Vignettes {
         let Some(opened) = self.opened.as_ref() else {
             return Vignettes::OFF;
@@ -1292,10 +1292,12 @@ impl DevelopView {
         let (width, height) = opened.pyramid.developed_size();
         let stored = (f64::from(width), f64::from(height));
         let clip = self.output_clip();
-        let mut vignettes = self
-            .params
-            .final_pass
-            .vignettes(stored, opened.orientation, clip);
+        let mut vignettes = self.params.final_pass.vignettes(
+            stored,
+            opened.orientation,
+            clip,
+            opened.metadata.grain_seed(),
+        );
         vignettes.preview = self.falloff_preview();
         if vignettes.preview == FalloffPreview::Off
             && let Some(overlay) = self.mask_overlay

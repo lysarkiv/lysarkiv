@@ -10414,6 +10414,115 @@ fn defringe_group_command_and_inspect_follow_the_photo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Effects ▸ Grain (#265): its group's sub-heading, closed by default,
+/// opens three compact rows named for themselves with full accessible
+/// labels; closed, the group lights and names its Amount, and the
+/// collapsed Effects heading names the grain beside the vignette.
+#[test]
+fn grain_group_opens_its_rows_and_the_effects_heading_names_it() {
+    use crate::control::widgets;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-grain-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let section = |id: &str, expanded: bool| {
+        commands
+            .execute(
+                "develop.section",
+                &serde_json::json!({ "section": id, "expanded": expanded }),
+            )
+            .expect(id);
+    };
+
+    section("effects", true);
+    ui.render();
+    let group = scroll_panel_to(&mut ui, "develop.section.effects_grain").to_json();
+    assert_eq!(
+        (&group["role"], &group["label"], &group["expanded"]),
+        (&"button".into(), &"Grain".into(), &false.into()),
+        "{group}"
+    );
+    assert!(widgets::find(&ui.app, "slider.effects.grain_amount").is_err());
+    section("effects_grain", true);
+    ui.render();
+    for (id, label) in [
+        ("slider.effects.grain_amount", "Grain Amount"),
+        ("slider.effects.grain_size", "Grain Size"),
+        ("slider.effects.grain_roughness", "Grain Roughness"),
+    ] {
+        let slider = scroll_panel_to(&mut ui, id).to_json();
+        assert_eq!(
+            (&slider["role"], &slider["label"]),
+            (&"slider".into(), &label.into()),
+            "{slider}"
+        );
+        assert_eq!(
+            (&slider["minimum"], &slider["maximum"]),
+            (&0.0.into(), &100.0.into()),
+            "{slider}"
+        );
+    }
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    let steps = ui.steps().0;
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ "effects.grain_amount": 35.0, "effects.grain_size": 60.0 }),
+        )
+        .expect("set");
+    ui.render();
+    assert_eq!(ui.steps().0, steps + 1, "one step");
+    let grain = ui
+        .editor
+        .edits
+        .borrow()
+        .document()
+        .live()
+        .adjustments
+        .effects
+        .grain();
+    assert_eq!(
+        (grain.amount, grain.size, grain.roughness),
+        (35.0, 60.0, 50.0)
+    );
+    section("effects_grain", false);
+    ui.render();
+    let group = scroll_panel_to(&mut ui, "develop.section.effects_grain").to_json();
+    assert!(
+        group["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("(changed)")),
+        "{group}"
+    );
+    section("effects", false);
+    ui.render();
+    let summary = widgets::find(&ui.app, "develop.effects.summary").expect("summary");
+    assert_eq!(
+        summary.to_json()["label"],
+        "Grain 35",
+        "{}",
+        summary.to_json()
+    );
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ "effects.grain_amount": 0.0 }),
+        )
+        .expect("set");
+    ui.render();
+    assert!(widgets::find(&ui.app, "develop.effects.summary").is_err());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Masked local adjustments by command (#198): `develop.mask.add`, `set`,
 /// `shape` and `remove` each make one named undo step on the last mask (or
 /// the one given), parameters of the other kind and missing masks are

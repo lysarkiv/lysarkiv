@@ -41,9 +41,9 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    CameraProfile, ClarityBase, ClarityPlacement, ColourGrading, DefringeKernel, LocalDetail,
-    LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage, RasterKey, SourceMap,
-    SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
+    CameraProfile, ClarityBase, ClarityPlacement, ColourGrading, DefringeKernel, GrainPlan,
+    GrainPlans, LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage,
+    RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -81,7 +81,8 @@ const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// The frame uniform: 25 vec4s of parameters, then the masks and the
 /// Masks tool's overlay (#198), then Calibration and the Colour Mixer
 /// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
-/// its table, then the camera profile (#254), then Colour Grading (#267).
+/// its table, then the camera profile (#254), then Colour Grading (#267),
+/// then film grain (#265).
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
@@ -89,7 +90,8 @@ const FRAME_BYTES: u64 = 400
         + 4
         + image_domain::CURVE_UNIFORM_LEN
         + image_domain::PROFILE_UNIFORM_LEN
-        + image_domain::GRADING_UNIFORM_LEN) as u64;
+        + image_domain::GRADING_UNIFORM_LEN
+        + image_domain::GRAIN_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// Where Calibration and the Colour Mixer (#249) start, in floats.
@@ -100,6 +102,8 @@ const CURVES_AT: usize = COLOUR_AT + image_domain::COLOUR_UNIFORM_LEN;
 const PROFILE_AT: usize = CURVES_AT + 4 + image_domain::CURVE_UNIFORM_LEN;
 /// Where Colour Grading (#267) starts in the frame uniform, in floats.
 const GRADING_AT: usize = PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN;
+/// Where film grain (#265) starts in the frame uniform, in floats.
+const GRAIN_AT: usize = GRADING_AT + image_domain::GRADING_UNIFORM_LEN;
 /// Camera profiles' tables (#254) kept on the GPU, by profile.
 const PROFILE_TEXTURES: usize = 2;
 /// LUT tables (#81) kept on the GPU, by table.
@@ -293,6 +297,30 @@ impl ComposeView {
                     .scale_at((x0 + (x1 - x0) * u, y0 + (y1 - y0) * v))
             })
             .fold(0.0_f64, f64::max)
+    }
+
+    /// The grain (#265) for this view's pixels, each planned for its own
+    /// footprint, the map's local scale at its centre: one number under an
+    /// affine map, and through a warp each pixel's, so the grain at a
+    /// stored point never depends on the rest of the view (a pan keeps it)
+    /// and a 1:1 view of a warp shows the export's grain.
+    pub fn grain_plans(&self) -> Option<GrainPlans> {
+        self.vignettes.grain_plans(self.grain_footprint())
+    }
+
+    /// The grain's plan at the screen pixel centred on `centre`, as the
+    /// shader plans it.
+    pub fn grain_plan_at(&self, centre: (f64, f64)) -> Option<GrainPlan> {
+        self.grain_plans()
+            .map(|grain| grain.at(|| self.screen_to_stored.scale_at(centre)))
+    }
+
+    /// The footprint every pixel shares under an affine map; `None`
+    /// through a warp, where each pixel has its own.
+    pub fn grain_footprint(&self) -> Option<f64> {
+        self.screen_to_stored
+            .affine()
+            .map(|_| self.screen_to_stored.scale_at((0.0, 0.0)))
     }
 
     /// The shader's frame map: the affine rows, then the warp's homography,
@@ -2370,6 +2398,10 @@ impl TiledCompositor {
             frame[GRADING_AT..GRADING_AT + image_domain::GRADING_UNIFORM_LEN]
                 .copy_from_slice(&grading.prepare().uniform());
         }
+        if let Some(grain) = view.vignettes.grain_field() {
+            frame[GRAIN_AT..GRAIN_AT + image_domain::GRAIN_UNIFORM_LEN]
+                .copy_from_slice(&grain.uniform(view.grain_footprint()));
+        }
         let profile_view = view
             .profile
             .map(|profile| self.profile_view(profile.profile.profile()));
@@ -3274,6 +3306,7 @@ fn compose_reference_rows(
     let prepared = view.tone.prepare();
     let curves = view.curves.map(|curves| curves.table());
     let grading = view.grading.map(|grading| grading.prepare());
+    let grain = view.grain_plans();
     for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -3356,6 +3389,12 @@ fn compose_reference_rows(
                 );
                 if let Some(vignette) = view.vignettes.post_crop {
                     shown = vignette.apply_display(shown, centre);
+                }
+                if let (Some(grain), Some(stored)) = (&grain, stored) {
+                    // As `grain_plan_at`, with the view's plans made once.
+                    shown = grain
+                        .at(|| view.screen_to_stored.scale_at(centre))
+                        .apply(shown, stored);
                 }
                 if let (Some(overlay), Some(stored)) = (view.vignettes.overlay, stored) {
                     shown = overlay.apply(shown, stored, scene);

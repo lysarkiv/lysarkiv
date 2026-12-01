@@ -18,10 +18,10 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_camera_profile_dirs, apply_curve, apply_curve_splits, apply_grade, apply_lut,
-    apply_lut_input, apply_preset_file, apply_profile, apply_vignette_style, apply_white_balance,
-    parse_crop, parse_frame, parse_mask, parse_mask_component, parse_rotation, parse_spot,
-    parse_straighten, profile_warning, render_scaled_with, write_png,
+    apply_camera_profile_dirs, apply_curve, apply_curve_splits, apply_grade, apply_grain,
+    apply_lut, apply_lut_input, apply_preset_file, apply_profile, apply_vignette_style,
+    apply_white_balance, parse_crop, parse_frame, parse_mask, parse_mask_component, parse_rotation,
+    parse_spot, parse_straighten, profile_warning, render_scaled_with, write_png,
 };
 
 const RENDER_USAGE: &str = "\
@@ -91,6 +91,10 @@ Common options:
                        controls, rolling highlights off below white;
                        highlights spares them from darkening) or paint
                        (darkens or lightens the finished picture)
+      --grain A[,S[,R]]
+                       Film grain: Amount, and optionally Size (kept, 25 by
+                       default) and Roughness (kept, 50 by default), 0..100 as in
+                       Lightroom; 0 turns it off
       --curve C=X:Y,X:Y,...
                        Tone Curve point curve for channel C (rgb, red,
                        green or blue), points in 0..255 as in Lightroom;
@@ -379,6 +383,10 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (_, "--vignette-style") => {
                 apply_vignette_style(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--grain") => {
+                apply_grain(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
             (_, "--curve") => {

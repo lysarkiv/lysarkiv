@@ -17,7 +17,8 @@
 // vignette and their tone edits to the tone controls, per pixel. A camera
 // profile (#254, profile.wgsl, prepended) maps the scene before exposure and
 // adds its look and tone curve to the display step. The Tone Curve (#248)
-// and Colour Grading (#267) follow on the display values.
+// and Colour Grading (#267) follow on the display values. Film grain (#265)
+// is last before the Masks tool's overlay, on the encoded values.
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -98,6 +99,145 @@ struct Frame {
     // Colour Grading (#267, `image_domain::PreparedGrading::uniform`), on
     // when grading[3].w is 1
     grading: array<vec4<f32>, 4>,
+    // Film grain (#265, `image_domain::GrainField::uniform`): [strength,
+    // pitch, roughness, footprint (0: each pixel's own)], [seed low, seed
+    // high, on, 0]; off when grain[1].z is 0
+    grain: array<vec4<f32>, 2>,
+}
+
+// Film grain (#265): the port of `image_domain::GrainPlan`. MurmurHash3's
+// 32-bit finaliser (public domain).
+fn grain_mix(input: u32) -> u32 {
+    var hash = input;
+    hash = hash ^ (hash >> 16u);
+    hash = hash * 0x85ebca6bu;
+    hash = hash ^ (hash >> 13u);
+    hash = hash * 0xc2b2ae35u;
+    return hash ^ (hash >> 16u);
+}
+
+// The lattice value at node (x, y): uniform in [-1, 1), exact in f32.
+fn grain_value(x: i32, y: i32, seed: u32) -> f32 {
+    let hash = grain_mix(seed ^ (bitcast<u32>(x) * 0x8da6b343u) ^ (bitcast<u32>(y) * 0xd8163841u));
+    return f32(hash >> 8u) * (2.0 / 16777216.0) - 1.0;
+}
+
+// The quadratic B-spline's weights of the nodes before, at and after the
+// nearest one.
+fn grain_weights(t: f32) -> vec3<f32> {
+    let centre = t - 0.5;
+    return vec3<f32>((1.0 - t) * (1.0 - t) * 0.5, 0.75 - centre * centre, t * t * 0.5);
+}
+
+// One lattice's smoothed, unit-variance value noise at a stored point.
+fn grain_lattice(stored: vec2<f32>, pitch: f32, seed: u32) -> f32 {
+    let shifted = stored / pitch + vec2<f32>(0.5);
+    let node = floor(shifted);
+    let t = shifted - node;
+    let x = i32(node.x);
+    let y = i32(node.y);
+    let wx = grain_weights(t.x);
+    let wy = grain_weights(t.y);
+    var sum = 0.0;
+    for (var row = 0; row < 3; row = row + 1) {
+        var along = 0.0;
+        for (var column = 0; column < 3; column = column + 1) {
+            along = along + wx[column] * grain_value(x + column - 1, y + row - 1, seed);
+        }
+        sum = sum + wy[row] * along;
+    }
+    return sum * 1.7320508 / sqrt(dot(wx, wx) * dot(wy, wy));
+}
+
+// One lattice's own seed (`image_domain::Lattice::new`).
+fn grain_seed(seed: u32, octave: u32, level: u32) -> u32 {
+    return grain_mix(seed ^ grain_mix(octave * 64u + level + 1u));
+}
+
+// The RMS of a lattice of `pitch` averaged over pixels `footprint` stored
+// pixels wide, relative to the 1:1 field's (`image_domain::grain::minified`).
+fn grain_minified(pitch: f32, footprint: f32) -> f32 {
+    if footprint <= 1.0 {
+        return 1.0;
+    }
+    let at = pow(1.0 + pow(footprint / pitch / 1.7, 1.8), -1.0 / 1.8);
+    let one = pow(1.0 + pow(1.0 / pitch / 1.7, 1.8), -1.0 / 1.8);
+    return at / one;
+}
+
+// The grain's noise at a stored point for pixels `footprint` stored pixels
+// wide: the port of `image_domain::GrainField::plan` and
+// `GrainPlan::noise_at`.
+fn grain_noise(stored: vec2<f32>, footprint_in: f32) -> f32 {
+    var footprint = footprint_in;
+    if !(footprint > 0.0) {
+        footprint = 1.0;
+    }
+    let pitch = frame.grain[0].y;
+    let rough = frame.grain[0].z;
+    let seed = u32(frame.grain[1].x) | (u32(frame.grain[1].y) << 16u);
+    let mix = sqrt(1.0 + rough * rough);
+    var noise = 0.0;
+    for (var octave = 0u; octave < 2u; octave = octave + 1u) {
+        let lattice_pitch = pitch * f32(1u << octave);
+        var weight = 1.0;
+        if octave == 1u {
+            weight = rough;
+        }
+        if weight <= 0.0 {
+            continue;
+        }
+        weight = weight / mix * grain_minified(lattice_pitch, footprint);
+        if footprint <= lattice_pitch {
+            noise = noise + weight * grain_lattice(stored, lattice_pitch, grain_seed(seed, octave, 0u));
+            continue;
+        }
+        let level = min(log2(footprint / lattice_pitch), 12.0);
+        let below = floor(level);
+        let t = level - below;
+        let blend = sqrt((1.0 - t) * (1.0 - t) + t * t);
+        let below_level = u32(below);
+        noise = noise + weight * (1.0 - t) / blend * grain_lattice(
+            stored,
+            lattice_pitch * exp2(below),
+            grain_seed(seed, octave, below_level),
+        );
+        noise = noise + weight * t / blend * grain_lattice(
+            stored,
+            lattice_pitch * exp2(below + 1.0),
+            grain_seed(seed, octave, below_level + 1u),
+        );
+    }
+    return noise;
+}
+
+// A pixel's footprint in stored pixels: the local scale √|det J| of the
+// map at its centre, by central differences half a pixel either side
+// (`image_domain::SourceMap::scale_at`); 0 where the map has no source.
+fn grain_footprint(screen: vec2<f32>) -> f32 {
+    let x1 = stored_at(screen + vec2<f32>(0.5, 0.0));
+    let x0 = stored_at(screen - vec2<f32>(0.5, 0.0));
+    let y1 = stored_at(screen + vec2<f32>(0.0, 0.5));
+    let y0 = stored_at(screen - vec2<f32>(0.0, 0.5));
+    if x1.x <= OUTSIDE.x || x0.x <= OUTSIDE.x || y1.x <= OUTSIDE.x || y0.x <= OUTSIDE.x {
+        return 0.0;
+    }
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    return sqrt(abs(dx.x * dy.y - dy.x * dx.y));
+}
+
+// The grain on encoded display values: one offset on every channel, at
+// full strength on mid grey and fading towards black and white.
+fn grain(shown: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
+    var footprint = frame.grain[0].w;
+    if footprint == 0.0 {
+        footprint = grain_footprint(screen);
+    }
+    let noise = grain_noise(stored_at(screen), footprint);
+    let luma = clamp(dot(shown, LUMINANCE), 0.0, 1.0);
+    let offset = frame.grain[0].x * sqrt(max(4.0 * luma * (1.0 - luma), 0.0)) * noise;
+    return clamp(shown + vec3<f32>(offset), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // One channel of the Tone Curve: the table's column `channel`,
@@ -535,6 +675,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     if frame.vignette_c.w != 0.0 && !vignetted_scene {
         shown = vignetted(shown, vignette_mask(input.position.xy));
+    }
+    if frame.grain[1].z != 0.0 {
+        shown = grain(shown, input.position.xy);
     }
     if frame.overlay_tint.w != 0.0 {
         let weight = overlay_weight(stored_at(input.position.xy), scene) * frame.overlay_tint.w;

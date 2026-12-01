@@ -34,7 +34,6 @@ pub enum Tool {
     /// XMP looks on top of a camera profile. DCP camera profiles
     /// (`CameraProfile`) are carried (#254).
     CreativeProfiles,
-    Grain,
     Dehaze,
     NoiseReduction,
     AutoTone,
@@ -45,7 +44,6 @@ impl Tool {
     pub const fn label(self) -> &'static str {
         match self {
             Self::CreativeProfiles => "Creative profiles (Look)",
-            Self::Grain => "Grain",
             Self::Dehaze => "Dehaze",
             Self::NoiseReduction => "Noise reduction",
             Self::AutoTone => "Auto tone",
@@ -252,6 +250,8 @@ const SAME_SCALE: &[(&str, &str)] = &[
         "PostCropVignetteHighlightContrast",
         "effects.vignette_highlights",
     ),
+    ("GrainAmount", "effects.grain_amount"),
+    ("GrainSize", "effects.grain_size"),
 ];
 
 /// Fields carried onto one control whose definition differs, and how.
@@ -280,6 +280,11 @@ const APPROXIMATE: &[(&str, &str, &str)] = &[
         "PerspectiveHorizontal",
         "geometry.perspective_horizontal",
         "carried as is; PWL's own perspective model",
+    ),
+    (
+        "GrainFrequency",
+        "effects.grain_roughness",
+        "carried as Grain Roughness, the slider it is",
     ),
 ];
 
@@ -836,10 +841,6 @@ impl Builder<'_> {
                 Skip::Unsupported("Lightroom's hue range is on another scale"),
                 neutral_number(*neutral),
             );
-        }
-        if field.starts_with("Grain") {
-            let neutral = field == "GrainAmount" && off() || self.is_zero("GrainAmount");
-            return skip(Skip::MissingTool(Tool::Grain), neutral);
         }
         match field {
             "Dehaze" => return skip(Skip::MissingTool(Tool::Dehaze), off()),

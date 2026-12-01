@@ -4,7 +4,7 @@ use std::fmt;
 
 use image_domain::{
     BlackWhite, BlackWhiteFilter, Calibration, ColourGrading, ColourMixer, DefringeControls,
-    EditParameters, ExposureEv, Geometry, GradeRange, LensVignetting, LookLut, LutInput,
+    EditParameters, ExposureEv, Geometry, GradeRange, Grain, LensVignetting, LookLut, LutInput,
     PostCropVignette, PresenceControls, ProcessVersion, ProfileChoice, SharpeningControls, Spot,
     Spots, TemperatureTint, ToneAdjustments, VignetteStyle, WhiteBalance, WhiteBalancePreset,
 };
@@ -166,6 +166,13 @@ use crate::tone_curve::ToneCurveAdjustments;
 ///   not load these documents, since dropping the profile would change the
 ///   picture. Schema 20 documents migrate unchanged, without a profile (a
 ///   stray `profile` is dropped); no profile is not written, so documents
+///   keep their shape (and their render keys).
+/// - 22: adds film grain (#265), `adjustments.effects.{grain_amount,
+///   grain_size,grain_roughness}` (every process, see
+///   [`EffectsAdjustments`]). Older builds must not load these documents,
+///   since dropping the grain would change the picture. Schema 21
+///   documents migrate unchanged, without grain (a stray `grain_*` in
+///   `effects` is dropped); the defaults are not written, so documents
 ///   keep their shape (and their render keys).
 /// - 23: adds Colour Grading (#267),
 ///   `adjustments.color_grading.{shadow,midtone,highlight,global}_{hue,
@@ -1210,9 +1217,9 @@ fn is_default_lens_roundness(value: &f32) -> bool {
 }
 
 /// The Effects section (#189): the creative post-crop vignette, relative
-/// to the cropped frame, under every process. Off (an amount of 0) by
-/// default. See [`PostCropVignette`] for what each control does. Film
-/// grain (#188) is to join it here.
+/// to the cropped frame, and film grain (#265), under every process. Both
+/// are off (an amount of 0) by default. See [`PostCropVignette`] and
+/// [`Grain`] for what each control does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EffectsAdjustments {
@@ -1235,6 +1242,15 @@ pub struct EffectsAdjustments {
     /// default, not written) or #189's display-referred paint.
     #[serde(skip_serializing_if = "is_default_vignette_style")]
     pub vignette_style: VignetteStyle,
+    /// Film grain (#265): `0..=100`, none at 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub grain_amount: f32,
+    /// `0..=100`: the grain's size, 25 by default.
+    #[serde(skip_serializing_if = "is_default_grain_size")]
+    pub grain_size: f32,
+    /// `0..=100`: how irregular (clumped) the grain is, 50 by default.
+    #[serde(skip_serializing_if = "is_default_grain_roughness")]
+    pub grain_roughness: f32,
 }
 
 impl Default for EffectsAdjustments {
@@ -1247,6 +1263,11 @@ impl Default for EffectsAdjustments {
             highlights,
             style,
         } = PostCropVignette::OFF;
+        let Grain {
+            amount: grain_amount,
+            size: grain_size,
+            roughness: grain_roughness,
+        } = Grain::OFF;
         Self {
             vignette: amount,
             vignette_midpoint: midpoint,
@@ -1254,6 +1275,9 @@ impl Default for EffectsAdjustments {
             vignette_feather: feather,
             vignette_highlights: highlights,
             vignette_style: style,
+            grain_amount,
+            grain_size,
+            grain_roughness,
         }
     }
 }
@@ -1274,6 +1298,23 @@ impl EffectsAdjustments {
             style: self.vignette_style,
         }
     }
+
+    /// The render-facing film grain (#265).
+    pub fn grain(&self) -> Grain {
+        Grain {
+            amount: self.grain_amount,
+            size: self.grain_size,
+            roughness: self.grain_roughness,
+        }
+    }
+}
+
+fn is_default_grain_size(value: &f32) -> bool {
+    *value == Grain::OFF.size
+}
+
+fn is_default_grain_roughness(value: &f32) -> bool {
+    *value == Grain::OFF.roughness
 }
 
 fn is_default_vignette_midpoint(value: &f32) -> bool {
@@ -1482,6 +1523,9 @@ impl DevelopSettings {
         if found <= 20 {
             value = migrate_20_to_21(value);
         }
+        if found <= 21 {
+            value = migrate_21_to_22(value);
+        }
         if found <= 22 {
             value = migrate_22_to_23(value);
         }
@@ -1540,6 +1584,7 @@ impl DevelopSettings {
         .with_lens_vignetting(self.adjustments.lens.vignetting())
         .with_defringe(self.adjustments.lens.defringe())
         .with_post_crop_vignette(self.adjustments.effects.vignette())
+        .with_grain(self.adjustments.effects.grain())
         .with_masks(local_masks(&self.adjustments.masks))
         .with_profile(self.adjustments.profile.choice()))
     }
@@ -1968,9 +2013,23 @@ fn migrate_20_to_21(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 21 → 22 adds film grain (#265), none when absent. A stray
+/// `grain_*` in `effects` that schema 21 ignored is dropped rather than
+/// given meaning.
+fn migrate_21_to_22(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(effects) = value
+        .get_mut("adjustments")
+        .and_then(|adjustments| adjustments.get_mut("effects"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        effects.retain(|key, _| !key.starts_with("grain_"));
+    }
+    value["schema_version"] = 22.into();
+    value
+}
+
 /// Schema 22 → 23 adds Colour Grading (#267), neutral when absent; a stray
-/// `color_grading` that older schemas ignored is dropped. (Schema 21
-/// documents take this step too: 22 is film grain, #265.)
+/// `color_grading` that older schemas ignored is dropped.
 fn migrate_22_to_23(mut value: serde_json::Value) -> serde_json::Value {
     if let Some(adjustments) = value
         .get_mut("adjustments")
@@ -3693,6 +3752,75 @@ mod tests {
         assert_eq!(
             migrated.encode(),
             r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0}}}"#
+        );
+    }
+
+    /// Film grain (#265, schema 22) is pinned, omitted at its defaults (so
+    /// documents and render keys keep their shape), reaches the render,
+    /// is dropped from schema 21 documents, which had none, and is clamped
+    /// into range.
+    #[test]
+    fn grain_is_pinned_omitted_at_defaults_and_migrates_from_schema_21() {
+        let mut settings = DevelopSettings::default();
+        let plain = settings.encode();
+        let plain_key = settings.render_key();
+        settings.adjustments.effects.grain_amount = 35.0;
+        settings.adjustments.effects.grain_roughness = 70.0;
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"grain_amount":35.0,"grain_roughness":70.0}}}"#
+        );
+        assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
+        assert_ne!(settings.render_key(), plain_key);
+        let edits = settings.to_edit_parameters().expect("edits");
+        assert_eq!(
+            edits.grain,
+            Grain {
+                amount: 35.0,
+                size: 25.0,
+                roughness: 70.0
+            }
+        );
+
+        // Size and Roughness alone, without an amount, are written (they
+        // are the user's) but render nothing.
+        settings.adjustments.effects.grain_amount = 0.0;
+        assert!(
+            !settings
+                .to_edit_parameters()
+                .expect("edits")
+                .grain
+                .is_active()
+        );
+        settings.adjustments.effects = EffectsAdjustments::default();
+        assert_eq!(settings.encode(), plain);
+        assert_eq!(settings.render_key(), plain_key);
+
+        // Schema 21 had no grain: stray values are dropped, the rest of
+        // Effects is kept.
+        let schema_21 = r#"{"schema_version":21,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette":-30.0,"grain_amount":60,"grain_size":10}}}"#;
+        let migrated = DevelopSettings::decode(schema_21).expect("migrate 21");
+        assert_eq!(
+            migrated.encode(),
+            r#"{"schema_version":23,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"vignette":-30.0}}}"#
+        );
+        let only_grain = r#"{"schema_version":21,"process_version":13,"adjustments":{"light":{"exposure_ev":0.0},"effects":{"grain_amount":60}}}"#;
+        let migrated = DevelopSettings::decode(only_grain).expect("migrate 21");
+        assert_eq!(migrated.encode(), plain);
+        assert_eq!(migrated.render_key(), plain_key);
+
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":22,"adjustments":{"effects":{"grain_amount":250,"grain_size":-5,"grain_roughness":101}}}"#,
+        )
+        .expect("clamps");
+        assert_eq!(
+            clamped.adjustments.effects.grain(),
+            Grain {
+                amount: 100.0,
+                size: 0.0,
+                roughness: 100.0
+            }
         );
     }
 

@@ -48,7 +48,7 @@
 //! source key can mix processes.
 
 use image_domain::{
-    ColourGrading, EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits,
+    ColourGrading, EditParameters, FalloffPreview, Grain, LensVignetting, LocalDetail, LocalEdits,
     LocalMasks, LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls,
     ProcessVersion, ProfileStage, RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook,
     SpatialPreview, TemperatureTint, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
@@ -444,6 +444,10 @@ pub struct FinalParams {
     /// to the cropped frame; `None` at an amount of 0. Like the LUT it does
     /// not depend on the process.
     pub post_crop_vignette: Option<PostCropVignette>,
+    /// Effects ▸ Grain (#265), on display values after the Tone Curve and
+    /// the painted vignette, in the developed frame; `None` at an Amount of
+    /// 0. Like the LUT it does not depend on the process.
+    pub grain: Option<Grain>,
     /// Masked local adjustments (#198) in the as-shot frame, under every
     /// process; [`LocalMasks::NONE`] (or masks without an edit) renders
     /// exactly as without them. Position-only, so they never key a stage.
@@ -463,12 +467,14 @@ impl FinalParams {
     /// coordinates the final pass is evaluated in (`None`: no post-crop
     /// vignette, as in the crop tool). The local masks (#198) are resolved
     /// from the as-shot frame (`stored` under `orientation`) into the
-    /// stored frame.
+    /// stored frame. The grain (#265) is the photo's: `grain_seed` is its
+    /// identity (`raw_loader::CameraMetadata::grain_seed`).
     pub fn vignettes(
         &self,
         stored: (f64, f64),
         orientation: crate::Orientation,
         frame: Option<[f64; 4]>,
+        grain_seed: u32,
     ) -> Vignettes {
         Vignettes {
             lens: self
@@ -491,6 +497,7 @@ impl FinalParams {
             },
             preview: FalloffPreview::Off,
             overlay: None,
+            grain: self.grain.and_then(|grain| grain.field(grain_seed)),
         }
     }
 }
@@ -508,6 +515,11 @@ fn final_masks(edits: &EditParameters) -> LocalMasks {
 /// The post-crop vignette every process applies, when it is on.
 fn post_crop_vignette(edits: EditParameters) -> Option<PostCropVignette> {
     Some(edits.post_crop_vignette).filter(PostCropVignette::is_active)
+}
+
+/// The grain every process applies, when it is on.
+fn grain(edits: EditParameters) -> Option<Grain> {
+    Some(edits.grain).filter(Grain::is_active)
 }
 
 /// Every stage's parameters for one edit state.
@@ -540,6 +552,7 @@ impl StageParams {
                     grading: edits.grading.active(),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
+                    grain: grain(edits),
                     masks: final_masks(&edits),
                     profile: None,
                 },
@@ -561,6 +574,7 @@ impl StageParams {
                     grading: edits.grading.active(),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
+                    grain: grain(edits),
                     masks: final_masks(&edits),
                     profile: None,
                 },
@@ -585,6 +599,7 @@ impl StageParams {
                         grading: edits.grading.active(),
                         lens_vignetting: None,
                         post_crop_vignette: post_crop_vignette(edits),
+                        grain: grain(edits),
                         masks: final_masks(&edits),
                         profile: None,
                     },
@@ -619,6 +634,7 @@ impl StageParams {
                         grading: edits.grading.active(),
                         lens_vignetting,
                         post_crop_vignette: post_crop_vignette(edits),
+                        grain: grain(edits),
                         masks: final_masks(&edits),
                         profile: None,
                     },
@@ -646,6 +662,7 @@ impl StageParams {
             grading: None,
             lens_vignetting: None,
             post_crop_vignette: None,
+            grain: None,
             masks: LocalMasks::NONE,
             profile: None,
         };
@@ -1159,7 +1176,7 @@ mod tests {
         });
         let stored = (6000.0, 4000.0);
         let orientation = Orientation::from_exif(6);
-        let vignettes = stages.final_pass.vignettes(stored, orientation, None);
+        let vignettes = stages.final_pass.vignettes(stored, orientation, None, 0);
         let detail = stages.spatial.detail_fields(stored, orientation);
         assert!(vignettes.lens.is_some() && vignettes.lens == detail.scene.lens);
         let plane = stages

@@ -110,6 +110,8 @@ pub const COLOR_MIXER: &str = "color_mixer";
 /// The disclosure on Effects ▸ Post-Crop Vignette's sub-heading that shows
 /// the vignette's style and shape.
 pub const EFFECTS_DETAIL: &str = "effects_detail";
+/// Effects ▸ Grain (#265): the disclosure its group's sub-heading opens.
+pub const EFFECTS_GRAIN: &str = "effects_grain";
 
 /// A heading's disclosure: compact rows a heading shows or hides, which
 /// cost the panel no row while closed.
@@ -142,7 +144,7 @@ pub struct PanelGroup {
     pub opens: Option<&'static str>,
 }
 
-pub const GROUPS: [PanelGroup; 7] = [
+pub const GROUPS: [PanelGroup; 8] = [
     PanelGroup {
         first: ControlId::LENS_VIGNETTING,
         title: "Vignetting Correction",
@@ -167,6 +169,14 @@ pub const GROUPS: [PanelGroup; 7] = [
         description: "A creative vignette: darkens or lightens the edges of the cropped picture \
                       and follows the crop",
         opens: None,
+    },
+    PanelGroup {
+        first: ControlId::GRAIN_AMOUNT,
+        title: "Grain",
+        description: "Film grain on the finished picture, strongest in the mid-tones: Size makes \
+                      it coarser, Roughness more irregular. It is fixed to the photo, so 1:1 \
+                      shows the export's grain and smaller views a finer, weaker version of it",
+        opens: Some(EFFECTS_GRAIN),
     },
     // Calibration's Shadows and primaries (#249), as Lightroom's panel
     // names them.
@@ -259,7 +269,7 @@ fn on_heading(disclosure: &Disclosure) -> bool {
     disclosure.id == PRESENCE_DETAIL || disclosure.id == COLOR_MIXER
 }
 
-pub const DISCLOSURES: [Disclosure; 5] = [
+pub const DISCLOSURES: [Disclosure; 6] = [
     Disclosure {
         id: PRESENCE_DETAIL,
         host: "presence",
@@ -292,7 +302,17 @@ pub const DISCLOSURES: [Disclosure; 5] = [
         label: "Effects Detail",
         text: "Detail",
         shows: "the post-crop vignette's Style, Midpoint, Roundness, Feather and Highlights",
-        members: |spec| spec.section == Section::Effects && spec.id != ControlId::VIGNETTE,
+        members: |spec| {
+            spec.section == Section::Effects && spec.id != ControlId::VIGNETTE && !spec.is_grain()
+        },
+    },
+    Disclosure {
+        id: EFFECTS_GRAIN,
+        host: "effects",
+        label: "Effects Grain",
+        text: "Grain",
+        shows: "the grain's Amount, Size and Roughness",
+        members: ControlSpec::is_grain,
     },
     Disclosure {
         id: COLOR_MIXER,
@@ -533,7 +553,9 @@ pub fn preview_mode(spec: &ControlSpec) -> &'static str {
         Section::Detail if spec.id == ControlId::SHARPEN_MASKING => "mask",
         Section::Detail => "detail",
         Section::Lens if spec.is_lens_vignetting() => "falloff",
-        Section::Effects if spec.id != ControlId::VIGNETTE_HIGHLIGHTS => "vignette",
+        Section::Effects if spec.id != ControlId::VIGNETTE_HIGHLIGHTS && !spec.is_grain() => {
+            "vignette"
+        }
         _ => "",
     }
 }
@@ -830,6 +852,35 @@ impl EditController {
         let defringe = defringe_summary(adjustments);
         if !defringe.is_empty() {
             parts.push(format!("Defringe {defringe}"));
+        }
+        parts.join(" · ")
+    }
+
+    /// What a collapsed Effects heading says (#189, #265): what is changed
+    /// in it, as "Post-Crop Vignette -30 (Paint) · Grain 25"; "" at its
+    /// defaults. Grain counts once it has an Amount.
+    pub fn effects_summary(&self) -> String {
+        let adjustments = &self.document.live().adjustments;
+        let mut parts = Vec::new();
+        for id in [ControlId::VIGNETTE, ControlId::GRAIN_AMOUNT] {
+            if let Some(spec) = control(id.as_str())
+                && !spec.is_default(adjustments)
+            {
+                let mut part = format!(
+                    "{} {}",
+                    group_headed_by(spec).map_or(spec.label, |group| group.title),
+                    spec.format(spec.get(adjustments))
+                );
+                if id == ControlId::VIGNETTE
+                    && adjustments.effects.vignette_style != VignetteStyle::default()
+                {
+                    part.push_str(&format!(
+                        " ({})",
+                        adjustments.effects.vignette_style.label()
+                    ));
+                }
+                parts.push(part);
+            }
         }
         parts.join(" · ")
     }
@@ -1589,6 +1640,7 @@ mod tests {
                 ("lens_vignetting", "Lens Vignetting"),
                 ("lens_defringe", "Lens Defringe"),
                 ("effects_detail", "Effects Detail"),
+                ("effects_grain", "Effects Grain"),
                 ("color_mixer", "Colour Mixer"),
             ]
         );
@@ -1895,6 +1947,76 @@ mod tests {
                 .filter(|view| view.id.starts_with("effects."))
                 .all(|view| view.enabled)
         );
+    }
+
+    /// Effects ▸ Grain's three controls (#265) sit under its group's
+    /// sub-heading, which opens them, named for themselves and previewing
+    /// nothing with Option; closed, the group says its Amount, and the
+    /// collapsed Effects heading names the grain beside the vignette.
+    #[test]
+    fn grain_controls_sit_under_their_group() {
+        let headings = panel_headings();
+        let place = |id: &str| headings.iter().position(|heading| heading.id == id);
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let views = controller.controls();
+        for (id, short) in [
+            ("effects.grain_amount", "Amount"),
+            ("effects.grain_size", "Size"),
+            ("effects.grain_roughness", "Roughness"),
+        ] {
+            let sub = view(&views, id);
+            assert_eq!(
+                (sub.disclosure, sub.short_label, sub.preview),
+                (place(EFFECTS_GRAIN), short, ""),
+                "{id}"
+            );
+            assert!(sub.enabled && !sub.hidden, "{id}");
+            assert_eq!(headings[sub.heading].id, "effects", "{id}");
+        }
+        let group = view(&views, ControlId::GRAIN_AMOUNT.as_str());
+        assert_eq!(
+            (group.group_title, group.group_opens, group.group_opens_id),
+            ("Grain", place(EFFECTS_GRAIN), EFFECTS_GRAIN)
+        );
+        assert!(group.group_description.contains("Roughness"));
+        assert_eq!(
+            (group.group_summary.as_str(), group.group_edited),
+            ("", false)
+        );
+        assert!(crate::layout::COLLAPSED_BY_DEFAULT.contains(&EFFECTS_GRAIN));
+        assert_eq!(controller.effects_summary(), "");
+
+        let set = |controller: &mut EditController, id: &str, value: f32| {
+            controller
+                .document
+                .preview(control(id).expect(id), value)
+                .expect("preview");
+        };
+        set(&mut controller, "effects.grain_size", 60.0);
+        let group = view(&controller.controls(), ControlId::GRAIN_AMOUNT.as_str()).clone();
+        assert_eq!(
+            (group.group_summary.as_str(), group.group_edited),
+            ("", true),
+            "a changed size lights the closed group without a value"
+        );
+        assert_eq!(
+            controller.effects_summary(),
+            "",
+            "no grain without an amount"
+        );
+        set(&mut controller, "effects.grain_amount", 35.0);
+        set(&mut controller, "effects.vignette", -30.0);
+        let group = view(&controller.controls(), ControlId::GRAIN_AMOUNT.as_str()).clone();
+        assert_eq!(group.group_summary, "35");
+        assert_eq!(
+            controller.effects_summary(),
+            "Post-Crop Vignette -30 · Grain 35"
+        );
+        // The vignette's Detail stays the vignette's.
+        let vignette = view(&controller.controls(), ControlId::VIGNETTE.as_str()).clone();
+        assert!(!vignette.disclosure_edited);
+        assert!(controller.summary().contains("Grain Amount 35"));
     }
 
     /// Lens ▸ Defringe's six controls (#173) sit under its group's

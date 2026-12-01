@@ -541,7 +541,7 @@ impl OutputPlan {
     /// correction over the developed frame (its offset in the as-shot,
     /// EXIF-oriented frame) and the post-crop vignette over the whole framed
     /// photo, so a crop of the output shows the same pixels as the full
-    /// render does there.
+    /// render does there, and the photo's grain (#265).
     fn vignettes(&self, source: &StripSource<'_>, final_pass: &FinalParams) -> Vignettes {
         let stored = source.stored_dimensions();
         final_pass.vignettes(
@@ -553,6 +553,7 @@ impl OutputPlan {
                 f64::from(self.frame.width()),
                 f64::from(self.frame.height()),
             ]),
+            source.source.metadata().grain_seed(),
         )
     }
 
@@ -727,6 +728,9 @@ fn develop_to_rgb8(
     );
     let curves = final_pass.curves.map(|curves| curves.table());
     let grading = final_pass.grading.map(|grading| grading.prepare());
+    // The grain (#265) for output pixels of `shown_step` plane pixels.
+    let grain =
+        vignettes.grain_plan((shown_step.0 * shown_step.1).sqrt() * f64::from(source.factor()));
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
         let displayed =
@@ -768,6 +772,7 @@ fn develop_to_rgb8(
                             .apply((f64::from(u) + 0.5, f64::from(v) + 0.5)),
                     },
                     final_pass.profile.as_ref(),
+                    grain.as_ref(),
                 )
             })
             .collect();
@@ -1242,6 +1247,14 @@ fn develop_rotated_to_rgb8(
     let no_vignettes = vignettes == Vignettes::OFF;
     let curves = final_pass.curves.map(|curves| curves.table());
     let grading = final_pass.grading.map(|grading| grading.prepare());
+    // The grain (#265) for each output pixel's own footprint (one for the
+    // frame unless it warps), as the Develop view plans it.
+    let factor = f64::from(source.factor());
+    let grain = vignettes.grain_plans(
+        to_stored
+            .affine()
+            .map(|_| to_stored.scale_at((0.0, 0.0)) * factor),
+    );
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
@@ -1265,6 +1278,7 @@ fn develop_rotated_to_rgb8(
                     );
                 }
                 let centre = (x as f64 + 0.5, row as f64 + 0.5);
+                let grain = grain.map(|grain| grain.at(|| to_stored.scale_at(centre) * factor));
                 final_pass_at_rgb8(
                     pixel,
                     final_pass.exposure_scale,
@@ -1281,6 +1295,7 @@ fn develop_rotated_to_rgb8(
                         frame: plan.to_frame.apply(centre),
                     },
                     final_pass.profile.as_ref(),
+                    grain.as_ref(),
                 )
             })
             .collect();

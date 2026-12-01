@@ -933,8 +933,9 @@ impl Editor {
             .iter()
             .position(|candidate| *candidate == style)
             .unwrap_or_default();
-        app.global::<VignetteState>()
-            .set_style_index(i32::try_from(index).unwrap_or_default());
+        let vignette = app.global::<VignetteState>();
+        vignette.set_style_index(i32::try_from(index).unwrap_or_default());
+        vignette.set_summary(edits.effects_summary().into());
         lut::sync(app, &edits, &self.luts.borrow());
         camera_profile::sync(app, &edits, self.develop.camera_model().as_deref());
         tone_curve::sync(app, &edits);
