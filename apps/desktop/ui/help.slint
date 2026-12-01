@@ -5,7 +5,7 @@
 // dismissed or the next action works.
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { DialogButton } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 
 export global HelpState {
     in-out property <bool> cli-open: false;
@@ -163,15 +163,17 @@ export component CliHelpDialog inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: HelpState.install-label;
+                    Button {
+                        compact: false;
+                        text: HelpState.install-label;
                         enabled: HelpState.can-install;
                         accessible-id: "help.cli.install";
                         clicked => { Commands.run("help.cli.install", ""); }
                     }
-                    DialogButton {
-                        label: "Close";
-                        primary: true;
+                    Button {
+                        compact: false;
+                        text: "Close";
+                        kind: ButtonKind.primary;
                         accessible-id: "help.cli.close";
                         clicked => { Commands.run("help.cli.close", ""); }
                     }

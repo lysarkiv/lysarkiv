@@ -3,6 +3,7 @@
 // Rust (`settings_sync.rs`), so new sections appear here without UI changes.
 
 import { Metrics, Palette } from "theme.slint";
+import { Button, ButtonKind } from "button.slint";
 
 export struct SettingsGroup {
     id: string,
@@ -44,40 +45,6 @@ export global SettingsSync {
     callback set-all(bool);
     callback confirm();
     callback cancel();
-}
-
-export component DialogButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    min-width: max(Metrics.dialog-button-min-width, label-text.preferred-width + 2 * Metrics.space-md);
-    height: Metrics.dialog-button-height;
-    border-radius: Metrics.radius-sm;
-    background: !root.enabled ? Palette.raised : root.primary ? Palette.accent-fill : (touch.has-hover ? Palette.hover : Palette.raised);
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => {
-        if (root.enabled) {
-            root.clicked();
-        }
-    }
-
-    label-text := Text {
-        text: root.label;
-        color: root.primary && root.enabled ? Palette.on-accent : (root.enabled ? Palette.text : Palette.faint);
-        font-size: Metrics.font-body;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
 }
 
 export component GroupRow inherits Rectangle {
@@ -183,14 +150,16 @@ export component SettingsDialog inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    DialogButton {
-                        label: "All";
+                    Button {
+                        compact: false;
+                        text: "All";
                         accessible-label: "Select All";
                         accessible-id: "settings.all";
                         clicked => { SettingsSync.set-all(true); }
                     }
-                    DialogButton {
-                        label: "None";
+                    Button {
+                        compact: false;
+                        text: "None";
                         accessible-label: "Select None";
                         accessible-id: "settings.none";
                         clicked => { SettingsSync.set-all(false); }
@@ -200,15 +169,17 @@ export component SettingsDialog inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Cancel";
+                    Button {
+                        compact: false;
+                        text: "Cancel";
                         accessible-id: "settings.cancel";
                         clicked => { SettingsSync.cancel(); }
                     }
-                    DialogButton {
-                        label: SettingsSync.confirm-label;
+                    Button {
+                        compact: false;
+                        text: SettingsSync.confirm-label;
                         accessible-id: "settings.confirm";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         clicked => { SettingsSync.confirm(); }
                     }
                 }

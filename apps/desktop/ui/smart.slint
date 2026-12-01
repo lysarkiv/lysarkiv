@@ -8,7 +8,7 @@
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
-import { DialogButton } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 import { PanelScrollView } from "primitives.slint";
 
 // One row of the editor: a rule, or the head of a group of rules.
@@ -73,31 +73,6 @@ export global SmartState {
     callback add-group();
     callback confirm();
     callback cancel();
-}
-
-// + or − beside a rule.
-component RuleButton inherits Rectangle {
-    in property <string> glyph;
-    in property <string> label;
-    callback clicked();
-    width: Metrics.dropdown-height;
-    height: Metrics.dropdown-height;
-    border-radius: Metrics.radius-sm;
-    background: touch.has-hover ? Palette.hover : Palette.raised;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    Text {
-        text: root.glyph;
-        color: Palette.text;
-        font-size: Metrics.font-body;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
 }
 
 component RuleRowView inherits HorizontalLayout {
@@ -197,15 +172,18 @@ component RuleRowView inherits HorizontalLayout {
     if root.rule.kind == "rule" && root.rule.values == 0: Rectangle {
         horizontal-stretch: 1;
     }
-    RuleButton {
-        glyph: "−";
-        label: root.rule.kind == "group" ? "Remove Group" : "Remove Rule";
+    // + or − beside a rule.
+    Button {
+        kind: ButtonKind.icon;
+        icon: "M 3.5 8 L 12.5 8";
+        accessible-label: root.rule.kind == "group" ? "Remove Group" : "Remove Rule";
         accessible-id: root.id + ".remove";
         clicked => { SmartState.remove-row(root.index); }
     }
-    RuleButton {
-        glyph: "+";
-        label: root.rule.kind == "group" ? "Add Rule to Group" : "Add Rule";
+    Button {
+        kind: ButtonKind.icon;
+        icon: "M 3.5 8 L 12.5 8 M 8 3.5 L 8 12.5";
+        accessible-label: root.rule.kind == "group" ? "Add Rule to Group" : "Add Rule";
         accessible-id: root.id + ".add";
         clicked => { SmartState.add-rule(root.index); }
     }
@@ -355,13 +333,15 @@ export component SmartDialog inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    DialogButton {
-                        label: "Add Rule";
+                    Button {
+                        compact: false;
+                        text: "Add Rule";
                         accessible-id: "smart.dialog.add_rule";
                         clicked => { SmartState.add-rule(-1); }
                     }
-                    DialogButton {
-                        label: "Add Group";
+                    Button {
+                        compact: false;
+                        text: "Add Group";
                         accessible-id: "smart.dialog.add_group";
                         clicked => { SmartState.add-group(); }
                     }
@@ -390,15 +370,17 @@ export component SmartDialog inherits Rectangle {
                     padding-top: Metrics.space-xs;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Cancel";
+                    Button {
+                        compact: false;
+                        text: "Cancel";
                         accessible-id: "smart.dialog.cancel";
                         clicked => { SmartState.cancel(); }
                     }
-                    DialogButton {
-                        label: SmartState.confirm-label;
+                    Button {
+                        compact: false;
+                        text: SmartState.confirm-label;
                         accessible-id: "smart.dialog.confirm";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         clicked => { SmartState.confirm(); }
                     }
                 }

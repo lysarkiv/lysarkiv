@@ -1,0 +1,283 @@
+// The button family (#264, the style lab's C, #260): one Button for every
+// primary, secondary, ghost and icon button, compact (22 px: toolbars,
+// panel rows) or regular (26 px: dialogs, footers), and the keyboard focus
+// ring (FocusRing) every focusable control draws.
+//
+// Hover and press ease over Metrics.motion-hover and -press; a press
+// settles the button a little (Metrics.button-press-scale). The fill under
+// them (raised, primary, checked) changes at once, so a state set from Rust
+// shows in the next frame. A Button never toggles itself: a checkable one
+// shows `checked`, which Rust keeps.
+
+import { Metrics, Motion, Palette } from "theme.slint";
+import { HintAlign, HoverHint } from "layout.slint";
+
+export enum ButtonKind { primary, secondary, ghost, icon }
+
+// The keyboard focus ring (B): Metrics.focus-width of accent, a
+// Metrics.focus-gap clear of its owner's edge. Place it as the last child
+// of the control it rings; it covers its parent and draws outside it.
+export component FocusRing inherits Rectangle {
+    // The owner's corner radius.
+    in property <length> radius: Metrics.radius-sm;
+
+    property <length> grow: Metrics.focus-gap + Metrics.focus-width;
+
+    Rectangle {
+        x: -root.grow;
+        y: -root.grow;
+        width: root.width + 2 * root.grow;
+        height: root.height + 2 * root.grow;
+        border-radius: root.radius + root.grow;
+        border-width: Metrics.focus-width;
+        border-color: Palette.focus-ring;
+    }
+}
+
+// A modal dialog's key scope: focus it as the dialog opens. Tab and
+// Shift+Tab go round the dialog's focusable controls and never reach the
+// window under it; the dialog itself is a stop between the last control and
+// the first, where no ring shows. Its `key-pressed` must reject Tab and
+// Backtab (and may take every other key).
+export component DialogKeys inherits FocusScope {
+    // The last Tab or Shift+Tab went backwards.
+    property <bool> backwards: false;
+
+    capture-key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.backwards = event.text == Key.Backtab || event.modifiers.shift;
+            // Before the first control is the window: wrap to the end.
+            if root.backwards && self.has-focus {
+                end.focus();
+                return accept;
+            }
+        }
+        reject
+    }
+    // Shift+Tab from the first control.
+    focus-gained(reason) => {
+        if reason == FocusReason.tab-navigation && root.backwards {
+            end.focus();
+        }
+    }
+
+    @children
+
+    // After the last control: Tab comes back to the dialog; Shift+Tab from
+    // here reaches the last control.
+    end := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.focus();
+            }
+        }
+    }
+}
+
+// Give each an `accessible-id`, and an `accessible-label` where `text` is a
+// symbol or the button is an icon. `focusable` ones take Tab (a ring shows)
+// and press on Space or Return; the rest never take keyboard focus, so the
+// keys keep going to the grid or the viewport.
+export component Button inherits Rectangle {
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <string> text;
+    // A muted key hint after the label ("Esc").
+    in property <string> key;
+    // An icon kind's drawing: SVG path commands in a 16 x 16 box, stroked,
+    // and `icon-fill` more of them, filled as well.
+    in property <string> icon;
+    in property <string> icon-fill;
+    in property <bool> compact: true;
+    // One of a bar of segments that share its width (Colour Grading's
+    // ranges): narrower padding, and the label elides rather than
+    // pushing the bar past a narrow panel.
+    in property <bool> segment: false;
+    in property <bool> enabled: true;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+    // Drawn like a checked toggle (the current mode, say).
+    in property <bool> highlighted: root.checked;
+    in property <bool> focusable: false;
+    // What it does and the key that does the same, shown above it after a
+    // moment's hover (#186).
+    in property <string> hint;
+    in property <string> hint-key;
+    in property <HintAlign> hint-align: HintAlign.center;
+    // The style lab forces each state for its screenshots.
+    in property <bool> show-hover: false;
+    in property <bool> show-pressed: false;
+    in property <bool> show-focus: false;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked();
+
+    property <bool> primary: root.kind == ButtonKind.primary;
+    property <bool> ghost: root.kind == ButtonKind.ghost || root.kind == ButtonKind.icon;
+    property <bool> square: root.kind == ButtonKind.icon;
+    property <bool> hovered: (touch.has-hover || root.show-hover) && root.enabled;
+    property <bool> down: (touch.pressed || root.show-pressed || root.key-down) && root.enabled;
+    property <bool> keyboard-focus: false;
+    property <bool> key-down: false;
+    property <bool> focused: ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled;
+    property <length> side: root.compact ? Metrics.button-compact : Metrics.button-regular;
+    property <length> pad: root.segment ? Metrics.space-xs : root.compact ? Metrics.space-sm : Metrics.space-md;
+    property <length> content-width: root.square ? root.side
+        : max(row.preferred-width, root.compact ? 0px : Metrics.dialog-button-min-width);
+    property <color> ink: !root.enabled ? Palette.faint
+        : root.primary ? Palette.on-accent
+        : root.highlighted ? Palette.on-selected
+        : root.ghost && !root.hovered && !root.down ? Palette.muted
+        : Palette.text;
+    // Due once the pointer has rested on the button; a press puts it off
+    // until the pointer leaves and comes back.
+    property <bool> hint-due: false;
+    property <bool> hint-dismissed: false;
+
+    function activate() {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    min-width: root.segment ? root.side : root.content-width;
+    preferred-width: root.content-width;
+    height: root.side;
+    horizontal-stretch: 0;
+    border-radius: Metrics.button-radius;
+    background: !root.enabled ? (root.primary ? Palette.accent-fill.with-alpha(0.35) : root.ghost ? transparent : Palette.raised)
+        : root.primary ? Palette.accent-fill
+        : root.highlighted ? Palette.selected
+        : root.ghost ? transparent : Palette.raised;
+    transform-scale: root.down ? Metrics.button-press-scale : 1;
+    animate transform-scale { duration: Metrics.motion-press; easing: Motion.ease-press; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.key;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.activate(); }
+
+    // The hover and press washes ease in and out over the fill.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.primary ? Palette.accent-hover : root.ghost ? Palette.ghost-hover : Palette.hover;
+        opacity: root.hovered && !root.highlighted ? 1 : 0;
+        animate opacity { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.primary ? Palette.accent-pressed : root.ghost && !root.highlighted ? Palette.ghost-pressed : Palette.pressed;
+        opacity: root.down ? 1 : 0;
+        animate opacity { duration: Metrics.motion-press; easing: Motion.ease-press; }
+    }
+
+    if root.square && root.icon-fill != "": Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.icon-size;
+        height: Metrics.icon-size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon-fill;
+        fill: root.ink;
+        stroke: root.ink;
+        stroke-width: Metrics.icon-stroke-width;
+    }
+    if root.square: Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.icon-size;
+        height: Metrics.icon-size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: Metrics.icon-stroke-width;
+    }
+    row := HorizontalLayout {
+        visible: !root.square;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        alignment: center;
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.square ? "" : root.text;
+            color: root.ink;
+            font-size: root.compact ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.primary ? Metrics.weight-strong : Metrics.weight-medium;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: root.segment ? TextOverflow.elide : TextOverflow.clip;
+            accessible-role: none;
+        }
+        if root.key != "" && !root.square: Text {
+            text: root.key;
+            color: root.primary ? Palette.on-accent : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => {
+            root.keyboard-focus = false;
+            root.key-down = false;
+        }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.key-down = true;
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if (event.text == " " || event.text == Key.Return) && root.key-down {
+                root.key-down = false;
+                root.activate();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.activate(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.hint-due = false;
+                root.hint-dismissed = true;
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.hint-due = false;
+                root.hint-dismissed = false;
+            }
+        }
+    }
+    Timer {
+        interval: Metrics.hint-delay;
+        running: root.hint != "" && touch.has-hover && !root.hint-due && !root.hint-dismissed;
+        triggered => { root.hint-due = true; }
+    }
+    if root.focused: FocusRing {
+        radius: root.border-radius;
+    }
+    if root.hint-due && touch.has-hover: HoverHint {
+        x: root.hint-align == HintAlign.start ? 0px
+            : root.hint-align == HintAlign.end ? root.width - self.width
+            : (root.width - self.width) / 2;
+        y: -self.height - Metrics.hint-offset;
+        text: root.hint;
+        key: root.hint-key;
+    }
+}

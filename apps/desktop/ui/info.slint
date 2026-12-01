@@ -7,6 +7,7 @@
 // descriptive fields (src/library/describe.rs): they edit the catalog only,
 // for the selection in the grid or the Loupe's photo.
 import { Metrics, Palette } from "theme.slint";
+import { FocusRing } from "button.slint";
 import { PanelScrollView } from "primitives.slint";
 import { CollectionState, InfoCollections } from "collections.slint";
 import { LocateLine, RelinkState } from "relink.slint";
@@ -201,7 +202,7 @@ component EditLine inherits VerticalLayout {
             height: Metrics.field-height;
             border-radius: Metrics.radius-sm;
             border-width: Metrics.outline-width;
-            border-color: input.has-focus ? Palette.accent : Palette.border;
+            border-color: Palette.border;
             background: Palette.background;
 
             FocusScope {
@@ -273,6 +274,9 @@ component EditLine inherits VerticalLayout {
                         }
                     }
                 }
+            }
+            if input.has-focus: FocusRing {
+                radius: parent.border-radius;
             }
         }
     }

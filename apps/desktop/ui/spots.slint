@@ -9,7 +9,7 @@
 
 import { Metrics, Palette } from "theme.slint";
 import { DevelopSlider } from "develop-slider.slint";
-import { CropButton } from "crop.slint";
+import { Button, ButtonKind } from "button.slint";
 
 // One spot on screen, physical viewport pixels.
 export struct SpotMark {
@@ -216,6 +216,7 @@ component SpotSlider inherits HorizontalLayout {
     Text {
         min-width: Metrics.spot-value-min-width;
         text: root.readout;
+        font-family: Metrics.font-numeric;
         color: root.enabled ? Palette.text : Palette.faint;
         font-size: Metrics.font-sm;
         vertical-alignment: center;
@@ -233,24 +234,24 @@ export component SpotToolbar inherits Rectangle {
         HorizontalLayout {
             spacing: Metrics.toolbar-spacing;
             alignment: center;
-            CropButton {
-                label: "Heal  H";
-                active: SpotState.mode == "heal";
+            Button {
+                text: "Heal";
+                key: "H";
+                checkable: true;
+                checked: SpotState.mode == "heal";
                 accessible-label: "Heal";
                 accessible-description: "Matches the source's texture to the tone and colour around the spot (H)";
                 accessible-id: "spot.mode.heal";
-                accessible-checkable: true;
-                accessible-checked: self.active;
                 clicked => { SpotState.set-mode("heal"); }
             }
-            CropButton {
-                label: "Clone  C";
-                active: SpotState.mode == "clone";
+            Button {
+                text: "Clone";
+                key: "C";
+                checkable: true;
+                checked: SpotState.mode == "clone";
                 accessible-label: "Clone";
                 accessible-description: "Copies the source as it is (C)";
                 accessible-id: "spot.mode.clone";
-                accessible-checkable: true;
-                accessible-checked: self.active;
                 clicked => { SpotState.set-mode("clone"); }
             }
             Rectangle { width: Metrics.space-sm; }
@@ -288,14 +289,14 @@ export component SpotToolbar inherits Rectangle {
         HorizontalLayout {
             spacing: Metrics.toolbar-spacing;
             alignment: center;
-            CropButton {
-                label: "Visualise  A";
-                active: SpotState.visualise;
+            Button {
+                text: "Visualise";
+                key: "A";
+                checkable: true;
+                checked: SpotState.visualise;
                 accessible-label: "Visualise Spots";
                 accessible-description: "Shows edges in greys to find dust (A)";
                 accessible-id: "spot.visualise";
-                accessible-checkable: true;
-                accessible-checked: self.active;
                 clicked => { SpotState.toggle-visualise(); }
             }
             SpotSlider {
@@ -309,34 +310,36 @@ export component SpotToolbar inherits Rectangle {
                 reset => { SpotState.threshold-changed(50); }
             }
             Rectangle { width: Metrics.space-md; }
-            CropButton {
-                label: "Delete";
+            Button {
+                text: "Delete";
                 accessible-label: "Delete Spot";
                 accessible-description: "Removes the selected spot (Delete or Backspace)";
                 accessible-id: "spot.delete";
-                accessible-enabled: SpotState.selected;
+                enabled: SpotState.selected;
                 clicked => { SpotState.remove(); }
             }
-            CropButton {
-                label: "Reset";
+            Button {
+                text: "Reset";
                 accessible-description: "Removes every spot";
                 accessible-id: "spot.reset";
                 clicked => { SpotState.reset(); }
             }
             Rectangle { width: Metrics.space-md; }
-            CropButton {
-                label: "Cancel  Esc";
+            Button {
+                text: "Cancel";
+                key: "Esc";
                 accessible-label: "Cancel";
                 accessible-description: "Esc";
                 accessible-id: "spot.cancel";
                 clicked => { SpotState.cancel(); }
             }
-            CropButton {
-                label: "Done  Enter";
+            Button {
+                text: "Done";
+                key: "Enter";
                 accessible-label: "Done";
                 accessible-description: "Enter";
                 accessible-id: "spot.done";
-                primary: true;
+                kind: ButtonKind.primary;
                 clicked => { SpotState.done(); }
             }
         }

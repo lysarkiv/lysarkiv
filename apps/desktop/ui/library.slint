@@ -1,7 +1,8 @@
 // The Library: an "Open Folder…" empty state with recent folders, and a
 // virtualised thumbnail grid. Rust (src/library/) owns the photo list,
 // selection and layout; this file only draws the tiles it is given.
-import { Button, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Button, ButtonKind, FocusRing } from "button.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { LayoutState, Splitter } from "layout.slint";
@@ -332,7 +333,7 @@ component SearchField inherits Rectangle {
     height: Metrics.chip-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
-    border-color: input.has-focus ? Palette.accent : LibraryState.filter.text != "" ? Palette.accent-text : Palette.border;
+    border-color: LibraryState.filter.text != "" ? Palette.accent-text : Palette.border;
     background: Palette.background;
 
     public function clear() {
@@ -407,6 +408,9 @@ component SearchField inherits Rectangle {
                 accepted => { root.done(); }
             }
         }
+    }
+    if input.has-focus: FocusRing {
+        radius: root.border-radius;
     }
 }
 
@@ -593,8 +597,10 @@ component EmptyState inherits Rectangle {
         if !LibraryState.filter.active || !LibraryState.has-source: HorizontalLayout {
             alignment: center;
             Button {
+                focusable: true;
+                compact: false;
                 text: "Open Folder…";
-                primary: true;
+                kind: ButtonKind.primary;
                 accessible-id: "library.open_folder";
                 clicked => { LibraryState.open-folder(); }
             }
@@ -602,8 +608,10 @@ component EmptyState inherits Rectangle {
         if LibraryState.filter.active && LibraryState.has-source: HorizontalLayout {
             alignment: center;
             Button {
+                focusable: true;
+                compact: false;
                 text: "Clear Filter";
-                primary: true;
+                kind: ButtonKind.primary;
                 accessible-id: "library.clear_filter";
                 clicked => { Commands.run("library.filter", "{\"clear\":true}"); }
             }

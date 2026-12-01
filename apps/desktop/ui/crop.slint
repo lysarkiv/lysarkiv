@@ -12,7 +12,8 @@
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { DevelopSlider } from "develop-slider.slint";
-import { HintAlign, IconButton, ToolButton } from "layout.slint";
+import { HintAlign } from "layout.slint";
+import { Button, ButtonKind, FocusRing } from "button.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { RulerState } from "ruler.slint";
 import { GuidesState } from "guides.slint";
@@ -78,37 +79,6 @@ export global CropState {
     // back to as shot, keeping the turns and flip; Done commits it with the
     // crop, Esc takes it back.
     callback reset-geometry();
-}
-
-// Set `accessible-id` on each one, and `accessible-label` where `label`
-// carries a key hint or a symbol.
-export component CropButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    in property <bool> primary;
-    callback clicked();
-
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-
-    min-width: max(Metrics.toolbar-button-min-width, label-text.preferred-width + 2 * Metrics.space-sm);
-    height: Metrics.toolbar-button-height;
-    border-radius: Metrics.radius-sm;
-    background: root.primary ? Palette.accent-fill : root.active ? Palette.selected : (touch.has-hover ? Palette.hover : Palette.raised);
-
-    label-text := Text {
-        text: root.label;
-        color: root.primary ? Palette.on-accent : root.active ? Palette.on-selected : Palette.text;
-        font-size: Metrics.font-sm;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
 }
 
 // Covers the viewport it is placed in.
@@ -233,7 +203,7 @@ component RatioField inherits Rectangle {
     height: Metrics.field-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
-    border-color: input.has-focus ? Palette.accent : Palette.border;
+    border-color: Palette.border;
     background: Palette.background;
 
     FocusScope {
@@ -272,9 +242,12 @@ component RatioField inherits Rectangle {
             accepted => { root.accepted(self.text); }
         }
     }
+    if input.has-focus: FocusRing {
+        radius: root.border-radius;
+    }
 }
 
-// Icons in a 16 x 16 box (IconButton).
+// Icons in a 16 x 16 box (Button, icon kind).
 global CropIcons {
     // An arc turning left or right with its arrowhead at the top.
     out property <string> rotate-left: "M 3 9 A 5 5 0 1 0 8 4 M 10 2 L 8 4 L 10 6";
@@ -377,7 +350,7 @@ export component CropSection inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Reset Crop";
                 accessible-description: "The whole frame, level; keeps Transform and Lens";
                 accessible-id: "crop.reset";
@@ -386,7 +359,7 @@ export component CropSection inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Reset Geometry";
                 accessible-description: "Crop, angle, guides, Transform and Lens back to as shot; keeps the turns and flip";
                 accessible-id: "crop.reset_geometry";
@@ -427,7 +400,8 @@ export component CropSection inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                Button {
+                    kind: ButtonKind.icon;
                     icon: CropState.portrait ? CropIcons.portrait : CropIcons.landscape;
                     hint: CropState.portrait ? "Portrait: swap to landscape" : "Landscape: swap to portrait";
                     hint-key: "X";
@@ -440,7 +414,8 @@ export component CropSection inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                Button {
+                    kind: ButtonKind.icon;
                     icon: CropState.locked ? CropIcons.locked : CropIcons.unlocked;
                     checkable: true;
                     checked: CropState.locked;
@@ -471,7 +446,7 @@ export component CropSection inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Save";
                     accessible-label: "Save Ratio";
                     accessible-description: "Applies the typed ratio and adds it to the Aspect list";
@@ -524,6 +499,7 @@ export component CropSection inherits VerticalLayout {
         Text {
             width: Metrics.control-value-width;
             text: (CropState.straighten > 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
+            font-family: Metrics.font-numeric;
             color: CropState.straighten == 0 ? Palette.muted : Palette.value-changed;
             font-size: Metrics.font-body;
             font-weight: Metrics.weight-strong;
@@ -540,7 +516,7 @@ export component CropSection inherits VerticalLayout {
         alignment: start;
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Ruler";
                 checkable: true;
                 checked: RulerState.active;
@@ -552,7 +528,7 @@ export component CropSection inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Guided";
                 checkable: true;
                 checked: GuidesState.active;
@@ -573,7 +549,8 @@ export component CropSection inherits VerticalLayout {
             alignment: start;
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                Button {
+                    kind: ButtonKind.icon;
                     icon: CropIcons.rotate-left;
                     hint: "Rotate Left";
                     hint-key: ",";
@@ -586,7 +563,8 @@ export component CropSection inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                Button {
+                    kind: ButtonKind.icon;
                     icon: CropIcons.rotate-right;
                     hint: "Rotate Right";
                     hint-key: ".";
@@ -599,7 +577,8 @@ export component CropSection inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                Button {
+                    kind: ButtonKind.icon;
                     icon: CropIcons.flip;
                     icon-fill: CropIcons.flip-fill;
                     hint: "Flip Horizontal: mirror left to right";
@@ -633,42 +612,6 @@ export component CropSection inherits VerticalLayout {
     }
 }
 
-export component FooterButton inherits Rectangle {
-    in property <string> label;
-    in property <string> key;
-    in property <bool> primary;
-    callback clicked();
-
-    height: Metrics.dialog-button-height;
-    border-radius: Metrics.radius-sm;
-    background: root.primary ? Palette.accent-fill : touch.has-hover ? Palette.hover : Palette.raised;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-description: root.key;
-    accessible-action-default => { root.clicked(); }
-
-    HorizontalLayout {
-        alignment: center;
-        spacing: Metrics.space-sm;
-        Text {
-            text: root.label;
-            color: root.primary ? Palette.on-accent : Palette.text;
-            font-size: Metrics.font-body;
-            font-weight: Metrics.weight-strong;
-            vertical-alignment: center;
-        }
-        Text {
-            text: root.key;
-            color: root.primary ? Palette.on-accent : Palette.muted;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
-        }
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
 // Cancel and Done, pinned under the crop panel (#177).
 export component CropFooter inherits Rectangle {
     background: Palette.raised;
@@ -682,19 +625,21 @@ export component CropFooter inherits Rectangle {
     buttons := HorizontalLayout {
         padding: Metrics.space-sm;
         spacing: Metrics.space-sm;
-        FooterButton {
+        Button {
+            compact: false;
             horizontal-stretch: 1;
-            label: "Cancel";
+            text: "Cancel";
             key: "Esc";
             accessible-description: "Esc: closes the crop tool without changes";
             accessible-id: "crop.cancel";
             clicked => { Commands.run("crop.cancel", ""); }
         }
-        FooterButton {
+        Button {
+            compact: false;
             horizontal-stretch: 1;
-            label: "Done";
+            text: "Done";
             key: "Enter";
-            primary: true;
+            kind: ButtonKind.primary;
             accessible-description: "Enter: commits the crop as one undo step";
             accessible-id: "crop.done";
             clicked => { Commands.run("crop.done", ""); }

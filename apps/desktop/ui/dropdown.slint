@@ -1,11 +1,18 @@
 // A themed dropdown (#177): a button showing the current choice that opens
 // a list of choices under it. The list is a PopupWindow, so it overlaps the
-// rows below and closes on a click outside it; the control channel's widget
+// rows below and closes on a click outside it; past Metrics.dropdown-max-rows
+// rows it scrolls (the wheel, or the keys, which keep the highlighted row in
+// view); the control channel's widget
 // list includes it while it is open (`control/widgets.rs`). Keys work in
-// the list: Up and Down move, Enter or Space chooses, Esc closes. The
-// std-widgets ComboBox draws with its style's colours, not the theme's.
+// the list: Up and Down move, Page Up and Page Down by a list's height, Home
+// and End to either end, Enter or Space chooses, Esc closes. A
+// `focusable` one takes Tab (the focus ring shows) and opens on Space,
+// Return or Down. It stands in for the std-widgets ComboBox, which draws
+// with its style's colours, not the theme's (#264): give it `labels` and
+// bind `current-index` as a ComboBox's `model` and `current-index`.
 
-import { Metrics, Palette } from "theme.slint";
+import { Metrics, Motion, Palette } from "theme.slint";
+import { FocusRing } from "button.slint";
 
 // One choice. `id` completes its element's `accessible-id`
 // (`<id-prefix>.<id>`); a `removable` one has a × button that reports
@@ -87,14 +94,21 @@ component DropdownRow inherits Rectangle {
 }
 
 // Give it an `accessible-label` and an `accessible-id`; its choices'
-// ids are `<id-prefix>.<item id>`.
+// ids are `<id-prefix>.<item id>`, or `<id-prefix>.<index>` from `labels`.
 export component Dropdown inherits Rectangle {
     in property <[DropdownItem]> items;
     // The current choice's label, shown on the button; it need not be in
     // `items` (an unsaved typed crop ratio).
     in property <string> current;
+    // Or plain choices, by index: choosing one sets `current-index` and
+    // reports `index-selected`.
+    in property <[string]> labels;
+    in-out property <int> current-index: -1;
     in property <string> id-prefix;
     in property <bool> enabled: true;
+    in property <bool> focusable: false;
+    // 22 px like a compact Button; regular (26 px) beside a dialog's fields.
+    in property <bool> compact: true;
     // A list wider than the button, right-aligned with it; by default as
     // wide.
     in property <length> popup-width: 0px;
@@ -103,33 +117,76 @@ export component Dropdown inherits Rectangle {
     // The list closed by a key or a choice (before `selected` or
     // `removed`): give the keys back.
     callback closed();
+    callback index-selected(int);
 
+    property <bool> indexed: root.labels.length > 0;
+    property <int> count: root.indexed ? root.labels.length : root.items.length;
+    property <string> shown: root.indexed ? root.labels[root.current-index] : root.current;
     property <int> highlight: -1;
+    property <length> list-height: min(root.count, Metrics.dropdown-max-rows) * Metrics.dropdown-row-height;
+    property <bool> keyboard-focus: false;
+    // Opened from the keyboard: the keys come back here as the list closes.
+    property <bool> refocus: false;
 
     function open() {
         if root.enabled {
-            root.highlight = -1;
+            root.refocus = focus.has-focus && root.keyboard-focus;
+            root.highlight = root.indexed ? root.current-index : -1;
             popup.show();
         }
     }
     function choose(index: int) {
         popup.close();
         root.closed();
-        if index >= 0 && index < root.items.length {
+        if root.refocus {
+            focus.focus();
+            root.keyboard-focus = true;
+        }
+        if index < 0 || index >= root.count {
+            return;
+        }
+        if root.indexed {
+            root.current-index = index;
+            root.index-selected(index);
+        } else {
             root.selected(root.items[index]);
         }
     }
 
-    height: Metrics.dropdown-height;
+    height: root.compact ? Metrics.dropdown-height : Metrics.button-regular;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
     border-color: Palette.border;
-    background: touch.has-hover && root.enabled ? Palette.hover : Palette.raised;
+    background: Palette.raised;
     accessible-role: combobox;
-    accessible-value: root.current;
+    accessible-value: root.shown;
     accessible-enabled: root.enabled;
     accessible-action-default => { root.open(); }
 
+    // The hover wash eases in and out over the fill.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: Palette.hover;
+        opacity: touch.has-hover && root.enabled ? 1 : 0;
+        animate opacity { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+    }
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.keyboard-focus = true;
+            }
+        }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return || event.text == Key.DownArrow {
+                root.open();
+                return accept;
+            }
+            reject
+        }
+    }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
@@ -141,7 +198,7 @@ export component Dropdown inherits Rectangle {
         spacing: Metrics.space-xs;
         Text {
             horizontal-stretch: 1;
-            text: root.current;
+            text: root.shown;
             color: root.enabled ? Palette.text : Palette.faint;
             font-size: Metrics.font-body;
             vertical-alignment: center;
@@ -157,11 +214,15 @@ export component Dropdown inherits Rectangle {
             commands: "M 0 2 L 8 2 L 4 7 Z";
         }
     }
+    if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
+        radius: root.border-radius;
+    }
 
     popup := PopupWindow {
         x: root.width - self.width;
         y: root.height + Metrics.dropdown-popup-gap;
         width: max(root.width, root.popup-width);
+        height: root.list-height + 2 * Metrics.space-xs;
         close-policy: PopupClosePolicy.close-on-click-outside;
         Rectangle {
             background: Palette.raised;
@@ -171,20 +232,54 @@ export component Dropdown inherits Rectangle {
             drop-shadow-blur: Metrics.dropdown-shadow-blur;
             drop-shadow-color: Palette.modal-scrim;
             // Created as the list opens, it takes the keys until it closes.
-            FocusScope {
-                init => { self.focus(); }
+            keys := FocusScope {
+                // Scrolls the list just enough to show the highlighted row.
+                function reveal() {
+                    if root.highlight < 0 {
+                        return;
+                    }
+                    let top = root.highlight * Metrics.dropdown-row-height;
+                    if top < -list.viewport-y {
+                        list.viewport-y = -top;
+                    } else if top + Metrics.dropdown-row-height > list.height - list.viewport-y {
+                        list.viewport-y = list.height - top - Metrics.dropdown-row-height;
+                    }
+                }
+                function move(index: int) {
+                    root.highlight = max(0, min(root.count - 1, index));
+                    self.reveal();
+                }
+                init => {
+                    self.focus();
+                    self.reveal();
+                }
                 key-pressed(event) => {
                     if event.text == Key.Escape {
-                        popup.close();
-                        root.closed();
+                        root.choose(-1);
                         return accept;
                     }
                     if event.text == Key.DownArrow {
-                        root.highlight = min(root.items.length - 1, root.highlight + 1);
+                        self.move(root.highlight + 1);
                         return accept;
                     }
                     if event.text == Key.UpArrow {
-                        root.highlight = max(0, root.highlight - 1);
+                        self.move(root.highlight - 1);
+                        return accept;
+                    }
+                    if event.text == Key.Home {
+                        self.move(0);
+                        return accept;
+                    }
+                    if event.text == Key.End {
+                        self.move(root.count - 1);
+                        return accept;
+                    }
+                    if event.text == Key.PageUp {
+                        self.move(root.highlight - Metrics.dropdown-max-rows);
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        self.move(root.highlight + Metrics.dropdown-max-rows);
                         return accept;
                     }
                     if event.text == Key.Return || event.text == " " {
@@ -193,22 +288,60 @@ export component Dropdown inherits Rectangle {
                     }
                     reject
                 }
-                VerticalLayout {
-                    padding: Metrics.space-xs;
-                    spacing: 0px;
-                    for item[index] in root.items: DropdownRow {
-                        item: item;
-                        id-prefix: root.id-prefix;
-                        current: item.label == root.current;
-                        highlighted: index == root.highlight;
-                        hovered => { root.highlight = index; }
-                        chosen => { root.choose(index); }
-                        removed => {
-                            popup.close();
-                            root.closed();
-                            root.removed(item);
+                // At most Metrics.dropdown-max-rows rows show; the wheel
+                // scrolls the rest, and a thin thumb shows where they are.
+                list := Flickable {
+                    x: Metrics.space-xs;
+                    y: Metrics.space-xs;
+                    width: parent.width - 2 * Metrics.space-xs;
+                    height: root.list-height;
+                    viewport-width: self.width;
+                    viewport-height: root.count * Metrics.dropdown-row-height;
+                    interactive: false;
+                    VerticalLayout {
+                        width: list.width;
+                        spacing: 0px;
+                        for item[index] in root.items: DropdownRow {
+                            item: item;
+                            id-prefix: root.id-prefix;
+                            current: item.label == root.current;
+                            highlighted: index == root.highlight;
+                            // The rows are made as the list opens: the
+                            // current one starts highlighted and in view,
+                            // as an indexed list's does.
+                            init => {
+                                if root.highlight < 0 && self.current {
+                                    root.highlight = index;
+                                    keys.reveal();
+                                }
+                            }
+                            hovered => { root.highlight = index; }
+                            chosen => { root.choose(index); }
+                            removed => {
+                                popup.close();
+                                root.closed();
+                                root.removed(item);
+                            }
+                        }
+                        for label[index] in root.labels: DropdownRow {
+                            item: { label: label, id: index, removable: false };
+                            id-prefix: root.id-prefix;
+                            current: index == root.current-index;
+                            highlighted: index == root.highlight;
+                            hovered => { root.highlight = index; }
+                            chosen => { root.choose(index); }
                         }
                     }
+                }
+                if list.viewport-height > list.height: Rectangle {
+                    property <length> track: list.height;
+                    property <length> length: max(Metrics.scroll-thumb-min-length, self.track * list.height / list.viewport-height);
+                    x: parent.width - Metrics.space-xs / 2 - Metrics.scroll-thumb-width;
+                    y: list.y + (self.track - self.length) * (-list.viewport-y / (list.viewport-height - list.height));
+                    width: Metrics.scroll-thumb-width;
+                    height: self.length;
+                    border-radius: self.width / 2;
+                    background: Palette.scroll-thumb;
                 }
             }
         }

@@ -9,9 +9,9 @@
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { HintAlign, IconButton } from "layout.slint";
+import { HintAlign } from "layout.slint";
+import { Button, ButtonKind } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
-import { CropButton, FooterButton } from "crop.slint";
 import { PanelScrollView } from "primitives.slint";
 
 // One mask in the list.
@@ -290,7 +290,8 @@ component ComponentRow inherits Rectangle {
         }
         if root.removable: VerticalLayout {
             alignment: center;
-            IconButton {
+            Button {
+                kind: ButtonKind.icon;
                 icon: "M 4 4 L 12 12 M 12 4 L 4 12";
                 accessible-label: "Delete Component";
                 accessible-id: "mask.component.remove." + root.index;
@@ -375,7 +376,8 @@ component MaskRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            IconButton {
+            Button {
+                kind: ButtonKind.icon;
                 icon: "M 1 8 C 4 3 12 3 15 8 C 12 13 4 13 1 8 Z M 6 8 A 2 2 0 1 1 10 8 A 2 2 0 1 1 6 8"
                     + (root.item.visible ? "" : " M 2 14 L 14 2");
                 checkable: true;
@@ -390,7 +392,8 @@ component MaskRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            IconButton {
+            Button {
+                kind: ButtonKind.icon;
                 icon-fill: "M 2 8 A 1.2 1.2 0 1 1 4.4 8 A 1.2 1.2 0 1 1 2 8 M 6.8 8 A 1.2 1.2 0 1 1 9.2 8 A 1.2 1.2 0 1 1 6.8 8 M 11.6 8 A 1.2 1.2 0 1 1 14 8 A 1.2 1.2 0 1 1 11.6 8";
                 accessible-label: "Mask Actions";
                 accessible-id: "mask.menu." + root.index;
@@ -521,28 +524,34 @@ export component MasksPanel inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                CropButton {
+                Button {
                     horizontal-stretch: 1;
-                    label: "+ Linear (L)";
-                    active: MaskState.armed == "linear";
+                    text: "+ Linear";
+                    key: "L";
+                    checkable: true;
+                    checked: MaskState.armed == "linear";
                     accessible-label: "Add Linear Mask";
                     accessible-description: "L: the next drag on the photo draws a linear gradient, from full effect to none";
                     accessible-id: "mask.add.linear";
                     clicked => { Commands.run("develop.mask.draw", "{\"kind\":\"linear\"}"); }
                 }
-                CropButton {
+                Button {
                     horizontal-stretch: 1;
-                    label: "+ Radial (E)";
-                    active: MaskState.armed == "radial";
+                    text: "+ Radial";
+                    key: "E";
+                    checkable: true;
+                    checked: MaskState.armed == "radial";
                     accessible-label: "Add Radial Mask";
                     accessible-description: "E: the next drag on the photo draws a radial gradient from its centre; a click places a circle";
                     accessible-id: "mask.add.radial";
                     clicked => { Commands.run("develop.mask.draw", "{\"kind\":\"radial\"}"); }
                 }
-                CropButton {
+                Button {
                     horizontal-stretch: 1;
-                    label: "+ Brush (K)";
-                    active: MaskState.armed == "brush";
+                    text: "+ Brush";
+                    key: "K";
+                    checkable: true;
+                    checked: MaskState.armed == "brush";
                     accessible-label: "Brush";
                     accessible-description: "K: each drag on the photo paints on the selected brush mask, or a new one, until K or Esc";
                     accessible-id: "mask.add.brush";
@@ -551,19 +560,23 @@ export component MasksPanel inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                CropButton {
+                Button {
                     horizontal-stretch: 1;
-                    label: "Overlay (O)";
-                    active: MaskState.overlay;
+                    text: "Overlay";
+                    key: "O";
+                    checkable: true;
+                    checked: MaskState.overlay;
                     accessible-label: "Mask Overlay";
                     accessible-description: "O: keeps the selected mask tinted over the photo; hold Option (Alt) to see it for a moment";
                     accessible-id: "mask.overlay";
                     clicked => { Commands.run("develop.mask.overlay", ""); }
                 }
-                CropButton {
+                Button {
                     horizontal-stretch: 1;
-                    label: "Erase (X)";
-                    active: MaskState.erase;
+                    text: "Erase";
+                    key: "X";
+                    checkable: true;
+                    checked: MaskState.erase;
                     accessible-label: "Erase";
                     accessible-description: "X: the brush takes away from the mask instead of adding to it";
                     accessible-id: "mask.erase";
@@ -597,23 +610,24 @@ export component MasksPanel inherits VerticalLayout {
                     overflow: elide;
                     accessible-id: "mask.heading";
                 }
-                CropButton {
-                    label: "Invert";
-                    active: MaskState.invert;
+                Button {
+                    text: "Invert";
+                    checkable: true;
+                    checked: MaskState.invert;
                     accessible-label: "Invert Mask";
                     accessible-description: "I: affects the outside instead of the inside";
                     accessible-id: "mask.invert";
                     clicked => { Commands.run("develop.mask.invert", ""); }
                 }
-                CropButton {
-                    label: "Reset";
+                Button {
+                    text: "Reset";
                     accessible-label: "Reset Mask Edits";
                     accessible-description: "Sets the mask's amount and edits back, keeping its shape";
                     accessible-id: "mask.reset_edits";
                     clicked => { Commands.run("develop.mask.reset_edits", ""); }
                 }
-                CropButton {
-                    label: "Delete";
+                Button {
+                    text: "Delete";
                     accessible-label: "Delete Mask";
                     accessible-description: "Backspace or Delete";
                     accessible-id: "mask.delete";
@@ -658,7 +672,8 @@ export component MasksPanel inherits VerticalLayout {
                     }
                     if MaskState.can-add-component: VerticalLayout {
                         alignment: center;
-                        IconButton {
+                        Button {
+                            kind: ButtonKind.icon;
                             icon: "M 8 3 L 8 13 M 3 8 L 13 8";
                             accessible-label: "Add Component";
                             accessible-description: "Combines the mask with a range, a shape or the brush";
@@ -733,9 +748,10 @@ export component MasksPanel inherits VerticalLayout {
                         text: MaskState.shape-heading;
                         accessible-id: "mask.section.shape";
                     }
-                    if MaskState.pickable: CropButton {
-                        label: "Pick";
-                        active: MaskState.picking;
+                    if MaskState.pickable: Button {
+                        text: "Pick";
+                        checkable: true;
+                        checked: MaskState.picking;
                         accessible-label: "Pick Colour";
                         accessible-description: "The next click on the photo sets the colour range to the colour there";
                         accessible-id: "mask.pick";
@@ -780,19 +796,21 @@ export component MasksPanel inherits VerticalLayout {
         buttons := HorizontalLayout {
             padding: Metrics.space-sm;
             spacing: Metrics.space-sm;
-            FooterButton {
+            Button {
+                compact: false;
                 horizontal-stretch: 1;
-                label: "Cancel";
+                text: "Cancel";
                 key: "Esc";
                 accessible-description: "Esc: closes the Masks tool, undoing its changes";
                 accessible-id: "mask.cancel";
                 clicked => { Commands.run("develop.mask.cancel", ""); }
             }
-            FooterButton {
+            Button {
+                compact: false;
                 horizontal-stretch: 1;
-                label: "Done";
+                text: "Done";
                 key: "Enter";
-                primary: true;
+                kind: ButtonKind.primary;
                 accessible-description: "Enter or M: closes the Masks tool, keeping its masks";
                 accessible-id: "mask.done";
                 clicked => { Commands.run("develop.mask.done", ""); }

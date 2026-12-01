@@ -1,7 +1,9 @@
-import { Button, ComboBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { HintAlign, IconButton, LayoutState, ToolButton } from "layout.slint";
+import { HintAlign, LayoutState } from "layout.slint";
+import { Button, ButtonKind } from "button.slint";
+import { Dropdown } from "dropdown.slint";
+import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { MaskState, MasksPanel } from "masks.slint";
@@ -214,7 +216,7 @@ component MixerBar inherits HorizontalLayout {
         { id: "luminance", letter: "L", label: "Luminance" },
     ]: VerticalLayout {
         alignment: center;
-        ToolButton {
+        Button {
             width: Metrics.tool-button-height;
             text: channel.letter;
             enabled: root.live;
@@ -230,7 +232,8 @@ component MixerBar inherits HorizontalLayout {
     }
     VerticalLayout {
         alignment: center;
-        IconButton {
+        Button {
+            kind: ButtonKind.icon;
             // A target: drag on the photo.
             icon: "M 3 8 A 5 5 0 1 1 13 8 A 5 5 0 1 1 3 8 M 8 1 L 8 5 M 8 11 L 8 15 M 1 8 L 5 8 M 11 8 L 15 8";
             enabled: root.live;
@@ -276,8 +279,9 @@ component GradingBar inherits HorizontalLayout {
     ]: Rectangle {
         horizontal-stretch: 1;
         height: Metrics.tool-button-height;
-        ToolButton {
+        Button {
             width: parent.width;
+            segment: true;
             text: range.label;
             enabled: root.enabled;
             checkable: true;
@@ -308,9 +312,9 @@ export global BlackWhiteState {
     // Whether the open photo is black and white.
     in property <bool> on: false;
     // The switch's and menu item's check mark, set with `on`. Two-way: a
-    // checkable Button or MenuItem flips `checked` itself before its
-    // callback, which would end a one-way binding (#113); after the command
-    // runs, `checked` is set back to `on`.
+    // checkable MenuItem flips `checked` itself before its callback, which
+    // would end a one-way binding (#113); after the command runs, `checked`
+    // is set back to `on`.
     in-out property <bool> checked: false;
     // Filter labels in menu order ("Custom" last, only while the mix
     // matches no preset), the matching command ids, and the current one.
@@ -827,7 +831,9 @@ component ProfileSection inherits VerticalLayout {
         spacing: Metrics.space-sm;
         padding-bottom: Metrics.space-xs;
         height: Metrics.widget-row-height + Metrics.space-xs;
-        ComboBox {
+        Dropdown {
+            focusable: true;
+            id-prefix: "develop.profile.choice";
             horizontal-stretch: 1;
             min-width: 0px;
             enabled: root.enabled;
@@ -836,9 +842,9 @@ component ProfileSection inherits VerticalLayout {
             accessible-description: ProfileState.loading
                 ? "Reading the installed camera profiles"
                 : "The camera profile the photo's colour starts from; None for Photo Workflow Lab's own";
-            model: ProfileState.names;
+            labels: ProfileState.names;
             current-index <=> ProfileState.index;
-            selected => {
+            index-selected(index) => {
                 if (self.current-index < ProfileState.params.length) {
                     Commands.run("develop.profile.set", ProfileState.params[self.current-index]);
                 }
@@ -923,7 +929,8 @@ export component DevelopPanel inherits Rectangle {
                     spacing: Metrics.outline-width;
                     VerticalLayout {
                         alignment: center;
-                        IconButton {
+                        Button {
+                            kind: ButtonKind.icon;
                             icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8";
                             icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z";
                             enabled: root.enabled;
@@ -958,7 +965,7 @@ export component DevelopPanel inherits Rectangle {
                 }
                 if !root.cropping: VerticalLayout {
                     alignment: center;
-                    ToolButton {
+                    Button {
                         text: "Undo";
                         enabled: root.enabled && root.can-undo;
                         accessible-id: "develop.undo";
@@ -967,7 +974,7 @@ export component DevelopPanel inherits Rectangle {
                 }
                 if !root.cropping: VerticalLayout {
                     alignment: center;
-                    ToolButton {
+                    Button {
                         text: "Redo";
                         enabled: root.enabled && root.can-redo;
                         accessible-id: "develop.redo";
@@ -1188,7 +1195,7 @@ export component DevelopPanel inherits Rectangle {
                             }
                             if row.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
                                 alignment: center;
-                                ToolButton {
+                                Button {
                                     text: "Update";
                                     enabled: root.enabled;
                                     accessible-label: "Update to Current Process";
@@ -1250,23 +1257,24 @@ export component DevelopPanel inherits Rectangle {
                             spacing: Metrics.space-sm;
                             padding-bottom: Metrics.space-xs;
                             height: Metrics.widget-row-height + Metrics.space-xs;
-                            ComboBox {
+                            Dropdown {
+                                focusable: true;
+                                id-prefix: "develop.white_balance.mode";
                                 horizontal-stretch: 1;
                                 enabled: root.enabled;
                                 accessible-label: "White Balance";
                                 accessible-id: "develop.white_balance.mode";
-                                model: WhiteBalanceState.modes;
+                                labels: WhiteBalanceState.modes;
                                 current-index <=> WhiteBalanceState.mode-index;
-                                selected => { WhiteBalanceState.mode-selected(self.current-index); }
+                                index-selected(index) => { WhiteBalanceState.mode-selected(self.current-index); }
                             }
                             Button {
+                                focusable: true;
                                 enabled: root.enabled;
                                 checkable: true;
-                                // Two-way: a checkable Button toggles `checked` itself
-                                // before `clicked`, which would end a one-way binding
-                                // and leave the button stuck after W, Esc or a pick
-                                // (#113). Rust writes the real state back.
-                                checked <=> WhiteBalanceState.picking;
+                                // The app's Button never toggles itself, so this
+                                // follows W, Esc and a pick (#113).
+                                checked: WhiteBalanceState.picking;
                                 text: "Pick";
                                 accessible-label: "Pick White Balance";
                                 accessible-id: "develop.white_balance.pick";
@@ -1296,30 +1304,30 @@ export component DevelopPanel inherits Rectangle {
                             spacing: Metrics.space-sm;
                             padding-bottom: Metrics.space-xs;
                             height: Metrics.widget-row-height + Metrics.space-xs;
-                            Button {
+                            Switch {
                                 enabled: root.enabled;
-                                checkable: true;
-                                checked <=> BlackWhiteState.checked;
+                                checked: BlackWhiteState.checked;
                                 text: "Black & White";
-                                accessible-label: "Black & White";
                                 accessible-id: "develop.black_white.enabled";
                                 accessible-description: "Converts the photo to black and white; its mix sliders show while it is on";
-                                clicked => {
-                                    Commands.run("develop.black_white", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                                toggled(on) => {
+                                    Commands.run("develop.black_white", on ? "{\"enabled\":true}" : "{\"enabled\":false}");
                                     BlackWhiteState.checked = BlackWhiteState.on;
                                 }
                             }
-                            ComboBox {
+                            Dropdown {
+                                focusable: true;
+                                id-prefix: "develop.black_white.filter";
                                 horizontal-stretch: 1;
                                 // Fit beside the button within the panel's width.
                                 min-width: 0px;
                                 enabled: root.enabled;
                                 accessible-label: "Black & White Filter";
                                 accessible-id: "develop.black_white.filter";
-                                model: BlackWhiteState.filters;
+                                labels: BlackWhiteState.filters;
                                 current-index <=> BlackWhiteState.filter-index;
                                 // "Custom" has no id: choosing it changes nothing.
-                                selected => {
+                                index-selected(index) => {
                                     if (self.current-index < BlackWhiteState.filter-ids.length) {
                                         Commands.run("develop.black_white_filter", "{\"filter\":\"" + BlackWhiteState.filter-ids[self.current-index] + "\"}");
                                     }
@@ -1330,21 +1338,24 @@ export component DevelopPanel inherits Rectangle {
                             spacing: Metrics.space-sm;
                             padding-bottom: Metrics.space-xs;
                             height: Metrics.widget-row-height + Metrics.space-xs;
-                            ComboBox {
+                            Dropdown {
+                                focusable: true;
+                                id-prefix: "develop.lut.choice";
                                 horizontal-stretch: 1;
                                 min-width: 0px;
                                 enabled: root.enabled;
                                 accessible-label: "LUT";
                                 accessible-id: "develop.lut.choice";
-                                model: LutState.names;
+                                labels: LutState.names;
                                 current-index <=> LutState.index;
-                                selected => {
+                                index-selected(index) => {
                                     if (self.current-index < LutState.ids.length) {
                                         Commands.run("develop.lut.set", "{\"id\":\"" + LutState.ids[self.current-index] + "\"}");
                                     }
                                 }
                             }
                             Button {
+                                focusable: true;
                                 enabled: root.enabled;
                                 text: "Import…";
                                 accessible-label: "Import LUT";
@@ -1364,16 +1375,18 @@ export component DevelopPanel inherits Rectangle {
                                 font-size: Metrics.font-body;
                                 vertical-alignment: center;
                             }
-                            ComboBox {
+                            Dropdown {
+                                focusable: true;
+                                id-prefix: "develop.lut.input";
                                 horizontal-stretch: 1;
                                 min-width: 0px;
                                 enabled: root.enabled;
                                 accessible-label: "LUT Input";
                                 accessible-id: "develop.lut.input";
                                 accessible-description: "What the LUT expects: display values, or Fujifilm F-Log or F-Log2 from the scene";
-                                model: LutState.inputs;
+                                labels: LutState.inputs;
                                 current-index <=> LutState.input-index;
-                                selected => {
+                                index-selected(index) => {
                                     if (self.current-index < LutState.input-ids.length) {
                                         Commands.run("develop.lut.set", "{\"input\":\"" + LutState.input-ids[self.current-index] + "\"}");
                                     }
@@ -1392,16 +1405,18 @@ export component DevelopPanel inherits Rectangle {
                                 font-size: Metrics.font-body;
                                 vertical-alignment: center;
                             }
-                            ComboBox {
+                            Dropdown {
+                                focusable: true;
+                                id-prefix: "develop.effects.vignette_style";
                                 horizontal-stretch: 1;
                                 min-width: 0px;
                                 enabled: root.enabled;
                                 accessible-label: "Post-Crop Vignette Style";
                                 accessible-id: "develop.effects.vignette_style";
                                 accessible-description: "Exposure changes the edges' exposure in the scene, before the tone controls; Paint paints them darker or lighter over the finished picture";
-                                model: VignetteState.styles;
+                                labels: VignetteState.styles;
                                 current-index <=> VignetteState.style-index;
-                                selected => {
+                                index-selected(index) => {
                                     if (self.current-index < VignetteState.style-ids.length) {
                                         Commands.run("develop.vignette_style", "{\"style\":\"" + VignetteState.style-ids[self.current-index] + "\"}");
                                     }

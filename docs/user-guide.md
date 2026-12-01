@@ -1521,6 +1521,23 @@ panel and the filmstrip.
   panels and sizes, next to the catalog.
 - **Settings ▸ Appearance** chooses the theme: **Graphite** (neutral
   greys, the default) or **Warm** (warm charcoal with an amber accent).
+- **Settings ▸ Appearance ▸ Larger Text** sets the app's text one step
+  larger (13 px for labels and values instead of 12), with a wider value
+  column beside each slider. Every Develop, crop and mask control still
+  fits a 13" MacBook's screen. Like the theme, it applies at once and is
+  remembered next to the catalog.
+- Buttons, dropdowns, sliders and switches show a ring in the accent
+  colour when you reach them with **Tab** or an arrow key, never when you
+  click. **Space** or **Return** presses a focused button or opens a
+  focused dropdown.
+- A dropdown opens on its current choice. It shows up to sixteen rows and
+  scrolls past that, with the wheel or the keys: **Up**/**Down** move one
+  row from the current choice, **Page Up**/**Page
+  Down** sixteen, **Home**/**End** go to the first or last, **Return** or
+  **Space** chooses and **Esc** closes it.
+- In the Export, Lightroom and Preset Import dialogs, **Tab** and
+  **Shift-Tab** go round the dialog's own controls and never reach the
+  window behind it.
 
 ## Help and the command line
 

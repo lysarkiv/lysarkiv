@@ -277,7 +277,7 @@ impl Default for ViewPanels {
 }
 
 /// Every view's panels and their sizes, the Develop panel's collapsed
-/// headings and the colour theme.
+/// headings, the colour theme and the text size.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     views: [ViewPanels; 4],
@@ -295,6 +295,8 @@ pub struct Layout {
     /// (#228).
     sidebar: SidebarPrefs,
     pub theme: Theme,
+    /// Settings ▸ Appearance ▸ Larger Text (#264).
+    pub larger_text: bool,
 }
 
 /// The layout file's version: files without a `layout=` line predate the
@@ -359,15 +361,20 @@ impl Layout {
 
     /// `view=panels`, `view.hidden=panels`, `view.side_width=px`,
     /// `view.filmstrip_height=px`, `develop.collapsed=headings`,
-    /// `develop.expanded=headings` and `appearance=theme` lines; anything
-    /// else keeps the defaults (every panel shown at its default size, every
-    /// heading but [`COLLAPSED_BY_DEFAULT`] expanded, Graphite).
+    /// `develop.expanded=headings`, `appearance=theme` and
+    /// `appearance.text=larger` lines; anything else keeps the defaults
+    /// (every panel shown at its default size, every heading but
+    /// [`COLLAPSED_BY_DEFAULT`] expanded, Graphite, the default text size).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         let mut version = 1;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             if key.trim() == "appearance" {
                 layout.theme = Theme::from_name(value.trim()).unwrap_or_default();
+                continue;
+            }
+            if key.trim() == "appearance.text" {
+                layout.larger_text = value.trim() == "larger";
                 continue;
             }
             if key.trim() == "layout" {
@@ -498,6 +505,9 @@ impl Layout {
         }
         if self.theme != Theme::default() {
             text.push_str(&format!("appearance={}\n", self.theme.name()));
+        }
+        if self.larger_text {
+            text.push_str("appearance.text=larger\n");
         }
         text
     }
@@ -716,8 +726,8 @@ impl LayoutHandle {
     }
 }
 
-/// Loads the layout kept next to `catalog`, shows its theme and registers
-/// the panel and theme commands. `theme_changed` is called after the
+/// Loads the layout kept next to `catalog`, shows its theme and text size
+/// and registers the panel, theme and text size commands. `theme_changed` is called after the
 /// theme changes (the Develop renderer's surround follows it).
 pub fn install(
     app: &AppWindow,
@@ -742,6 +752,7 @@ pub fn install(
     }));
     controller.borrow().apply(app);
     appearance::apply(app, controller.borrow().layout.theme);
+    appearance::apply_text_size(app, controller.borrow().layout.larger_text);
     theme_changed();
 
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
@@ -775,6 +786,38 @@ pub fn install(
                 handler.save();
             }
             theme_changed();
+            Ok(())
+        },
+    );
+
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "appearance.larger_text",
+            "Larger Text",
+            "Sets the app's text one step larger (12, 13 and 15 px for 11, 12 and 14), \
+             live, or back to the default. Remembered with the panels.",
+        )
+        .menu("Settings > Appearance")
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "Larger; toggles when left out.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let mut handler = handler.borrow_mut();
+            let larger = params
+                .bool("enabled")
+                .unwrap_or(!handler.layout.larger_text);
+            appearance::apply_text_size(&app, larger);
+            if handler.layout.larger_text != larger {
+                handler.layout.larger_text = larger;
+                handler.save();
+            }
             Ok(())
         },
     );
@@ -1253,8 +1296,14 @@ mod tests {
         let text = layout.to_text();
         assert!(text.contains("appearance=warm\n"), "{text}");
         assert_eq!(Layout::parse(&text), layout, "{text}");
+        layout.larger_text = true;
+        let text = layout.to_text();
+        assert!(text.contains("appearance.text=larger\n"), "{text}");
+        assert_eq!(Layout::parse(&text), layout, "{text}");
         layout.theme = Theme::Graphite;
+        layout.larger_text = false;
         assert!(!layout.to_text().contains("appearance"), "the default");
+        assert_eq!(Layout::parse("appearance.text=huge\n"), Layout::default());
         assert_eq!(Layout::parse("appearance=nonsense\n"), Layout::default());
         assert_eq!(Layout::parse("nonsense\ndevelop.x=1\n"), Layout::default());
         assert_eq!(

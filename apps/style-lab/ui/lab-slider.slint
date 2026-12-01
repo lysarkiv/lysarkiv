@@ -127,7 +127,7 @@ export component LabSlider inherits Rectangle {
             : root.track == "hue" && root.coloured ? @linear-gradient(90deg, root.hue-start 0%, root.hue-mid 50%, root.hue-end 100%)
             : !root.today && root.enabled && (root.hovered || root.pressed) ? Palette.lab-slider-track-hover
             : Palette.slider-track;
-        animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+        animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
     }
     // The fill from the default (none on a coloured track, nor in C at the
     // default).
@@ -153,14 +153,14 @@ export component LabSlider inherits Rectangle {
     }
     // A keyboard focus ring around the knob.
     if root.focused && root.enabled && root.focus-style == 1: Rectangle {
-        property <length> grow: Metrics.lab-focus-gap + Metrics.lab-focus-width;
+        property <length> grow: Metrics.focus-gap + Metrics.focus-width;
         x: knob.x - self.grow;
         y: knob.y - self.grow;
         width: knob.width + 2 * self.grow;
         height: self.width;
         border-radius: self.width / 2;
-        border-width: Metrics.lab-focus-width;
-        border-color: Palette.lab-focus-ring;
+        border-width: Metrics.focus-width;
+        border-color: Palette.focus-ring;
     }
     knob := Rectangle {
         x: root.reach / 2 + root.shown-fraction * root.travel - self.width / 2;
@@ -168,13 +168,13 @@ export component LabSlider inherits Rectangle {
         width: root.knob-size;
         height: self.width;
         border-radius: self.width / 2;
-        animate width { duration: LabState.press-duration; easing: Motion.lab-ease-press; }
+        animate width { duration: LabState.press-duration; easing: Motion.ease-press; }
         background: !root.enabled ? Palette.faint
             : root.today ? (root.pressed || focus.has-focus || root.show-focus ? Palette.slider-knob-active : Palette.text)
             : root.pressed || root.hovered ? Palette.lab-slider-knob-hover : Palette.text;
-        animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+        animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
         border-width: root.focused && root.focus-style == 2 && root.enabled ? Metrics.divider-width : Metrics.outline-width;
-        border-color: root.focused && root.focus-style == 2 && root.enabled ? Palette.lab-focus-ring : Palette.background;
+        border-color: root.focused && root.focus-style == 2 && root.enabled ? Palette.focus-ring : Palette.background;
         drop-shadow-blur: root.focused && root.focus-style == 2 && root.enabled ? Metrics.lab-focus-glow-blur : 0px;
         drop-shadow-color: Palette.lab-focus-glow;
     }

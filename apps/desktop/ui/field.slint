@@ -5,8 +5,10 @@
 // so it swaps in, and like LineEdit it is the text-input for
 // accessibility: an accessible-label and accessible-id set on a Field go
 // on it, and the control channel and screen readers can set its value.
+// While it takes typing, the focus ring (B, #264) shows around it.
 
 import { Metrics, Palette } from "theme.slint";
+import { Button, ButtonKind, FocusRing } from "button.slint";
 
 export component Field inherits Rectangle {
     in-out property <string> text;
@@ -28,7 +30,7 @@ export component Field inherits Rectangle {
     preferred-height: Metrics.text-field-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
-    border-color: input.has-focus ? Palette.accent : Palette.border;
+    border-color: Palette.border;
     background: Palette.background;
     forward-focus: input;
 
@@ -87,6 +89,82 @@ export component Field inherits Rectangle {
             }
             edited => { root.edited(self.text); }
             accepted => { root.accepted(self.text); }
+        }
+    }
+    if input.has-focus: FocusRing {
+        radius: root.border-radius;
+    }
+}
+
+// A whole number in a Field, with − and + beside it: the std-widgets
+// SpinBox's place (export quality), in the theme's colours. Give it a
+// `label` and a `field-id`; the field is the text-input, the steppers
+// `<field-id>.down` and `.up`. Typing commits on each edit within
+// `minimum` and `maximum`; the field shows the value again as it lets go.
+export component NumberField inherits HorizontalLayout {
+    in-out property <int> value;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <string> field-id;
+    callback edited(int);
+
+    function set(value: int) {
+        root.value = clamp(value, root.minimum, root.maximum);
+        root.edited(root.value);
+    }
+    function step(by: int) {
+        root.set(root.value + by);
+        field.text = root.value;
+    }
+
+    spacing: Metrics.space-xs;
+    changed value => {
+        if !field.has-focus {
+            field.text = root.value;
+        }
+    }
+
+    field := Field {
+        min-width: 0px;
+        horizontal-stretch: 1;
+        text: root.value;
+        input-type: InputType.number;
+        enabled: root.enabled;
+        accessible-label: root.label;
+        accessible-id: root.field-id;
+        edited(text) => {
+            if text.is-float() {
+                root.set(round(text.to-float()));
+            }
+        }
+        changed has-focus => {
+            if !self.has-focus {
+                self.text = root.value;
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            kind: ButtonKind.icon;
+            icon: "M 3.5 8 L 12.5 8";
+            enabled: root.enabled && root.value > root.minimum;
+            accessible-label: "Decrease " + root.label;
+            accessible-id: root.field-id + ".down";
+            clicked => { root.step(-1); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            kind: ButtonKind.icon;
+            icon: "M 3.5 8 L 12.5 8 M 8 3.5 L 8 12.5";
+            enabled: root.enabled && root.value < root.maximum;
+            accessible-label: "Increase " + root.label;
+            accessible-id: root.field-id + ".up";
+            clicked => { root.step(1); }
         }
     }
 }

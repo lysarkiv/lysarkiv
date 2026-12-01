@@ -1,9 +1,11 @@
-# Inter (style lab candidate, #260)
+# Inter (#260, the app's font since #264)
 
 Inter 4.1 by Rasmus Andersson and the Inter Project Authors, under the SIL
-Open Font License 1.1 (OFL.txt). Only the style lab (apps/style-lab) uses
-these files. The desktop app does not load them until a font variant is
-chosen and rolled out (#158).
+Open Font License 1.1 (OFL.txt). The desktop app embeds all six files
+(`apps/desktop/ui/app-window.slint` imports them; Slint compiles them into
+the binary), and `cargo xtask bundle-mac` puts OFL.txt in the bundle as
+`Contents/Resources/Licenses/Inter-OFL.txt`. The style lab (apps/style-lab)
+uses them too.
 
 ## Provenance
 

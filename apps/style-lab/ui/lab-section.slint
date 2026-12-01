@@ -34,7 +34,7 @@ export component LabSectionHeading inherits Rectangle {
         : root.rhythm == 1 ? Metrics.lab-heading-roomy : Metrics.lab-heading-band;
     border-radius: root.rhythm == 2 ? Metrics.radius-sm : 0px;
     background: root.rhythm != 2 ? transparent : root.hovered ? Palette.hover : Palette.raised;
-    animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+    animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-expandable: true;
@@ -94,7 +94,7 @@ export component LabSectionHeading inherits Rectangle {
             horizontal-stretch: 1;
             text: root.text;
             color: root.ink;
-            animate color { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+            animate color { duration: LabState.hover-duration; easing: Motion.ease-hover; }
             font-family: root.family;
             font-size: Metrics.font-sm;
             font-weight: Metrics.weight-strong;

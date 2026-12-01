@@ -11,7 +11,7 @@ import { CompareState } from "compare.slint";
 import { LibraryState } from "library.slint";
 import { LoupeState } from "loupe.slint";
 import { SurveyState } from "survey.slint";
-import { ToolButton } from "layout.slint";
+import { Button } from "button.slint";
 
 component Separator inherits Rectangle {
     width: Metrics.divider-width;
@@ -44,7 +44,7 @@ export component AppHeader inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Library";
                 checkable: true;
                 checked: root.in-library;
@@ -59,7 +59,7 @@ export component AppHeader inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Loupe";
                 checkable: true;
                 checked: root.in-loupe;
@@ -75,7 +75,7 @@ export component AppHeader inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Develop";
                 checkable: true;
                 checked: !root.in-library && !root.in-loupe;
@@ -119,7 +119,7 @@ export component AppHeader inherits Rectangle {
         // Include Subfolders, for a folder source (#227).
         if LibraryState.active && !root.surveying && LibraryState.folder-source: VerticalLayout {
             alignment: center;
-            ToolButton {
+            Button {
                 text: "Subfolders";
                 checkable: true;
                 checked: LibraryState.include-subfolders;
@@ -147,7 +147,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Swap  S";
                     accessible-label: "Swap Sides";
                     accessible-id: "compare.swap";
@@ -156,7 +156,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Linked  L";
                     accessible-label: "Link Zoom";
                     checkable: true;
@@ -167,7 +167,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Pick  Return";
                     accessible-label: "Pick Active Side";
                     accessible-id: "compare.pick";
@@ -176,7 +176,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Develop  D";
                     accessible-label: "Open Active Side in Develop";
                     accessible-id: "compare.develop";
@@ -185,7 +185,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Done  Esc";
                     accessible-label: "Back to Grid";
                     accessible-id: "compare.done";
@@ -204,7 +204,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Remove  /";
                     accessible-label: "Remove Active Photo from Survey";
                     accessible-id: "survey.remove";
@@ -214,7 +214,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Develop  D";
                     accessible-label: "Open Active Photo in Develop";
                     accessible-id: "survey.develop";
@@ -223,7 +223,7 @@ export component AppHeader inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                ToolButton {
+                Button {
                     text: "Done  Esc";
                     accessible-label: "Back to Grid";
                     accessible-id: "survey.done";

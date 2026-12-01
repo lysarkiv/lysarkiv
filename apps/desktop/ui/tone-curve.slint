@@ -7,7 +7,8 @@
 // (in curve units, 0 to 255 from the bottom left) into edits.
 
 import { Metrics, Palette } from "theme.slint";
-import { HintAlign, IconButton } from "layout.slint";
+import { HintAlign } from "layout.slint";
+import { Button, ButtonKind } from "button.slint";
 
 // A point of the shown curve, in curve units (0 to 255).
 export struct CurvePoint {
@@ -169,7 +170,8 @@ export component ToneCurveEditor inherits VerticalLayout {
         }
         Rectangle { horizontal-stretch: 1; }
         // The target adjustment tool: a circle with arrows up and down.
-        IconButton {
+        Button {
+            kind: ButtonKind.icon;
             icon: "M 8 1 L 8 5 M 8 11 L 8 15 M 6 3 L 8 1 L 10 3 M 6 13 L 8 15 L 10 13";
             icon-fill: "M 5.5 8 A 2.5 2.5 0 1 1 10.5 8 A 2.5 2.5 0 1 1 5.5 8";
             enabled: root.enabled;
@@ -358,6 +360,7 @@ export component ToneCurveEditor inherits VerticalLayout {
             x: plot.inset + Metrics.space-xs;
             y: plot.inset;
             text: ToneCurveState.readout;
+            font-family: Metrics.font-numeric;
             color: Palette.muted;
             font-size: Metrics.font-sm;
             accessible-role: text;

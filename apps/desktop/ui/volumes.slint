@@ -4,7 +4,7 @@
 // `library.volume.identify`, which remembers them.
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { DialogButton } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 
 export global VolumeQuestionState {
     in-out property <bool> open: false;
@@ -69,15 +69,17 @@ export component VolumeQuestionDialog inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Keep Separate";
+                    Button {
+                        compact: false;
+                        text: "Keep Separate";
                         accessible-id: "volume.keep_separate";
                         clicked => { root.answer(false); }
                     }
-                    DialogButton {
-                        label: VolumeQuestionState.accept-label;
+                    Button {
+                        compact: false;
+                        text: VolumeQuestionState.accept-label;
                         accessible-id: "volume.use_it";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         clicked => { root.answer(true); }
                     }
                 }

@@ -2,6 +2,7 @@
 // (#177) and the spot tool, so they need not import each other.
 
 import { Metrics, Palette } from "theme.slint";
+import { FocusRing } from "button.slint";
 
 // A bipolar slider that reports a whole interaction: `changed` while the
 // value moves (live preview), `released` once when the pointer or arrow key is
@@ -28,6 +29,8 @@ export component DevelopSlider inherits Rectangle {
     callback released();
     callback reset();
     callback preview(bool);
+    // Focused by Tab or moved by an arrow key since the last click.
+    property <bool> keyboard-focus: false;
 
     property <length> handle-size: Metrics.slider-handle-size;
     property <length> travel: max(1px, root.width - root.handle-size);
@@ -147,17 +150,29 @@ export component DevelopSlider inherits Rectangle {
         background: !root.enabled ? Palette.faint : touch.pressed || focus.has-focus ? Palette.slider-knob-active : Palette.text;
         border-width: Metrics.outline-width;
         border-color: Palette.background;
+        // Ring B (#264) once Tab or an arrow key reaches it, never on a
+        // click.
+        if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
+            radius: root.handle-size / 2;
+        }
     }
 
     // The TouchArea is a child so it, not the FocusScope, receives the
     // pointer; pressing it focuses the scope for arrow-key nudges.
     focus := FocusScope {
         enabled: root.enabled;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.keyboard-focus = true;
+            }
+        }
+        focus-lost => { root.keyboard-focus = false; }
         touch := TouchArea {
             enabled: root.enabled;
             mouse-cursor: ew-resize;
             pointer-event(event) => {
                 if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.keyboard-focus = false;
                     root.pressed-value = root.value;
                     focus.focus();
                     root.hold-preview(event.modifiers.alt);
@@ -197,10 +212,12 @@ export component DevelopSlider inherits Rectangle {
                 return accept;
             }
             if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.keyboard-focus = true;
                 root.changed(root.bounded(root.value - root.step));
                 return accept;
             }
             if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.keyboard-focus = true;
                 root.changed(root.bounded(root.value + root.step));
                 return accept;
             }

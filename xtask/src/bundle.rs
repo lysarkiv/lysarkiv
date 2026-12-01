@@ -90,6 +90,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             binary: &target.join("release").join(EXECUTABLE),
             cli: &target.join("release").join(CLI),
             docs: &root.join("docs"),
+            assets: &root.join("assets"),
         },
         &BundleInfo {
             version,
@@ -132,6 +133,9 @@ struct Parts<'a> {
     cli: &'a Path,
     /// The repository's `docs`, for the offline help.
     docs: &'a Path,
+    /// The repository's `assets`, for the notices of the fonts the app
+    /// embeds.
+    assets: &'a Path,
 }
 
 fn assemble(app: &Path, parts: &Parts, info: &BundleInfo) -> Result<(), Box<dyn Error>> {
@@ -145,6 +149,12 @@ fn assemble(app: &Path, parts: &Parts, info: &BundleInfo) -> Result<(), Box<dyn 
             .map_err(|error| format!("copy {}: {error}", from.display()))?;
     }
     help::write(parts.docs, &resources.join("Help"))?;
+    // The app embeds Inter (#264); the OFL asks for its notice alongside.
+    let licenses = resources.join("Licenses");
+    fs::create_dir_all(&licenses)?;
+    let ofl = parts.assets.join("fonts/inter/OFL.txt");
+    fs::copy(&ofl, licenses.join("Inter-OFL.txt"))
+        .map_err(|error| format!("copy {}: {error}", ofl.display()))?;
     fs::write(contents.join("Info.plist"), info_plist(info))?;
     fs::write(contents.join("PkgInfo"), "APPL????")?;
     fs::write(resources.join("AppIcon.icns"), icon::icns()?)?;
@@ -283,6 +293,7 @@ mod tests {
                 binary: &binary,
                 cli: &cli,
                 docs: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs"),
+                assets: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"),
             },
             &BundleInfo {
                 version: "0.1.0",
@@ -299,6 +310,7 @@ mod tests {
             "Contents/Info.plist",
             "Contents/PkgInfo",
             "Contents/Resources/AppIcon.icns",
+            "Contents/Resources/Licenses/Inter-OFL.txt",
         ] {
             assert!(app.join(file).is_file(), "{file}");
         }

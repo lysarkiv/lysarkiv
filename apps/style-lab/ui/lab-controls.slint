@@ -21,7 +21,7 @@ export component LabIcon inherits Path {
     viewbox-height: 256;
     commands: root.icon;
     fill: root.ink;
-    animate fill { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+    animate fill { duration: LabState.hover-duration; easing: Motion.ease-hover; }
 }
 
 export component LabButton inherits Rectangle {
@@ -50,14 +50,14 @@ export component LabButton inherits Rectangle {
     property <bool> primary: root.kind == "primary";
     property <bool> ghost: root.kind == "ghost" || root.kind == "icon";
     property <bool> square: root.kind == "icon";
-    property <length> side: !root.square ? (root.compact ? Metrics.lab-button-compact : Metrics.lab-button-regular)
+    property <length> side: !root.square ? (root.compact ? Metrics.button-compact : Metrics.button-regular)
         : root.icon-size > Metrics.lab-icon-16 ? Metrics.lab-icon-button-20 : Metrics.lab-icon-button-16;
 
     property <brush> fill: !root.enabled ? (root.primary ? Palette.accent-fill.with-alpha(0.35) : root.ghost || root.variant == 1 ? transparent : Palette.raised)
-        : root.primary ? (root.down ? Palette.lab-accent-pressed : root.hovered ? Palette.lab-accent-hover : Palette.accent-fill)
-        : root.checked ? (root.down ? Palette.lab-pressed : Palette.selected)
-        : root.ghost ? (root.down ? Palette.lab-ghost-pressed : root.hovered ? Palette.lab-ghost-hover : transparent)
-        : root.down ? Palette.lab-pressed
+        : root.primary ? (root.down ? Palette.accent-pressed : root.hovered ? Palette.accent-hover : Palette.accent-fill)
+        : root.checked ? (root.down ? Palette.pressed : Palette.selected)
+        : root.ghost ? (root.down ? Palette.ghost-pressed : root.hovered ? Palette.ghost-hover : transparent)
+        : root.down ? Palette.pressed
         : root.hovered ? Palette.hover
         : root.variant == 1 ? transparent : Palette.raised;
     property <color> ink: !root.enabled ? Palette.faint
@@ -76,16 +76,16 @@ export component LabButton inherits Rectangle {
     width: root.square ? root.side : max(label.preferred-width + (root.icon != "" ? root.icon-size + Metrics.space-xs : 0px)
         + 2 * (root.compact ? Metrics.space-sm : Metrics.space-md), root.compact ? 0px : Metrics.dialog-button-min-width);
     height: root.side;
-    border-radius: root.variant == 2 ? Metrics.lab-button-soft-radius : Metrics.radius-sm;
+    border-radius: root.variant == 2 ? Metrics.button-radius : Metrics.radius-sm;
     background: root.fill;
     // (The duration must not read a local property: Slint 1.17 drops it when
     // the background folds to a constant, then panics.)
-    animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+    animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
     border-width: root.variant == 1 && !root.primary && !root.ghost && !root.checked ? Metrics.divider-width : 0px;
-    border-color: root.hovered ? Palette.muted : Palette.lab-border-strong;
+    border-color: root.hovered ? Palette.muted : Palette.border-strong;
     // C settles a little under the finger.
     transform-scale: root.variant == 2 && root.down ? 0.96 : 1;
-    animate transform-scale { duration: LabState.press-duration; easing: Motion.lab-ease-press; }
+    animate transform-scale { duration: LabState.press-duration; easing: Motion.ease-press; }
     drop-shadow-blur: root.focused && root.focus-style == 2 ? Metrics.lab-focus-glow-blur : 0px;
     drop-shadow-color: Palette.lab-focus-glow;
     accessible-role: button;
@@ -101,19 +101,19 @@ export component LabButton inherits Rectangle {
 
     // The ring sits outside the button, clear of its edge.
     if root.focused && root.focus-style == 1: Rectangle {
-        property <length> grow: Metrics.lab-focus-gap + Metrics.lab-focus-width;
+        property <length> grow: Metrics.focus-gap + Metrics.focus-width;
         x: -self.grow;
         y: -self.grow;
         width: parent.width + 2 * self.grow;
         height: parent.height + 2 * self.grow;
         border-radius: parent.border-radius + self.grow;
-        border-width: Metrics.lab-focus-width;
-        border-color: Palette.lab-focus-ring;
+        border-width: Metrics.focus-width;
+        border-color: Palette.focus-ring;
     }
     if root.focused && root.focus-style == 2: Rectangle {
         border-radius: parent.border-radius;
         border-width: Metrics.divider-width;
-        border-color: Palette.lab-focus-ring;
+        border-color: Palette.focus-ring;
     }
 
     HorizontalLayout {
@@ -132,9 +132,9 @@ export component LabButton inherits Rectangle {
             width: root.square ? 0px : self.preferred-width;
             text: root.square ? "" : root.text;
             color: root.ink;
-            animate color { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+            animate color { duration: LabState.hover-duration; easing: Motion.ease-hover; }
             font-size: root.compact ? Metrics.font-sm : Metrics.font-body;
-            font-weight: root.primary || root.variant == 0 ? Metrics.weight-strong : Metrics.lab-weight-medium;
+            font-weight: root.primary || root.variant == 0 ? Metrics.weight-strong : Metrics.weight-medium;
             vertical-alignment: center;
         }
     }
@@ -186,7 +186,7 @@ export component LabSwitch inherits Rectangle {
         root.toggled(root.checked);
     }
 
-    height: Metrics.lab-button-regular;
+    height: Metrics.button-regular;
     accessible-role: switch;
     accessible-label: root.text;
     accessible-checkable: true;
@@ -205,39 +205,39 @@ export component LabSwitch inherits Rectangle {
             color: root.enabled ? (root.hovered ? Palette.text : Palette.muted) : Palette.faint;
             font-size: Metrics.font-body;
             vertical-alignment: center;
-            animate color { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+            animate color { duration: LabState.hover-duration; easing: Motion.ease-hover; }
         }
         VerticalLayout {
             alignment: center;
             track := Rectangle {
-                width: Metrics.lab-switch-width;
-                height: Metrics.lab-switch-height;
+                width: Metrics.switch-width;
+                height: Metrics.switch-height;
                 border-radius: self.height / 2;
                 opacity: root.enabled ? 1 : 0.4;
-                background: root.checked ? (root.down ? Palette.lab-accent-pressed : root.hovered ? Palette.lab-accent-hover : Palette.lab-switch-on)
-                    : root.down ? Palette.lab-pressed : root.hovered ? Palette.muted : Palette.lab-switch-off;
-                animate background { duration: LabState.hover-duration; easing: Motion.lab-ease-hover; }
+                background: root.checked ? (root.down ? Palette.accent-pressed : root.hovered ? Palette.accent-hover : Palette.switch-on)
+                    : root.down ? Palette.pressed : root.hovered ? Palette.muted : Palette.switch-off;
+                animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
                 drop-shadow-blur: root.focused && root.focus-style == 2 ? Metrics.lab-focus-glow-blur : 0px;
                 drop-shadow-color: Palette.lab-focus-glow;
                 if root.focused && root.focus-style == 1: Rectangle {
-                    property <length> grow: Metrics.lab-focus-gap + Metrics.lab-focus-width;
+                    property <length> grow: Metrics.focus-gap + Metrics.focus-width;
                     x: -self.grow;
                     y: -self.grow;
                     width: parent.width + 2 * self.grow;
                     height: parent.height + 2 * self.grow;
                     border-radius: self.height / 2;
-                    border-width: Metrics.lab-focus-width;
-                    border-color: Palette.lab-focus-ring;
+                    border-width: Metrics.focus-width;
+                    border-color: Palette.focus-ring;
                 }
                 Rectangle {
-                    property <length> inset: (parent.height - Metrics.lab-switch-knob) / 2;
+                    property <length> inset: (parent.height - Metrics.switch-knob) / 2;
                     x: root.checked ? parent.width - self.width - self.inset : self.inset;
-                    animate x { duration: LabState.press-duration; easing: Motion.lab-ease-press; }
+                    animate x { duration: LabState.press-duration; easing: Motion.ease-press; }
                     y: self.inset;
-                    width: Metrics.lab-switch-knob;
-                    height: Metrics.lab-switch-knob;
+                    width: Metrics.switch-knob;
+                    height: Metrics.switch-knob;
                     border-radius: self.width / 2;
-                    background: root.checked ? Palette.on-accent : Palette.lab-switch-knob;
+                    background: root.checked ? Palette.on-accent : Palette.switch-knob;
                 }
             }
         }

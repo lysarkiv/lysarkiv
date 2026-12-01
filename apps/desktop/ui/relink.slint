@@ -5,7 +5,8 @@
 // these in; every button runs a command (src/commands/relink.rs).
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { DialogButton, GroupRow } from "settings-sync.slint";
+import { GroupRow } from "settings-sync.slint";
+import { Button, ButtonKind } from "button.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 
 // One line of the plan: how many photos and what happens to them.
@@ -236,15 +237,17 @@ export component RelinkSheet inherits Rectangle {
                     padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
-                    DialogButton {
-                        label: "Cancel";
+                    Button {
+                        compact: false;
+                        text: "Cancel";
                         accessible-id: "relink.cancel";
                         clicked => { Commands.run("library.relink.cancel", ""); }
                     }
-                    DialogButton {
-                        label: RelinkState.confirm-label;
+                    Button {
+                        compact: false;
+                        text: RelinkState.confirm-label;
                         accessible-id: "relink.confirm";
-                        primary: true;
+                        kind: ButtonKind.primary;
                         enabled: RelinkState.can-confirm;
                         clicked => { Commands.run("library.relink.confirm", ""); }
                     }
@@ -286,15 +289,17 @@ export component MoveBanner inherits Rectangle {
             font-size: Metrics.font-sm;
             vertical-alignment: center;
         }
-        DialogButton {
-            label: "Dismiss";
+        Button {
+            compact: false;
+            text: "Dismiss";
             accessible-id: "relink.banner.dismiss";
             clicked => { Commands.run("library.relink.dismiss", ""); }
         }
-        DialogButton {
-            label: "Review…";
+        Button {
+            compact: false;
+            text: "Review…";
             accessible-id: "relink.banner.review";
-            primary: true;
+            kind: ButtonKind.primary;
             clicked => { Commands.run("library.relink.review", ""); }
         }
     }
@@ -314,8 +319,9 @@ export component LocateLine inherits HorizontalLayout {
         vertical-alignment: center;
         wrap: word-wrap;
     }
-    DialogButton {
-        label: "Locate…";
+    Button {
+        compact: false;
+        text: "Locate…";
         accessible-id: "info.locate.button";
         clicked => { Commands.run("library.relink.photos", ""); }
     }

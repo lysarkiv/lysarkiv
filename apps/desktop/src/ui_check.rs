@@ -255,17 +255,23 @@ impl Harness {
     }
 
     /// The bounding box of the active (`Palette.selected`) zoom button in
-    /// the zoom bar.
+    /// the zoom bar: the first band of rows below the toolbar that holds
+    /// the colour (the Draft chip below shares it).
     fn active_zoom_button(&self) -> Option<(u32, u32, u32, u32)> {
         let selected = self.app.global::<Palette>().get_selected();
         let selected = (selected.red(), selected.green(), selected.blue());
         let mut bounds: Option<(u32, u32, u32, u32)> = None;
-        for y in 100..200 {
+        for y in 76..200 {
+            let mut row = false;
             for x in 0..WIDTH - 280 {
                 if self.pixel(x, y) == selected {
+                    row = true;
                     let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
                     bounds = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
                 }
+            }
+            if !row && bounds.is_some() {
+                break;
             }
         }
         bounds
@@ -1219,6 +1225,293 @@ fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
         )
         .expect_err("not a LUT");
     assert!(error.to_string().contains("cannot be imported"), "{error}");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A long dropdown list (#264 review): at most `Metrics.dropdown-max-rows`
+/// rows show and the rest scroll, so the last of 50 LUTs can be reached and
+/// chosen with the wheel and with the keys, which keep the highlighted row
+/// in view.
+#[test]
+fn long_dropdown_lists_scroll_by_wheel_and_keys() {
+    use crate::control::widgets;
+    use image_domain::Lut3d;
+    const COUNT: usize = 50;
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-long-dropdown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let state = app.global::<LutState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |command: &str, params: serde_json::Value| {
+        commands.execute(command, &params).expect(command);
+    };
+    for index in 0..COUNT {
+        let gain = 0.3 + index as f32 / 100.0;
+        let lut = Lut3d::from_fn(2, |[r, g, b]| [r * gain, g, b]).expect("lut");
+        let path = workspace.join(format!("Look {index:02}.cube"));
+        std::fs::write(&path, lut.to_cube()).expect("cube");
+        run(
+            "develop.lut.import",
+            serde_json::json!({ "path": path.to_str().expect("utf-8") }),
+        );
+    }
+    run("develop.lut.set", serde_json::json!({ "id": null }));
+    run("develop.section", serde_json::json!({ "section": "lut" }));
+    ui.render();
+    let names = state.get_names();
+    assert_eq!(names.row_count(), COUNT + 1, "None and every LUT");
+    let last = COUNT;
+    let last_name = names.row_data(last).expect("last").to_string();
+    let lut_name = |ui: &Harness| ui.editor.edits.borrow().lut().name.clone();
+    let row = |index: usize| format!("develop.lut.choice.{index}");
+    let shown = |ui: &mut Harness, id: &str| {
+        ui.render();
+        widgets::find(&ui.app, id).is_ok()
+    };
+    let max_rows = app.global::<Metrics>().get_dropdown_max_rows() as usize;
+    assert!(max_rows < COUNT);
+
+    // The list opens on None with as many rows as fit the cap.
+    scroll_panel_to(&mut ui, "develop.lut.import");
+    click_widget(&mut ui, "develop.lut.choice");
+    assert!(shown(&mut ui, &row(0)), "the list is open");
+    assert!(shown(&mut ui, &row(max_rows - 1)));
+    assert!(!shown(&mut ui, &row(max_rows + 1)), "the rest scroll");
+    assert!(!shown(&mut ui, &row(last)));
+
+    // The wheel over the list brings the last row in; a click chooses it.
+    let over = widgets::find(&ui.app, &row(2))
+        .expect("row")
+        .point(0.5, 0.5);
+    for _ in 0..40 {
+        if shown(&mut ui, &row(last)) {
+            break;
+        }
+        for (delay, event) in widgets::scroll(over, 0.0, -60.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+    }
+    assert!(shown(&mut ui, &row(last)), "the wheel reaches the last row");
+    assert!(!shown(&mut ui, &row(0)));
+    click_widget(&mut ui, &row(last));
+    assert!(!shown(&mut ui, &row(last)), "the list closed");
+    assert_eq!(state.get_index(), last as i32);
+    assert_eq!(lut_name(&ui), last_name);
+
+    // Back to None; the keys walk down to the last row, keeping the
+    // highlighted one in view, and Return chooses it.
+    run("develop.lut.set", serde_json::json!({ "id": null }));
+    ui.render();
+    assert_eq!(state.get_index(), 0);
+    click_widget(&mut ui, "develop.lut.choice");
+    assert!(shown(&mut ui, &row(0)));
+    for _ in 0..last {
+        ui.press_key(Key::DownArrow);
+    }
+    assert!(shown(&mut ui, &row(last)), "Down follows the highlight");
+    assert!(!shown(&mut ui, &row(0)));
+    for _ in 0..max_rows + 2 {
+        ui.press_key(Key::UpArrow);
+    }
+    let up = last - max_rows - 2;
+    assert!(shown(&mut ui, &row(up)), "Up follows the highlight");
+    assert!(!shown(&mut ui, &row(last)));
+    ui.press_key(Key::Home);
+    assert!(shown(&mut ui, &row(0)), "Home");
+    ui.press_key(Key::End);
+    assert!(shown(&mut ui, &row(last)), "End");
+    ui.press_key(Key::Return);
+    assert!(!shown(&mut ui, &row(last)), "the list closed");
+    assert_eq!(state.get_index(), last as i32);
+    assert_eq!(lut_name(&ui), last_name);
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A long list of items (#264 review), here the crop aspects with every
+/// saved ratio: it opens scrolled to the current choice, which is highlighted,
+/// so Down goes on from there, as in a list of labels.
+#[test]
+fn long_item_dropdowns_open_on_the_current_choice() {
+    use crate::control::widgets;
+    let (mut ui, workspace, _library) = lens_crop_harness("long-item-dropdown");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let shown = |ui: &mut Harness, id: &str| {
+        ui.render();
+        widgets::find(&ui.app, id).is_ok()
+    };
+    ui.render();
+    ui.key('r');
+    ui.render();
+    assert!(crop.get_active());
+    for index in 0..crate::crop::CropPresets::MAX_SAVED {
+        let ratio = format!("{}:100", 101 + index);
+        assert!(crop.invoke_save_custom(ratio.as_str().into()), "{ratio}");
+    }
+    let items: Vec<_> = crop.get_aspect_items().iter().collect();
+    let max_rows = app.global::<Metrics>().get_dropdown_max_rows() as usize;
+    // The last saved ratio but one, past the rows that show.
+    let current = items.len() - 3;
+    assert!(current >= max_rows, "{} items", items.len());
+    assert!(items[current].removable && items[current + 1].removable);
+    let row = |index: usize| format!("crop.aspect.{}", items[index].id);
+    let preset = |index: usize| crop.get_preset() == items[index].label;
+    crop.invoke_apply_custom(items[current].label.clone());
+    ui.render();
+    assert!(preset(current));
+
+    let at = widgets::find(&ui.app, "crop.aspect")
+        .expect("crop.aspect")
+        .point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    assert!(
+        shown(&mut ui, &row(current)),
+        "the current choice is in view"
+    );
+    assert!(!shown(&mut ui, &row(0)), "scrolled to it");
+    ui.press_key(Key::DownArrow);
+    ui.press_key(Key::Return);
+    assert!(!shown(&mut ui, &row(current + 1)), "the list closed");
+    assert!(preset(current + 1), "Down went on from the current choice");
+    // Every opening finds the current row again.
+    ui.click(at.x, at.y);
+    assert!(
+        shown(&mut ui, &row(current + 1)),
+        "reopened on the new choice"
+    );
+    ui.press_key(Key::Escape);
+    assert!(!shown(&mut ui, &row(current + 1)), "Esc closes");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Whether the keyboard focus ring (B, #264) shows round widget `id`: its
+/// colour in the band just above the widget's top edge.
+fn ringed(ui: &Harness, id: &str) -> bool {
+    let Ok(widget) = crate::control::widgets::find(&ui.app, id) else {
+        return false;
+    };
+    let (left, top, width, _) = widget.rect();
+    let ring = ui.app.global::<Palette>().get_focus_ring();
+    let ring = (ring.red(), ring.green(), ring.blue());
+    let y = (top - 2.0).floor() as u32;
+    ((left + width * 0.3) as u32..(left + width * 0.7) as u32).any(|x| ui.pixel(x, y) == ring)
+}
+
+/// Tab and Shift+Tab in the Export, Lightroom and Preset Import dialogs
+/// (#264 review): they go round the dialog's own controls, showing the
+/// focus ring, with the dialog itself as the one stop between the last and
+/// the first; they never reach the window under it, and Esc still closes.
+#[test]
+fn dialogs_take_tab_and_shift_tab_round_their_own_controls() {
+    let workspace = std::env::temp_dir().join(format!("desktop-dialog-tab-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let side = |ui: &mut Harness| {
+        ui.render();
+        crate::control::widgets::find(&ui.app, "splitter.side").is_ok()
+    };
+    assert!(side(&mut ui));
+    let closed = Rc::new(Cell::new(0));
+
+    let export = app.global::<ExportState>();
+    let lightroom = app.global::<LightroomState>();
+    let presets = app.global::<PresetImportState>();
+    for close in 0..3 {
+        let count = Rc::clone(&closed);
+        let weak = app.as_weak();
+        let closed = move || {
+            count.set(count.get() + 1);
+            let app = weak.upgrade().expect("app");
+            app.global::<ExportState>().set_dialog_open(false);
+            app.global::<LightroomState>().set_dialog_open(false);
+            app.global::<PresetImportState>().set_open(false);
+        };
+        match close {
+            0 => export.on_close_dialog(closed),
+            1 => lightroom.on_close_dialog(closed),
+            _ => presets.on_cancel(closed),
+        }
+    }
+
+    // The dialog's name, how to open it, and its first, second and last
+    // controls in Tab order.
+    type Dialog<'a> = (&'a str, &'a dyn Fn(bool), [&'a str; 3]);
+    let dialogs: [Dialog; 3] = [
+        (
+            "Export",
+            &|open| export.set_dialog_open(open),
+            ["export.choose_folder", "export.size", "export.start"],
+        ),
+        (
+            "Lightroom",
+            &|open| lightroom.set_dialog_open(open),
+            ["lightroom.close", "lightroom.import", "lightroom.import"],
+        ),
+        (
+            "Preset Import",
+            &|open| presets.set_open(open),
+            [
+                "preset_import.group",
+                "preset_import.close",
+                "preset_import.import",
+            ],
+        ),
+    ];
+    for (name, open, [first, second, last]) in dialogs {
+        open(true);
+        ui.render();
+        let ring = |ui: &mut Harness| {
+            ui.render();
+            [first, second, last]
+                .into_iter()
+                .filter(|id| ringed(ui, id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ring(&mut ui), Vec::<&str>::new(), "{name}: opened");
+        ui.press_key(Key::Tab);
+        assert_eq!(ring(&mut ui), [first], "{name}: Tab");
+        ui.press_key(Key::Tab);
+        assert!(ring(&mut ui).contains(&second), "{name}: Tab again");
+        ui.shortcut(&[Key::Shift], Key::Tab.into());
+        assert_eq!(ring(&mut ui), [first], "{name}: Shift+Tab");
+        // Before the first control: the dialog, then round to its last.
+        ui.shortcut(&[Key::Shift], Key::Tab.into());
+        assert_eq!(ring(&mut ui), Vec::<&str>::new(), "{name}: the dialog");
+        ui.shortcut(&[Key::Shift], Key::Tab.into());
+        assert!(ring(&mut ui).contains(&last), "{name}: round to the last");
+        // After the last: the dialog, then the first again.
+        ui.press_key(Key::Tab);
+        assert_eq!(ring(&mut ui), Vec::<&str>::new(), "{name}: the dialog");
+        ui.press_key(Key::Tab);
+        assert_eq!(ring(&mut ui), [first], "{name}: round to the first");
+        assert!(side(&mut ui), "{name}: Tab never reached the window");
+        let before = closed.get();
+        ui.press_key(Key::Escape);
+        assert_eq!(closed.get(), before + 1, "{name}: Esc closes");
+        open(false);
+        ui.render();
+    }
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
@@ -2364,7 +2657,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
     let toggle = json_of(&list, "develop.black_white.enabled");
     assert_eq!(
         (&toggle["role"], &toggle["label"], &toggle["checked"]),
-        (&"button".into(), &"Black & White".into(), &true.into()),
+        (&"switch".into(), &"Black & White".into(), &true.into()),
         "{toggle}"
     );
     assert_eq!(
@@ -3716,24 +4009,27 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
     ui.snapshot("mask-panel-1-open");
 
     // On a 13" MacBook every control shows above the pinned footer, which
-    // ends inside the window.
+    // ends inside the window, with Larger Text (#264) too.
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
-    let (_, footer_top, ..) = rect(&ui, "mask.cancel");
-    for id in PANEL[..PANEL.len() - 2]
-        .iter()
-        .chain(&["slider.mask.roundness"])
-    {
-        let (_, top, _, height) = rect(&ui, id);
-        assert!(
-            top + height <= footer_top,
-            "{id} ends at {} below the footer at {footer_top}",
-            top + height
-        );
+    for larger in [true, false] {
+        appearance::apply_text_size(&ui.app, larger);
+        let (_, footer_top, ..) = rect(&ui, "mask.cancel");
+        for id in PANEL[..PANEL.len() - 2]
+            .iter()
+            .chain(&["slider.mask.roundness"])
+        {
+            let (_, top, _, height) = rect(&ui, id);
+            assert!(
+                top + height <= footer_top,
+                "{id} ends at {} below the footer at {footer_top} (larger: {larger})",
+                top + height
+            );
+        }
+        let (_, top, _, height) = rect(&ui, "mask.done");
+        assert!(top + height <= 891.0, "Done ends at {}", top + height);
     }
-    let (_, top, _, height) = rect(&ui, "mask.done");
-    assert!(top + height <= 891.0, "Done ends at {}", top + height);
 
     // The brush armed over the selected radial adds its own rows: the
     // tallest the panel gets, and it still fits.
@@ -4704,23 +5000,28 @@ fn crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
     ui.snapshot("crop-panel-1-open");
 
     // On a 13" MacBook (1440x900 less the title bar) every control shows
-    // above the pinned footer, which ends inside the window.
+    // above the pinned footer, which ends inside the window, with Larger
+    // Text (#264) too.
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
     // (The software renderer's buffer stays the harness's size, so this
     // reads the layout without drawing it.)
-    let (_, footer_top, ..) = rect(&ui, "crop.cancel");
-    for id in &PANEL[..PANEL.len() - 2] {
-        let (_, top, _, height) = rect(&ui, id);
-        assert!(
-            top + height <= footer_top,
-            "{id} ends at {} below the footer at {footer_top}",
-            top + height
-        );
+    for larger in [false, true] {
+        appearance::apply_text_size(&ui.app, larger);
+        let (_, footer_top, ..) = rect(&ui, "crop.cancel");
+        for id in &PANEL[..PANEL.len() - 2] {
+            let (_, top, _, height) = rect(&ui, id);
+            assert!(
+                top + height <= footer_top,
+                "{id} ends at {} below the footer at {footer_top} (larger: {larger})",
+                top + height
+            );
+        }
+        let (_, top, _, height) = rect(&ui, "crop.done");
+        assert!(top + height <= 891.0, "Done ends at {}", top + height);
     }
-    let (_, top, _, height) = rect(&ui, "crop.done");
-    assert!(top + height <= 891.0, "Done ends at {}", top + height);
+    appearance::apply_text_size(&ui.app, false);
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
@@ -7653,79 +7954,85 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // and with Presets collapsed too, so does Lens opened,
     // down to its own Vignetting Correction (#204; its Defringe (#173) and
     // the Effects heading scroll beneath, about a heading's height below
-    // the filmstrip).
+    // the filmstrip). All of it holds with Larger Text (#264) too.
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
-    let bottom = |ui: &Harness, id: &str| {
-        let (_, top, _, height) = widgets::find(&ui.app, id).expect(id).rect();
-        top + height
-    };
-    let (_, filmstrip_top, ..) = widgets::find(&ui.app, "filmstrip")
-        .expect("filmstrip")
-        .rect();
-    for id in [
-        "develop.section.presets",
-        "preset.empty",
-        "develop.histogram.highlights",
-        "develop.histogram.shadows",
-        "slider.light.contrast",
-    ] {
-        assert!(bottom(&ui, id) <= filmstrip_top, "{id} shows");
-    }
-    commands
-        .execute(
-            "develop.section",
-            &serde_json::json!({ "section": "histogram", "expanded": false }),
-        )
-        .expect("collapse the histogram");
-    assert!(
-        bottom(&ui, "develop.section.effects") <= filmstrip_top,
-        "the last heading ends at {} below the filmstrip at {filmstrip_top}",
-        bottom(&ui, "develop.section.effects")
-    );
-    let top = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect().1;
-    assert!(
-        top(&ui, "develop.section.effects") < top(&ui, "develop.section.tone_curve")
-            && top(&ui, "develop.section.tone_curve") < top(&ui, "develop.section.color_grading")
-            && top(&ui, "develop.section.color_grading") < top(&ui, "develop.section.calibration"),
-        "Effects, then the Tone Curve, Colour Grading and Calibration"
-    );
-    for (section, expanded) in [("presets", false), ("lens", true)] {
+    for larger in [false, true] {
+        appearance::apply_text_size(&ui.app, larger);
+        let bottom = |ui: &Harness, id: &str| {
+            let (_, top, _, height) = widgets::find(&ui.app, id).expect(id).rect();
+            top + height
+        };
+        let (_, filmstrip_top, ..) = widgets::find(&ui.app, "filmstrip")
+            .expect("filmstrip")
+            .rect();
+        for id in [
+            "develop.section.presets",
+            "preset.empty",
+            "develop.histogram.highlights",
+            "develop.histogram.shadows",
+            "slider.light.contrast",
+        ] {
+            assert!(bottom(&ui, id) <= filmstrip_top, "{id} shows");
+        }
         commands
             .execute(
                 "develop.section",
-                &serde_json::json!({ "section": section, "expanded": expanded }),
+                &serde_json::json!({ "section": "histogram", "expanded": false }),
             )
-            .expect(section);
-    }
-    for id in [
-        "develop.section.presets",
-        "develop.lens.profile",
-        "slider.geometry.distortion",
-        "develop.section.lens_vignetting",
-    ] {
+            .expect("collapse the histogram");
         assert!(
-            bottom(&ui, id) <= filmstrip_top,
-            "{id} ends at {} below the filmstrip at {filmstrip_top}",
-            bottom(&ui, id)
+            bottom(&ui, "develop.section.effects") <= filmstrip_top,
+            "the last heading ends at {} below the filmstrip at {filmstrip_top}",
+            bottom(&ui, "develop.section.effects")
         );
-    }
-    for (section, expanded) in [("presets", true), ("lens", false)] {
+        let top = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect().1;
+        assert!(
+            top(&ui, "develop.section.effects") < top(&ui, "develop.section.tone_curve")
+                && top(&ui, "develop.section.tone_curve")
+                    < top(&ui, "develop.section.color_grading")
+                && top(&ui, "develop.section.color_grading")
+                    < top(&ui, "develop.section.calibration"),
+            "Effects, then the Tone Curve, Colour Grading and Calibration"
+        );
+        for (section, expanded) in [("presets", false), ("lens", true)] {
+            commands
+                .execute(
+                    "develop.section",
+                    &serde_json::json!({ "section": section, "expanded": expanded }),
+                )
+                .expect(section);
+        }
+        for id in [
+            "develop.section.presets",
+            "develop.lens.profile",
+            "slider.geometry.distortion",
+            "develop.section.lens_vignetting",
+        ] {
+            assert!(
+                bottom(&ui, id) <= filmstrip_top,
+                "{id} ends at {} below the filmstrip at {filmstrip_top}",
+                bottom(&ui, id)
+            );
+        }
+        for (section, expanded) in [("presets", true), ("lens", false)] {
+            commands
+                .execute(
+                    "develop.section",
+                    &serde_json::json!({ "section": section, "expanded": expanded }),
+                )
+                .expect(section);
+        }
+
         commands
             .execute(
                 "develop.section",
-                &serde_json::json!({ "section": section, "expanded": expanded }),
+                &serde_json::json!({ "section": "histogram", "expanded": true }),
             )
-            .expect(section);
+            .expect("expand the histogram");
     }
-
-    commands
-        .execute(
-            "develop.section",
-            &serde_json::json!({ "section": "histogram", "expanded": true }),
-        )
-        .expect("expand the histogram");
+    appearance::apply_text_size(&ui.app, false);
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
@@ -9896,6 +10203,108 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
                 assert_eq!(theme(&ui), Theme::Warm, "remembered");
                 assert_eq!(background(&ui), rgb(0x13110e));
                 assert_eq!(checks(&mut ui), (false, true));
+                library.borrow_mut().shutdown();
+            })
+            .join()
+            .expect("second launch");
+    });
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Settings ▸ Appearance ▸ Larger Text (#264) sets the type scale one step
+/// larger live, through the menu or `appearance.larger_text`, and a
+/// relaunch remembers it.
+#[test]
+fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {
+    use crate::control::widgets;
+    use i_slint_core::window::WindowInner;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-larger-text-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let launch = || {
+        let paths = library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        };
+        let mut ui = Harness::start(&catalog);
+        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        browse::install_callbacks(&ui.app, &library, &ui.editor);
+        browse::show_grid(&ui.app, &library);
+        ui.render();
+        (ui, library)
+    };
+    let checked = |ui: &mut Harness| {
+        let (_, checked) = submenu_item(ui, "Settings", "Appearance", "Larger Text");
+        WindowInner::from_pub(ui.app.window()).close_all_popups();
+        ui.render();
+        checked
+    };
+    let choose = |ui: &mut Harness| {
+        let (at, _) = submenu_item(ui, "Settings", "Appearance", "Larger Text");
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    let sizes = |ui: &Harness| {
+        let metrics = ui.app.global::<Metrics>();
+        (
+            metrics.get_font_sm(),
+            metrics.get_font_body(),
+            metrics.get_font_title(),
+        )
+    };
+    let layout_file = || std::fs::read_to_string(layout::Layout::path_for(&catalog));
+    let mode_width = |ui: &Harness| {
+        widgets::find(&ui.app, "mode.library")
+            .expect("mode")
+            .rect()
+            .2
+    };
+
+    let (mut ui, library) = launch();
+    assert_eq!(sizes(&ui), (11.0, 12.0, 14.0), "B's scale is the default");
+    assert!(!checked(&mut ui));
+    let narrow = mode_width(&ui);
+
+    choose(&mut ui);
+    assert_eq!(sizes(&ui), (12.0, 13.0, 15.0), "C's scale, live");
+    assert!(checked(&mut ui), "the menu follows");
+    assert!(mode_width(&ui) > narrow, "the toolbar's labels grow");
+    assert!(
+        layout_file()
+            .expect("saved")
+            .contains("appearance.text=larger\n")
+    );
+
+    // The command (and so the control channel) sets it, or toggles it
+    // without `enabled`.
+    let run = |ui: &mut Harness, params: serde_json::Value| {
+        ui.editor
+            .commands
+            .execute("appearance.larger_text", &params)
+            .expect("larger text");
+        ui.render();
+    };
+    run(&mut ui, serde_json::json!({ "enabled": false }));
+    assert_eq!(sizes(&ui), (11.0, 12.0, 14.0));
+    assert!(!checked(&mut ui));
+    assert!(!layout_file().expect("saved").contains("appearance.text"));
+    run(&mut ui, serde_json::json!({}));
+    assert_eq!(sizes(&ui), (12.0, 13.0, 15.0), "toggled");
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+
+    // A relaunch on the same catalog comes back larger (on a thread of its
+    // own: Slint's platform is set once per thread).
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let (mut ui, library) = launch();
+                assert_eq!(sizes(&ui), (12.0, 13.0, 15.0), "remembered");
+                assert!(checked(&mut ui));
                 library.borrow_mut().shutdown();
             })
             .join()
@@ -15614,6 +16023,105 @@ fn keyword_tree_sidebar_dialogs_and_undo() {
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
 
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Before/after screenshots for the UI rollout (#264): the Library,
+/// Develop, the crop panel, the Export and Copy Settings dialogs and the
+/// Settings ▸ Appearance menu, in Graphite and Warm, at 13" (1440x891) and
+/// 27" (2560x1440), both at 2x as on a Retina screen. Drawn by the software
+/// renderer, so Develop's viewport is empty (no GPU). Run with
+/// `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix cargo test --release -p
+/// photo-workflow-desktop -- --ignored ui_rollout_screenshots`.
+#[test]
+#[ignore = "writes screenshots for a pull request"]
+fn ui_rollout_screenshots() {
+    use i_slint_core::window::WindowInner;
+    use serde_json::{Value, json};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-rollout-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| {
+        commands
+            .execute(id, &params)
+            .unwrap_or_else(|error| panic!("{id}: {error:?}"));
+    };
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let resize = |ui: &mut Harness, (width, height): (u32, u32)| {
+        ui.dispatch(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        let size = (width * 2, height * 2);
+        ui.window.set_size(PhysicalSize::new(size.0, size.1));
+        ui.size = size;
+        ui.pixels = vec![PremultipliedRgbaColor::default(); (size.0 * size.1) as usize];
+        ui.render();
+    };
+    let larger = commands.contains("appearance.larger_text");
+    for theme in ["graphite", "warm"] {
+        run("appearance.theme", json!({ "name": theme }));
+        for (screen, size) in [("13", (1440, 891)), ("27", (2560, 1440))] {
+            resize(&mut ui, size);
+            let shot = |ui: &mut Harness, what: &str| {
+                ui.render();
+                ui.snapshot(&format!("{theme}-{screen}-{what}"));
+            };
+            let _ = commands.execute("view.grid", &Value::Null);
+            ui.press_key(Key::Home);
+            shot(&mut ui, "1-library");
+            run("view.develop", Value::Null);
+            // A stand-in photo, so the crop tool opens (no GPU here).
+            ui.editor.develop.set_test_photo(develop::TestPhoto {
+                stored: IMAGE,
+                orientation: develop_pyramid::Orientation::NORMAL,
+                default_crop: None,
+                lens: None,
+                dynamic_range: None,
+                chromatic: false,
+            });
+            ui.editor.sync_ui(&ui.app);
+            app.set_controls_enabled(true);
+            shot(&mut ui, "2-develop");
+            run("crop.toggle", Value::Null);
+            shot(&mut ui, "3-crop");
+            run("crop.cancel", Value::Null);
+            run("export.open", Value::Null);
+            shot(&mut ui, "4-export");
+            app.global::<ExportState>().invoke_close_dialog();
+            run("settings.copy", Value::Null);
+            shot(&mut ui, "5-copy-settings");
+            app.global::<SettingsSync>().invoke_cancel();
+            submenu_item(&mut ui, "Settings", "Appearance", "Graphite");
+            shot(&mut ui, "6-settings");
+            WindowInner::from_pub(ui.app.window()).close_all_popups();
+            if larger {
+                run("appearance.larger_text", json!({ "enabled": true }));
+                shot(&mut ui, "7-develop-larger");
+                run("crop.toggle", Value::Null);
+                shot(&mut ui, "8-crop-larger");
+                run("crop.cancel", Value::Null);
+                run("appearance.larger_text", json!({ "enabled": false }));
+            }
+        }
+    }
+    installed.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
