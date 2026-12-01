@@ -281,6 +281,7 @@ component GradingBar inherits HorizontalLayout {
         height: Metrics.tool-button-height;
         Button {
             width: parent.width;
+            segment: true;
             text: range.label;
             enabled: root.enabled;
             checkable: true;

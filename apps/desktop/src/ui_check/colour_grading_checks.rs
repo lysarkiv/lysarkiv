@@ -108,6 +108,28 @@ fn colour_grading_shows_one_range_and_names_the_tinted_ones() {
     );
     ui.snapshot("grading-shadows");
 
+    // The range bar and its rows show together, in either text size
+    // (#264), in a window smaller than a 13" MacBook's.
+    for larger in [true, false] {
+        crate::appearance::apply_text_size(&ui.app, larger);
+        ui.render();
+        scroll_panel_to(&mut ui, "slider.color_grading.balance");
+        // Only widgets the panel does not clip are found.
+        assert!(
+            widgets::find(&ui.app, "develop.color_grading.range.shadows").is_ok(),
+            "the range bar shows above Balance (larger text: {larger})"
+        );
+        let right = |id: &str| {
+            let (left, _, width, _) = widgets::find(&ui.app, id).expect(id).rect();
+            left + width
+        };
+        assert!(
+            right("develop.color_grading.range.global") <= right("develop.section.color_grading"),
+            "the range bar fits the panel (larger text: {larger})"
+        );
+        ui.snapshot(&format!("grading-larger-{larger}"));
+    }
+
     // A range button shows its range.
     scroll_panel_to(&mut ui, "develop.color_grading.range.global");
     click_widget(&mut ui, "develop.color_grading.range.global");

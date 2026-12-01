@@ -92,6 +92,10 @@ export component Button inherits Rectangle {
     in property <string> icon;
     in property <string> icon-fill;
     in property <bool> compact: true;
+    // One of a bar of segments that share its width (Colour Grading's
+    // ranges): narrower padding, and the label elides rather than
+    // pushing the bar past a narrow panel.
+    in property <bool> segment: false;
     in property <bool> enabled: true;
     in property <bool> checkable: false;
     in property <bool> checked: false;
@@ -119,7 +123,7 @@ export component Button inherits Rectangle {
     property <bool> key-down: false;
     property <bool> focused: ((focus.has-focus && root.keyboard-focus) || root.show-focus) && root.enabled;
     property <length> side: root.compact ? Metrics.button-compact : Metrics.button-regular;
-    property <length> pad: root.compact ? Metrics.space-sm : Metrics.space-md;
+    property <length> pad: root.segment ? Metrics.space-xs : root.compact ? Metrics.space-sm : Metrics.space-md;
     property <length> content-width: root.square ? root.side
         : max(row.preferred-width, root.compact ? 0px : Metrics.dialog-button-min-width);
     property <color> ink: !root.enabled ? Palette.faint
@@ -138,7 +142,7 @@ export component Button inherits Rectangle {
         }
     }
 
-    min-width: root.content-width;
+    min-width: root.segment ? root.side : root.content-width;
     preferred-width: root.content-width;
     height: root.side;
     horizontal-stretch: 0;
@@ -208,6 +212,7 @@ export component Button inherits Rectangle {
             font-weight: root.primary ? Metrics.weight-strong : Metrics.weight-medium;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: root.segment ? TextOverflow.elide : TextOverflow.clip;
             accessible-role: none;
         }
         if root.key != "" && !root.square: Text {

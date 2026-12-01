@@ -6710,7 +6710,9 @@ colour.
   ("Heal" + "H") and is the accessible description. `focusable` opts in to
   keyboard focus: the former std buttons have it, and the former custom
   ones keep their behaviour without it (dialogs answer Return and Esc).
-  `hint` keeps `IconButton`'s hover hint.
+  `hint` keeps `IconButton`'s hover hint. `segment` is for a bar of
+  buttons sharing its width (Colour Grading's ranges): narrower padding,
+  and a label that elides instead of pushing the bar past the panel.
 - `Switch` and `Checkbox` (`toggles.slint`) replace the std `CheckBox` and
   Black & White's checkable button. Both report the requested state in
   `toggled(bool)` and leave `checked` to the owner. A switch is the accent
