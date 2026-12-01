@@ -121,7 +121,7 @@ fn tone_curves(encoded: vec3<f32>) -> vec3<f32> {
 
 // `image_domain::GRADE_DARK_FADE` and `GRADE_LIGHT_FADE`, and the
 // inverse OKLab matrices (rows) of `image_domain::PreparedGrading::apply`.
-const GRADE_DARK_FADE: f32 = 0.3;
+const GRADE_DARK_FADE: f32 = 0.45;
 const GRADE_LIGHT_FADE: f32 = 0.1;
 const LAB_CONES_0: vec3<f32> = vec3<f32>(1.0, 0.39633778, 0.21580376);
 const LAB_CONES_1: vec3<f32> = vec3<f32>(1.0, -0.105561346, -0.06385417);

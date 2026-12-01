@@ -57,12 +57,12 @@ pub const GRADE_SPLIT_MAX: f32 = 0.5;
 pub const GRADE_MIDTONE_MIN: f32 = 0.15;
 pub const GRADE_MIDTONE_MAX: f32 = 0.5;
 /// OKLab chroma a range adds at Saturation 100.
-pub const GRADE_CHROMA: f32 = 0.1;
+pub const GRADE_CHROMA: f32 = 0.08;
 /// OKLab lightness a range moves mid-grey by at Luminance ±100.
 pub const GRADE_LIGHTNESS: f32 = 0.12;
 /// The lightness over which a tint fades in from black, and out towards
 /// white.
-pub const GRADE_DARK_FADE: f32 = 0.3;
+pub const GRADE_DARK_FADE: f32 = 0.45;
 pub const GRADE_LIGHT_FADE: f32 = 0.1;
 
 /// The inverse of `range::OKLAB_LAB` (rows): OKLab to the cube roots of
