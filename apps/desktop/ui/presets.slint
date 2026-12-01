@@ -6,6 +6,7 @@
 
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
+import { HeadingIcons, Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, LayoutState } from "layout.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
@@ -126,8 +127,8 @@ export global PresetState {
 
 // A small icon button on the section's heading, as tall as the heading.
 component HeadingButton inherits Rectangle {
+    // A Phosphor icon (`Icons.<name>`).
     in property <string> icon;
-    in property <string> icon-fill;
     in property <string> hint;
     in property <string> hint-key;
     in property <bool> enabled: true;
@@ -148,17 +149,9 @@ component HeadingButton inherits Rectangle {
         }
     }
 
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: Metrics.preset-icon-size;
-        height: Metrics.preset-icon-size;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        commands: root.icon != "" ? root.icon : root.icon-fill;
-        fill: root.icon-fill != "" ? (root.enabled ? Palette.muted : Palette.faint) : transparent;
-        stroke: root.enabled ? Palette.muted : Palette.faint;
-        stroke-width: Metrics.icon-stroke-width;
+    Icon {
+        icon: root.icon;
+        ink: !root.enabled ? Palette.faint : touch.has-hover ? Palette.text : Palette.muted;
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -191,6 +184,9 @@ component HeadingButton inherits Rectangle {
 export component MenuRow inherits Rectangle {
     in property <string> label;
     in property <bool> danger: false;
+    // An on/off choice: `checked` shows a check mark at the row's end.
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
     callback clicked();
 
     height: Metrics.dropdown-row-height;
@@ -198,6 +194,8 @@ export component MenuRow inherits Rectangle {
     background: touch.has-hover ? Palette.hover : transparent;
     accessible-role: button;
     accessible-label: root.label;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
     accessible-action-default => { root.clicked(); }
     Text {
         x: Metrics.space-sm;
@@ -205,6 +203,11 @@ export component MenuRow inherits Rectangle {
         color: root.danger ? Palette.danger : Palette.text;
         font-size: Metrics.font-body;
         vertical-alignment: center;
+    }
+    if root.checked: Icon {
+        x: parent.width - self.width - Metrics.space-sm;
+        icon: Icons.check;
+        size: Metrics.icon-size-small;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -218,12 +221,6 @@ export component MenuPanel inherits Rectangle {
     border-color: Palette.border;
     drop-shadow-blur: Metrics.dropdown-shadow-blur;
     drop-shadow-color: Palette.overlay-casing;
-}
-
-// The ⋯ of the heading's and the rows' menus, with dots big enough to
-// read as three at the heading's small size.
-global PresetIcons {
-    out property <string> more: "M 1.4 8 A 1.6 1.6 0 1 1 4.6 8 A 1.6 1.6 0 1 1 1.4 8 M 6.4 8 A 1.6 1.6 0 1 1 9.6 8 A 1.6 1.6 0 1 1 6.4 8 M 11.4 8 A 1.6 1.6 0 1 1 14.6 8 A 1.6 1.6 0 1 1 11.4 8";
 }
 
 // One row: a group's heading (a click opens or closes it) or a preset (a
@@ -287,14 +284,11 @@ component PresetRowView inherits Rectangle {
         padding-left: root.group ? 0px : Metrics.preset-indent;
         padding-right: Metrics.space-xs;
         spacing: Metrics.space-xs;
-        if root.group: Path {
-            width: Metrics.chevron-size;
-            height: Metrics.chevron-size;
+        if root.group: Icon {
             y: (parent.height - self.height) / 2;
-            viewbox-width: 8;
-            viewbox-height: 8;
-            fill: Palette.muted;
-            commands: root.item.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+            icon: root.item.expanded ? Icons.caret-down : Icons.caret-right;
+            size: Metrics.chevron-size;
+            ink: Palette.muted;
         }
         if !root.renaming: Text {
             horizontal-stretch: 1;
@@ -343,7 +337,7 @@ component PresetRowView inherits Rectangle {
             alignment: center;
             Button {
                 kind: ButtonKind.icon;
-                icon-fill: PresetIcons.more;
+                icon: Icons.dots-three;
                 accessible-label: "Preset Actions";
                 accessible-id: "preset.menu." + root.index;
                 hint: "Preset actions";
@@ -519,6 +513,7 @@ export component PresetsSection inherits VerticalLayout {
         SectionHeading {
             horizontal-stretch: 1;
             text: "PRESETS";
+            icon: HeadingIcons.of("presets");
             expanded: root.expanded;
             accessible-id: "develop.section.presets";
             toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
@@ -537,7 +532,7 @@ export component PresetsSection inherits VerticalLayout {
             accessible-id: "preset.summary";
         }
         HeadingButton {
-            icon: "M 8 2 L 8 14 M 2 8 L 14 8";
+            icon: Icons.plus;
             enabled: PresetState.available && Commands.is-enabled("develop.preset.new");
             accessible-label: "Save Current Settings as Preset";
             accessible-id: "preset.new";
@@ -546,7 +541,7 @@ export component PresetsSection inherits VerticalLayout {
             clicked => { Commands.run("develop.preset.new", ""); }
         }
         HeadingButton {
-            icon-fill: PresetIcons.more;
+            icon: Icons.dots-three;
             enabled: PresetState.available;
             accessible-label: "Presets Actions";
             hint: "Import presets or show the presets folder";

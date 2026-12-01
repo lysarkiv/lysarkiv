@@ -9,6 +9,7 @@
 
 import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Field } from "field.slint";
 
@@ -124,14 +125,11 @@ component ReviewRow inherits Rectangle {
     HorizontalLayout {
         padding-left: root.indent;
         spacing: Metrics.space-sm;
-        if !root.field: Path {
-            width: Metrics.chevron-size;
-            height: Metrics.chevron-size;
+        if !root.field: Icon {
             y: (parent.height - self.height) / 2;
-            viewbox-width: 8;
-            viewbox-height: 8;
-            fill: Palette.muted;
-            commands: root.item.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+            icon: root.item.expanded ? Icons.caret-down : Icons.caret-right;
+            size: Metrics.chevron-size;
+            ink: Palette.muted;
         }
         Body {
             text: root.item.label;

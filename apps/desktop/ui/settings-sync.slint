@@ -3,6 +3,7 @@
 // Rust (`settings_sync.rs`), so new sections appear here without UI changes.
 
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Button, ButtonKind } from "button.slint";
 
 export struct SettingsGroup {
@@ -73,13 +74,10 @@ export component GroupRow inherits Rectangle {
             border-width: Metrics.outline-width;
             border-color: root.checked ? Palette.selected : Palette.muted;
             background: root.checked ? Palette.selected : transparent;
-            if root.checked: Text {
-                text: "✓";
-                color: Palette.on-selected;
-                font-size: Metrics.font-body;
-                font-weight: Metrics.weight-strong;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            if root.checked: Icon {
+                icon: Icons.check;
+                size: Metrics.icon-size-small;
+                ink: Palette.on-selected;
             }
         }
         Text {

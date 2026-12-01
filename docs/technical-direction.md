@@ -6625,8 +6625,8 @@ Temp 5600 K, …).
   cannot switch on OpenType features. 32 Phosphor 2.1.1 icons (MIT) are in
   `assets/icons/phosphor`, regular and light. The lab's build script turns
   each SVG into a Slint `Path`. Both READMEs record provenance and checksums.
-  The desktop app has embedded the fonts since #264; only the lab loads the
-  icons.
+  The desktop app has embedded the fonts and, with more icons, the Phosphor
+  set since #264.
 
 Findings for the rollout:
 
@@ -6663,7 +6663,7 @@ Findings for the rollout:
 #264 rolls the style lab's picks out into the desktop app. PR 1 is the
 foundations: the font, the type scale, motion, the focus ring, the button
 family and the std widgets. PR 2 is sliders B and sections B in the
-Develop panel. Icons follow.
+Develop panel. PR 3 is icons B, Phosphor Regular.
 
 **Tokens.** Everything is a role in `theme.slint`; no other file holds a
 colour.
@@ -6708,10 +6708,16 @@ colour.
   fill from the default, `slider-tick` the default's mark.
 - *Sections.* `section-heading-height` (26 px), `heading-tracking`
   (0.6 px of letter spacing on the capitals), `section-gap` (6 px, whose
-  last pixel is the hairline), `caret-size` and `caret-stroke`. A group's
+  last pixel is the hairline) and `caret-size` (12 px). A group's
   sub-heading (Vignetting Correction, Grain, Detail) is
   `group-heading-height` (19 px), as are the crop and mask panels'
   headings, which never fold.
+- *Icons.* `icon-size` (16 px) in panels, toolbars and compact buttons,
+  `icon-size-large` (20 px) in regular buttons, `icon-size-small` (12 px)
+  for a check, a small remove button and a badge; `caret-size`,
+  `chevron-size`, `star-size` and `dropdown-check-width` are 12 px. An
+  icon has no colour of its own: it is drawn in the ink of what holds it,
+  a Palette role.
 - *Controls.* `button-compact` (22 px) and `button-regular` (26 px),
   `button-radius` (6 px), `button-press-scale` (0.96), the `switch-*`
   sizes, and the Palette roles `pressed`, `accent-hover`,
@@ -6724,7 +6730,12 @@ colour.
   `IconButton`, `CropButton`, `DialogButton`, `FooterButton`, the zoom
   bar's and Smart Collections' own buttons and the std `Button`. `kind`
   is `primary` (accent fill), `secondary` (raised), `ghost` (transparent
-  until hovered) or `icon` (a square ghost with a 16-box `Path`).
+  until hovered) or `icon` (a square ghost holding only its `icon`, with
+  `text` as its accessible label; Undo and Redo show their keys in a
+  hint). Another kind with an `icon` shows it before its label (the mode
+  buttons). The icon takes the button's ink, so it is muted at rest,
+  `text` under the pointer, `faint` disabled and `on-selected`
+  highlighted, in each theme.
   `compact` (the default) is 22 px for toolbars and panels, regular 26 px
   for dialogs and footers. `checked` drives `accessible-checked` and,
   unless `highlighted` says otherwise, the selected fill; it never toggles
@@ -6758,8 +6769,31 @@ colour.
   the dialog itself as the one stop between last and first. Every other
   key is accepted, so window shortcuts never fire under a dialog.
 - `NumberField` (`field.slint`) replaces the std `SpinBox` (Export's
-  quality): a `Field` with − and + icon buttons, `<field-id>.down` and
-  `.up`.
+  quality): a `Field` with minus and plus icon buttons, `<field-id>.down`
+  and `.up`.
+- `Icon` (`icon.slint`) is icons B: a `Path` of a Phosphor icon on its
+  256-unit box, `size` square (`icon-size` by default), filled in `ink`
+  (`Palette.text` by default), with no accessible role of its own; what
+  holds it carries the label. `Icons.<name>` is the icon's path, generated
+  at build time by `apps/desktop/build/icons.rs` from
+  `assets/icons/phosphor` into the `@icons` library. The app's build embeds
+  only the names its `.slint` files use: `<name>` is from `regular/`,
+  `<name>-fill` from `fill/` (Phosphor Fill, kept for state marks: a
+  rating's stars, the pick flag and the reject mark). The crop's
+  orientation is drawn by the generator: `frame-landscape` is a 3:2 frame
+  in Phosphor Regular's manner (a 16-unit stroke, outer corners rounded by
+  16; Phosphor's `rectangle` is nearly square, 1.18:1, so its quarter turn
+  hardly differs at 16 px), and `frame-portrait` is it mirrored across its
+  diagonal, since the software renderer cannot rotate a `Path`. A test
+  holds landscape at 1.4:1 or wider. Nothing generated is
+  committed. `HeadingIcons.of(id)` is each Develop heading's icon, the
+  lab's map. The icons replaced every drawn glyph and text symbol: the
+  carets and chevrons, checks, plus, minus and remove crosses, the crop,
+  mask, curve and White Balance tools, the sidebar's places, the offline
+  and lock badges, ratings, flags and menu checks (`MenuRow.checkable`).
+  Kept: the histogram's clipping triangles and the curve's split handles
+  (data marks), the crop's rotate cursor, overlays and guides, text
+  labels (Fit, 1:2, 100%, Ruler, Guided) and the native menu bar's checks.
 - `DevelopSlider` (`develop-slider.slint`) is slider B, for every
   Develop, crop and mask slider. `ControlRow.track` (from
   `edits::slider_track`) picks the track: `""` plain with the neutral
@@ -6786,8 +6820,14 @@ colour.
   `DevelopSlider`'s eases read `enabled` through a change handler, so a
   row's new value restarts none of them either.
 - The style lab's chosen cards draw these components: its slider B is
-  `DevelopSlider` and its rhythm B uses `SectionHeading`, `SectionRule`
-  and `SectionBody`, so the lab and the app cannot drift.
+  `DevelopSlider`, its rhythm B uses `SectionHeading`, `SectionRule`
+  and `SectionBody`, and its icons B draw `Icon` through the app's
+  `Button` and `SectionHeading` (the lab's build generates `@icons` with
+  every icon), so the lab and the app cannot drift.
+
+Phosphor Icons 2.1.1 are by Helena Zhang and Tobias Fried, under the MIT
+License (`assets/icons/phosphor/LICENSE`); the Mac bundle carries it as
+`Licenses/Phosphor-MIT.txt`, as it carries Inter's OFL.
 
 The std widgets that remain draw no accent: `ScrollView` and `ListView`
 scroll with grey bars, and `VerticalBox` is layout only. `StdPalette`'s

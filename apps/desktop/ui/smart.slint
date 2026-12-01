@@ -7,6 +7,7 @@
 // callback, and the rows come back rebuilt when their shape changes.
 import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { Button, ButtonKind } from "button.slint";
 import { PanelScrollView } from "primitives.slint";
@@ -175,14 +176,14 @@ component RuleRowView inherits HorizontalLayout {
     // + or − beside a rule.
     Button {
         kind: ButtonKind.icon;
-        icon: "M 3.5 8 L 12.5 8";
+        icon: Icons.minus;
         accessible-label: root.rule.kind == "group" ? "Remove Group" : "Remove Rule";
         accessible-id: root.id + ".remove";
         clicked => { SmartState.remove-row(root.index); }
     }
     Button {
         kind: ButtonKind.icon;
-        icon: "M 3.5 8 L 12.5 8 M 8 3.5 L 8 12.5";
+        icon: Icons.plus;
         accessible-label: root.rule.kind == "group" ? "Add Rule to Group" : "Add Rule";
         accessible-id: root.id + ".add";
         clicked => { SmartState.add-rule(root.index); }

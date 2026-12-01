@@ -62,6 +62,8 @@ The bundle holds, besides the app:
   renders the same pages (into `target/help` by default) to preview them.
 - `Contents/Resources/Licenses/Inter-OFL.txt`, the SIL Open Font License
   of the Inter fonts the app embeds (#264).
+- `Contents/Resources/Licenses/Phosphor-MIT.txt`, the MIT License of the
+  Phosphor icons the app embeds (#264).
 
 Arguments after `--` go to the app's `cargo build`, for example
 `cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,

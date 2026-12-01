@@ -5,6 +5,7 @@
 // the sheet's controls run `library.previews.*`.
 import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -150,28 +151,43 @@ export component OfflineFill inherits Rectangle {
 }
 
 component SheetChip inherits Rectangle {
+    // The text, which may be "" beside an icon.
     in property <string> label;
+    // A Phosphor icon before the text.
+    in property <string> icon;
+    // The accessible label, where the text alone does not say it.
+    in property <string> spoken: root.label;
     in property <bool> on;
     in property <string> id;
     callback clicked();
+    property <color> ink: root.on ? Palette.text : Palette.muted;
     height: Metrics.chip-height;
-    width: chip-label.preferred-width + 2 * Metrics.space-sm;
+    width: chip-row.preferred-width;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.divider-width;
     border-color: root.on ? Palette.accent : Palette.border;
     background: root.on ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.spoken;
     accessible-checkable: true;
     accessible-checked: root.on;
     accessible-id: root.id;
     accessible-action-default => { root.clicked(); }
-    chip-label := Text {
-        text: root.label;
-        color: root.on ? Palette.text : Palette.muted;
-        font-size: Metrics.font-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    chip-row := HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { icon: root.icon; size: Metrics.icon-size-small; ink: root.ink; }
+        }
+        if root.label != "": Text {
+            text: root.label;
+            color: root.ink;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -283,7 +299,8 @@ component VolumeSection inherits VerticalLayout {
             vertical-alignment: center;
         }
         SheetChip {
-            label: (root.expanded ? "▾" : "▸") + " Selected keeps";
+            label: "Selected keeps";
+            icon: root.expanded ? Icons.caret-down : Icons.caret-right;
             on: root.expanded;
             id: root.prefix + ".rules";
             clicked => {
@@ -309,7 +326,9 @@ component VolumeSection inherits VerticalLayout {
         }
         // Cycles off, ★1+ … ★5+.
         SheetChip {
-            label: root.volume-row.rating == 0 ? "Any rating" : "★ " + root.volume-row.rating + "+";
+            label: root.volume-row.rating == 0 ? "Any rating" : root.volume-row.rating + "+";
+            icon: root.volume-row.rating == 0 ? "" : Icons.star-fill;
+            spoken: root.volume-row.rating == 0 ? "Any rating" : "Rated " + root.volume-row.rating + "+";
             on: root.volume-row.rating > 0;
             id: root.prefix + ".rule.rating";
             clicked => { root.set-rule("\"rating\":" + mod(root.volume-row.rating + 1, 6)); }
@@ -409,7 +428,8 @@ export component OfflinePreviewsSheet inherits Rectangle {
                         vertical-alignment: center;
                     }
                     SheetChip {
-                        label: "−";
+                        icon: Icons.minus;
+                        spoken: "Smaller Budget";
                         id: "offline_previews.budget_down";
                         clicked => {
                             Commands.run("library.previews.budget",
@@ -424,7 +444,8 @@ export component OfflinePreviewsSheet inherits Rectangle {
                         accessible-id: "offline_previews.budget";
                     }
                     SheetChip {
-                        label: "+";
+                        icon: Icons.plus;
+                        spoken: "Larger Budget";
                         id: "offline_previews.budget_up";
                         clicked => {
                             Commands.run("library.previews.budget",
@@ -443,7 +464,8 @@ export component OfflinePreviewsSheet inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     SheetChip {
-                        label: (OfflinePreviewsState.keep-thumbnails ? "✓ " : "") + "Keep thumbnails for offline use";
+                        label: "Keep thumbnails for offline use";
+                        icon: OfflinePreviewsState.keep-thumbnails ? Icons.check : "";
                         on: OfflinePreviewsState.keep-thumbnails;
                         id: "offline_previews.keep_thumbnails";
                         clicked => {

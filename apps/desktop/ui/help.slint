@@ -4,6 +4,7 @@
 // shows a failure (a preset that cannot be imported, say) until it is
 // dismissed or the next action works.
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -220,13 +221,8 @@ export component ProblemBanner inherits Rectangle {
             accessible-label: "Dismiss";
             accessible-id: "problem.dismiss";
             accessible-action-default => { ProblemState.message = ""; }
-            Text {
-                text: "×";
-                color: Palette.text;
-                font-size: Metrics.font-title;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                accessible-role: none;
+            Icon {
+                icon: Icons.x;
             }
             dismiss := TouchArea {
                 clicked => { ProblemState.message = ""; }

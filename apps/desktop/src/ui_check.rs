@@ -34,6 +34,7 @@ mod colour_grading_checks;
 mod colour_mixer_checks;
 mod folder_checks;
 mod help_checks;
+mod icon_checks;
 mod lightroom_checks;
 mod offline_checks;
 mod preset_checks;

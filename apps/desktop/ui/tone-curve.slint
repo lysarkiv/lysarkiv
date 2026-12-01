@@ -7,6 +7,7 @@
 // (in curve units, 0 to 255 from the bottom left) into edits.
 
 import { Metrics, Palette } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
 import { HintAlign } from "layout.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -169,11 +170,10 @@ export component ToneCurveEditor inherits VerticalLayout {
             accessible-id: "develop.tone_curve.blue";
         }
         Rectangle { horizontal-stretch: 1; }
-        // The target adjustment tool: a circle with arrows up and down.
+        // The target adjustment tool, as in the Colour Mixer.
         Button {
             kind: ButtonKind.icon;
-            icon: "M 8 1 L 8 5 M 8 11 L 8 15 M 6 3 L 8 1 L 10 3 M 6 13 L 8 15 L 10 13";
-            icon-fill: "M 5.5 8 A 2.5 2.5 0 1 1 10.5 8 A 2.5 2.5 0 1 1 5.5 8";
+            icon: Icons.crosshair-simple;
             enabled: root.enabled;
             checkable: true;
             checked: ToneCurveState.targeting;

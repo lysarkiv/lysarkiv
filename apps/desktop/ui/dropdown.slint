@@ -13,6 +13,7 @@
 
 import { Metrics, Motion, Palette } from "theme.slint";
 import { FocusRing } from "button.slint";
+import { Icon, Icons } from "icon.slint";
 
 // One choice. `id` completes its element's `accessible-id`
 // (`<id-prefix>.<id>`); a `removable` one has a × button that reports
@@ -54,12 +55,12 @@ component DropdownRow inherits Rectangle {
         padding-left: Metrics.space-xs;
         padding-right: Metrics.space-xs;
         spacing: Metrics.space-xs;
-        Text {
+        Rectangle {
             width: Metrics.dropdown-check-width;
-            text: root.current ? "✓" : "";
-            color: Palette.text;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
+            if root.current: Icon {
+                icon: Icons.check;
+                size: Metrics.dropdown-check-width;
+            }
         }
         Text {
             horizontal-stretch: 1;
@@ -79,12 +80,10 @@ component DropdownRow inherits Rectangle {
             accessible-label: "Remove " + root.item.label;
             accessible-id: root.id-prefix + "." + root.item.id + ".remove";
             accessible-action-default => { root.removed(); }
-            Text {
-                text: "×";
-                color: remove.has-hover ? Palette.text : Palette.muted;
-                font-size: Metrics.font-body;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            Icon {
+                icon: Icons.x;
+                size: Metrics.icon-size-small;
+                ink: remove.has-hover ? Palette.text : Palette.muted;
             }
             remove := TouchArea {
                 clicked => { root.removed(); }
@@ -204,14 +203,11 @@ export component Dropdown inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        Path {
+        Icon {
             y: (parent.height - self.height) / 2;
-            width: Metrics.chevron-size;
-            height: Metrics.chevron-size;
-            viewbox-width: 8;
-            viewbox-height: 8;
-            fill: root.enabled ? Palette.muted : Palette.faint;
-            commands: "M 0 2 L 8 2 L 4 7 Z";
+            icon: Icons.caret-down;
+            size: Metrics.chevron-size;
+            ink: root.enabled ? Palette.muted : Palette.faint;
         }
     }
     if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
