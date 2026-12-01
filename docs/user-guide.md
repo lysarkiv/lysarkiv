@@ -863,6 +863,7 @@ catalog, so it survives a relaunch.
 | **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
 | **Tone Curve** | The parametric curve (**Highlights**, **Lights**, **Darks**, **Shadows** and three splits) and point curves for RGB, red, green and blue, as in Lightroom (collapsed at first, below Effects; the heading names the edited curves). See [Tone Curve](#tone-curve). |
+| **Colour Grading** | Tints the shadows, midtones and highlights, as Lightroom's Colour Grading and split toning: a row of **Shadows**, **Midtones**, **Highlights** and **Global** buttons chooses the range whose **Hue**, **Saturation** and **Luminance** show, then **Blending** and **Balance** (collapsed at first; the heading names the tinted ranges, such as "Shadows, Highlights"). See [Colour Grading](#colour-grading). |
 | **Calibration** | **Shadows** ▸ **Tint**, then the **Red**, **Green** and **Blue Primary** ▸ **Hue** and **Saturation** (collapsed at first; the heading says which are changed, such as "Shadows, Blue"). See [Calibration](#colour-mixer-and-calibration). |
 | **Profile** | The camera profile the photo's colour starts from, such as Adobe Standard (last, collapsed at first; the heading names the profile). See [Camera profiles](#camera-profiles). |
 
@@ -1102,6 +1103,36 @@ Each curve is also a command (`develop.tone_curve.points`,
 are ordinary settings (`tone_curve.highlights` and so on). Points are
 written `X:Y,X:Y` in 0–255, the numbers Lightroom's point curve shows.
 
+### Colour Grading
+
+Colour Grading tints the finished picture by tone, as Lightroom's Colour
+Grading (and the split toning before it) does, so a preset's tints can be
+typed in or imported and look the same: cool shadows and warm highlights,
+a faded midtone tint, or one colour over everything. It sits after the
+Tone Curve and starts collapsed; the heading names the ranges that tint,
+such as "Shadows, Highlights".
+
+- The row of four buttons chooses a range: **Shadows**, **Midtones**,
+  **Highlights** or **Global** (the whole picture). A dot under a button
+  means that range tints or changes brightness. The section shows the
+  chosen range's sliders and remembers the choice while the app runs.
+- **Hue** (0–360°, the slider shows the colours) picks the tint and
+  **Saturation** (0–100) how strong it is; at 0 the Hue does nothing.
+  **Luminance** (−100 to +100) makes the range lighter or darker.
+- **Blending** (50 by default) sets how far the ranges overlap: low
+  values give a sharp hand-over between shadows and highlights, 100 a
+  gradual one. **Balance** moves the hand-over: + gives more of the
+  picture to the highlights' tint, − to the shadows'.
+- The tints fade out towards pure black and white, so they stay neutral,
+  and greys take the chosen colour. It works on black & white
+  photos too, the classic split-toned print.
+
+Every slider is an ordinary setting (`color_grading.shadow_hue`,
+`color_grading.blending` and so on); the range buttons are the command
+`develop.color_grading.view`. `pwl render` grades with
+`--grade shadows=220,25` (range, hue, saturation and optionally
+luminance).
+
 ### Presets
 
 A preset is a saved set of develop settings: some groups of them, such as
@@ -1126,8 +1157,10 @@ rest of the preset still applies).
   that same step; collapsed, the section's heading names the preset and
   its Amount. What can fade, fades in proportion: every slider, the white
   balance (in mireds), a LUT's strength (a preset without a LUT fades the
-  photo's out), and the Tone Curve, both its point curves (RGB, Red,
-  Green, Blue) and its splits. A post-crop vignette takes the style of
+  photo's out), the Tone Curve, both its point curves (RGB, Red,
+  Green, Blue) and its splits, and Colour Grading (a tint's hue turns
+  the short way round the colour wheel, and a tint faded in from none
+  keeps its own hue). A post-crop vignette takes the style of
   whichever end gives the most of it. Choices that cannot fade (Black &
   White, the camera Profile, the crop, Profile Corrections, Spot Removal,
   Masks, and a LUT that replaces the photo's other LUT) are the preset's
@@ -1193,8 +1226,8 @@ why at the top of the review.
   have yet, a per-photo value such as a crop or a lens profile), or
   **neutral** (a tool PWL lacks, left at the value that changes nothing).
 - **Missing tools**: the tools PWL does not have yet that the presets use,
-  and how many presets use each (creative profiles, grain, colour grading
-  and split toning, dehaze, noise reduction, …).
+  and how many presets use each (creative profiles, grain, dehaze, noise
+  reduction, …).
 - **Into group** puts every preset in one group of your choosing instead.
 
 **Import N Presets** writes them as normal PWL presets. A preset sets
@@ -1210,7 +1243,9 @@ writes them again.
 What carries across: the Basic panel (white balance, Exposure, Contrast,
 Highlights, Shadows, Whites, Blacks, Texture, Clarity, Vibrance,
 Saturation), the Tone Curve (parametric and point curves, RGB and per
-channel), HSL / Colour Mixer and Black & White mix, Calibration,
+channel), HSL / Colour Mixer and Black & White mix, Colour Grading and split
+toning (an older preset's split toning gets Blending 100, as Lightroom
+gives it), Calibration,
 sharpening, Defringe's amounts, lens vignetting and the post-crop
 vignette, and the Black & White switch. The Lightroom fields' names (such as
 `ToneCurvePV2012Red` or `HueAdjustmentOrange`) are shown as written, so
