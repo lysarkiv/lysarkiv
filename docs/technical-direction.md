@@ -6687,7 +6687,11 @@ colour.
   `motion-expand` (175 ms, `Motion.ease-expand`) opens and shuts a
   section, and `motion-caret` (120 ms, `ease-caret`) turns its caret.
   `Appearance.reduce-motion` follows the system's Reduce Motion
-  (`motion::reduced()`, read at start) and makes sections jump.
+  (`motion::sync_appearance`, read at start, before each section toggle
+  and whenever the window becomes active) and makes sections jump. The
+  control channel's `ui.settle` waits out a section's motion
+  (`motion::sections_moving`), since a closing section's rows are still
+  listed until it is shut.
 - *Focus.* `FocusRing` (in `button.slint`) is ring B: `focus-width` 2 px
   of `Palette.focus-ring` (the accent), `focus-gap` 1 px clear of the
   control, following its corner radius. Buttons, dropdowns, switches and
@@ -6771,10 +6775,16 @@ colour.
   animated openness, clipped only while it moves; its children mount
   while it is open or still closing (`mounted`). The Develop panel lays
   each heading's rows out in one `SectionBody` from `AppWindow.sections`,
-  a `SectionSpan` (first row, count) per heading. The spans are kept
-  apart from the rows: a row changes with every value, and a repeater
-  over a count read from it would rebuild the section's rows, and the
-  slider under the pointer, mid-drag.
+  a `SectionSpan` per heading: its heading's fields, copied from its first
+  row, and its own model of rows (`main::sync_sections`). A section's rows
+  are updated in place, row by row, and a span is set only when its
+  heading changes. Slint marks every reader of a model's rows dirty when
+  any one row changes, so a heading or a line that indexed the panel's
+  shared `controls` would restart every open section's expand, and every
+  knob's ease, with each value a drag sets. A repeater over a count read
+  from a row would rebuild the slider under the pointer mid-drag. A
+  `DevelopSlider`'s eases read `enabled` through a change handler, so a
+  row's new value restarts none of them either.
 - The style lab's chosen cards draw these components: its slider B is
   `DevelopSlider` and its rhythm B uses `SectionHeading`, `SectionRule`
   and `SectionBody`, so the lab and the app cannot drift.

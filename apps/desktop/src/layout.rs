@@ -685,6 +685,7 @@ impl Controller {
     fn change(&mut self, app: &AppWindow, change: impl FnOnce(&mut Layout, View)) {
         let view = View::of(app);
         change(&mut self.layout, view);
+        crate::motion::note_sections_moved();
         self.apply(app);
         self.save();
     }
@@ -991,6 +992,8 @@ pub fn install(
             let Some(app) = weak.upgrade() else {
                 return Ok(());
             };
+            // Reduce Motion as the system has it now (#264).
+            crate::motion::sync_appearance(&app);
             let section = params.text("section").unwrap_or_default().to_owned();
             handler.borrow_mut().change(&app, |layout, _| {
                 let headings: Vec<String> = if section == "all" {

@@ -46,7 +46,14 @@ export component DevelopSlider inherits Rectangle {
     // Focused by Tab or moved by an arrow key since the last click.
     property <bool> keyboard-focus: false;
 
-    property <bool> hovered: (touch.has-hover && root.enabled) || root.show-hover;
+    // `enabled` as last changed, for the knob's and the track's eases. A
+    // ControlRow re-sends `enabled` with each value it carries, and an
+    // eased property that read it would restart with every drag step
+    // (#264); a change handler passes on real changes alone.
+    property <bool> live: true;
+    init => { self.live = self.enabled; }
+    changed enabled => { self.live = self.enabled; }
+    property <bool> hovered: (touch.has-hover && root.live) || root.show-hover;
     property <bool> pressed: touch.pressed || root.show-pressed;
     property <bool> coloured: root.track != "";
     // Room for the largest knob at either end, so the track never moves.
@@ -127,7 +134,7 @@ export component DevelopSlider inherits Rectangle {
         width: root.travel;
         height: Metrics.slider-track-height;
         border-radius: self.height / 2;
-        background: root.enabled && (root.hovered || root.pressed) ? Palette.slider-track-hover : Palette.slider-track;
+        background: root.live && (root.hovered || root.pressed) ? Palette.slider-track-hover : Palette.slider-track;
         animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
     }
     // Coloured tracks, as two-stop segments, which every renderer draws on
@@ -223,11 +230,11 @@ export component DevelopSlider inherits Rectangle {
     knob := Rectangle {
         x: root.reach / 2 + root.fraction * root.travel - self.width / 2;
         y: (parent.height - self.height) / 2;
-        width: root.enabled && (root.hovered || root.pressed) ? Metrics.slider-knob-hover : Metrics.slider-knob;
+        width: root.live && (root.hovered || root.pressed) ? Metrics.slider-knob-hover : Metrics.slider-knob;
         height: self.width;
         border-radius: self.width / 2;
         animate width { duration: Metrics.motion-press; easing: Motion.ease-press; }
-        background: !root.enabled ? Palette.faint
+        background: !root.live ? Palette.faint
             : root.hovered || root.pressed ? Palette.slider-knob-hover : Palette.slider-knob;
         animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
         border-width: Metrics.outline-width;

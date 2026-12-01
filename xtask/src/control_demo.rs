@@ -6045,6 +6045,9 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
         Some(setting) => format!("reset.{setting}"),
         None => id.to_owned(),
     };
+    // Once a section toggled just before has finished moving: its closing
+    // rows are listed until it is shut, and a scroll over one would miss.
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let mut last: Option<f64> = None;
     let mut unseen_dy = -300;
     let mut turned = false;

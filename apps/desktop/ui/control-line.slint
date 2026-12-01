@@ -90,14 +90,35 @@ export struct ControlRow {
     track: string,
 }
 
-// One Develop panel heading's rows (sections B, #264): the index of its
-// first ControlRow and how many follow it under the heading, its own
-// included. The panel lays them out in one section that opens and closes
-// as one. Kept apart from the rows, which change with every value, so a
-// drag's row is never rebuilt under the pointer.
+// One Develop panel heading and its rows (sections B, #264), laid out as
+// one section that opens and closes as one. The heading's fields are
+// copied from its first row (ControlRow), and `rows` is the section's own
+// model, its rows updated in place. Slint marks every reader of a
+// model's rows dirty when any one row changes, so a heading that read the
+// panel's shared rows would restart its section's expand animation (and
+// every knob's) with each value a drag sets. A span changes only when its
+// heading does, and a row's line only with its own row; neither rebuilds
+// the row under a drag's pointer.
 export struct SectionSpan {
     first: int,
     count: int,
+    heading: int,
+    section: string,
+    heading-id: string,
+    // The first row's id, which names the summaries a collapsed heading
+    // shows.
+    head-id: string,
+    needs-process: int,
+    // The first section that needs a newer process shows the Update
+    // button.
+    offers-update: bool,
+    hosts-disclosure: int,
+    disclosure-on-heading: bool,
+    disclosure-edited: bool,
+    disclosure-id: string,
+    disclosure-text: string,
+    disclosure-description: string,
+    rows: [ControlRow],
 }
 
 // One control's line: its label (double-click resets), slider and value.

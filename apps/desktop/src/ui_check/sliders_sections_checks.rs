@@ -186,3 +186,100 @@ fn sections_grow_open_and_shrink_shut() {
     assert_eq!(next(&ui), open);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// A value change touches its own row alone (#264): the open sections'
+/// expand and every other slider's eases stay idle, so a drag step redraws
+/// no animation, and a section closing as a value changes keeps its pace.
+#[test]
+fn a_value_change_restarts_no_section_or_knob_animation() {
+    let (workspace, mut ui) = workspace("idle");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    ui.app.global::<Appearance>().set_reduce_motion(false);
+    ui.render();
+    let settle = |ui: &mut Harness| {
+        ui.wait(400);
+        ui.render();
+        ui.wait(16);
+        ui.render();
+    };
+    settle(&mut ui);
+    assert!(
+        !ui.app.window().has_active_animations(),
+        "the panel starts at rest"
+    );
+
+    // A drag's steps, and a reset, on Contrast under Light.
+    for value in [10.0, 20.0, 30.0, 0.0] {
+        ui.app
+            .invoke_control_changed("light.contrast".into(), value);
+        ui.render();
+        ui.wait(16);
+        ui.render();
+        assert!(
+            !ui.app.window().has_active_animations(),
+            "Contrast at {value} starts no animation"
+        );
+    }
+    ui.app.invoke_control_released("light.contrast".into());
+
+    // Colour closing: where the next heading is 80 ms in, alone and with
+    // values set halfway.
+    let commands = Rc::clone(&ui.editor.commands);
+    let colour = |expanded: bool| {
+        commands
+            .execute(
+                "develop.section",
+                &json!({ "section": "color", "expanded": expanded }),
+            )
+            .expect("colour");
+    };
+    let next = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.section.black_white")
+            .expect("the heading after Colour")
+            .rect()
+            .1
+    };
+    let closing = |ui: &mut Harness, drag: bool| {
+        colour(true);
+        settle(ui);
+        colour(false);
+        ui.render();
+        ui.wait(40);
+        ui.render();
+        if drag {
+            ui.app.invoke_control_changed("light.contrast".into(), 25.0);
+            ui.app
+                .invoke_control_changed("color.saturation".into(), 15.0);
+            ui.render();
+        }
+        ui.wait(40);
+        ui.render();
+        next(ui)
+    };
+    let alone = closing(&mut ui, false);
+    let dragged = closing(&mut ui, true);
+    assert!(
+        (alone - dragged).abs() < 0.5,
+        "a value set while Colour closes leaves its pace: {dragged} vs {alone}"
+    );
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Reduce Motion is read from the system again before each section toggle
+/// (#264), as the zooms read it per gesture.
+#[test]
+fn a_section_toggle_reads_reduce_motion_again() {
+    let (workspace, ui) = workspace("reread");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let system = crate::motion::reduced();
+    crate::motion::pin_appearance(false);
+    ui.app.global::<Appearance>().set_reduce_motion(!system);
+    ui.editor
+        .commands
+        .execute("develop.section", &json!({ "section": "light" }))
+        .expect("light");
+    let now = ui.app.global::<Appearance>().get_reduce_motion();
+    crate::motion::pin_appearance(true);
+    assert_eq!(now, system, "the toggle took the system's Reduce Motion");
+    let _ = std::fs::remove_dir_all(&workspace);
+}

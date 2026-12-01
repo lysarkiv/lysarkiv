@@ -1040,25 +1040,23 @@ export component DevelopPanel inherits Rectangle {
                     // control (label, slider, value; #106), which grow open
                     // and shrink shut as one.
                     for span in root.sections: VerticalLayout {
-                        property <int> index: span.first;
-                        property <ControlRow> head: root.controls[span.first];
                         VerticalLayout {
-                            property <bool> expanded: !LayoutState.collapsed[head.heading];
+                            property <bool> expanded: !LayoutState.collapsed[span.heading];
                             spacing: 0px;
                             SectionRule { }
                             HorizontalLayout {
                                 spacing: Metrics.space-xs;
                                 SectionHeading {
                                     horizontal-stretch: 1;
-                                    text: head.section;
+                                    text: span.section;
                                     expanded: expanded;
-                                    accessible-id: "develop.section." + head.heading-id;
+                                    accessible-id: "develop.section." + span.heading-id;
                                     toggled => {
-                                        Commands.run("develop.section", "{\"section\":\"" + head.heading-id + "\"}");
+                                        Commands.run("develop.section", "{\"section\":\"" + span.heading-id + "\"}");
                                     }
                                 }
                                 // A collapsed LUT heading names the photo's LUT (#81).
-                                if !expanded && head.id == "lut.strength" && LutState.has-lut: Text {
+                                if !expanded && span.head-id == "lut.strength" && LutState.has-lut: Text {
                                     horizontal-stretch: 1;
                                     text: LutState.missing ? "Missing" : LutState.names[LutState.index];
                                     color: LutState.missing ? Palette.danger : Palette.muted;
@@ -1070,8 +1068,8 @@ export component DevelopPanel inherits Rectangle {
                                 // A heading the photo's process disables (Sharpening
                                 // and Presence before process 6) says so; the first
                                 // such heading offers the update (#140).
-                                if head.needs-process > 0: Text {
-                                    text: "Needs process " + head.needs-process;
+                                if span.needs-process > 0: Text {
+                                    text: "Needs process " + span.needs-process;
                                     color: Palette.muted;
                                     font-size: Metrics.font-sm;
                                     vertical-alignment: center;
@@ -1079,7 +1077,7 @@ export component DevelopPanel inherits Rectangle {
                                 // The Light heading notes the camera's dynamic range
                                 // setting and the baseline it adds (#174), costing the
                                 // panel no row, collapsed or not.
-                                if head.heading-id == "light" && DynamicRangeState.shown: HintedNote {
+                                if span.heading-id == "light" && DynamicRangeState.shown: HintedNote {
                                     horizontal-stretch: 1;
                                     height: Metrics.section-heading-height;
                                     text: DynamicRangeState.text;
@@ -1090,7 +1088,7 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 // A collapsed Lens heading names what is changed in
                                 // it (#204), as the LUT's names its LUT.
-                                if !expanded && head.heading-id == "lens" && LensState.summary != "": Text {
+                                if !expanded && span.heading-id == "lens" && LensState.summary != "": Text {
                                     horizontal-stretch: 1;
                                     text: LensState.summary;
                                     color: Palette.value-changed;
@@ -1103,7 +1101,7 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 // A collapsed Calibration heading names the
                                 // primaries changed (#249).
-                                if !expanded && head.id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
+                                if !expanded && span.head-id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
                                     horizontal-stretch: 1;
                                     text: ColourMixerState.calibration-summary;
                                     color: Palette.value-changed;
@@ -1116,7 +1114,7 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 // A collapsed Colour Grading heading names its
                                 // tinted ranges (#267).
-                                if !expanded && head.id == "color_grading.shadow_hue" && ColourGradingState.summary != "": Text {
+                                if !expanded && span.head-id == "color_grading.shadow_hue" && ColourGradingState.summary != "": Text {
                                     horizontal-stretch: 1;
                                     text: ColourGradingState.summary;
                                     color: Palette.value-changed;
@@ -1129,7 +1127,7 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 // A collapsed Tone Curve heading names its edited
                                 // curves (#248).
-                                if !expanded && head.id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
+                                if !expanded && span.head-id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
                                     horizontal-stretch: 1;
                                     text: ToneCurveState.summary;
                                     color: Palette.value-changed;
@@ -1143,7 +1141,7 @@ export component DevelopPanel inherits Rectangle {
                                 // A collapsed Effects heading names a changed vignette
                                 // (#189), a painted one's style (#197) and the grain
                                 // (#265).
-                                if !expanded && head.id == "effects.vignette" && VignetteState.summary != "": Text {
+                                if !expanded && span.head-id == "effects.vignette" && VignetteState.summary != "": Text {
                                     horizontal-stretch: 1;
                                     text: VignetteState.summary;
                                     color: Palette.value-changed;
@@ -1156,17 +1154,17 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 // Presence's Detail: Texture ▸ Threshold and Clarity ▸
                                 // Size (#172), on the heading so it costs no head.
-                                if expanded && head.hosts-disclosure >= 0 && head.disclosure-on-heading: DisclosureToggle {
-                                    text: head.disclosure-text;
-                                    shows: head.disclosure-description;
-                                    open: !LayoutState.collapsed[head.hosts-disclosure];
-                                    edited: head.disclosure-edited;
-                                    accessible-id: "develop.section." + head.disclosure-id;
+                                if expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading: DisclosureToggle {
+                                    text: span.disclosure-text;
+                                    shows: span.disclosure-description;
+                                    open: !LayoutState.collapsed[span.hosts-disclosure];
+                                    edited: span.disclosure-edited;
+                                    accessible-id: "develop.section." + span.disclosure-id;
                                     toggled => {
-                                        Commands.run("develop.section", "{\"section\":\"" + head.disclosure-id + "\"}");
+                                        Commands.run("develop.section", "{\"section\":\"" + span.disclosure-id + "\"}");
                                     }
                                 }
-                                if head.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
+                                if span.offers-update: VerticalLayout {
                                     alignment: center;
                                     Button {
                                         text: "Update";
@@ -1181,8 +1179,7 @@ export component DevelopPanel inherits Rectangle {
                             body := SectionBody {
                                 open: expanded;
                                 if body.mounted: VerticalLayout {
-                                    for offset in span.count: VerticalLayout {
-                                        property <ControlRow> line: root.controls[index + offset];
+                                    for line in span.rows: VerticalLayout {
                                         spacing: 0px;
                                         // Lens's groups (#204): Profile corrections, its own row
                                         // (#92), above Distortion.

@@ -384,9 +384,10 @@ fn run_window(
     slint_render_bridge::select_wgpu_backend()?;
     let app = AppWindow::new()?;
     app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
-    // Sections open and close at once under Reduce Motion (#264).
-    app.global::<Appearance>()
-        .set_reduce_motion(motion::reduced());
+    // Sections open and close at once under Reduce Motion (#264), read
+    // again whenever the window becomes active.
+    motion::sync_appearance(&app);
+    motion::follow_system(&app);
 
     let editor = Rc::new(Editor::new(&app, catalog_path));
     editor
@@ -921,24 +922,7 @@ impl Editor {
                 self.controls.set_row_data(index, row);
             }
         }
-        // One span per heading's run of rows, set once: the rows change
-        // with every value, the spans only with the registry.
-        let mut spans: Vec<SectionSpan> = Vec::new();
-        for (index, view) in views.iter().enumerate() {
-            match spans.last_mut() {
-                Some(span) if views[index - 1].heading == view.heading => span.count += 1,
-                _ => spans.push(SectionSpan {
-                    first: i32::try_from(index).unwrap_or_default(),
-                    count: 1,
-                }),
-            }
-        }
-        let current = app.get_sections();
-        if current.row_count() != spans.len()
-            || current.iter().zip(&spans).any(|(old, new)| old != *new)
-        {
-            app.set_sections(Rc::new(VecModel::from(spans)).into());
-        }
+        sync_sections(app, &self.controls);
         let mode = edits.white_balance_mode();
         let index = WhiteBalanceMode::ALL
             .iter()
@@ -1019,6 +1003,82 @@ fn sync_dynamic_range(
             .unwrap_or_default()
             .into(),
     );
+}
+
+/// Lays the Develop panel's rows out by heading (sections B, #264): one
+/// [`SectionSpan`] per heading with its own model of rows. Each section's
+/// rows are updated in place, row by row, and a span is set only when its
+/// heading changes, so a value change dirties its own row's line alone:
+/// Slint marks every reader of a model's rows dirty when any row changes,
+/// which would restart every open section's and knob's animation. New
+/// spans and models are made only when the headings or their rows' count
+/// change.
+fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
+    let rows: Vec<ControlRow> = controls.iter().collect();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        match runs.last_mut() {
+            Some((_, count)) if rows[index - 1].heading == row.heading => *count += 1,
+            _ => runs.push((index, 1)),
+        }
+    }
+    let current = app.get_sections();
+    let same_layout = current.row_count() == runs.len()
+        && current.iter().zip(&runs).all(|(span, &(first, count))| {
+            usize::try_from(span.first) == Ok(first) && usize::try_from(span.count) == Ok(count)
+        });
+    let spans = current
+        .as_any()
+        .downcast_ref::<VecModel<SectionSpan>>()
+        .filter(|_| same_layout);
+    let span_of = |first: usize, count: usize, model: slint::ModelRc<ControlRow>| {
+        let head = &rows[first];
+        SectionSpan {
+            first: i32::try_from(first).unwrap_or_default(),
+            count: i32::try_from(count).unwrap_or_default(),
+            heading: head.heading,
+            section: head.section.clone(),
+            heading_id: head.heading_id.clone(),
+            head_id: head.id.clone(),
+            needs_process: head.needs_process,
+            offers_update: head.needs_process > 0
+                && (first == 0 || rows[first - 1].needs_process == 0),
+            hosts_disclosure: head.hosts_disclosure,
+            disclosure_on_heading: head.disclosure_on_heading,
+            disclosure_edited: head.disclosure_edited,
+            disclosure_id: head.disclosure_id.clone(),
+            disclosure_text: head.disclosure_text.clone(),
+            disclosure_description: head.disclosure_description.clone(),
+            rows: model,
+        }
+    };
+    let Some(spans) = spans else {
+        let made: Vec<SectionSpan> = runs
+            .iter()
+            .map(|&(first, count)| {
+                let model = Rc::new(VecModel::from(rows[first..first + count].to_vec()));
+                span_of(first, count, model.into())
+            })
+            .collect();
+        app.set_sections(Rc::new(VecModel::from(made)).into());
+        return;
+    };
+    for (place, &(first, count)) in runs.iter().enumerate() {
+        let Some(old) = spans.row_data(place) else {
+            continue;
+        };
+        if let Some(model) = old.rows.as_any().downcast_ref::<VecModel<ControlRow>>() {
+            for (offset, row) in rows[first..first + count].iter().enumerate() {
+                if model.row_data(offset).as_ref() != Some(row) {
+                    model.set_row_data(offset, row.clone());
+                }
+            }
+        }
+        let new = span_of(first, count, old.rows.clone());
+        if new != old {
+            spans.set_row_data(place, new);
+        }
+    }
 }
 
 /// The Black & White switch and filter menu (#130): the presets, plus

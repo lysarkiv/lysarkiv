@@ -142,6 +142,7 @@ impl Harness {
         // Sections open and shut at once, so a check reads the layout
         // right after a toggle; `sections_grow_open_and_shrink_shut` turns
         // the motion back on.
+        crate::motion::pin_appearance(true);
         app.global::<crate::Appearance>().set_reduce_motion(true);
         app.set_controls(editor.controls.clone().into());
         editor.sync_ui(&app);
