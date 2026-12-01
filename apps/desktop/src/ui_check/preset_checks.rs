@@ -11,7 +11,7 @@ use develop_settings::{ControlId, luts};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
-use super::{Harness, grid_ids, wait_for_grid};
+use super::{Harness, grid_ids, three_fixtures, wait_for_grid};
 use crate::commands::CommandError;
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
@@ -25,7 +25,7 @@ fn value(adjustments: &develop_settings::Adjustments, id: ControlId) -> f32 {
 
 #[test]
 fn presets_are_saved_applied_amended_and_managed_by_command() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!("pwl188-presets-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -321,7 +321,7 @@ fn rows(panel: &Value) -> Vec<String> {
 
 #[test]
 fn the_presets_section_lists_previews_applies_and_manages_presets() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("pwl188-presets-panel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -969,7 +969,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 /// hidden for one whose curves fade.
 #[test]
 fn the_amount_names_what_switches_at_any_amount() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!("pwl256-amount-note-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");

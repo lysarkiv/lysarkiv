@@ -320,8 +320,8 @@ pub struct Options {
     /// The folder to open instead of the RAW fixtures. Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
-    /// Run only this step (`offline`, `relink`, `lightroom-offline` or
-    /// `presets-help`), in one launch.
+    /// Run only this step (`offline`, `relink`, `lightroom-offline`,
+    /// `presets-help` or `nef`), in one launch.
     only: Option<String>,
 }
 
@@ -337,7 +337,7 @@ impl Options {
                     let step = arguments.next().ok_or("--only needs a step")?;
                     if !matches!(
                         step.as_str(),
-                        "offline" | "relink" | "lightroom-offline" | "presets-help"
+                        "offline" | "relink" | "lightroom-offline" | "presets-help" | "nef"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -876,6 +876,9 @@ fn demo(
     check_jpeg(&written[0])?;
     check_embedded(&written[0])?;
     eprintln!("wrote {}", written[0].display());
+
+    // The Nikon Z 50's NEFs (#274).
+    nikon_nef(&mut client, &dir.join("nef"), folder)?;
 
     if let Some(name) = outdated {
         update_process(&mut client, photos, name)?;
@@ -2907,6 +2910,49 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// (corrected) JPEG along the corners and the uncorrected one does not; on
 /// again, the export is byte-identical to the first.
 fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+    lens_profile_gated(client, dir, folder, &RAF_LENS).map(drop)
+}
+
+/// How a file's lens profile step is named and judged: its screenshots'
+/// prefix, the corrected export's largest median corner misalignment
+/// against the camera's JPEG (pixels at the 1024 px long edge) and how
+/// many times smaller than the uncorrected one's it must be.
+struct LensGate {
+    shots: &'static str,
+    on_median: f64,
+    improvement: f64,
+}
+
+/// Fujifilm's profile matches the camera's JPEG to a fraction of a pixel.
+const RAF_LENS: LensGate = LensGate {
+    shots: "03-lens",
+    on_median: 0.5,
+    improvement: 4.0,
+};
+
+/// Nikon's in-file polynomial (#274) on the Z 50's kit lens at 20 mm
+/// leaves the native Z zooms' wide-end residual: against the camera's JPEG
+/// the corners measure 2.0 px corrected and 5.2 px uncorrected at the
+/// 1024 px long edge (about 11 and 28 px at full size), on both fixtures.
+/// So the gate is looser than Fujifilm's.
+const NEF_LENS: LensGate = LensGate {
+    shots: "03-nef-lens",
+    on_median: 2.5,
+    improvement: 2.0,
+};
+
+/// The exports with the profile on and off and the camera's JPEG, of a
+/// photo whose profile [`lens_profile_gated`] checked.
+type LensExports = (Vec<u8>, Vec<u8>, image::RgbImage);
+
+/// [`lens_profile`] on the open photo, judged by `gate`; `None` when the
+/// photo has no lens profile.
+fn lens_profile_gated(
+    client: &mut Client,
+    dir: &Path,
+    folder: &Path,
+    gate: &LensGate,
+) -> Result<Option<LensExports>, Box<dyn Error>> {
     const CHECKBOX: &str = "develop.lens.profile";
     const PREVIEW_EDGE: &str = "1024";
     let inspect = client.call("ui.inspect", json!({}))?;
@@ -2915,7 +2961,7 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
     eprintln!("lens: {file}: {lens}");
     if lens["has_profile"] != true {
         eprintln!("lens: {file} has no lens profile; skipping the profile step");
-        return Ok(());
+        return Ok(None);
     }
     check(
         lens["applied"] == true
@@ -2923,7 +2969,7 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
             && inspect["process_version"]
                 .as_u64()
                 .is_some_and(|process| process >= 7),
-        "process 7 and later correct the RAF's lens profile from import",
+        "process 7 and later correct the file's lens profile from import",
     )?;
     // Lens starts collapsed (#204); its checkbox is its first row.
     client.execute(
@@ -2931,7 +2977,7 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         json!({ "section": "lens", "expanded": true }),
     )?;
     show_panel_row(client, "slider.geometry.distortion")?;
-    let on = client.screenshot("03-lens-on")?;
+    let on = client.screenshot(&format!("{}-on", gate.shots))?;
     let framing = |shot: &Value| shot["inspect"]["framing"].clone();
     let runs = |shot: &Value| {
         let runs = &shot["inspect"]["render"]["stage_runs"];
@@ -2947,7 +2993,7 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
 
     let history = on["inspect"]["history"]["undo"].clone();
     client.call("ui.click", json!({ "id": CHECKBOX }))?;
-    let off = client.screenshot("03-lens-off")?;
+    let off = client.screenshot(&format!("{}-off", gate.shots))?;
     let unchanged = |a: &Value, b: &Value, key: &str| a[key] == b[key];
     check(
         off["inspect"]["lens"]["enabled"] == false && off["inspect"]["lens"]["applied"] == false,
@@ -2990,8 +3036,7 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
     check(plain != corrected, "the export shows the correction")?;
 
     // Along the corners, against the camera's JPEG.
-    let jpeg = crate::alignment::raf_embedded_jpeg(&folder.join(&file))?;
-    let camera = image::load_from_memory(&jpeg)?.to_rgb8();
+    let camera = crate::alignment::camera_jpeg(&folder.join(&file))?;
     let shifts = |export: &[u8]| -> Result<Vec<f64>, Box<dyn Error>> {
         crate::alignment::corner_shifts(&image::load_from_memory(export)?.to_rgb8(), &camera)
     };
@@ -3004,7 +3049,7 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         median(&with)
     );
     check(
-        median(&with) < 0.5 && median(&with) * 4.0 < median(&without),
+        median(&with) < gate.on_median && median(&with) * gate.improvement < median(&without),
         &format!(
             "the corrected export lines up with the camera's JPEG at the corners: \
              {:.2} px on vs {:.2} px off",
@@ -3031,6 +3076,118 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         "develop.section",
         json!({ "section": "lens", "expanded": false }),
     )?;
+    Ok(Some((corrected, plain, camera)))
+}
+
+/// Nikon Z 50 NEFs (#274), 12- and 14-bit lossless: each opens in
+/// Develop from the Library (`03-nef-<file stem>.png`) with the in-file
+/// distortion polynomial corrected from import, and goes through
+/// [`lens_profile_gated`] under [`NEF_LENS`] (`03-nef-lens-on.png` and
+/// `-off.png` are the last file's). Beside the exports, `corners-<stem>.png`
+/// puts the top-left corner of the camera's JPEG, the uncorrected export
+/// and the corrected one side by side, magnified. Skipped when the folder
+/// has no NEF.
+fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let mut names: Vec<String> = fs::read_dir(folder)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("nef"))
+        })
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        eprintln!("nef: the folder has no NEF; skipping the NEF step");
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let grid = |client: &mut Client| -> Result<(), Box<dyn Error>> {
+        if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+            client.execute("view.grid", json!({}))?;
+        }
+        Ok(())
+    };
+    grid(client)?;
+    let photos = client.call("ui.inspect", json!({}))?["library"]["photos"]
+        .as_u64()
+        .unwrap_or(0);
+    for name in &names {
+        grid(client)?;
+        let mut found = false;
+        for index in 0..photos {
+            client.execute("library.select", json!({ "index": index }))?;
+            let inspect = client.call("ui.inspect", json!({}))?;
+            if inspect["library"]["current"]["file"] == name.as_str() {
+                found = true;
+                break;
+            }
+        }
+        check(found, &format!("the Library lists {name}"))?;
+        client.execute("library.open", json!({}))?;
+        show_panel_row(client, "slider.light.exposure")?;
+        let stem = name
+            .trim_end_matches(|c: char| c != '.')
+            .trim_end_matches('.');
+        let shot = client.screenshot(&format!("03-nef-{stem}"))?;
+        let inspect = &shot["inspect"];
+        eprintln!(
+            "nef: {name}: lens {}, framing {}",
+            inspect["lens"], inspect["framing"]
+        );
+        check(
+            inspect["mode"] == "develop"
+                && inspect["file"]
+                    .as_str()
+                    .is_some_and(|file| file.ends_with(name.as_str())),
+            &format!("{name} opens in Develop"),
+        )?;
+        check(
+            inspect["lens"]["has_profile"] == true && inspect["lens"]["applied"] == true,
+            &format!("{name}'s in-file distortion profile is applied from import"),
+        )?;
+        let (corrected, plain, camera) =
+            lens_profile_gated(client, &dir.join(stem), folder, &NEF_LENS)?
+                .ok_or("the NEF's lens profile went missing")?;
+        let corner = |image: &image::RgbImage| {
+            let side = image.width() / 6;
+            let crop = image::imageops::crop_imm(image, 0, 0, side, side).to_image();
+            image::imageops::resize(
+                &crop,
+                side * 3,
+                side * 3,
+                image::imageops::FilterType::Nearest,
+            )
+        };
+        let on = image::load_from_memory(&corrected)?.to_rgb8();
+        let off = image::load_from_memory(&plain)?.to_rgb8();
+        let camera = image::imageops::resize(
+            &camera,
+            on.width(),
+            on.height(),
+            image::imageops::FilterType::Triangle,
+        );
+        let tiles = [corner(&camera), corner(&off), corner(&on)];
+        let (width, height) = (tiles[0].width(), tiles[0].height());
+        let mut strip = image::RgbImage::from_pixel(width * 3 + 8, height, image::Rgb([0, 0, 0]));
+        for (at, tile) in tiles.iter().enumerate() {
+            image::imageops::replace(&mut strip, tile, i64::from(at as u32 * (width + 4)), 0);
+        }
+        let path = dir.join(format!("corners-{stem}.png"));
+        let mut encoded = Vec::new();
+        let mut encoder = png::Encoder::new(&mut encoded, strip.width(), strip.height());
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(strip.as_raw())?;
+        writer.finish()?;
+        fs::write(&path, encoded)?;
+        eprintln!("nef: wrote {} (camera JPEG | off | on)", path.display());
+    }
+    grid(client)?;
+    client.execute("library.select", json!({ "index": 0 }))?;
     Ok(())
 }
 
@@ -5446,7 +5603,12 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
 /// VSCO file) into its own folder, which every launch reads instead of
 /// the machine's profile folders.
 const SYNTHETIC_PROFILE: &str = "PWL Synthetic";
-const PROFILE_CAMERAS: [&str; 3] = ["Fujifilm GFX 50R", "Fujifilm X-Pro2", "Pentax K10D"];
+const PROFILE_CAMERAS: [&str; 4] = [
+    "Fujifilm GFX 50R",
+    "Fujifilm X-Pro2",
+    "Nikon Z 50",
+    "Pentax K10D",
+];
 
 fn write_synthetic_profiles(dir: &Path) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(dir)?;
@@ -6235,7 +6397,9 @@ fn seed_outdated(folder: &Path, catalog: &Path) -> Result<String, Box<dyn Error>
     photos.retain(|path| {
         path.extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| ["raf", "pef"].contains(&extension.to_lowercase().as_str()))
+            .is_some_and(|extension| {
+                ["raf", "pef", "nef"].contains(&extension.to_lowercase().as_str())
+            })
     });
     photos.sort();
     let path = photos.last().ok_or("the fixtures have no photo")?;
@@ -7203,7 +7367,10 @@ fn folders(
             path.extension()
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| {
-                    matches!(extension.to_ascii_lowercase().as_str(), "raf" | "pef")
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "raf" | "pef" | "nef"
+                    )
                 })
         })
         .collect();
@@ -7791,7 +7958,10 @@ fn relink(
             path.extension()
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| {
-                    matches!(extension.to_ascii_lowercase().as_str(), "raf" | "pef")
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "raf" | "pef" | "nef"
+                    )
                 })
         })
         .filter_map(|path| Some((fs::metadata(&path).ok()?.len(), path)))
@@ -7960,7 +8130,7 @@ fn relink(
     Ok(())
 }
 
-/// `--only offline` or `--only relink`: that step alone.
+/// `--only offline`, `relink`, `presets-help` or `nef`: that step alone.
 fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -7969,6 +8139,8 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
             .as_u64()
             .unwrap_or(0);
         relink(&mut client, photos, folder, dir)?;
+    } else if step == "nef" {
+        nikon_nef(&mut client, &dir.join("nef"), folder)?;
     } else if step == "presets-help" {
         // The preset imports and the Help menu (#175, #255), without
         // Develop's renders and exports.
@@ -8328,7 +8500,10 @@ fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<()
                 path.extension()
                     .and_then(|extension| extension.to_str())
                     .is_some_and(|extension| {
-                        matches!(extension.to_ascii_lowercase().as_str(), "raf" | "pef")
+                        matches!(
+                            extension.to_ascii_lowercase().as_str(),
+                            "raf" | "pef" | "nef"
+                        )
                     })
             })
             .collect();
@@ -9060,6 +9235,10 @@ mod tests {
         assert_eq!(
             parse(&["--only", "lightroom-offline"]).map(|options| options.only),
             Ok(Some("lightroom-offline".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--only", "nef"]).map(|options| options.only),
+            Ok(Some("nef".to_owned()))
         );
         assert!(parse(&["--only", "develop"]).is_err());
         assert_eq!(

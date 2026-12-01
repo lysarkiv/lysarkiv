@@ -26,7 +26,8 @@ cargo test --release --locked -q --workspace --no-fail-fast
 ```
 
 The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
-RAF (X-Trans) and the Fujifilm GFX 50R RAF (Bayer); see
+RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer) and the Nikon Z 50's 12-
+and 14-bit lossless NEFs (Bayer); see
 [their provenance](../fixtures/raw/README.md).
 
 `photo-workflow-desktop --commands` prints every command (id, label, menu,
@@ -238,14 +239,14 @@ crates/
   develop-settings/      Settings document, control registry, and undo history
   catalog-sqlite/        The durable catalog: library, metadata, previews, culling, edits
   library-index/         Background folder indexing and embedded-preview thumbnails
-  raw-loader/            PEF/RAF rawler adapter; whole-frame, regional and binned develop
+  raw-loader/            NEF/PEF/RAF rawler adapter; whole-frame, regional and binned develop
   viewport-renderer/     Slint-free wgpu renderer
   render-core/           The one RAW + settings to output pixels path (render, export)
   preview-service/       Off-thread decode/render scheduling
   slint-render-bridge/   Narrow unstable Slint/wgpu integration
 
 fixtures/
-  raw/                   Reviewed PEF/RAF fixtures and provenance
+  raw/                   Reviewed NEF/PEF/RAF fixtures and provenance
 
 spikes/                  Disposable experiments (see below)
 

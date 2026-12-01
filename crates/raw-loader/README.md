@@ -1,7 +1,7 @@
 # raw-loader
 
-The only durable crate that owns `rawler` types. It decodes the reviewed PEF
-and RAF formats and develops them at as-shot or a custom white balance into
+The only durable crate that owns `rawler` types. It decodes the reviewed NEF,
+PEF and RAF formats and develops them at as-shot or a custom white balance into
 `image_domain::WorkingLinearRgb`. No `rawler` type is part of its public API.
 
 ## Develop paths
@@ -34,8 +34,8 @@ library scan. The file is opened read-only.
 `CaptureMetadata::details` (#191) carries everything else the file records
 as `photo_metadata::PhotoDetails`, read by the project's own bounded parsers
 in `details/` rather than the third-party one: a generic TIFF/Exif IFD
-reader (IFD0, Exif and GPS IFDs; PEF and the RAF's embedded JPEG), the
-Fujifilm MakerNote recipe, JPEG APP1 Exif/XMP and APP13 IPTC-IIM segments,
+reader (IFD0, Exif and GPS IFDs; NEF, PEF and the RAF's embedded JPEG), the
+Fujifilm MakerNote recipe, the Nikon MakerNote's Picture Control (#274), JPEG APP1 Exif/XMP and APP13 IPTC-IIM segments,
 and a minimal namespace-aware XMP/RDF reader. `read_jpeg_metadata(&[u8])`
 reads a JPEG's, and `read_xmp_sidecar(path)` an existing `<name>.xmp`
 sidecar's descriptive fields (read-only; `None` when there is none). Every
@@ -61,7 +61,11 @@ unexposed rows at the top and one at the bottom, and drop 80 exposed columns.
 Fujifilm cameras can record in a narrower aspect (1:1, 16:9, 65:24 and so on)
 while storing the full sensor frame. `CameraMetadata::in_camera_aspect` carries
 that ratio (`AspectRatio`, from RAF tag `RawImageAspectRatio`; `None` for other
-formats or when the tag is missing). `CameraRaw::in_camera_aspect_crop()` and
+formats or when the tag is missing). A NEF's developed frame is already the
+maker note's `CropArea` (the Z 50: 5568×3712 at 16,8), so a photo taken at
+1:1 or 16:9 has that shape; its `in_camera_aspect` is the frame's ratio when
+it is within 1 % of 3:2, 1:1, 16:9, 5:4 or 4:3 (or their inverses), and the
+aspect crop is the whole frame. `CameraRaw::in_camera_aspect_crop()` and
 `MosaicSource::in_camera_aspect_crop()` turn it into the largest centred
 `PixelRect` of the developed frame, in stored orientation. That matches the
 camera JPEG's framing (a GFX 50R 1:1 frame gives 6192×6192 at 1032,0). The
@@ -180,6 +184,35 @@ develop, regions and binned levels are process 6's. See "Lens profile
 corrections (#92)" in `docs/technical-direction.md`.
 `cargo run -p raw-loader --example lens_probe -- FILE` prints a file's
 embedded profiles and the fitted model.
+
+### Nikon's in-file distortion (#274)
+
+Nikon mirrorless bodies record a distortion polynomial in the raw SubIFD's
+`NikonNEFInfo` (0xC7D5), entry `DistortionInfo` (0x0005), and the optical
+centre's offset in entry 0x0008. `nef.rs` reads them with the bounded TIFF
+reader into `EmbeddedLensData::distortion_polynomial`
+(`DistortionPolynomial`): from a corrected point at `ρ = r / half-diagonal`
+to where it was recorded, `r · (1 + c₃ρ² + c₂ρ⁴ + c₁ρ⁶) / (1 + q)`, with the
+coefficients at bytes 20, 28 and 36 (highest power first) and `q` the
+camera's zoom at 64. `DistortionCorrection::for_process` turns it into the
+same `image_domain::LensDistortion` as a Fujifilm profile from process 7,
+with `1 / (1 + q)` as the scale (capped at the fill scale, so no corner is
+ever empty). It is applied only to validated bodies (the Z 50) at their full
+image area, in the known record layout (version `"0100"`, mode 1 or 3, a
+21.6 mm radius, four terms with the last zero) and with the optical centre
+within 1 px of the frame's. Vignetting (0x0006) and 0x0007 are not read.
+
+On the Z 50 fixtures (kit lens at 20 mm), measured against the camera's
+JPEG at 0.5, 0.7 and 0.9 of the half-diagonal: uncorrected, detail sits
+5.8, 20.6 and 32.5 px (full size) closer to the centre; corrected, 2.4, 8.5
+and 11.2 px farther, and the median shift over the frame drops from 6.1–6.6
+to 2.3 px. The rest is the native Z zooms' wide-end residual, which no
+field we read describes. See "Nikon in-file distortion (#274)" in
+`docs/technical-direction.md`.
+
+High Efficiency NEFs (`NEFCompression` 13 and 14 in maker note 0x0051, the
+TicoRAW modes) are refused by `decode` and `inspect` with
+`UnsupportedCamera` before rawler sees them.
 
 ## Lateral chromatic aberration
 

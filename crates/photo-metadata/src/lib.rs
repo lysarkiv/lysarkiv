@@ -40,6 +40,8 @@ pub struct PhotoDetails {
     pub capture: CaptureDetails,
     /// The Fujifilm maker notes' film-simulation recipe, when present.
     pub fujifilm: Option<FujifilmRecipe>,
+    /// The Nikon maker notes' Picture Control, when present (#274).
+    pub nikon: Option<NikonPictureControl>,
     /// Descriptive metadata embedded in the file: XMP over IPTC-IIM over
     /// EXIF's `ImageDescription`, `Artist` and `Copyright`.
     pub embedded: Descriptive,
@@ -170,6 +172,19 @@ impl FujifilmRecipe {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// The Nikon maker notes' Picture Control (`PictureControlData`, 0x0023),
+/// as recorded: built-in ones in capitals (`AUTO`, `STANDARD`), custom
+/// ones as named in the camera. Tag ids follow ExifTool's published Nikon
+/// tag table.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NikonPictureControl {
+    /// `PictureControlName`.
+    pub name: String,
+    /// `PictureControlBase`: the Picture Control a custom one is based on.
+    pub base: Option<String>,
 }
 
 /// Descriptive metadata: IPTC Core's common fields plus XMP basics.
@@ -376,6 +391,10 @@ mod tests {
                 film_mode: Some(0x600),
                 white_balance_shift: Some([-40, 60]),
                 ..FujifilmRecipe::default()
+            }),
+            nikon: Some(NikonPictureControl {
+                name: "AUTO".into(),
+                base: Some("AUTO".into()),
             }),
             embedded: Descriptive {
                 title: Some("Æble – øl".into()),

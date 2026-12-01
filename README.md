@@ -32,22 +32,26 @@ read: edits, ratings and flags live in a local SQLite catalog.
 
 ## Supported cameras and files
 
-Photo Workflow Lab opens **Fujifilm RAF** and **Pentax PEF** RAW files,
-decoded with [rawler](https://github.com/dnglab/dnglab). These cameras are
-tested:
+Photo Workflow Lab opens **Fujifilm RAF**, **Nikon NEF** and **Pentax PEF**
+RAW files, decoded with [rawler](https://github.com/dnglab/dnglab). These
+cameras are tested:
 
 | Camera | File | Sensor |
 |---|---|---|
 | Fujifilm GFX 50R | RAF | Bayer, medium format |
 | Fujifilm X-Pro2 | RAF | X-Trans |
 | Fujifilm XF10 | RAF | Bayer |
+| Nikon Z 50 | NEF (12- and 14-bit lossless) | Bayer, DX |
 | Pentax K10D | PEF | Bayer |
 
 For Fujifilm files, the lens's embedded distortion and vignetting profile
-and the as-shot dynamic range setting (DR 200 % and 400 %) are applied.
-Other RAF and PEF cameras that rawler reads usually work, but are untested.
-JPEG, PNG, TIFF, DNG and other RAW formats are not supported yet; the
-Library skips them. Export writes sRGB JPEGs.
+and the as-shot dynamic range setting (DR 200 % and 400 %) are applied. For
+the Nikon Z 50, the distortion correction the camera records in the NEF is
+applied (its kit lens relies on it); other Nikon bodies open without it
+until each is validated, and High Efficiency NEFs are not supported.
+Other RAF, NEF and PEF cameras that rawler reads usually work, but are
+untested. JPEG, PNG, TIFF, DNG and other RAW formats are not supported yet;
+the Library skips them. Export writes sRGB JPEGs.
 
 ## Build and run
 

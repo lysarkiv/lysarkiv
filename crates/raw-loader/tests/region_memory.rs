@@ -59,6 +59,7 @@ fn regional_develop_and_binning_never_allocate_a_whole_frame() {
         "pentax-k10d-iso100.pef",
         "fujifilm-x-pro2-iso500-compressed.raf",
         "fujifilm-gfx-50r-iso100-compressed.raf",
+        "nikon-z-50-iso250-14bit-lossless.nef",
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/raw")

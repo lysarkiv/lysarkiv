@@ -22,6 +22,7 @@ pub const CAMERA: &str = "Camera & Lens";
 pub const EXPOSURE: &str = "Exposure";
 pub const CAPTURE: &str = "Capture";
 pub const RECIPE: &str = "Fujifilm recipe";
+pub const PICTURE_CONTROL: &str = "Nikon Picture Control";
 pub const IPTC: &str = "IPTC";
 pub const FILE: &str = "File";
 pub const LIGHTROOM: &str = "Lightroom";
@@ -243,6 +244,23 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
             .row("Dynamic range", labels::dynamic_range(recipe));
         fuji.finish(&mut sections);
     }
+    if let Some(control) = details.and_then(|details| details.nikon.as_ref()) {
+        let mut nikon = Builder::new(PICTURE_CONTROL);
+        nikon
+            .row(
+                "Picture Control",
+                Some(labels::picture_control(&control.name)),
+            )
+            .row(
+                "Based on",
+                control
+                    .base
+                    .as_deref()
+                    .filter(|base| !base.eq_ignore_ascii_case(&control.name))
+                    .map(labels::picture_control),
+            );
+        nikon.finish(&mut sections);
+    }
 
     // The catalog's edits over the file's own (#191, phase 2).
     let descriptive = photo
@@ -419,7 +437,9 @@ pub(crate) mod tests {
     use catalog_sqlite::{
         Availability, Culling, ExposureTime, FileIdentity, PhotoId, PhotoMetadata,
     };
-    use photo_metadata::{CameraDetails, Descriptive, FujifilmRecipe, Sidecar};
+    use photo_metadata::{
+        CameraDetails, Descriptive, FujifilmRecipe, NikonPictureControl, Sidecar,
+    };
 
     use super::*;
 
@@ -573,6 +593,37 @@ pub(crate) mod tests {
         let report = report(&photo(IndexState::Indexed), Some(&details), &sections, true);
         assert_eq!(report["sections"][3]["title"], RECIPE);
         assert_eq!(report["details"]["fujifilm"]["film_mode"], 0x600);
+    }
+
+    #[test]
+    fn a_nikon_picture_control_takes_the_recipe_s_place() {
+        let auto = PhotoDetails {
+            nikon: Some(NikonPictureControl {
+                name: "AUTO".into(),
+                base: Some("AUTO".into()),
+            }),
+            ..PhotoDetails::default()
+        };
+        let rows = sections(&photo(IndexState::Indexed), Some(&auto));
+        assert!(rows.iter().all(|section| section.title != RECIPE));
+        assert_eq!(
+            value(&rows, PICTURE_CONTROL, "Picture Control"),
+            Some("Auto")
+        );
+        assert_eq!(value(&rows, PICTURE_CONTROL, "Based on"), None);
+        let custom = PhotoDetails {
+            nikon: Some(NikonPictureControl {
+                name: "MY PC-1".into(),
+                base: Some("LANDSCAPE".into()),
+            }),
+            ..PhotoDetails::default()
+        };
+        let rows = sections(&photo(IndexState::Indexed), Some(&custom));
+        assert_eq!(
+            value(&rows, PICTURE_CONTROL, "Picture Control"),
+            Some("MY PC-1")
+        );
+        assert_eq!(value(&rows, PICTURE_CONTROL, "Based on"), Some("Landscape"));
     }
 
     #[test]

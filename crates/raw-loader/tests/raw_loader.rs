@@ -1,4 +1,5 @@
-//! Fixture-backed tests for supported PEF and RAF decoding and development.
+//! Fixture-backed tests for supported NEF, PEF and RAF decoding and
+//! development.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,8 +7,8 @@ use std::path::{Path, PathBuf};
 use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
     AsShotDynamicRange, BaselineExposure, CameraMetadata, ChromaticCorrection, DevelopOptions,
-    DynamicRangeMode, ExifOrientation, HIGHLIGHT_ROLLOFF_START, MosaicSource, PixelRect,
-    RawDecodeError, RawDecoder, RawDeveloper,
+    DynamicRangeMode, ExifOrientation, HIGHLIGHT_ROLLOFF_START, InspectOptions, MosaicSource,
+    PixelRect, RawDecodeError, RawDecoder, RawDeveloper,
 };
 use sha2::{Digest, Sha256};
 
@@ -35,7 +36,7 @@ struct Fixture {
     developed_range_bits: [u32; 3],
 }
 
-const FIXTURES: [Fixture; 3] = [
+const FIXTURES: [Fixture; 5] = [
     Fixture {
         file_name: "pentax-k10d-iso100.pef",
         size: 9_561_139,
@@ -100,6 +101,48 @@ const FIXTURES: [Fixture; 3] = [
         developed_minimum_bits: [0xbe79_d4be, 0xbd91_31d0, 0xbdeb_5b1a],
         developed_maximum_bits: [0x4004_3d93, 0x3ffd_f3a6, 0x400f_670f],
         developed_range_bits: [0x4013_dadf, 0x4003_8362, 0x4016_c1e8],
+    },
+    Fixture {
+        file_name: "nikon-z-50-iso250-12bit-lossless.nef",
+        size: 26_472_394,
+        sha256: "b25081cf9adcd51fec020b6d227ff094bc0327cbd26d76bad7e1dee3fb4c034a",
+        make: "Nikon",
+        model: "Z 50",
+        decoded_dimensions: (5600, 3728),
+        // The maker note's CropArea (16 8 5568 3712), the image area of the
+        // camera's JPEG.
+        developed_dimensions: (5568, 3712),
+        developed_origin: (16, 8),
+        in_camera_aspect: Some((3, 2)),
+        dynamic_range: None,
+        photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
+        black_level: "RepeatDim: 2:2, cpp: 1, [252.0, 252.0, 252.0, 252.0]",
+        white_level: "WhiteLevel([3880])",
+        white_balance: [1.859375, 1.0, 1.5644531],
+        developed_checksum: 0x8f04_d091_7f84_2801,
+        developed_minimum_bits: [0xbdb2_2eb6, 0xbd5b_c188, 0xbcfd_3124],
+        developed_maximum_bits: [0x4011_7bd0, 0x401d_b8eb, 0x4013_8a42],
+        developed_range_bits: [0x4017_0d46, 0x4021_27f1, 0x4015_84a4],
+    },
+    Fixture {
+        file_name: "nikon-z-50-iso250-14bit-lossless.nef",
+        size: 31_261_568,
+        sha256: "5e93735923229117abee2779d81f114f180f361e8ae553c9dd9bdaaedb0d9e02",
+        make: "Nikon",
+        model: "Z 50",
+        decoded_dimensions: (5600, 3728),
+        developed_dimensions: (5568, 3712),
+        developed_origin: (16, 8),
+        in_camera_aspect: Some((3, 2)),
+        dynamic_range: None,
+        photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
+        black_level: "RepeatDim: 2:2, cpp: 1, [1008.0, 1008.0, 1008.0, 1008.0]",
+        white_level: "WhiteLevel([15520])",
+        white_balance: [1.921875, 1.0, 1.4882813],
+        developed_checksum: 0x3ec5_fa87_ae43_457d,
+        developed_minimum_bits: [0xbe3e_8e29, 0x39a8_0518, 0xbdc7_5f78],
+        developed_maximum_bits: [0x4017_b1d3, 0x401d_0901, 0x4007_229b],
+        developed_range_bits: [0x4023_9ab6, 0x401d_03c1, 0x400d_5d97],
     },
 ];
 
@@ -272,6 +315,8 @@ fn process_five_corrects_embedded_vignetting() {
             Some((8, 97.663, 84.768)),
             0xfb68_4fe8_a5c2_7bda,
         ),
+        (&FIXTURES[3], None, 0x8f04_d091_7f84_2801),
+        (&FIXTURES[4], None, 0x3ec5_fa87_ae43_457d),
     ];
     for (fixture, profile, checksum) in cases {
         let camera = RawDecoder
@@ -294,6 +339,12 @@ fn process_five_corrects_embedded_vignetting() {
         let Some((samples, first, last)) = profile else {
             assert_eq!(lens.vignetting, None, "{}", fixture.file_name);
             assert_eq!(lens.distortion, None, "{}", fixture.file_name);
+            assert_eq!(
+                four.checksum(),
+                five.checksum(),
+                "{} process 4",
+                fixture.file_name
+            );
             continue;
         };
         let vignetting = lens.vignetting.as_ref().expect("RAF vignetting profile");
@@ -342,13 +393,16 @@ fn process_five_corrects_embedded_vignetting() {
 /// Process 7 corrects the embedded distortion in framing, not in the
 /// develop: its pixels are process 6's, and the source reports the warp
 /// (the displacement at the frame's corner, as a fraction of the radius).
-/// The PEF has no profile, so it gets none.
+/// The PEF has no profile, so it gets none; the NEFs' is Nikon's recorded
+/// polynomial (#274).
 #[test]
 fn process_seven_frames_with_the_embedded_distortion() {
     let cases = [
         (&FIXTURES[0], None),
         (&FIXTURES[1], Some(0.009_76)),
         (&FIXTURES[2], Some(-0.033_04)),
+        (&FIXTURES[3], Some(-0.015_33)),
+        (&FIXTURES[4], Some(-0.015_02)),
     ];
     for (fixture, corner) in cases {
         let camera = RawDecoder
@@ -380,12 +434,22 @@ fn process_seven_frames_with_the_embedded_distortion() {
             // Barrel distortion is corrected by enlarging, pincushion by
             // shrinking, to just fill the frame (as the camera's JPEG does).
             assert_eq!(lens.scale() > 1.0, expected < 0.0, "{}", fixture.file_name);
+            if fixture.file_name.ends_with(".nef") {
+                // The camera's own framing, 1 / (1 + q), not the fill scale.
+                let polynomial = source
+                    .metadata()
+                    .embedded_lens
+                    .distortion_polynomial
+                    .expect("a recorded polynomial");
+                assert_eq!(lens.scale(), polynomial.scale(), "{}", fixture.file_name);
+                assert!(lens.scale() < 1.006, "{}", fixture.file_name);
+            }
         }
     }
 }
 
 /// Process 12 corrects the embedded lateral chromatic aberration on the
-/// mosaic (#167). The PEF has no profile and develops as process 11; the
+/// mosaic (#167). The PEF and NEFs have no profile and develop as process 11; the
 /// RAFs' red and blue samples move, green's do not, and with the correction
 /// off (Profile corrections off) they develop as process 11 too.
 #[test]
@@ -402,6 +466,8 @@ fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
             &FIXTURES[2],
             Some((8, 6.10e-5, 9.16e-5, 0x8d25_147d_e8c2_f15b)),
         ),
+        (&FIXTURES[3], None),
+        (&FIXTURES[4], None),
     ];
     for (fixture, profile) in cases {
         let camera = RawDecoder
@@ -589,8 +655,10 @@ fn channel_extrema(image: &WorkingLinearRgb) -> ([f32; 3], [f32; 3]) {
 
 /// Every outermost developed row and column carries image, not the unexposed
 /// border some sensors decode with: its mean green is at least a tenth of the
-/// frame's.
+/// frame's, or (where the scene itself is dark, as at the foot of the Z 50
+/// fixtures) at least half that of the line 16 pixels in.
 fn assert_edges_are_exposed(image: &WorkingLinearRgb, file_name: &str) {
+    const INSIDE: usize = 16;
     let width = image.dimensions().width() as usize;
     let height = image.dimensions().height() as usize;
     let green = |x: usize, y: usize| f64::from(image.pixels()[y * width + x][1]);
@@ -598,15 +666,20 @@ fn assert_edges_are_exposed(image: &WorkingLinearRgb, file_name: &str) {
         image.pixels().iter().map(|p| f64::from(p[1])).sum::<f64>() / (width * height) as f64;
     let row = |y: usize| (0..width).map(|x| green(x, y)).sum::<f64>() / width as f64;
     let column = |x: usize| (0..height).map(|y| green(x, y)).sum::<f64>() / height as f64;
-    for (edge, mean) in [
-        ("top row", row(0)),
-        ("bottom row", row(height - 1)),
-        ("left column", column(0)),
-        ("right column", column(width - 1)),
+    for (edge, mean, inside) in [
+        ("top row", row(0), row(INSIDE)),
+        ("bottom row", row(height - 1), row(height - 1 - INSIDE)),
+        ("left column", column(0), column(INSIDE)),
+        (
+            "right column",
+            column(width - 1),
+            column(width - 1 - INSIDE),
+        ),
     ] {
         assert!(
-            mean >= frame / 10.0,
-            "{file_name} {edge} mean green {mean} against frame mean {frame}"
+            mean >= frame / 10.0 || mean >= inside / 2.0,
+            "{file_name} {edge} mean green {mean} against frame mean {frame} \
+             and {inside} {INSIDE} pixels in"
         );
     }
 }
@@ -694,7 +767,7 @@ fn unsupported_extension_is_rejected_before_reading_content() {
 
 #[test]
 fn malformed_supported_raws_are_distinct_from_unsupported_formats() {
-    for file_name in ["truncated.pef", "truncated.raf"] {
+    for file_name in ["truncated.nef", "truncated.pef", "truncated.raf"] {
         let path = temp_path("malformed", file_name);
         fs::write(&path, b"II").expect("write malformed file");
         let result = RawDecoder.decode(&path);
@@ -705,7 +778,12 @@ fn malformed_supported_raws_are_distinct_from_unsupported_formats() {
 
 #[test]
 fn supported_extensions_are_case_insensitive() {
-    for file_name in ["truncated.PEF", "truncated.RAF"] {
+    for file_name in [
+        "truncated.NEF",
+        "truncated.Nef",
+        "truncated.PEF",
+        "truncated.RAF",
+    ] {
         let path = temp_path("case-insensitive", file_name);
         fs::write(&path, b"II").expect("write malformed file");
         let result = RawDecoder.decode(&path);
@@ -719,7 +797,7 @@ fn supported_extensions_are_case_insensitive() {
 /// must not take the decode thread down (#109).
 #[test]
 fn truncated_raws_fail_with_a_reason_instead_of_panicking() {
-    for fixture in &FIXTURES[..2] {
+    for fixture in [&FIXTURES[0], &FIXTURES[1], &FIXTURES[3]] {
         let bytes = fs::read(fixture_path(fixture)).expect("fixture reads");
         let path = temp_path("half", fixture.file_name);
         fs::write(&path, &bytes[..bytes.len() / 2]).expect("write half a file");
@@ -755,12 +833,58 @@ fn truncated_raws_fail_with_a_reason_instead_of_panicking() {
 
 #[test]
 fn missing_file_is_an_io_error_not_a_decode_error() {
-    for file_name in ["missing.pef", "missing.raf"] {
+    for file_name in ["missing.nef", "missing.pef", "missing.raf"] {
         let path = temp_path("missing", file_name);
         assert!(matches!(
             RawDecoder.decode(&path),
             Err(RawDecodeError::Io { .. })
         ));
+    }
+}
+
+/// High Efficiency NEFs (TicoRAW; Z50 II, Z 8, Z 9…) and compressions
+/// `rawler` does not know fail as an unsupported mode, for the banner, in
+/// both the decode and the inspection, not as a corrupt file or a panic
+/// (#274). A copy of the 12-bit Z 50 fixture has its `NEFCompression`
+/// (maker note `0x0051`, byte 10) rewritten.
+#[test]
+fn high_efficiency_nefs_are_an_unsupported_mode() {
+    /// The fixture's `NEFCompression`, a little-endian `u16`.
+    const NEF_COMPRESSION_AT: usize = 16_794;
+    let nef = &FIXTURES[3];
+    let original = fs::read(fixture_path(nef)).expect("fixture reads");
+    assert_eq!(
+        original[NEF_COMPRESSION_AT..NEF_COMPRESSION_AT + 2],
+        3_u16.to_le_bytes(),
+        "lossless"
+    );
+    for (code, expected) in [
+        (13_u16, "High Efficiency NEF"),
+        (14, "High Efficiency* NEF"),
+        (99, "unknown nef compression: 99"),
+    ] {
+        let mut bytes = original.clone();
+        bytes[NEF_COMPRESSION_AT..NEF_COMPRESSION_AT + 2].copy_from_slice(&code.to_le_bytes());
+        let path = temp_path(&format!("nef-compression-{code}"), nef.file_name);
+        fs::write(&path, &bytes).expect("write copy");
+        let decoded = RawDecoder.decode(&path).err();
+        let inspected = RawDecoder
+            .inspect(
+                &path,
+                InspectOptions {
+                    embedded_preview: true,
+                },
+            )
+            .err();
+        fs::remove_file(&path).expect("cleanup");
+        for error in [decoded, inspected] {
+            let error = error.expect("the copy is refused");
+            assert!(
+                matches!(&error, RawDecodeError::UnsupportedCamera { message } if message.contains(expected)),
+                "{code}: {error}"
+            );
+            assert_eq!(error.reason(), "unsupported camera", "{code}");
+        }
     }
 }
 

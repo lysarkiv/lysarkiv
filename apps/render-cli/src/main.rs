@@ -25,7 +25,7 @@ use photo_workflow_render_cli::{
 };
 
 const RENDER_USAGE: &str = "\
-Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
+Usage: pwl render <INPUT.nef|INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
 
 `render` renders one RAW through the app's develop path (raw-loader develop,
@@ -141,9 +141,10 @@ Common options:
                        orientation
       --flip           Mirror left to right after --rotate
       --no-lens-profile
-                       Do not correct the lens with the profile a RAF
-                       embeds: distortion (#92, process 7 and later) and
-                       colour fringes (#167, process 12 and later)
+                       Do not correct the lens with the profile a RAF or
+                       NEF embeds: distortion (#92, #274; process 7 and
+                       later) and a RAF's colour fringes (#167, process 12
+                       and later)
       --spot MODE,X,Y,R,SX,SY[,FEATHER[,OPACITY]]
                        Heal or clone a spot (#131; repeatable, blended in
                        order): MODE heal or clone; the centre X,Y and the
@@ -241,7 +242,7 @@ Examples:
 const USAGE: &str = "\
 pwl: Photo Workflow Lab's command line tool.
 
-Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
+Usage: pwl render <INPUT.nef|INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
        pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
                                  [--verbose]

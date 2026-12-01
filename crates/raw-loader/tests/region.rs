@@ -91,6 +91,26 @@ fn fujifilm_gfx_50r_region_and_binning_contract() {
     );
 }
 
+#[test]
+fn nikon_z_50_12_bit_region_and_binning_contract() {
+    check_fixture(
+        "nikon-z-50-iso250-12bit-lossless.nef",
+        ProcessVersion::LATEST,
+        CfaLayout::Bayer,
+        (5568, 3712),
+    );
+}
+
+#[test]
+fn nikon_z_50_14_bit_region_and_binning_contract() {
+    check_fixture(
+        "nikon-z-50-iso250-14bit-lossless.nef",
+        ProcessVersion::LATEST,
+        CfaLayout::Bayer,
+        (5568, 3712),
+    );
+}
+
 fn check_fixture(
     file_name: &str,
     process: ProcessVersion,
@@ -130,20 +150,23 @@ fn check_camera(
         "{file_name} {process}"
     );
     assert_eq!(source.demosaic_margin(), margin, "{file_name} margin");
-    // The reviewed RAFs embed a vignetting profile; the PEF has none.
+    // The reviewed RAFs embed a vignetting profile; the PEF and NEFs have
+    // none.
     assert_eq!(
         source.corrects_vignetting(),
         process >= ProcessVersion::V5 && file_name.ends_with(".raf"),
         "{file_name} {process} vignetting"
     );
-    // And a distortion profile, applied in framing from process 7.
+    // The RAFs and NEFs record their distortion, applied in framing from
+    // process 7.
     assert_eq!(
         source.lens_distortion().is_some(),
-        process >= ProcessVersion::V7 && file_name.ends_with(".raf"),
+        process >= ProcessVersion::V7 && !file_name.ends_with(".pef"),
         "{file_name} {process} distortion"
     );
-    // And a lateral chromatic aberration profile, corrected on the mosaic
-    // from process 12 (#167), which every region and bin then reads.
+    // The RAFs embed a lateral chromatic aberration profile, corrected on
+    // the mosaic from process 12 (#167), which every region and bin then
+    // reads.
     assert_eq!(
         source.corrects_chromatic_aberration(),
         process >= ProcessVersion::V12 && file_name.ends_with(".raf"),
@@ -346,7 +369,7 @@ fn check_binning(
         .baseline_exposure()
         .map_or(1.0, |baseline| (-baseline.ev()).exp2());
     let errors = draft_errors(&level, reference, scale);
-    let gate = DraftGate::for_layout(source.layout());
+    let gate = DraftGate::for_fixture(file_name, source.layout());
     eprintln!(
         "{file_name} k={factor}: grid {}x{} at {:?}; pooled p99 {:.4}, display p99 {:.1}, \
          chroma p99 {:.4}; clipped pixels {}",
@@ -394,6 +417,24 @@ struct DraftGate {
 }
 
 impl DraftGate {
+    /// The layout's gate, except for the Z 50 NEFs (#274). Their scene is
+    /// brighter and busier than the other fixtures' and shot at ISO 250:
+    /// the error sits in fine detail and, for the 12-bit file, noise in
+    /// flat areas, with no channel bias (mean error under 2.2e-4). At k = 2
+    /// they measure pooled 0.041 and 0.027, display 12.2 and 9.6, chroma
+    /// 0.063 and 0.042 (12- and 14-bit), so their gate is about 10 % above
+    /// the 12-bit file's; at k = 4 both meet the Bayer gate.
+    fn for_fixture(file_name: &str, layout: CfaLayout) -> Self {
+        if file_name.starts_with("nikon-z-50-") {
+            return Self {
+                pooled_p99: 0.045,
+                display_p99: 13.5,
+                chroma_p99: 0.07,
+            };
+        }
+        Self::for_layout(layout)
+    }
+
     fn for_layout(layout: CfaLayout) -> Self {
         match layout {
             CfaLayout::Bayer => Self {

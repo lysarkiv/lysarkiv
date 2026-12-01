@@ -1,4 +1,4 @@
-//! `.pef` and `.raf` RAW decoding, wrapping `rawler` behind an opaque, project-owned
+//! `.nef`, `.pef` and `.raf` RAW decoding, wrapping `rawler` behind an opaque, project-owned
 //! boundary.
 
 use std::fmt;
@@ -13,7 +13,8 @@ use image_domain::{Dimensions, DomainError};
 
 use crate::developer::DevelopError;
 use crate::inspect::contain_panic;
-use crate::metadata::{CameraMetadata, ExifOrientation};
+use crate::lens::EmbeddedLensData;
+use crate::metadata::{AspectRatio, CameraMetadata, ExifOrientation};
 use crate::region::PixelRect;
 
 /// An opaquely decoded RAW frame plus its project-owned metadata.
@@ -65,7 +66,7 @@ pub struct RawDecoder;
 impl RawDecoder {
     /// Decodes the RAW file at `path`.
     ///
-    /// Only `.pef` and `.raf` extensions are accepted, matched
+    /// Only `.nef`, `.pef` and `.raf` extensions are accepted, matched
     /// case-insensitively; every other extension is rejected before any file
     /// content is read.
     pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
@@ -103,6 +104,7 @@ impl RawDecoder {
                 message: format!("file is only {length} bytes"),
             });
         }
+        unsupported_mode(source.buf())?;
         let decoder = contain_panic(path, || rawler::get_decoder(&source))?
             .map_err(|source| classify_rawler_error(source, path))?;
         checkpoint()?;
@@ -143,8 +145,8 @@ impl RawDecoder {
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
             iso,
-            in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
-            embedded_lens: Box::new(crate::raf::embedded_lens_data(source.buf())),
+            in_camera_aspect: in_camera_aspect(source.buf()),
+            embedded_lens: Box::new(embedded_lens_data(source.buf())),
             dynamic_range: crate::raf::as_shot_dynamic_range(source.buf()),
             fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),
@@ -196,19 +198,19 @@ fn fingerprint(raw: &RawImage) -> u64 {
     hash
 }
 
-/// Rejects every extension except `.pef` and `.raf` (case-insensitive)
-/// before any file content is read.
 /// Whether `cancel` is set.
 pub(crate) fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
 }
 
+/// Rejects every extension except `.nef`, `.pef` and `.raf`
+/// (case-insensitive) before any file content is read.
 pub(crate) fn supported_extension(path: &Path) -> Result<(), RawDecodeError> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    if ["pef", "raf"]
+    if ["nef", "pef", "raf"]
         .iter()
         .any(|supported| extension.eq_ignore_ascii_case(supported))
     {
@@ -220,11 +222,44 @@ pub(crate) fn supported_extension(path: &Path) -> Result<(), RawDecodeError> {
     }
 }
 
+/// The aspect ratio set in the camera, for the formats that record it.
+pub(crate) fn in_camera_aspect(file: &[u8]) -> Option<AspectRatio> {
+    crate::raf::aspect_ratio(file).or_else(|| crate::nef::aspect_ratio(file))
+}
+
+/// The lens corrections recorded in the file that this crate applies.
+fn embedded_lens_data(file: &[u8]) -> EmbeddedLensData {
+    let raf = crate::raf::embedded_lens_data(file);
+    if raf == EmbeddedLensData::default() {
+        crate::nef::embedded_lens_data(file)
+    } else {
+        raf
+    }
+}
+
+/// Rejects, as an unsupported mode, a file whose compression `rawler`
+/// cannot decode (High Efficiency NEFs, #274), before it is decoded.
+pub(crate) fn unsupported_mode(file: &[u8]) -> Result<(), RawDecodeError> {
+    match crate::nef::unsupported_compression(file) {
+        Some(message) => Err(RawDecodeError::UnsupportedCamera { message }),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn classify_rawler_error(source: rawler::RawlerError, path: &Path) -> RawDecodeError {
     match source {
         rawler::RawlerError::Unsupported { .. } => RawDecodeError::UnsupportedCamera {
             message: source.to_string(),
         },
+        // `rawler`'s NEF decoder names compressions it cannot read.
+        rawler::RawlerError::DecoderFailed(ref message)
+            if message.starts_with("NEF compression")
+                || message.starts_with("unknown nef compression") =>
+        {
+            RawDecodeError::UnsupportedCamera {
+                message: source.to_string(),
+            }
+        }
         rawler::RawlerError::DecoderFailed(_) => RawDecodeError::Malformed {
             path: path.to_path_buf(),
             message: source.to_string(),
@@ -290,7 +325,7 @@ impl fmt::Display for RawDecodeError {
             }
             Self::UnsupportedFormat { extension } => write!(
                 formatter,
-                "unsupported RAW format '.{extension}'; accepted formats are PEF and RAF"
+                "unsupported RAW format '.{extension}'; accepted formats are NEF, PEF and RAF"
             ),
             Self::UnsupportedCamera { message } => {
                 write!(formatter, "unsupported RAW camera or mode: {message}")

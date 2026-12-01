@@ -28,6 +28,19 @@ fn reviewed_fixtures_report_capture_metadata_and_embedded_previews() {
             "GFX 50R",
             (4000, 3000),
         ),
+        // The full-size JPEG in the NEF's first SubIFD.
+        (
+            "nikon-z-50-iso250-12bit-lossless.nef",
+            "Nikon",
+            "Z 50",
+            (5568, 3712),
+        ),
+        (
+            "nikon-z-50-iso250-14bit-lossless.nef",
+            "Nikon",
+            "Z 50",
+            (5568, 3712),
+        ),
     ] {
         let inspection = RawDecoder
             .inspect(fixture(name), WITH_PREVIEW)
@@ -63,6 +76,7 @@ fn inspection_dimensions_match_a_full_decode() {
     for name in [
         "pentax-k10d-iso100.pef",
         "fujifilm-x-pro2-iso500-compressed.raf",
+        "nikon-z-50-iso250-12bit-lossless.nef",
     ] {
         let inspected = RawDecoder
             .inspect(fixture(name), InspectOptions::default())
@@ -121,8 +135,8 @@ fn unsupported_and_malformed_files_fail_without_panicking() {
 /// The full metadata (#191) of the reviewed fixtures, as exiftool (used as
 /// a black box) reports it.
 #[test]
-fn reviewed_fixtures_report_full_exif_and_the_fujifilm_recipe() {
-    use photo_metadata::{FujifilmRecipe, LensSpecification, labels};
+fn reviewed_fixtures_report_full_exif_and_the_recipe() {
+    use photo_metadata::{FujifilmRecipe, LensSpecification, NikonPictureControl, labels};
 
     let details = |name: &str| {
         *RawDecoder
@@ -234,8 +248,50 @@ fn reviewed_fixtures_report_full_exif_and_the_fujifilm_recipe() {
         Some("2014:08:13 13:01:27")
     );
     assert_eq!(k10d.fujifilm, None);
+    assert_eq!(k10d.nikon, None);
     assert!(k10d.embedded.is_empty());
     assert!(k10d.sidecar.is_none());
+
+    for (name, taken) in [
+        (
+            "nikon-z-50-iso250-12bit-lossless.nef",
+            "2019:12:30 12:44:45",
+        ),
+        (
+            "nikon-z-50-iso250-14bit-lossless.nef",
+            "2019:12:30 12:46:19",
+        ),
+    ] {
+        let z50 = details(name);
+        assert_eq!(z50.camera.serial_number.as_deref(), Some("6013942"));
+        assert_eq!(z50.camera.firmware.as_deref(), Some("Ver.01.00"));
+        assert_eq!(z50.camera.lens_make.as_deref(), Some("NIKON"));
+        assert_eq!(
+            z50.camera.lens_model.as_deref(),
+            Some("NIKKOR Z DX 16-50mm f/3.5-6.3 VR")
+        );
+        assert_eq!(z50.camera.lens_serial_number.as_deref(), Some("20040934"));
+        assert_eq!(z50.exposure.exposure_bias_ev, Some(0.0));
+        assert_eq!(z50.exposure.metering_mode, Some(5));
+        assert_eq!(z50.exposure.exposure_program, Some(1));
+        assert_eq!(z50.exposure.flash, Some(16));
+        assert_eq!(z50.exposure.focal_length_35mm, Some(30));
+        assert_eq!(
+            z50.capture.date_time_original.as_deref(),
+            Some(taken),
+            "{name}"
+        );
+        assert_eq!(z50.fujifilm, None);
+        assert_eq!(
+            z50.nikon,
+            Some(NikonPictureControl {
+                name: "AUTO".into(),
+                base: Some("AUTO".into()),
+            }),
+            "{name}"
+        );
+        assert_eq!(labels::picture_control("AUTO"), "Auto");
+    }
 }
 
 /// The XF10 is not among the committed fixtures. With

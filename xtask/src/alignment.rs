@@ -23,6 +23,32 @@ const MEAN_RADIUS: usize = 4;
 /// Patches whose best match correlates less (flat sky, blur) are skipped.
 const MIN_CORRELATION: f64 = 0.3;
 
+/// The camera's own JPEG embedded in a RAW file: a RAF's from its header
+/// ([`raf_embedded_jpeg`]); any other format's largest embedded preview, as
+/// `raw_loader`'s inspection decodes it (a NEF's full-size JpgFromRaw,
+/// #274).
+pub fn camera_jpeg(path: &Path) -> Result<RgbImage, Box<dyn Error>> {
+    let raf = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("raf"));
+    if raf {
+        return Ok(image::load_from_memory(&raf_embedded_jpeg(path)?)?.to_rgb8());
+    }
+    let preview = raw_loader::RawDecoder
+        .inspect(
+            path,
+            raw_loader::InspectOptions {
+                embedded_preview: true,
+            },
+        )?
+        .preview
+        .ok_or_else(|| format!("{} has no embedded preview", path.display()))?;
+    let dimensions = preview.dimensions();
+    RgbImage::from_raw(dimensions.width(), dimensions.height(), preview.into_rgb8())
+        .ok_or_else(|| "the embedded preview's size does not match its pixels".into())
+}
+
 /// The embedded JPEG of a Fujifilm RAF: the header's big-endian offset and
 /// length pair at byte 0x54 (the file format's published layout).
 pub fn raf_embedded_jpeg(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {

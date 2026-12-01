@@ -87,6 +87,7 @@ pub(crate) fn embedded_lens_data(file: &[u8]) -> EmbeddedLensData {
     fuji_ifd(file).map_or_else(EmbeddedLensData::default, |tiff| EmbeddedLensData {
         vignetting: tiff.radial_profile(VIGNETTING_TAG),
         distortion: tiff.radial_profile(DISTORTION_TAG),
+        distortion_polynomial: None,
         chromatic: tiff.chromatic_profile(CHROMATIC_ABERRATION_TAG),
     })
 }
