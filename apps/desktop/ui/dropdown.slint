@@ -306,6 +306,15 @@ export component Dropdown inherits Rectangle {
                             id-prefix: root.id-prefix;
                             current: item.label == root.current;
                             highlighted: index == root.highlight;
+                            // The rows are made as the list opens: the
+                            // current one starts highlighted and in view,
+                            // as an indexed list's does.
+                            init => {
+                                if root.highlight < 0 && self.current {
+                                    root.highlight = index;
+                                    keys.reveal();
+                                }
+                            }
                             hovered => { root.highlight = index; }
                             chosen => { root.choose(index); }
                             removed => {

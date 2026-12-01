@@ -1338,6 +1338,66 @@ fn long_dropdown_lists_scroll_by_wheel_and_keys() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A long list of items (#264 review), here the crop aspects with every
+/// saved ratio: it opens scrolled to the current choice, which is highlighted,
+/// so Down goes on from there, as in a list of labels.
+#[test]
+fn long_item_dropdowns_open_on_the_current_choice() {
+    use crate::control::widgets;
+    let (mut ui, workspace, _library) = lens_crop_harness("long-item-dropdown");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let shown = |ui: &mut Harness, id: &str| {
+        ui.render();
+        widgets::find(&ui.app, id).is_ok()
+    };
+    ui.render();
+    ui.key('r');
+    ui.render();
+    assert!(crop.get_active());
+    for index in 0..crate::crop::CropPresets::MAX_SAVED {
+        let ratio = format!("{}:100", 101 + index);
+        assert!(crop.invoke_save_custom(ratio.as_str().into()), "{ratio}");
+    }
+    let items: Vec<_> = crop.get_aspect_items().iter().collect();
+    let max_rows = app.global::<Metrics>().get_dropdown_max_rows() as usize;
+    // The last saved ratio but one, past the rows that show.
+    let current = items.len() - 3;
+    assert!(current >= max_rows, "{} items", items.len());
+    assert!(items[current].removable && items[current + 1].removable);
+    let row = |index: usize| format!("crop.aspect.{}", items[index].id);
+    let preset = |index: usize| crop.get_preset() == items[index].label;
+    crop.invoke_apply_custom(items[current].label.clone());
+    ui.render();
+    assert!(preset(current));
+
+    let at = widgets::find(&ui.app, "crop.aspect")
+        .expect("crop.aspect")
+        .point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    assert!(
+        shown(&mut ui, &row(current)),
+        "the current choice is in view"
+    );
+    assert!(!shown(&mut ui, &row(0)), "scrolled to it");
+    ui.press_key(Key::DownArrow);
+    ui.press_key(Key::Return);
+    assert!(!shown(&mut ui, &row(current + 1)), "the list closed");
+    assert!(preset(current + 1), "Down went on from the current choice");
+    // Every opening finds the current row again.
+    ui.click(at.x, at.y);
+    assert!(
+        shown(&mut ui, &row(current + 1)),
+        "reopened on the new choice"
+    );
+    ui.press_key(Key::Escape);
+    assert!(!shown(&mut ui, &row(current + 1)), "Esc closes");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Whether the keyboard focus ring (B, #264) shows round widget `id`: its
 /// colour in the band just above the widget's top edge.
 fn ringed(ui: &Harness, id: &str) -> bool {

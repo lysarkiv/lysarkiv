@@ -6633,8 +6633,10 @@ colour.
   Space, Return or Down opens it, and focus comes back when it closes.
   The open list is at most `Metrics.dropdown-max-rows` (16) rows tall; a
   longer one scrolls in a non-interactive `Flickable` (wheel only, like
-  `PanelScrollView`) with an overlay thumb, and the highlighted row is
-  kept in view as Up, Down, Page Up, Page Down, Home and End move it.
+  `PanelScrollView`) with an overlay thumb. It opens on the current choice,
+  highlighted and in view (in `items` mode the row whose label is
+  `current`), and the highlighted row is kept in view as Up, Down, Page Up,
+  Page Down, Home and End move it.
 - `DialogKeys` (`button.slint`) is the key scope of a modal dialog
   (Export, Lightroom, Preset Import). Slint's Tab walks every focusable
   item in the window, so the dialog rejects Tab and Backtab and
