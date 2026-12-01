@@ -7,7 +7,7 @@
 // became of it. Importing writes PWL presets, one Library undo step. A path
 // that cannot be read or holds no presets shows why as the problem.
 
-import { Button, ButtonKind } from "button.slint";
+import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Field } from "field.slint";
@@ -172,9 +172,14 @@ export component PresetImportDialog inherits Rectangle {
     background: Palette.modal-scrim;
 
     TouchArea { }
-    keys := FocusScope {
+    keys := DialogKeys {
         init => { self.focus(); }
         key-pressed(event) => {
+            // Tab and Shift+Tab move the focus between the dialog's
+            // controls; every other key stops here.
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
             if (event.text == Key.Escape) {
                 PresetImportState.cancel();
                 return accept;

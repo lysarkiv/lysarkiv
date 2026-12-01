@@ -1,8 +1,11 @@
 // A themed dropdown (#177): a button showing the current choice that opens
 // a list of choices under it. The list is a PopupWindow, so it overlaps the
-// rows below and closes on a click outside it; the control channel's widget
+// rows below and closes on a click outside it; past Metrics.dropdown-max-rows
+// rows it scrolls (the wheel, or the keys, which keep the highlighted row in
+// view); the control channel's widget
 // list includes it while it is open (`control/widgets.rs`). Keys work in
-// the list: Up and Down move, Enter or Space chooses, Esc closes. A
+// the list: Up and Down move, Page Up and Page Down by a list's height, Home
+// and End to either end, Enter or Space chooses, Esc closes. A
 // `focusable` one takes Tab (the focus ring shows) and opens on Space,
 // Return or Down. It stands in for the std-widgets ComboBox, which draws
 // with its style's colours, not the theme's (#264): give it `labels` and
@@ -120,6 +123,7 @@ export component Dropdown inherits Rectangle {
     property <int> count: root.indexed ? root.labels.length : root.items.length;
     property <string> shown: root.indexed ? root.labels[root.current-index] : root.current;
     property <int> highlight: -1;
+    property <length> list-height: min(root.count, Metrics.dropdown-max-rows) * Metrics.dropdown-row-height;
     property <bool> keyboard-focus: false;
     // Opened from the keyboard: the keys come back here as the list closes.
     property <bool> refocus: false;
@@ -218,6 +222,7 @@ export component Dropdown inherits Rectangle {
         x: root.width - self.width;
         y: root.height + Metrics.dropdown-popup-gap;
         width: max(root.width, root.popup-width);
+        height: root.list-height + 2 * Metrics.space-xs;
         close-policy: PopupClosePolicy.close-on-click-outside;
         Rectangle {
             background: Palette.raised;
@@ -227,19 +232,54 @@ export component Dropdown inherits Rectangle {
             drop-shadow-blur: Metrics.dropdown-shadow-blur;
             drop-shadow-color: Palette.modal-scrim;
             // Created as the list opens, it takes the keys until it closes.
-            FocusScope {
-                init => { self.focus(); }
+            keys := FocusScope {
+                // Scrolls the list just enough to show the highlighted row.
+                function reveal() {
+                    if root.highlight < 0 {
+                        return;
+                    }
+                    let top = root.highlight * Metrics.dropdown-row-height;
+                    if top < -list.viewport-y {
+                        list.viewport-y = -top;
+                    } else if top + Metrics.dropdown-row-height > list.height - list.viewport-y {
+                        list.viewport-y = list.height - top - Metrics.dropdown-row-height;
+                    }
+                }
+                function move(index: int) {
+                    root.highlight = max(0, min(root.count - 1, index));
+                    self.reveal();
+                }
+                init => {
+                    self.focus();
+                    self.reveal();
+                }
                 key-pressed(event) => {
                     if event.text == Key.Escape {
                         root.choose(-1);
                         return accept;
                     }
                     if event.text == Key.DownArrow {
-                        root.highlight = min(root.count - 1, root.highlight + 1);
+                        self.move(root.highlight + 1);
                         return accept;
                     }
                     if event.text == Key.UpArrow {
-                        root.highlight = max(0, root.highlight - 1);
+                        self.move(root.highlight - 1);
+                        return accept;
+                    }
+                    if event.text == Key.Home {
+                        self.move(0);
+                        return accept;
+                    }
+                    if event.text == Key.End {
+                        self.move(root.count - 1);
+                        return accept;
+                    }
+                    if event.text == Key.PageUp {
+                        self.move(root.highlight - Metrics.dropdown-max-rows);
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        self.move(root.highlight + Metrics.dropdown-max-rows);
                         return accept;
                     }
                     if event.text == Key.Return || event.text == " " {
@@ -248,30 +288,51 @@ export component Dropdown inherits Rectangle {
                     }
                     reject
                 }
-                VerticalLayout {
-                    padding: Metrics.space-xs;
-                    spacing: 0px;
-                    for item[index] in root.items: DropdownRow {
-                        item: item;
-                        id-prefix: root.id-prefix;
-                        current: item.label == root.current;
-                        highlighted: index == root.highlight;
-                        hovered => { root.highlight = index; }
-                        chosen => { root.choose(index); }
-                        removed => {
-                            popup.close();
-                            root.closed();
-                            root.removed(item);
+                // At most Metrics.dropdown-max-rows rows show; the wheel
+                // scrolls the rest, and a thin thumb shows where they are.
+                list := Flickable {
+                    x: Metrics.space-xs;
+                    y: Metrics.space-xs;
+                    width: parent.width - 2 * Metrics.space-xs;
+                    height: root.list-height;
+                    viewport-width: self.width;
+                    viewport-height: root.count * Metrics.dropdown-row-height;
+                    interactive: false;
+                    VerticalLayout {
+                        width: list.width;
+                        spacing: 0px;
+                        for item[index] in root.items: DropdownRow {
+                            item: item;
+                            id-prefix: root.id-prefix;
+                            current: item.label == root.current;
+                            highlighted: index == root.highlight;
+                            hovered => { root.highlight = index; }
+                            chosen => { root.choose(index); }
+                            removed => {
+                                popup.close();
+                                root.closed();
+                                root.removed(item);
+                            }
+                        }
+                        for label[index] in root.labels: DropdownRow {
+                            item: { label: label, id: index, removable: false };
+                            id-prefix: root.id-prefix;
+                            current: index == root.current-index;
+                            highlighted: index == root.highlight;
+                            hovered => { root.highlight = index; }
+                            chosen => { root.choose(index); }
                         }
                     }
-                    for label[index] in root.labels: DropdownRow {
-                        item: { label: label, id: index, removable: false };
-                        id-prefix: root.id-prefix;
-                        current: index == root.current-index;
-                        highlighted: index == root.highlight;
-                        hovered => { root.highlight = index; }
-                        chosen => { root.choose(index); }
-                    }
+                }
+                if list.viewport-height > list.height: Rectangle {
+                    property <length> track: list.height;
+                    property <length> length: max(Metrics.scroll-thumb-min-length, self.track * list.height / list.viewport-height);
+                    x: parent.width - Metrics.space-xs / 2 - Metrics.scroll-thumb-width;
+                    y: list.y + (self.track - self.length) * (-list.viewport-y / (list.viewport-height - list.height));
+                    width: Metrics.scroll-thumb-width;
+                    height: self.length;
+                    border-radius: self.width / 2;
+                    background: Palette.scroll-thumb;
                 }
             }
         }

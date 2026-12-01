@@ -6417,6 +6417,18 @@ colour.
   item list (the crop panel's) it takes `labels` with a `current-index`,
   and its rows are `<id-prefix>.<index>`. `focusable` adds keyboard focus:
   Space, Return or Down opens it, and focus comes back when it closes.
+  The open list is at most `Metrics.dropdown-max-rows` (16) rows tall; a
+  longer one scrolls in a non-interactive `Flickable` (wheel only, like
+  `PanelScrollView`) with an overlay thumb, and the highlighted row is
+  kept in view as Up, Down, Page Up, Page Down, Home and End move it.
+- `DialogKeys` (`button.slint`) is the key scope of a modal dialog
+  (Export, Lightroom, Preset Import). Slint's Tab walks every focusable
+  item in the window, so the dialog rejects Tab and Backtab and
+  `DialogKeys` traps the walk: an `end` sentinel after the dialog's
+  children sends focus back to the scope, and Shift-Tab from the scope
+  goes to the sentinel. Tab therefore cycles the dialog's controls with
+  the dialog itself as the one stop between last and first. Every other
+  key is accepted, so window shortcuts never fire under a dialog.
 - `NumberField` (`field.slint`) replaces the std `SpinBox` (Export's
   quality): a `Field` with − and + icon buttons, `<field-id>.down` and
   `.up`.

@@ -1478,6 +1478,13 @@ panel and the filmstrip.
   colour when you reach them with **Tab** or an arrow key, never when you
   click. **Space** or **Return** presses a focused button or opens a
   focused dropdown.
+- An open dropdown shows up to sixteen rows and scrolls past that, with the
+  wheel or the keys: **Up**/**Down** move one row, **Page Up**/**Page
+  Down** sixteen, **Home**/**End** go to the first or last, **Return** or
+  **Space** chooses and **Esc** closes it.
+- In the Export, Lightroom and Preset Import dialogs, **Tab** and
+  **Shift-Tab** go round the dialog's own controls and never reach the
+  window behind it.
 
 ## Help and the command line
 

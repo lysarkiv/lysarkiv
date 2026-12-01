@@ -3,7 +3,7 @@
 // written (#228), and a strip that shows a running export's
 // progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
-import { Button, ButtonKind } from "button.slint";
+import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Dropdown } from "dropdown.slint";
 import { Field, NumberField } from "field.slint";
 import { Checkbox } from "toggles.slint";
@@ -73,9 +73,14 @@ export component ExportDialog inherits Rectangle {
     // Swallow clicks and keys meant for what is underneath.
     TouchArea { }
     // Wraps the panel so Esc and Return from its fields bubble up here.
-    keys := FocusScope {
+    keys := DialogKeys {
         init => { self.focus(); }
         key-pressed(event) => {
+            // Tab and Shift+Tab move the focus between the dialog's
+            // controls; every other key stops here.
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
             if (event.text == Key.Escape) {
                 ExportState.close-dialog();
                 return accept;

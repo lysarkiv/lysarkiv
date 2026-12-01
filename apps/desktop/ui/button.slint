@@ -34,6 +34,50 @@ export component FocusRing inherits Rectangle {
     }
 }
 
+// A modal dialog's key scope: focus it as the dialog opens. Tab and
+// Shift+Tab go round the dialog's focusable controls and never reach the
+// window under it; the dialog itself is a stop between the last control and
+// the first, where no ring shows. Its `key-pressed` must reject Tab and
+// Backtab (and may take every other key).
+export component DialogKeys inherits FocusScope {
+    // The last Tab or Shift+Tab went backwards.
+    property <bool> backwards: false;
+
+    capture-key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            root.backwards = event.text == Key.Backtab || event.modifiers.shift;
+            // Before the first control is the window: wrap to the end.
+            if root.backwards && self.has-focus {
+                end.focus();
+                return accept;
+            }
+        }
+        reject
+    }
+    // Shift+Tab from the first control.
+    focus-gained(reason) => {
+        if reason == FocusReason.tab-navigation && root.backwards {
+            end.focus();
+        }
+    }
+
+    @children
+
+    // After the last control: Tab comes back to the dialog; Shift+Tab from
+    // here reaches the last control.
+    end := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.focus();
+            }
+        }
+    }
+}
+
 // Give each an `accessible-id`, and an `accessible-label` where `text` is a
 // symbol or the button is an icon. `focusable` ones take Tab (a ring shows)
 // and press on Space or Return; the rest never take keyboard focus, so the

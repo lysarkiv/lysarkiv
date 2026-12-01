@@ -5749,7 +5749,10 @@ fn tone_curve(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// `reset.<setting id>`), or any other panel widget such as a heading
 /// (`develop.section.<id>`), is fully in the window, so the screenshots
 /// show it. Scrolls towards the widget, and stops with an error once a
-/// scroll no longer moves the panel.
+/// scroll no longer moves the panel. "In the window" means above the
+/// panel's bottom, the bottom of the side splitter: a status strip such as
+/// the export's sits under the main area and shortens the panel, and a row
+/// behind it can be neither seen nor clicked.
 fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
     let rect = |widget: &Value| -> Option<(f64, f64)> {
         let rect = &widget["rect"];
@@ -5762,7 +5765,17 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
     let mut last: Option<f64> = None;
     for _ in 0..12 {
         let found = client.call("ui.widgets", json!({ "contains": "reset." }))?;
-        let height = found["window"]["height"].as_f64().unwrap_or(0.0);
+        let window = found["window"]["height"].as_f64().unwrap_or(0.0);
+        let splitter = client.call("ui.widgets", json!({ "contains": "splitter.side" }))?;
+        let height = splitter["widgets"]
+            .as_array()
+            .and_then(|widgets| {
+                widgets
+                    .iter()
+                    .find(|widget| widget["id"] == "splitter.side")
+            })
+            .and_then(rect)
+            .map_or(window, |(y, h)| (y + h).min(window));
         let mut widgets = found["widgets"].as_array().cloned().unwrap_or_default();
         if !target.starts_with("reset.") {
             let own = client.call("ui.widgets", json!({ "contains": target.as_str() }))?;

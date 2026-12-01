@@ -8,7 +8,7 @@
 // The same dialog runs Library > Apply Lightroom Collections and Keywords…
 // (#228 step 4, `backfill`): the dry run of placing the keyword paths and
 // collections that earlier imports stored with their links.
-import { Button, ButtonKind } from "button.slint";
+import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Checkbox } from "toggles.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
@@ -232,9 +232,14 @@ export component LightroomDialog inherits Rectangle {
     background: Palette.modal-scrim;
 
     TouchArea { }
-    keys := FocusScope {
+    keys := DialogKeys {
         init => { self.focus(); }
         key-pressed(event) => {
+            // Tab and Shift+Tab move the focus between the dialog's
+            // controls; every other key stops here.
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
             if (event.text == Key.Escape && !LightroomState.importing) {
                 LightroomState.close-dialog();
                 return accept;
