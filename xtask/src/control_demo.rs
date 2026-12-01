@@ -6306,8 +6306,10 @@ fn nonzero_default(id: &str) -> Option<f64> {
     match id {
         "detail.sharpen_amount" => Some(40.0),
         "detail.sharpen_radius" => Some(1.0),
-        "detail.sharpen_detail" => Some(25.0),
-        "detail.texture_threshold" | "detail.clarity_size" => Some(50.0),
+        "detail.sharpen_detail" | "effects.grain_size" => Some(25.0),
+        "detail.texture_threshold" | "detail.clarity_size" | "effects.grain_roughness" => {
+            Some(50.0)
+        }
         "lut.strength" | "lens.vignetting_roundness" => Some(100.0),
         "lens.vignetting_midpoint" | "effects.vignette_midpoint" | "effects.vignette_feather" => {
             Some(50.0)
