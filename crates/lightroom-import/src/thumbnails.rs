@@ -373,10 +373,17 @@ impl LightroomThumbnails {
 
     /// Stops after the current batch and waits for the thread.
     pub fn shutdown(&mut self) {
-        let _ = self.commands.send(Command::Stop);
-        if let Some(thread) = self.thread.take() {
+        for thread in self.stop_threads() {
             let _ = thread.join();
         }
+    }
+
+    /// Asks the task to stop after the current batch and hands its thread
+    /// over without waiting (#234): thumbnails are written atomically and
+    /// a batch is recorded in one transaction.
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
+        let _ = self.commands.send(Command::Stop);
+        self.thread.take().into_iter().collect()
     }
 }
 

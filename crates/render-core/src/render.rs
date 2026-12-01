@@ -173,7 +173,7 @@ pub fn render_scaled_with(
         return Err(RenderError::Cancelled);
     }
     let started = Instant::now();
-    let source = develop_source(path, request.edits)?;
+    let source = develop_source(path, request.edits, control)?;
     let decode = started.elapsed();
     let mut rendered = render_source(&source, request, scale, control)?;
     rendered.timings.decode = decode;
@@ -245,6 +245,10 @@ pub fn render_source(
         && kernel.has_clarity()
     {
         strip_source.clarity = Some(clarity_base(source, white_balance, look)?);
+        // The base bins the whole frame: a stage of its own.
+        if control.cancelled() {
+            return Err(RenderError::Cancelled);
+        }
     }
     let (rgb, display) = match plan.sampling {
         Sampling::AxisAligned { stored_output } => develop_to_rgb8(
@@ -323,10 +327,21 @@ fn clarity_base(
 
 /// The source stage: decode and fix what the photo's process does at the
 /// sensor. `preview-service`'s develop service opens photos the same way.
-fn develop_source(path: &Path, edits: EditParameters) -> Result<MosaicSource, RenderError> {
-    Ok(MosaicSource::with_options(
-        RawDecoder.decode(path)?,
+/// Both stages check `control`'s cancel flag (#234): the decode between its
+/// steps, the source build in its long loop.
+fn develop_source(
+    path: &Path,
+    edits: EditParameters,
+    control: &RenderControl<'_>,
+) -> Result<MosaicSource, RenderError> {
+    let camera = RawDecoder.decode_with(path, control.cancel)?;
+    if control.cancelled() {
+        return Err(RenderError::Cancelled);
+    }
+    Ok(MosaicSource::with_options_cancellable(
+        camera,
         source_options(&edits),
+        control.cancel,
     )?)
 }
 
@@ -1584,13 +1599,19 @@ impl std::error::Error for RenderError {}
 
 impl From<RawDecodeError> for RenderError {
     fn from(source: RawDecodeError) -> Self {
-        Self::Decode(source)
+        match source {
+            RawDecodeError::Cancelled => Self::Cancelled,
+            source => Self::Decode(source),
+        }
     }
 }
 
 impl From<DevelopError> for RenderError {
     fn from(source: DevelopError) -> Self {
-        Self::Develop(source)
+        match source {
+            DevelopError::Cancelled => Self::Cancelled,
+            source => Self::Develop(source),
+        }
     }
 }
 

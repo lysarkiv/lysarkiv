@@ -447,7 +447,12 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .stdout(Stdio::null())
             .stderr(File::create(log)?)
             .spawn()?;
-        Ok(App { child, quit: false })
+        Ok(App {
+            child,
+            quit: None,
+            log: log.to_path_buf(),
+            budget: quit_budget(&binary),
+        })
     };
     // The Lightroom offline import's own catalog, folder and volume
     // (#227 step 5): nothing another step catalogues.
@@ -461,8 +466,9 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     if options.only.as_deref() == Some("lightroom-offline") {
         let log = dir.join("app-lightroom-offline.log");
         let mut app = launch_offline_import(&log)?;
-        let result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES));
-        app.stop();
+        let result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES))
+            .and_then(|()| app.stop());
+        app.stop()?;
         if result.is_err() {
             eprintln!("app log: {}", log.display());
         }
@@ -472,53 +478,53 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
     if let Some(step) = options.only.as_deref() {
-        let result = only_step(&mut app, &dir, &folder, step);
-        app.stop();
+        let result = only_step(&mut app, &dir, &folder, step).and_then(|()| app.stop());
+        app.stop()?;
         if result.is_err() {
             eprintln!("app log: {}", log.display());
         }
         return result;
     }
-    let mut result = demo(&mut app, &dir, &export, &folder, outdated.as_deref());
+    // Each launch's step ends by quitting the app, timed by `stop` (#234).
+    let mut result =
+        demo(&mut app, &dir, &export, &folder, outdated.as_deref()).and_then(|()| app.stop());
     if result.is_ok() {
         // The second launch on the same catalog (#160).
-        app.stop();
         log = dir.join("app-relaunched.log");
         app = launch(&log)?;
-        result = relaunched(&mut app, &dir, &folder);
+        result = relaunched(&mut app, &dir, &folder).and_then(|()| app.stop());
     }
     if let (true, Some(dynamic_range_folder)) = (result.is_ok(), &dynamic_range_folder) {
         // The third launch, on the synthesised DR 200 % copy (#174).
-        app.stop();
         log = dir.join("app-dynamic-range.log");
         let _ = fs::remove_file(dir.join("control.json"));
         app = launch_on(&log, &dir.join(DYNAMIC_RANGE_CATALOG), dynamic_range_folder)?;
-        result = dynamic_range(&mut app, &dir);
+        result = dynamic_range(&mut app, &dir).and_then(|()| app.stop());
     }
     if let (true, Some((photos, catalog))) = (result.is_ok(), &reference) {
         // The fourth launch, on a folder imported from a synthetic
         // Lightroom catalog with previews (#185).
-        app.stop();
         log = dir.join("app-lightroom-reference.log");
         let _ = fs::remove_file(dir.join("control.json"));
         app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
-        result = lightroom_reference(&mut app, &dir, catalog);
+        result = lightroom_reference(&mut app, &dir, catalog).and_then(|()| app.stop());
     }
     if result.is_ok() {
         // The fifth launch: a Lightroom catalog with a root on a volume
         // that is not connected (#227 step 5).
-        app.stop();
         log = dir.join("app-lightroom-offline.log");
         app = launch_offline_import(&log)?;
         result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES));
+        if result.is_ok() && !options.keep_open {
+            result = app.stop();
+        }
     }
     if result.is_ok() {
         eprintln!("control demo passed; screenshots in {}", dir.display());
     }
-    if result.is_err() || !options.keep_open {
-        app.stop();
-    }
     if result.is_err() {
+        // Kills an app the failed step left running.
+        let _ = app.stop();
         eprintln!("app log: {}", log.display());
     } else if options.keep_open {
         eprintln!(
@@ -532,23 +538,87 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
 /// The launched app, killed if the demo fails before quitting it.
 struct App {
     child: Child,
-    quit: bool,
+    /// When `app.quit` was answered.
+    quit: Option<Instant>,
+    /// Its stderr, where it logs how quitting went.
+    log: PathBuf,
+    /// How long quitting may take ([`quit_budget`]).
+    budget: Duration,
+}
+
+/// `app.quit` answers, then quits after this.
+const QUIT_DELAY: Duration = Duration::from_millis(100);
+
+/// How long quitting may take (#234), from `app.quit`'s delay to the
+/// process's exit: 300 ms for a release build, whatever is in flight. The
+/// demo runs a debug build on machines that may be heavily loaded, where
+/// it gets a generous bound that still catches a quit that waits for a
+/// decode or render.
+fn quit_budget(binary: &Path) -> Duration {
+    let release = binary
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|profile| profile == "release");
+    if release {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(3)
+    }
 }
 
 impl App {
-    fn stop(&mut self) {
-        if self.quit {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
-                if let Ok(Some(_)) = self.child.try_wait() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+    /// Asks the app to quit; [`Self::stop`] then times it.
+    fn quit(&mut self, client: &mut Client) -> Result<(), Box<dyn Error>> {
+        client.call("app.quit", json!({}))?;
+        self.quit = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Waits for an app asked to quit and reports how long it took; an
+    /// error when that is over [`Self::budget`]. Kills an app not asked to
+    /// quit or still running after 10 s.
+    fn stop(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some(asked) = self.quit.take() else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            return Ok(());
+        };
+        let deadline = asked + QUIT_DELAY + Duration::from_secs(10);
+        let took = loop {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                break asked.elapsed().saturating_sub(QUIT_DELAY);
             }
-            eprintln!("the app did not quit; killing it");
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err("the app did not quit within 10 s; killed it".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // The app's own account: what it left running, each step's time.
+        let logged = fs::read_to_string(&self.log).unwrap_or_default();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.starts_with("quit: "))
+            .collect();
+        eprintln!(
+            "the app quit in {} ms (budget {} ms): {}",
+            took.as_millis(),
+            self.budget.as_millis(),
+            if lines.is_empty() {
+                "no quit lines in its log".to_owned()
+            } else {
+                lines.join("; ")
+            }
+        );
+        check(
+            took <= self.budget,
+            &format!(
+                "quitting takes at most {} ms (took {} ms)",
+                self.budget.as_millis(),
+                took.as_millis()
+            ),
+        )
     }
 }
 
@@ -823,8 +893,7 @@ fn demo(
     for (pane, size) in [("side", REMEMBERED_SIDE), ("filmstrip", REMEMBERED_STRIP)] {
         client.call("ui.layout", json!({ "pane": pane, "size": size }))?;
     }
-    client.call("app.quit", json!({}))?;
-    app.quit = true;
+    app.quit(&mut client)?;
     Ok(())
 }
 
@@ -863,8 +932,7 @@ fn relaunched(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Er
             &format!("Compare keeps its own filmstrip height: {layout}"),
         )?;
     }
-    client.call("app.quit", json!({}))?;
-    app.quit = true;
+    app.quit(&mut client)?;
     Ok(())
 }
 
@@ -1052,8 +1120,7 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         &format!("process {latest} brightens the DR 200 % copy's mid-tones"),
     )?;
 
-    client.call("app.quit", json!({}))?;
-    app.quit = true;
+    app.quit(&mut client)?;
     Ok(())
 }
 
@@ -7708,8 +7775,7 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
     } else {
         offline_previews(&mut client, folder, dir)?;
     }
-    client.call("app.quit", json!({}))?;
-    app.quit = true;
+    app.quit(&mut client)?;
     Ok(())
 }
 
@@ -7878,8 +7944,7 @@ fn lightroom_offline(
     }
     let Some(mut disk) = DiskImage::attach_as_volume(work, &volume, &share)? else {
         eprintln!("lightroom offline: no disk image at /Volumes/{volume}; adoption skipped");
-        client.call("app.quit", json!({}))?;
-        app.quit = true;
+        app.quit(&mut client)?;
         return Ok(());
     };
     let archive = disk.mount.join("Archive");
@@ -7919,8 +7984,7 @@ fn lightroom_offline(
         fs::read(&fixture.catalog)? == lrcat,
         "the Lightroom catalog is unchanged",
     )?;
-    client.call("app.quit", json!({}))?;
-    app.quit = true;
+    app.quit(&mut client)?;
     disk.detach()?;
     Ok(())
 }

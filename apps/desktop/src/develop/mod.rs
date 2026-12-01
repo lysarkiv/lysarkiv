@@ -1961,10 +1961,18 @@ impl DevelopController {
 
     /// Stops and joins every view's background threads.
     pub fn shutdown(&self) {
+        crate::quit::join(self.stop_threads());
+    }
+
+    /// Stops the develop pools and hands their threads over without waiting
+    /// (#234): they decode and develop, and write nothing.
+    pub fn stop_threads(&self) -> crate::quit::Threads {
         let pools = [self.pool.take(), self.retired.take()];
-        for pool in pools.into_iter().flatten() {
-            pool.shutdown();
-        }
+        pools
+            .into_iter()
+            .flatten()
+            .flat_map(DevelopPool::stop_threads)
+            .collect()
     }
 }
 

@@ -562,14 +562,23 @@ impl ExportController {
         false
     }
 
-    /// Cancels a running batch and waits for its thread, e.g. on quit.
+    /// Cancels a running batch and waits for its thread.
+    #[cfg(test)]
     pub fn shutdown(&mut self) {
-        if let Some(mut running) = self.running.take() {
-            running.cancel.store(true, Ordering::Relaxed);
-            if let Some(thread) = running.thread.take() {
-                let _ = thread.join();
-            }
-        }
+        crate::quit::join(self.stop_threads());
+    }
+
+    /// Cancels a running batch and hands its thread over without waiting
+    /// (#234). The render stops at its next check; a file is written to a
+    /// temporary name and renamed only while
+    /// [`render_core::writes::WRITES`] is open, so quitting leaves each
+    /// export whole or absent.
+    pub fn stop_threads(&mut self) -> crate::quit::Threads {
+        let Some(mut running) = self.running.take() else {
+            return Vec::new();
+        };
+        running.cancel.store(true, Ordering::Relaxed);
+        running.thread.take().into_iter().collect()
     }
 }
 
