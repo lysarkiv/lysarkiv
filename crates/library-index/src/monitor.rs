@@ -291,10 +291,18 @@ impl VolumeMonitor {
     }
 }
 
+impl VolumeMonitor {
+    /// Asks the monitor to stop and hands its thread over without waiting.
+    /// It writes nothing.
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
+        let _ = self.handle.requests.send(Request::Stop);
+        self.thread.take().into_iter().collect()
+    }
+}
+
 impl Drop for VolumeMonitor {
     fn drop(&mut self) {
-        let _ = self.handle.requests.send(Request::Stop);
-        if let Some(thread) = self.thread.take() {
+        for thread in self.stop_threads() {
             let _ = thread.join();
         }
     }

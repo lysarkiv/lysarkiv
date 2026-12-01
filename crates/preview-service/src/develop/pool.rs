@@ -904,7 +904,15 @@ impl DevelopPool {
 
     /// Stops and joins every view's threads (each finishes the decode it is
     /// on).
-    pub fn shutdown(mut self) {
+    pub fn shutdown(self) {
+        for thread in self.stop_threads() {
+            let _ = thread.join();
+        }
+    }
+
+    /// Stops every view's threads and hands them over without waiting
+    /// (#234): they only decode and develop, and write nothing.
+    pub fn stop_threads(mut self) -> Vec<std::thread::JoinHandle<()>> {
         let views: Vec<DevelopView> = self
             .current
             .take()
@@ -917,9 +925,10 @@ impl DevelopPool {
         for view in &views {
             view.request_shutdown();
         }
-        for view in views {
-            view.shutdown();
-        }
+        views
+            .into_iter()
+            .flat_map(DevelopView::stop_threads)
+            .collect()
     }
 }
 

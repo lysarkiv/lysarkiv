@@ -152,7 +152,7 @@ fn chromatic_corrected(
         return Ok(None);
     };
     let mut corrected = camera.clone();
-    shift.apply(&mut corrected)?;
+    shift.apply(&mut corrected, None)?;
     Ok(Some(corrected))
 }
 
@@ -569,6 +569,8 @@ pub enum DevelopError {
         factor: u32,
         layout: crate::region::CfaLayout,
     },
+    /// The work was cancelled ([`crate::MosaicSource::with_options_cancellable`]).
+    Cancelled,
 }
 
 impl fmt::Display for DevelopError {
@@ -594,6 +596,7 @@ impl fmt::Display for DevelopError {
                 "binning factor {factor} is not supported for {layout} mosaics (supported: {:?})",
                 layout.bin_factors()
             ),
+            Self::Cancelled => write!(formatter, "RAW development cancelled"),
         }
     }
 }
