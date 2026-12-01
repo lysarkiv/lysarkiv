@@ -30,6 +30,7 @@ use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 
 use super::*;
 
+mod colour_grading_checks;
 mod colour_mixer_checks;
 mod folder_checks;
 mod help_checks;
@@ -2528,8 +2529,15 @@ fn every_interactive_element_has_a_role_and_a_label() {
     // Transform, Lens, Effects and Calibration start collapsed, so the
     // panel still fits a 13" screen with the Effects heading (#189) and
     // Lens's groups (#204), and so do the vignetting disclosures and the
-    // Colour Mixer (#249); `develop.section` opens them.
-    for id in ["transform", "lens", "effects", "calibration"] {
+    // Colour Mixer (#249) and Colour Grading (#267); `develop.section`
+    // opens them.
+    for id in [
+        "transform",
+        "lens",
+        "effects",
+        "color_grading",
+        "calibration",
+    ] {
         assert_eq!(
             json_of(&list, &format!("develop.section.{id}"))["expanded"],
             false,
@@ -7679,8 +7687,9 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     let top = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect().1;
     assert!(
         top(&ui, "develop.section.effects") < top(&ui, "develop.section.tone_curve")
-            && top(&ui, "develop.section.tone_curve") < top(&ui, "develop.section.calibration"),
-        "Effects, then the Tone Curve, then Calibration"
+            && top(&ui, "develop.section.tone_curve") < top(&ui, "develop.section.color_grading")
+            && top(&ui, "develop.section.color_grading") < top(&ui, "develop.section.calibration"),
+        "Effects, then the Tone Curve, Colour Grading and Calibration"
     );
     for (section, expanded) in [("presets", false), ("lens", true)] {
         commands

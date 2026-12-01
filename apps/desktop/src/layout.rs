@@ -318,13 +318,15 @@ const LAYOUT_VERSION: u32 = 2;
 /// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
 /// Correction, Lens ▸ Defringe (#173) and the post-crop vignette's Detail
 /// (#189). The Colour Mixer and Calibration (#249) too, whose headings name
-/// the bands and primaries changed while collapsed. And the camera Profile
+/// the bands and primaries changed while collapsed, and Colour Grading
+/// (#267), whose heading names its tinted ranges. And the camera Profile
 /// (#254), last in the panel, whose heading names the photo's profile
 /// while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 12] = [
+pub const COLLAPSED_BY_DEFAULT: [&str; 13] = [
     "lut",
     "color_mixer",
     "tone_curve",
+    "color_grading",
     "calibration",
     crate::edits::PROFILE_HEADING,
     "effects",
@@ -931,8 +933,8 @@ pub fn install(
             ParamKind::choice(&ids),
             "The heading: histogram, presets, white_balance, light, color, color_mixer, \
              black_white, lut, sharpening, presence, transform, lens, effects, tone_curve, \
-             calibration or all (lut, color_mixer, tone_curve, calibration, effects, \
-             transform and others start collapsed).",
+             color_grading, calibration or all (lut, color_mixer, tone_curve, \
+             color_grading, calibration, effects, transform and others start collapsed).",
         ))
         .param(ParamSpec::optional(
             "expanded",

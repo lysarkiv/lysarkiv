@@ -19,6 +19,9 @@ export component DevelopSlider inherits Rectangle {
     in property <float> step: 0.1;
     in property <bool> enabled: true;
     in property <bool> previewable: false;
+    // A hue from 0° to 360° (#267): the track shows the hues, red to red,
+    // and has no fill.
+    in property <bool> hue-track: false;
     // What an Alt/Option-drag previews, shown while hovering ("" for none).
     in property <string> preview-hint: "";
     callback changed(float);
@@ -76,9 +79,14 @@ export component DevelopSlider inherits Rectangle {
         width: root.travel;
         height: Metrics.slider-track-height;
         border-radius: Metrics.slider-track-radius;
-        background: Palette.slider-track;
+        background: root.hue-track ? @linear-gradient(90deg,
+            Palette.mixer-red 0%, Palette.mixer-orange 8.3%, Palette.mixer-yellow 16.7%,
+            Palette.mixer-green 33.3%, Palette.mixer-aqua 50%, Palette.mixer-blue 66.7%,
+            Palette.mixer-purple 75%, Palette.mixer-magenta 83.3%, Palette.mixer-red 100%)
+            : Palette.slider-track;
+        opacity: root.hue-track && !root.enabled ? 0.4 : 1;
     }
-    Rectangle {
+    if !root.hue-track: Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.handle-size / 2 + min(root.fraction, root.default-fraction) * root.travel;
         width: abs(root.fraction - root.default-fraction) * root.travel;

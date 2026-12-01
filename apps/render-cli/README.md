@@ -33,6 +33,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--vignette-style S` | The post-crop vignette's style (#197): `exposure` (the default) changes the exposure of the frame's edges in scene-linear light, before the tone controls, the curve and the LUT, ±2 EV at `--set effects.vignette=±100` and ±4 EV at ±200 (#204); brightening rolls off below white, so it adds no clipping, and `effects.vignette_highlights` spares highlights from darkening. `paint` is #189's vignette, painted over the finished (display-referred) picture; settings saved before #197 with a vignette use it |
 | `--curve C=X:Y,…` | A Tone Curve point curve (#248) for channel `C`: `rgb` (the master curve, on all three channels), `red`, `green` or `blue`, its points as input:output pairs in 0…255 as Lightroom shows them, e.g. `--curve rgb=0:0,34:40,125:125,255:255`; `C=off` straightens it. Repeatable. `--set tone_curve.shadows=-20` (and `highlights`, `lights`, `darks`, −100…100; the full id, since `shadows` alone is Light's) shapes the parametric curve |
 | `--curve-splits S,M,H` | The parametric curve's three splits in percent (default `25,50,75`; increasing, 5…95, at least 5 apart) |
+| `--grade R=H,S[,L]` | A Colour Grading range (#267): `R` is `shadows`, `midtones`, `highlights` or `global`; `H` the hue in degrees (0…360), `S` the saturation (0…100) and `L` the luminance (−100…100, default 0), e.g. `--grade shadows=210,25 --grade highlights=45,15`. Repeatable. `--set color_grading.blending=…` (0…100, default 50) and `--set color_grading.balance=…` (−100…100) shape how the ranges meet; every `color_grading.*` control is also a `--set` key |
 | `--lut PATH` | Apply a `.cube` 3D LUT (#81), read from `PATH` (not imported into a catalog), at full strength, its input guessed from the file name (`F-Log2` or `F-Log` in it, else `display`); `off` is none (the default). `--set lut.strength=40` (0…100, after `--lut`) blends it in |
 | `--lut-input I` | What the LUT expects: `display` (sRGB / Rec. 709 values after the tone curve), `f_log` or `f_log2` (Fujifilm F-Log/F-Log2 in F-Gamut from the scene, instead of the tone curve; see [LUTs](../../docs/technical-direction.md#luts-81)) |
 | `--process N` | Develop as process version `N` (default: the latest) |
@@ -83,7 +84,7 @@ behind.
 | `--strip-gps` | Write metadata without the GPS position |
 | `--keywords K` | `hierarchy` (default): the file's keywords plus its `lr:hierarchicalSubject` paths; `leaves`: the keywords alone, no paths |
 
-`--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--curve`, `--curve-splits`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
+`--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--curve`, `--curve-splits`, `--grade`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
