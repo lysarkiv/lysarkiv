@@ -69,7 +69,13 @@ pub const ESTIMATED_RAW_READ: u64 = 40_000_000;
 /// neighbours.
 const CAPTURES_KEPT: usize = 8;
 const CAPTURE_LIFETIME: Duration = Duration::from_secs(300);
-const MOVE_BATCH: usize = 500;
+/// Thumbnails moved and recorded together, under one write of
+/// [`render_core::writes::WRITES`] (#234): small enough that a batch
+/// copied across disks finishes well inside the time quitting waits for
+/// writes under way.
+const MOVE_BATCH: usize = 32;
+/// A batch stops moving after this and records what it moved.
+const MOVE_BATCH_TIME: Duration = Duration::from_millis(250);
 /// A volume that fails this many reads in a row is left for the next pass
 /// (it probably went away).
 const FAILURES_BEFORE_SKIPPING: u32 = 5;
@@ -1096,6 +1102,39 @@ impl Pass {
         Ok(end)
     }
 
+    /// Moves `batch`'s files to `target`, stopping early once the pass is
+    /// cancelled, the app is quitting or [`MOVE_BATCH_TIME`] has passed.
+    /// Returns those moved, and whether it was interrupted.
+    fn move_batch(
+        &self,
+        batch: Vec<(PhotoId, CacheEntry)>,
+        target: Storage,
+    ) -> (Vec<(PhotoId, String)>, bool) {
+        let started = Instant::now();
+        let mut moved = Vec::with_capacity(batch.len());
+        for (photo, entry) in batch {
+            if self.shared.cancel.load(Ordering::Acquire) {
+                return (moved, true);
+            }
+            if started.elapsed() > MOVE_BATCH_TIME {
+                break;
+            }
+            match self
+                .config
+                .store
+                .move_thumbnail(&entry.cache_key, entry.storage, target)
+            {
+                Ok(()) => moved.push((photo, entry.cache_key)),
+                // Copying across disks, refused as the app quits.
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    return (moved, true);
+                }
+                Err(_) => {}
+            }
+        }
+        (moved, false)
+    }
+
     /// Step 1: thumbnails of offline-capable volumes go where
     /// [`ThumbnailKeeping`] says; durable developed thumbnails no photo
     /// uses any more are deleted.
@@ -1126,23 +1165,28 @@ impl Pass {
                             break;
                         }
                     };
-                let moved: Vec<(PhotoId, String)> = batch
-                    .into_iter()
-                    .filter(|(_, entry)| {
-                        self.config
-                            .store
-                            .move_thumbnail(&entry.cache_key, entry.storage, target)
-                            .is_ok()
-                    })
-                    .map(|(photo, entry)| (photo, entry.cache_key))
-                    .collect();
+                // Held from the first move to the catalog's record of them,
+                // so quitting waits for both or for neither: a file moved
+                // is never left where its row does not say.
+                let Some(writing) = render_core::writes::WRITES.enter() else {
+                    return Err(Interrupt::Stop);
+                };
+                let (moved, interrupted) = self.move_batch(batch, target);
                 if moved.is_empty() {
+                    if interrupted {
+                        return Err(Interrupt::Stop);
+                    }
                     break;
                 }
                 self.totals.moved_thumbnails += moved.len() as u64;
-                if let Err(error) = self.library().set_thumbnail_storage(&moved, target) {
+                let recorded = self.library().set_thumbnail_storage(&moved, target);
+                drop(writing);
+                if let Err(error) = recorded {
                     self.fail(&error);
                     break;
+                }
+                if interrupted {
+                    return Err(Interrupt::Stop);
                 }
             }
         }

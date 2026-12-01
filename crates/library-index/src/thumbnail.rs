@@ -164,8 +164,11 @@ impl ThumbnailStore {
     }
 
     pub fn contains(&self, entry: &CacheEntry) -> bool {
-        fs::metadata(self.entry_path(entry))
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == entry.byte_size)
+        let whole = |path: PathBuf| {
+            fs::metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == entry.byte_size)
+        };
+        whole(self.stored_path(entry)) || self.other_storage_path(entry).is_some_and(whole)
     }
 
     /// Where `entry`'s file lives: [`Self::preview_path`] for an offline
@@ -173,7 +176,21 @@ impl ThumbnailStore {
     /// for a thumbnail, [`Self::path_in`] its storage when embedded or
     /// taken from Lightroom's previews (#227 step 5),
     /// [`Self::find_developed`] when developed (#108).
+    ///
+    /// An embedded or Lightroom thumbnail missing from its storage is
+    /// looked for in the other one: a move between them can be cut off
+    /// between the file and the catalog's record of it (#234), as by a
+    /// crash. The extra look happens only on a miss.
     pub fn entry_path(&self, entry: &CacheEntry) -> PathBuf {
+        let path = self.stored_path(entry);
+        match self.other_storage_path(entry) {
+            Some(other) if !path.is_file() && other.is_file() => other,
+            _ => path,
+        }
+    }
+
+    /// Where the catalog says `entry`'s file is.
+    fn stored_path(&self, entry: &CacheEntry) -> PathBuf {
         match entry.kind {
             PreviewKind::Preview => return self.preview_path(&entry.cache_key),
             PreviewKind::Reference => return self.reference_path(&entry.cache_key),
@@ -185,6 +202,50 @@ impl ThumbnailStore {
             }
             PreviewOrigin::Developed => self.find_developed(&entry.cache_key),
         }
+    }
+
+    /// For an embedded or Lightroom thumbnail, its path in the storage the
+    /// catalog does not name, when there are two.
+    fn other_storage_path(&self, entry: &CacheEntry) -> Option<PathBuf> {
+        let moves = entry.kind == PreviewKind::Thumbnail
+            && matches!(
+                entry.origin,
+                PreviewOrigin::Embedded | PreviewOrigin::Lightroom
+            )
+            && self.durable.is_some();
+        moves.then(|| {
+            let other = match entry.storage {
+                Storage::Durable => Storage::Cache,
+                Storage::Cache => Storage::Durable,
+            };
+            self.path_in(other, &entry.cache_key)
+        })
+    }
+
+    /// Reads `entry`'s file, from the other storage when it is not in its
+    /// own ([`Self::entry_path`]); a file found there is moved to where the
+    /// catalog says, so the two agree again and the offline pass, which
+    /// goes by the catalog, keeps it where the volume's keeping wants it.
+    /// Returns the path it was read from.
+    fn read_entry(&self, entry: &CacheEntry) -> io::Result<(PathBuf, Vec<u8>)> {
+        let path = self.stored_path(entry);
+        let error = match fs::read(&path) {
+            Ok(bytes) => return Ok((path, bytes)),
+            Err(error) => error,
+        };
+        let other = self
+            .other_storage_path(entry)
+            .filter(|_| error.kind() == io::ErrorKind::NotFound);
+        let Some(other) = other else {
+            return Err(error);
+        };
+        let Ok(bytes) = fs::read(&other) else {
+            return Err(error);
+        };
+        if move_file(&other, &path).is_ok() {
+            return Ok((path, bytes));
+        }
+        Ok((other, bytes))
     }
 
     /// The Lightroom references' directory (#185). Unlike developed
@@ -324,7 +385,7 @@ impl ThumbnailStore {
 
     /// Reads and decodes a stored offline preview, in display orientation.
     pub fn load_preview(&self, entry: &CacheEntry) -> io::Result<RgbImage> {
-        let bytes = fs::read(self.entry_path(entry))?;
+        let (_, bytes) = self.read_entry(entry)?;
         Ok(
             image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
@@ -340,8 +401,7 @@ impl ThumbnailStore {
     /// Reads and decodes a stored thumbnail. Reading a developed one marks
     /// it recently used.
     pub fn load(&self, entry: &CacheEntry) -> io::Result<ThumbnailPixels> {
-        let path = self.entry_path(entry);
-        let bytes = fs::read(&path)?;
+        let (path, bytes) = self.read_entry(entry)?;
         if entry.origin == PreviewOrigin::Developed {
             crate::developed::touch(&path);
         }
@@ -551,5 +611,47 @@ mod tests {
                     .join(&key[2..4])
             )
         );
+    }
+
+    /// A thumbnail whose catalog row names the wrong storage (a move cut
+    /// off between the file and the row, #234) is still found, and moved
+    /// to where the row says on first read.
+    #[test]
+    fn a_thumbnail_in_the_other_storage_is_found_and_put_back() {
+        let base =
+            std::env::temp_dir().join(format!("pwl234-thumbnail-storage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let store = ThumbnailStore::new(&base.join("cache")).with_durable(&base.join("store"));
+        let photo = PhotoId::from_catalog("photo");
+        let image = RgbImage::from_pixel(4, 2, image::Rgb([200, 10, 10]));
+        let written = store
+            .write_lightroom_thumbnail(Storage::Cache, &photo, "fp", &image)
+            .unwrap();
+        // The row says Durable; the file is still in the cache.
+        let row = CacheEntry {
+            storage: Storage::Durable,
+            ..written.clone()
+        };
+        let durable = store.path_in(Storage::Durable, &row.cache_key);
+        let cache = store.path_in(Storage::Cache, &row.cache_key);
+        assert!(!durable.exists() && cache.is_file());
+        assert!(store.contains(&row));
+        assert_eq!(store.entry_path(&row), cache);
+        let pixels = store.load(&row).expect("found in the other storage");
+        assert_eq!((pixels.width, pixels.height), (4, 2));
+        assert!(
+            durable.is_file() && !cache.exists(),
+            "put where the row says"
+        );
+        assert_eq!(store.entry_path(&row), durable);
+        // Not found in either: the error of its own storage.
+        fs::remove_file(&durable).unwrap();
+        let missing = store.load(&row).expect_err("missing");
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(!store.contains(&row));
+        // Without a durable store there is nowhere else to look.
+        let plain = ThumbnailStore::new(&base.join("plain"));
+        assert!(plain.other_storage_path(&written).is_none());
+        let _ = fs::remove_dir_all(&base);
     }
 }

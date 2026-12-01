@@ -4181,6 +4181,23 @@ Leaving a thread is safe because of what it can be doing:
   the catalog is next opened. A thumbnail written but not yet recorded is
   an orphan file the next scan overwrites under the same key, as after a
   crash or a cancelled scan.
+- **Moving thumbnails between the cache and the durable store** (the
+  offline pass, when a volume's thumbnail keeping changes): the files and
+  the catalog rows naming their storage must change together, or a row
+  would name a folder without its file. Each batch holds one write of the
+  gate from its first move to the transaction recording it, so quitting
+  waits for both or neither. A batch is small (`MOVE_BATCH`, 32 files)
+  and stops moving after 250 ms, on cancel, or when a copy across disks
+  is refused, and records what it moved, so it fits well inside the 2 s
+  the gate waits.
+  Lookups are tolerant as well, for a crash or a write past those 2 s:
+  `ThumbnailStore::load`, `contains` and `entry_path` look for an
+  embedded or Lightroom thumbnail in the other storage when it is missing
+  from its own (one extra look, only on a miss), and `load` moves a file
+  found there back to where its row says, so the next pass, which goes by
+  the rows, keeps it where the volume's keeping wants it.
+  `offline_quit.rs` closes the gate as the first files move and checks
+  that every row names a folder holding its file.
 
 A Lightroom import under way is still waited for: the user started it and
 it records its result in one go.
