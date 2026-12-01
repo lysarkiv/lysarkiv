@@ -60,7 +60,7 @@ fn main() {
     slint.push_str("}\n");
     app_icons::write_if_changed(&generated.join("icons.slint"), &slint);
 
-    // The app's `Icons`: every regular and fill icon, and the turned ones
+    // The app's `Icons`: every regular and fill icon, and the drawn ones
     // the app's components use.
     let mut every = app_icons::names_in(&icons.join("regular"));
     every.extend(app_icons::names_in(&icons.join("fill")));

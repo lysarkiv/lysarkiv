@@ -385,7 +385,7 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 Button {
                     kind: ButtonKind.icon;
-                    icon: CropState.portrait ? Icons.rectangle-turned : Icons.rectangle;
+                    icon: CropState.portrait ? Icons.frame-portrait : Icons.frame-landscape;
                     hint: CropState.portrait ? "Portrait: swap to landscape" : "Landscape: swap to portrait";
                     hint-key: "X";
                     hint-align: HintAlign.end;

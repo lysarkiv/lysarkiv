@@ -7,9 +7,11 @@ style lab (apps/style-lab) shows them as its icon candidates (#260).
 `apps/desktop/build/icons.rs` turns each SVG into a Slint `Path` string, one
 property of the generated `Icons` global per icon, in the `@icons` library.
 The desktop app's build embeds only the icons its `.slint` files name
-(`Icons.<name>`); the style lab's embeds them all. `<name>-turned`, which
-has no file, is `<name>` mirrored across its diagonal (a quarter turn, for
-the crop panel's portrait `rectangle`). Nothing generated is committed. The
+(`Icons.<name>`); the style lab's embeds them all. Two have no file: the
+crop panel's `frame-landscape`, a 3:2 frame drawn in Regular's manner (a
+16-unit stroke, outer corners rounded by 16) because `rectangle` is nearly
+square, and `frame-portrait`, its quarter turn (mirrored across the
+diagonal). Nothing generated is committed. The
 Mac bundle carries LICENSE as `Contents/Resources/Licenses/Phosphor-MIT.txt`.
 
 ## Provenance
@@ -24,7 +26,7 @@ Mac bundle carries LICENSE as `Contents/Resources/Licenses/Phosphor-MIT.txt`.
   `-light` suffix dropped from the file name, so both weights share names.
 - `LICENSE` is the package's `LICENSE`.
 
-Regular (57): aperture, arrow-clockwise, arrow-counter-clockwise,
+Regular (56): aperture, arrow-clockwise, arrow-counter-clockwise,
 arrow-u-up-left, arrow-u-up-right, arrows-left-right, bookmark-simple,
 caret-down, caret-right, chart-bar, chart-line, check, circle,
 circle-dashed, circle-half, columns, crop, crosshair-simple, dots-three,
@@ -32,7 +34,7 @@ drop, drop-half, export, eye, eye-slash, eyedropper, flag, flip-horizontal,
 folder-simple, gear, globe, gradient, hard-drive, image, info, intersect,
 laptop, link, lock-simple, lock-simple-open, magnifying-glass,
 magnifying-glass-plus, minus, paint-brush, palette, plus, prohibit,
-question, rectangle, ruler, sliders-horizontal, sparkle, squares-four,
+question, ruler, sliders-horizontal, sparkle, squares-four,
 star, sun, thermometer-simple, tray-arrow-down and x.
 
 Fill (3, the app's state marks): flag-fill, star-fill and x-circle-fill.

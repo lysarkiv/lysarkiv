@@ -6779,9 +6779,13 @@ colour.
   `assets/icons/phosphor` into the `@icons` library. The app's build embeds
   only the names its `.slint` files use: `<name>` is from `regular/`,
   `<name>-fill` from `fill/` (Phosphor Fill, kept for state marks: a
-  rating's stars, the pick flag and the reject mark), and `<name>-turned`
-  is `<name>` mirrored across its diagonal (portrait's `rectangle`), since
-  the software renderer cannot rotate a `Path`. Nothing generated is
+  rating's stars, the pick flag and the reject mark). The crop's
+  orientation is drawn by the generator: `frame-landscape` is a 3:2 frame
+  in Phosphor Regular's manner (a 16-unit stroke, outer corners rounded by
+  16; Phosphor's `rectangle` is nearly square, 1.18:1, so its quarter turn
+  hardly differs at 16 px), and `frame-portrait` is it mirrored across its
+  diagonal, since the software renderer cannot rotate a `Path`. A test
+  holds landscape at 1.4:1 or wider. Nothing generated is
   committed. `HeadingIcons.of(id)` is each Develop heading's icon, the
   lab's map. The icons replaced every drawn glyph and text symbol: the
   carets and chevrons, checks, plus, minus and remove crosses, the crop,

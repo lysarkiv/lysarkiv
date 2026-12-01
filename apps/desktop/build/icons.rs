@@ -2,9 +2,8 @@
 //! Slint global, `Icons`, of SVG path commands on Phosphor's 256 × 256 box,
 //! one string property per icon, which `Icon` (ui/icon.slint) fills in any
 //! Palette colour. `<name>` comes from `regular/<name>.svg`, and
-//! `<name>-fill` from `fill/<name>-fill.svg`; `<name>-turned` is `<name>`
-//! mirrored across its diagonal, a quarter turn the software renderer
-//! cannot apply to a `Path` (a standing `rectangle` for portrait).
+//! `<name>-fill` from `fill/<name>-fill.svg`. `frame-landscape` and
+//! `frame-portrait`, the crop's orientation, are drawn here (`drawn`).
 //!
 //! Shared by the desktop app's build script, which embeds only the icons its
 //! UI names (`Icons.<name>`), and the style lab's, which embeds them all.
@@ -26,14 +25,28 @@ pub fn global(phosphor: &Path, names: &BTreeSet<String>) -> String {
          export global Icons {\n",
     );
     for name in names {
-        let path = match name.strip_suffix("-turned") {
-            Some(base) => transpose(&path_of(&svg_file(phosphor, base))),
-            None => path_of(&svg_file(phosphor, name)),
-        };
+        let path = drawn(name).unwrap_or_else(|| path_of(&svg_file(phosphor, name)));
         writeln!(slint, "    out property <string> {name}: \"{path}\";").unwrap();
     }
     slint.push_str("}\n");
     slint
+}
+
+/// A 3:2 frame in Phosphor Regular's manner: a 16-unit stroke whose outer
+/// corners round by 16, 208 × 138 units on the 256 box. Phosphor's own
+/// `rectangle` is nearly square (208 × 176), too close to its quarter turn
+/// to tell landscape from portrait at 16 px.
+pub const FRAME_LANDSCAPE: &str = "M216,59H40A16,16,0,0,0,24,75V181a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V75A16,16,0,0,0,216,59Zm0,122H40V75H216V181Z";
+
+/// The icons with no SVG, drawn here: the crop's orientation, a landscape
+/// frame and its quarter turn (mirrored across the diagonal, since the
+/// software renderer cannot rotate a `Path`).
+pub fn drawn(name: &str) -> Option<String> {
+    match name {
+        "frame-landscape" => Some(FRAME_LANDSCAPE.to_owned()),
+        "frame-portrait" => Some(transpose(FRAME_LANDSCAPE)),
+        _ => None,
+    }
 }
 
 /// Writes `contents` to `path` unless it already holds them. Slint reports

@@ -148,14 +148,16 @@ fn the_build_embeds_only_the_icons_the_ui_names() {
         .map(|line| line.split(':').next().unwrap().to_owned())
         .collect();
     assert_eq!(embedded, used, "the generated Icons global");
-    for name in ["caret-down", "check", "star-fill", "rectangle-turned"] {
+    for name in ["caret-down", "check", "star-fill", "frame-portrait"] {
         assert!(used.contains(name), "{name} is in use");
     }
 
     // Every asset is either the app's or a style-lab candidate (its light
     // weight), so the folder does not collect unused icons.
-    let base = |name: &String| name.strip_suffix("-turned").unwrap_or(name).to_owned();
-    let used_files: BTreeSet<String> = used.iter().map(base).collect();
+    let used_files: BTreeSet<&String> = used
+        .iter()
+        .filter(|name| build_icons::drawn(name).is_none())
+        .collect();
     let candidates = build_icons::names_in(&phosphor.join("light"));
     for name in build_icons::names_in(&phosphor.join("regular")) {
         assert!(
@@ -166,4 +168,83 @@ fn the_build_embeds_only_the_icons_the_ui_names() {
     for name in build_icons::names_in(&phosphor.join("fill")) {
         assert!(used_files.contains(&name), "fill/{name}.svg is unused");
     }
+}
+
+/// The bounding box of an icon's path, `(width, height)` in its 256-unit
+/// box: every end point of M, L, H, V, A and Z, absolute or relative. (A
+/// rounded corner's quarter arc stays inside its end points' box.)
+fn path_extent(path: &str) -> (f64, f64) {
+    let mut tokens = Vec::new();
+    let mut number = String::new();
+    for c in path.chars() {
+        if c.is_ascii_alphabetic() || c == ',' || c == ' ' || (c == '-' && !number.is_empty()) {
+            if !number.is_empty() {
+                tokens.push(std::mem::take(&mut number));
+            }
+            if c.is_ascii_alphabetic() {
+                tokens.push(c.to_string());
+            }
+            if c == '-' {
+                number.push(c);
+            }
+        } else {
+            number.push(c);
+        }
+    }
+    if !number.is_empty() {
+        tokens.push(number);
+    }
+    let (mut x, mut y, mut start) = (0.0, 0.0, (0.0, 0.0));
+    let (mut low, mut high) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    let mut command = ' ';
+    let mut args: Vec<f64> = Vec::new();
+    for token in tokens {
+        if let Some(c) = token.chars().next().filter(char::is_ascii_alphabetic) {
+            command = c;
+            if c.eq_ignore_ascii_case(&'z') {
+                (x, y) = start;
+            }
+            continue;
+        }
+        args.push(token.parse().expect("a number"));
+        let arity = match command.to_ascii_lowercase() {
+            'h' | 'v' => 1,
+            'm' | 'l' => 2,
+            'a' => 7,
+            other => panic!("path command {other}"),
+        };
+        if args.len() < arity {
+            continue;
+        }
+        let relative = command.is_ascii_lowercase();
+        let (dx, dy) = if relative { (x, y) } else { (0.0, 0.0) };
+        match command.to_ascii_lowercase() {
+            'h' => x = args[0] + dx,
+            'v' => y = args[0] + dy,
+            'm' | 'l' => (x, y) = (args[0] + dx, args[1] + dy),
+            _ => (x, y) = (args[5] + dx, args[6] + dy),
+        }
+        if command.eq_ignore_ascii_case(&'m') {
+            start = (x, y);
+        }
+        args.clear();
+        low = (low.0.min(x), low.1.min(y));
+        high = (high.0.max(x), high.1.max(y));
+    }
+    (high.0 - low.0, high.1 - low.1)
+}
+
+#[test]
+fn the_crop_orientation_icons_read_as_landscape_and_portrait() {
+    let landscape = build_icons::drawn("frame-landscape").expect("landscape");
+    let portrait = build_icons::drawn("frame-portrait").expect("portrait");
+    let (width, height) = path_extent(&landscape);
+    assert!(width / height >= 1.4, "landscape is {width} x {height}");
+    assert_eq!(
+        path_extent(&portrait),
+        (height, width),
+        "portrait is its quarter turn"
+    );
+    // The stroke is Phosphor Regular's 16 units, as `rectangle`'s is.
+    assert!(landscape.contains("H40V75H216V181Z"));
 }
