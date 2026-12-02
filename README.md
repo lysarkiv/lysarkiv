@@ -53,7 +53,11 @@ extension). Each camera has a support tier:
   Apple's ProfileGainTableMap and the DNG's embedded profile and tone
   curve (#284); a monochrome scan develops in grey. Floating-point (HDR
   merge) DNGs open too, and a LinearRaw DNG over 500 megapixels, such as a
-  large film scan, opens at an integer fraction of its size (#285).
+  large film scan, opens at an integer fraction of its size (#285). A
+  file with no embedded preview (ProRAW, most scanner DNGs) shows its
+  developed look in the grid, rendered when first shown rather than at
+  index time, and keeps the last one made while its volume is away
+  (#291).
 - **Unsupported**: the Library lists the file and the photo says why it
   cannot be developed, such as Sigma X3F (Foveon, #280), Nikon Coolscan
   film scans saved as NEF, Canon sRAW and mRAW, other frames over 500

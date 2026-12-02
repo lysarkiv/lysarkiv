@@ -882,6 +882,9 @@ impl Host {
                     // An unsupported file's picture (#282).
                     "index_state": format!("{:?}", photo.index_state).to_lowercase(),
                     "thumbnail": photo.thumbnail.as_ref().map(|entry| format!("{}x{}", entry.width, entry.height)),
+                    // What its tile shows: developed even unedited without an
+                    // embedded preview (#291), and whether it is on screen.
+                    "tile": inspect_tile(library.tile_look(photo)),
                     "volume": photo.volume.value(),
                     // What it shows while away (#227 step 3).
                     "offline_shows": library.offline_shows(photo).map(|shows| shows.kind()),
@@ -1276,6 +1279,11 @@ fn write_png(path: &Path, frame: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), B
     writer.write_image_data(frame.as_bytes())?;
     writer.finish()?;
     Ok(())
+}
+
+/// A tile's look and whether it is on screen (#291).
+fn inspect_tile((look, shown): (Option<&str>, bool)) -> Value {
+    json!({ "look": look, "shown": shown })
 }
 
 #[cfg(test)]

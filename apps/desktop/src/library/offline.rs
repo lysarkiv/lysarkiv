@@ -52,12 +52,10 @@ pub fn usable(view: &StoredView) -> bool {
 /// The thumbnail stands in for an offline original without an offline
 /// preview ("Thumbnail only").
 fn offline_thumbnail(previews: &OfflinePreviews, path: &Path) -> Option<StoredStandin> {
-    let (photo, pixels) = previews.offline_thumbnail(path)?;
+    let (photo, entry, pixels) = previews.offline_thumbnail(path)?;
     let metadata = photo.metadata.as_ref();
-    let framed = photo
-        .thumbnail
-        .as_ref()
-        .is_some_and(|entry| entry.origin == PreviewOrigin::Developed);
+    // A developed thumbnail (#291) is oriented and framed already.
+    let framed = entry.origin == PreviewOrigin::Developed;
     Some(StoredStandin {
         image: PreviewImage {
             width: pixels.width,

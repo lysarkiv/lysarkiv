@@ -74,11 +74,17 @@ struct Setup {
     service: IndexService,
     store: ThumbnailStore,
     photos: Vec<LibraryPhoto>,
+    fixtures: usize,
 }
 
 impl Setup {
     /// A share `smb://nas/photo` with the fixtures in `2024`, scanned once.
     fn new(name: &str) -> Self {
+        Self::with_fixtures(name, &FIXTURES)
+    }
+
+    /// A share with `fixtures` in `2024`, scanned once.
+    fn with_fixtures(name: &str, fixtures: &[&str]) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir().join(format!(
             "pwl227s3-offline-{name}-{}-{}",
@@ -89,10 +95,10 @@ impl Setup {
         fs::create_dir_all(&base).unwrap();
         let base = fs::canonicalize(&base).unwrap();
         let share = base.join("Volumes/photo");
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
         fs::create_dir_all(share.join("2024")).unwrap();
-        for name in FIXTURES {
-            fs::copy(fixtures.join(name), share.join("2024").join(name)).unwrap();
+        for name in fixtures {
+            fs::copy(source.join(name), share.join("2024").join(name)).unwrap();
         }
         let mounts = Arc::new(FakeMounts::default());
         mounts.mount(&share);
@@ -119,6 +125,7 @@ impl Setup {
             service: IndexService::new(config),
             store,
             photos: Vec::new(),
+            fixtures: fixtures.len(),
         };
         setup.scan();
         setup
@@ -161,7 +168,7 @@ impl Setup {
             .photos_in_root(root.id, &PhotoFilter::default())
             .unwrap();
         photos.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-        assert_eq!(photos.len(), FIXTURES.len());
+        assert_eq!(photos.len(), self.fixtures);
         self.photos = photos;
     }
 
@@ -195,6 +202,28 @@ impl Setup {
             }
         }
         assert_ne!(
+            self.library().volume(volume).unwrap().unwrap().state,
+            VolumeState::Online
+        );
+    }
+
+    /// Puts the share's folder back and mounts it again.
+    fn plug_back(&self) {
+        fs::rename(self.base.join("away"), &self.share).unwrap();
+        self.mounts.mount(&self.share);
+        self.monitor.refresh(RefreshReason::Mounted);
+        let volume = self.volume();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.monitor.next_event(remaining).expect("monitor event") {
+                VolumeEvent::Volumes { came_online, .. } if came_online.contains(&volume) => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
             self.library().volume(volume).unwrap().unwrap().state,
             VolumeState::Online
         );
@@ -537,4 +566,189 @@ fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
     assert_ne!(installed.entry.edit_revision, missing.entry.edit_revision);
     assert!(previews.stored_view(&photo.path).expect("view").current);
     let _ = fs::remove_dir_all(&profiles);
+}
+
+/// A photo the indexer reads but whose file has no embedded preview (#291),
+/// Apple's ProRAW here: its offline preview is developed with the defaults,
+/// its developed thumbnail (made when the grid showed it) moves to the
+/// durable store with the others and is kept, and with the share away and
+/// no preview it stands in as the thumbnail.
+#[test]
+fn a_photo_without_an_embedded_preview_is_developed_offline_too() {
+    let setup = Setup::with_fixtures("unpreviewed", &["apple-iphone-16-pro-max-proraw.dng"]);
+    let photo = &setup.photos[0];
+    assert_eq!(photo.index_state, catalog_sqlite::IndexState::Indexed);
+    assert!(photo.thumbnail.is_none(), "no embedded preview");
+    assert!(library_index::photo_develops_without_preview(photo));
+    let fingerprint = photo.fingerprint.clone().expect("fingerprint");
+    let defaults = DevelopSettings::default();
+    let camera = library_index::photo_camera(photo.metadata.as_ref());
+    let render_key = defaults.resolved_render_key_for(camera.as_deref());
+    // What the grid's renderer makes and stores (the desktop app).
+    let key = library_index::developed_key(&photo.id, &fingerprint, &render_key);
+    let image = library_index::render_developed(
+        library_index::DevelopedSource::File(&photo.path),
+        &defaults,
+        &render_core::RenderControl::default(),
+    )
+    .expect("develops");
+    assert_eq!(
+        image.width().max(image.height()),
+        library_index::THUMBNAIL_LONG_EDGE
+    );
+    setup.store.write_developed(&key, &image).unwrap();
+
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    let stored = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("a developed preview");
+    assert_eq!(stored.entry.origin, PreviewOrigin::Developed);
+    assert_eq!(
+        stored.entry.width.max(stored.entry.height),
+        PREVIEW_LONG_EDGE
+    );
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+    assert!(
+        setup
+            .store
+            .developed_path_in(Storage::Durable, &key)
+            .is_file(),
+        "its developed thumbnail is durable, and kept"
+    );
+    assert!(
+        !setup
+            .store
+            .developed_path_in(Storage::Cache, &key)
+            .is_file()
+    );
+
+    setup.unplug();
+    setup.set_policy(PreviewPolicy::Viewed);
+    setup.library().set_preview_budget(0).unwrap();
+    previews.free_space_now();
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(setup.preview_files(), 0);
+    let (_, entry, pixels) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the developed thumbnail stands in");
+    assert_eq!(entry.origin, PreviewOrigin::Developed);
+    assert_eq!((pixels.width, pixels.height), image.dimensions());
+}
+
+/// The look of a photo with no embedded preview changes while its share is
+/// away (here its settings, as a sync or a process update would): the new
+/// developed thumbnail cannot be made, so its last one stays in the durable
+/// store and stands in (#291 review), until the new one is made. Mounting
+/// the share for a moment, with nothing shown, does not make it, so the
+/// last one stays then too. Records of photos that are gone are deleted.
+#[test]
+fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
+    let setup = Setup::with_fixtures("unpreviewed-away", &["apple-iphone-16-pro-max-proraw.dng"]);
+    let photo = &setup.photos[0];
+    let fingerprint = photo.fingerprint.clone().expect("fingerprint");
+    let camera = library_index::photo_camera(photo.metadata.as_ref());
+    let develop = |settings: &DevelopSettings| {
+        let render_key = settings.resolved_render_key_for(camera.as_deref());
+        let key = library_index::developed_key(&photo.id, &fingerprint, &render_key);
+        let image = library_index::render_developed(
+            library_index::DevelopedSource::File(&photo.path),
+            settings,
+            &render_core::RenderControl::default(),
+        )
+        .expect("develops");
+        // What the grid's renderer does.
+        setup.store.write_developed(&key, &image).unwrap();
+        let entry = library_index::developed_entry(&key, &fingerprint, &render_key);
+        setup.store.remember_developed(&photo.id, &entry).unwrap();
+        (key, image)
+    };
+    let (old, image) = develop(&DevelopSettings::default());
+    // A record of a photo no longer in the catalog.
+    let gone = catalog_sqlite::PhotoId::from_catalog("gone");
+    setup
+        .store
+        .remember_developed(
+            &gone,
+            &library_index::developed_entry(&old, "fp", &DevelopSettings::default().render_key()),
+        )
+        .unwrap();
+    assert!(setup.store.last_developed(&gone).is_some());
+    std::thread::sleep(Duration::from_millis(20));
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::Viewed);
+    settle(&previews);
+    let durable = |key: &str| setup.store.developed_path_in(Storage::Durable, key);
+    assert!(durable(&old).is_file(), "moved to the durable store");
+    assert!(setup.store.last_developed(&gone).is_none(), "forgotten");
+    assert_eq!(
+        setup
+            .store
+            .last_developed(&photo.id)
+            .map(|entry| entry.cache_key),
+        Some(old.clone()),
+        "its own record is kept"
+    );
+
+    setup.unplug();
+    let mut edited = DevelopSettings::default();
+    edited.adjustments.light.exposure_ev = 0.5;
+    EditCatalog::open(&setup.catalog())
+        .unwrap()
+        .save(
+            &photo.id,
+            &EditDocument::new(edited.clone(), EditHistory::new(50)),
+        )
+        .unwrap();
+    settle(&previews);
+    assert!(
+        durable(&old).is_file(),
+        "kept while the new one is not made"
+    );
+    let (_, entry, pixels) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the last developed thumbnail stands in");
+    assert_eq!(entry.origin, PreviewOrigin::Developed);
+    assert_eq!(entry.cache_key, old);
+    assert_eq!((pixels.width, pixels.height), image.dimensions());
+
+    // Mounted for a while with nothing shown, then away again: the new
+    // look was not made, so the last one is still there.
+    setup.plug_back();
+    settle(&previews);
+    assert!(durable(&old).is_file(), "kept while mounted");
+    setup.unplug();
+    settle(&previews);
+    let (_, entry, _) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the last developed thumbnail still stands in");
+    assert_eq!(entry.cache_key, old);
+
+    // Its replacement made (the share back for a moment): the old one goes.
+    let away = setup.base.join("away");
+    let photo_away = away.join("2024").join(&photo.file_name);
+    let new = {
+        let render_key = edited.resolved_render_key_for(camera.as_deref());
+        let key = library_index::developed_key(&photo.id, &fingerprint, &render_key);
+        let image = library_index::render_developed(
+            library_index::DevelopedSource::File(&photo_away),
+            &edited,
+            &render_core::RenderControl::default(),
+        )
+        .expect("develops");
+        setup.store.write_developed(&key, &image).unwrap();
+        let entry = library_index::developed_entry(&key, &fingerprint, &render_key);
+        setup.store.remember_developed(&photo.id, &entry).unwrap();
+        key
+    };
+    settle(&previews);
+    assert!(durable(&new).is_file());
+    assert!(!durable(&old).is_file(), "replaced");
+    let (_, entry, _) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the new one stands in");
+    assert_eq!(entry.cache_key, new);
 }

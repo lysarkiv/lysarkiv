@@ -32,6 +32,10 @@ pub struct Decoded {
     /// Whether the cached file does not exist (a developed thumbnail not
     /// rendered yet, or trimmed since).
     pub missing: bool,
+    /// For a missing developed thumbnail asked for with
+    /// [`ThumbnailLoader::request_with_fallback`], the photo's last one
+    /// ([`ThumbnailStore::last_developed`]): its image key and pixels.
+    pub fallback: Option<(String, SharedPixelBuffer<Rgba8Pixel>)>,
 }
 
 /// The key of a decoded image: the cache entry's, plus the framing, marked
@@ -92,6 +96,7 @@ struct Request {
     entry: CacheEntry,
     frame: Option<Frame>,
     key: String,
+    fallback: bool,
 }
 
 #[derive(Default)]
@@ -166,6 +171,17 @@ impl ThumbnailLoader {
     /// Queues a decode, framed by `frame`, unless the same one is already
     /// queued. Later requests are served first.
     pub fn request(&self, photo: PhotoId, entry: CacheEntry, frame: Option<Frame>) {
+        self.push(photo, entry, frame, false);
+    }
+
+    /// Queues the decode of a developed thumbnail, `entry`, that the photo
+    /// has nothing else to show for (#291): when it is missing, the photo's
+    /// last developed thumbnail comes back with the miss.
+    pub fn request_with_fallback(&self, photo: PhotoId, entry: CacheEntry) {
+        self.push(photo, entry, None, true);
+    }
+
+    fn push(&self, photo: PhotoId, entry: CacheEntry, frame: Option<Frame>, fallback: bool) {
         let key = image_key(&entry, frame.as_ref());
         let pushed = self
             .shared
@@ -177,6 +193,7 @@ impl ThumbnailLoader {
                 entry,
                 frame,
                 key,
+                fallback,
             });
         if pushed {
             self.shared.ready.notify_one();
@@ -265,11 +282,22 @@ fn decode_loop(
             };
             SharedPixelBuffer::clone_from_slice(&image.rgba8, image.width, image.height)
         });
+        let fallback = (missing && request.fallback)
+            .then(|| store.last_developed(&request.photo))
+            .flatten()
+            .filter(|last| last.cache_key != request.entry.cache_key)
+            .and_then(|last| {
+                let pixels = store.load(&last).ok()?;
+                let buffer =
+                    SharedPixelBuffer::clone_from_slice(&pixels.rgba8, pixels.width, pixels.height);
+                Some((image_key(&last, None), buffer))
+            });
         let decoded = Decoded {
             photo: request.photo,
             key: request.key,
             pixels,
             missing,
+            fallback,
         };
         let sent = sender.send(decoded).is_ok();
         shared.queue.lock().expect("thumbnail queue").in_flight -= 1;
@@ -321,6 +349,46 @@ mod tests {
         drop(stuck);
         let took = took.expect("dropping the loader waited for the read");
         assert!(took < DROP_BOUND, "{took:?}");
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    /// A missing developed thumbnail asked for with its fallback comes back
+    /// with the photo's last one (#291 review); without, it does not.
+    #[test]
+    fn a_missing_developed_thumbnail_brings_back_the_last_one() {
+        let workspace =
+            std::env::temp_dir().join(format!("desktop-thumbnails-last-{}", std::process::id()));
+        let store = ThumbnailStore::new(&workspace);
+        let photo = PhotoId::from_catalog("photo");
+        let developed = |key: &str| CacheEntry {
+            origin: PreviewOrigin::Developed,
+            ..entry(key)
+        };
+        let (old, new) = ("ab".repeat(32), "cd".repeat(32));
+        store
+            .write_developed(&old, &image::RgbImage::new(3, 2))
+            .unwrap();
+        store.remember_developed(&photo, &developed(&old)).unwrap();
+        let loader = ThumbnailLoader::new(store, 1, None);
+        let next = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(result) = loader.try_result() {
+                    return result;
+                }
+                assert!(Instant::now() < deadline, "no result");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        loader.request_with_fallback(photo.clone(), developed(&new));
+        let result = next();
+        assert!(result.missing);
+        let (key, pixels) = result.fallback.expect("the last one");
+        assert_eq!(key, format!("{DEVELOPED_PREFIX}{old}"));
+        assert_eq!((pixels.width(), pixels.height()), (3, 2));
+        loader.request(photo, developed(&new), None);
+        let result = next();
+        assert!(result.missing && result.fallback.is_none());
         let _ = std::fs::remove_dir_all(&workspace);
     }
 
@@ -376,6 +444,7 @@ mod tests {
             entry: entry(key),
             frame: None,
             key: key.to_owned(),
+            fallback: false,
         };
         let mut queue = Queue::default();
         for key in ["a", "b", "c", "d"] {

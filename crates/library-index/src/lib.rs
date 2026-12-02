@@ -23,8 +23,9 @@ mod service;
 mod thumbnail;
 
 pub use developed::{
-    DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, Trimmed, camera_of,
-    developed_entry, developed_key, developed_key_at, photo_camera, render_developed,
+    DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, RenderPriority, Trimmed,
+    camera_of, developed_entry, developed_key, developed_key_at, developed_look,
+    develops_without_preview, photo_camera, photo_develops_without_preview, render_developed,
     render_developed_at, shows_develop_edits,
 };
 pub use discover::{

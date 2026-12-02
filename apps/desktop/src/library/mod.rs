@@ -924,6 +924,12 @@ impl LibraryController {
                     }
                 }
                 self.volume_list = volumes;
+                self.looks.set_local_volumes(
+                    self.volume_list
+                        .iter()
+                        .filter(|status| !status.volume.kind.offline_capable())
+                        .map(|status| status.volume.id),
+                );
                 if !came_online.is_empty() || !went_offline.is_empty() {
                     self.previews_changed();
                 }
@@ -1332,6 +1338,9 @@ impl LibraryController {
         settings: DevelopSettings,
         mosaic: Option<Arc<raw_loader::MosaicSource>>,
     ) {
+        if let (Some(mosaic), Some(renderer)) = (&mosaic, &self.renderer) {
+            renderer.develop_decoded(photo, mosaic);
+        }
         if !self.looks.set_settings(photo, settings) {
             return;
         }
@@ -2029,9 +2038,27 @@ impl LibraryController {
             }
             self.shown_large(id.as_ref());
         }
+        if let Some(renderer) = &self.renderer {
+            renderer.set_develop_photo(id.clone());
+        }
         self.develop_photo = id;
         self.reveal_in_strip();
         self.update_ui();
+    }
+
+    /// Develop decoded the photo at `path`, the one open in it: its
+    /// developed thumbnail renders from `mosaic` rather than decoding the
+    /// file a second time (#291 review).
+    pub fn develop_decoded(&mut self, path: &Path, mosaic: &Arc<raw_loader::MosaicSource>) {
+        let (Some(renderer), Some(photo)) = (
+            &self.renderer,
+            self.develop_photo.as_ref().and_then(|id| self.photo(id)),
+        ) else {
+            return;
+        };
+        if photo.path == path {
+            renderer.develop_decoded(&photo.id, mosaic);
+        }
     }
 
     fn reveal_in_strip(&mut self) {
@@ -2183,6 +2210,13 @@ impl LibraryController {
     pub fn thumbnail(&mut self, id: &PhotoId) -> Option<(slint::Image, bool)> {
         let photo = &self.rows[*self.row_of.get(id)?];
         self.looks.thumbnail(photo)
+    }
+
+    /// What `photo`'s tile shows, for `ui.inspect`: its look ("embedded",
+    /// "developed" or "pending", `None` without one) and whether that image
+    /// is on screen (#291).
+    pub fn tile_look(&self, photo: &LibraryPhoto) -> (Option<&'static str>, bool) {
+        (self.looks.kind(photo), self.looks.has_current_image(photo))
     }
 
     /// Developed thumbnails rendered (not read from the cache) so far.
@@ -3363,9 +3397,12 @@ fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileS
         IndexState::Failed => (TileState::Failed, "Could not read this file"),
         IndexState::Pending => (TileState::Pending, "Indexing…"),
         IndexState::Indexed if has_image => (TileState::Ready, ""),
-        IndexState::Indexed if unreadable || photo.thumbnail.is_none() => {
-            (TileState::Ready, "No preview")
+        IndexState::Indexed if unreadable => (TileState::Ready, "No preview"),
+        // No embedded preview: its developed look is on its way (#291).
+        IndexState::Indexed if photo.thumbnail.is_none() && photo.fingerprint.is_some() => {
+            (TileState::Ready, "Developing…")
         }
+        IndexState::Indexed if photo.thumbnail.is_none() => (TileState::Ready, "No preview"),
         IndexState::Indexed => (TileState::Ready, ""),
     }
 }

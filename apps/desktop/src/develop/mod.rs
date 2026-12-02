@@ -28,7 +28,7 @@ pub mod input;
 pub mod standins;
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -515,6 +515,7 @@ pub fn frame_image(
 
 /// Told the open photo's view after each presented frame (the crop overlay).
 type ViewListener = Rc<dyn Fn(&ViewState)>;
+type DecodedListener = Rc<dyn Fn(&Path, &Arc<raw_loader::MosaicSource>)>;
 
 /// Slint frames rendered so far (to the window or offscreen) and how long
 /// each took, from `BeforeRendering` to `AfterRendering`.
@@ -687,6 +688,9 @@ pub struct DevelopController {
     /// Told the view of every presented frame of the open photo (the crop
     /// overlay follows it).
     view_listener: RefCell<Option<ViewListener>>,
+    /// Told the open photo's decoded mosaic once its first frame is shown:
+    /// its developed thumbnail renders from it (#291 review).
+    decoded_listener: RefCell<Option<DecodedListener>>,
     /// Headless checks have no GPU and so no pool: a stand-in photo
     /// (stored size, orientation, in-camera crop, viewport) whose Fit view
     /// is derived from the edits like the real one.
@@ -751,6 +755,7 @@ impl DevelopController {
             published_histogram: Cell::new(None),
             held_histogram: Cell::new(None),
             view_listener: RefCell::new(None),
+            decoded_listener: RefCell::new(None),
             #[cfg(test)]
             test_photo: Cell::new(None),
             #[cfg(test)]
@@ -1021,6 +1026,10 @@ impl DevelopController {
     /// which is hidden once the fade is over, unless another photo has
     /// opened meanwhile.
     fn hand_over(&self, app: &AppWindow) {
+        let listener = self.decoded_listener.borrow().clone();
+        if let (Some(listener), Some(path), Some(mosaic)) = (listener, self.path(), self.mosaic()) {
+            listener(&path, &mosaic);
+        }
         let over_standin = app.get_frame_held();
         let fade = if over_standin {
             crate::motion::photo_crossfade(app)
@@ -1578,6 +1587,15 @@ impl DevelopController {
     /// Calls `listener` with the view of every presented frame.
     pub fn set_view_listener(&self, listener: impl Fn(&ViewState) + 'static) {
         *self.view_listener.borrow_mut() = Some(Rc::new(listener));
+    }
+
+    /// Calls `listener` with the open photo's path and decoded mosaic when
+    /// its first frame is shown.
+    pub fn set_decoded_listener(
+        &self,
+        listener: impl Fn(&Path, &Arc<raw_loader::MosaicSource>) + 'static,
+    ) {
+        *self.decoded_listener.borrow_mut() = Some(Rc::new(listener));
     }
 
     fn start(&self, graphics_api: &slint::GraphicsAPI<'_>) {

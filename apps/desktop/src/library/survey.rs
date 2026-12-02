@@ -36,8 +36,9 @@ use catalog_sqlite::{IndexState, LibraryPhoto, PhotoId};
 use develop_settings::{DevelopSettings, RenderKey};
 use image_domain::Geometry;
 use library_index::{
-    DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, developed_key_at,
-    photo_camera, render_developed_at, shows_develop_edits,
+    DEVELOPED_BUDGET_BYTES, DevelopedSource, RenderPriority, ThumbnailStore, developed_entry,
+    developed_key_at, developed_look, photo_camera, photo_develops_without_preview,
+    render_developed_at,
 };
 use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, StandinStore, load_standin_from};
 use render_core::{RenderControl, RenderError};
@@ -554,6 +555,10 @@ fn make((store, standins): Stores<'_>, job: &Job, cancel: &AtomicBool) -> Outcom
     }
 }
 
+/// Survey's tiles are what the user is looking at, so their renders from
+/// the file take their turn as tiles on screen do (#291 review), not as
+/// background work.
+const SURVEY_RENDER_PRIORITY: RenderPriority = RenderPriority::Interactive;
 /// Renders `settings` at `job`'s size through #108's path, read from and
 /// written to the developed thumbnail cache when the file has a
 /// fingerprint.
@@ -585,7 +590,13 @@ fn render(
         worker_start: Some(super::developed::on_screen_priority),
     };
     let source = DevelopedSource::File(&job.path);
-    let image = match render_developed_at(source, settings, job.bucket, &control) {
+    let image = match render_developed_at(
+        source,
+        settings,
+        job.bucket,
+        SURVEY_RENDER_PRIORITY,
+        &control,
+    ) {
         Ok(image) => image,
         Err(RenderError::Cancelled) => return None,
         Err(error) => return Some((Err(error.to_string()), false)),
@@ -1065,13 +1076,14 @@ impl LibraryController {
     /// How `id` looks now and where it is read from.
     fn survey_source(&self, photo: &LibraryPhoto) -> Source {
         let settings = self.looks.settings(&photo.id);
-        match (settings, &photo.fingerprint) {
-            (Some(settings), Some(fingerprint)) if shows_develop_edits(settings) => {
-                Source::Developed {
-                    settings: settings.clone(),
-                    fingerprint: fingerprint.clone(),
-                }
-            }
+        let developed = developed_look(settings, photo_develops_without_preview(photo));
+        match (developed, &photo.fingerprint) {
+            // A photo with no embedded preview is developed even unedited
+            // (#291).
+            (Some(developed), Some(fingerprint)) => Source::Developed {
+                settings: developed,
+                fingerprint: fingerprint.clone(),
+            },
             _ => {
                 let settings = settings.cloned().unwrap_or_default();
                 Source::Embedded {
@@ -1317,6 +1329,16 @@ impl LibraryController {
 
 #[cfg(test)]
 mod tests {
+    /// Survey decodes as many files at once as the grid does, and never
+    /// waits behind the offline previews' pass.
+    #[test]
+    fn survey_renders_take_their_turn_as_tiles_on_screen() {
+        assert_eq!(
+            super::SURVEY_RENDER_PRIORITY,
+            library_index::RenderPriority::Interactive
+        );
+    }
+
     use super::*;
 
     /// A decode that cannot be interrupted (#234): dropping the loader

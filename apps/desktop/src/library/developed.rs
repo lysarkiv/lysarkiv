@@ -25,7 +25,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,10 @@ pub struct RenderJob {
     /// The photo's decoded RAW, when Develop has it open: rendered from
     /// with no decode. A job holds it only until it starts.
     pub mosaic: Option<Arc<MosaicSource>>,
+    /// Recorded as the photo's last developed thumbnail
+    /// ([`ThumbnailStore::remember_developed`]): it has no embedded one to
+    /// fall back on (#291).
+    pub remember: bool,
 }
 
 /// A finished job.
@@ -219,6 +223,49 @@ impl Queue {
 struct Shared {
     queue: Mutex<Queue>,
     ready: Condvar,
+    develop: Mutex<DevelopSlot>,
+    decoded: Condvar,
+}
+
+/// The photo open in Develop and, once Develop has decoded it, its mosaic:
+/// a job for that photo renders from it rather than decoding the file a
+/// second time (#291 review).
+#[derive(Default)]
+struct DevelopSlot {
+    photo: Option<PhotoId>,
+    mosaic: Option<Weak<MosaicSource>>,
+}
+
+/// How long a job for the photo Develop is decoding waits for its mosaic
+/// before decoding the file itself (Develop failed, or shows a stand-in).
+const DEVELOP_DECODE_WAIT: Duration = Duration::from_secs(5);
+
+impl Shared {
+    /// The mosaic Develop decoded for `photo`, waiting for it while Develop
+    /// is decoding it; `None` for another photo, or once `cancel`led or
+    /// tired of waiting.
+    fn develop_mosaic(&self, photo: &PhotoId, cancel: &AtomicBool) -> Option<Arc<MosaicSource>> {
+        let deadline = Instant::now() + DEVELOP_DECODE_WAIT;
+        let mut slot = self.develop.lock().expect("develop slot");
+        loop {
+            if slot.photo.as_ref() != Some(photo) {
+                return None;
+            }
+            if let Some(mosaic) = slot.mosaic.as_ref().and_then(Weak::upgrade) {
+                return Some(mosaic);
+            }
+            let now = Instant::now();
+            if cancel.load(Ordering::Relaxed) || now >= deadline {
+                return None;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(50));
+            slot = self
+                .decoded
+                .wait_timeout(slot, wait)
+                .expect("develop slot")
+                .0;
+        }
+    }
 }
 
 pub struct DevelopedRenderer {
@@ -232,6 +279,8 @@ impl DevelopedRenderer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             ready: Condvar::new(),
+            develop: Mutex::new(DevelopSlot::default()),
+            decoded: Condvar::new(),
         });
         let (sender, results) = mpsc::channel();
         let threads = (0..RENDER_THREADS)
@@ -267,6 +316,31 @@ impl DevelopedRenderer {
 
     pub fn forget(&self, photo: &PhotoId) {
         self.queue().forget(photo);
+    }
+
+    /// The photo open in Develop (or the Loupe), which Develop decodes:
+    /// its job waits for [`Self::develop_decoded`] rather than decoding
+    /// the file too.
+    pub fn set_develop_photo(&self, photo: Option<PhotoId>) {
+        let mut slot = self.shared.develop.lock().expect("develop slot");
+        if slot.photo != photo {
+            *slot = DevelopSlot {
+                photo,
+                mosaic: None,
+            };
+        }
+        drop(slot);
+        self.shared.decoded.notify_all();
+    }
+
+    /// Develop decoded `photo`, the photo open in it.
+    pub fn develop_decoded(&self, photo: &PhotoId, mosaic: &Arc<MosaicSource>) {
+        let mut slot = self.shared.develop.lock().expect("develop slot");
+        if slot.photo.as_ref() == Some(photo) {
+            slot.mosaic = Some(Arc::downgrade(mosaic));
+        }
+        drop(slot);
+        self.shared.decoded.notify_all();
     }
 
     pub fn set_visible(&self, visible: HashSet<PhotoId>) {
@@ -370,7 +444,7 @@ fn render_loop(
             crate::export::lower_priority
         };
         priority();
-        let outcome = make(store, &job, &cancel, visible, priority);
+        let outcome = make(shared, store, &job, &cancel, visible, priority);
         let trim_now = {
             let mut queue = shared.queue.lock().expect("thumbnail render queue");
             queue.finish(&job.key);
@@ -414,17 +488,29 @@ enum Outcome {
 /// Reads `job`'s thumbnail from the cache (only its pixels when the photo
 /// is on screen) or renders and stores it.
 fn make(
+    shared: &Shared,
     store: &ThumbnailStore,
     job: &RenderJob,
     cancel: &AtomicBool,
     visible: bool,
     priority: fn(),
 ) -> Outcome {
+    let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.render_key);
+    let remember = || {
+        if job.remember
+            && let Err(error) = store.remember_developed(&job.photo, &entry)
+        {
+            eprintln!(
+                "library: could not record the developed thumbnail of {}: {error}",
+                job.photo.as_str()
+            );
+        }
+    };
     if store.contains_developed(&job.cache_key) {
+        remember();
         if !visible {
             return Outcome::Cached(None);
         }
-        let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.render_key);
         if let Ok(pixels) = store.load(&entry) {
             let buffer =
                 SharedPixelBuffer::clone_from_slice(&pixels.rgba8, pixels.width, pixels.height);
@@ -436,8 +522,14 @@ fn make(
         cancel: Some(cancel),
         worker_start: Some(priority),
     };
-    let decoded = job
+    let mosaic = job
         .mosaic
+        .clone()
+        .or_else(|| shared.develop_mosaic(&job.photo, cancel));
+    if cancel.load(Ordering::Relaxed) {
+        return Outcome::Cancelled;
+    }
+    let decoded = mosaic
         .as_deref()
         .map(|mosaic| render_developed(DevelopedSource::Decoded(mosaic), &job.settings, &control));
     let rendered = match decoded {
@@ -460,7 +552,7 @@ fn make(
         match store.write_developed(&job.cache_key, &image) {
             // Shown as cached, so a relaunch shows the very same pixels.
             Ok(_) => {
-                let entry = developed_entry(&job.cache_key, &job.fingerprint, &job.render_key);
+                remember();
                 if let Ok(pixels) = store.load(&entry) {
                     let buffer = SharedPixelBuffer::clone_from_slice(
                         &pixels.rgba8,
@@ -518,6 +610,7 @@ mod tests {
             not_before,
             eager,
             mosaic: None,
+            remember: false,
         }
     }
 
@@ -577,6 +670,51 @@ mod tests {
         };
         queue.forget(&PhotoId::from_catalog("b"));
         assert!(queue.in_flight[1].cancel.load(Ordering::Relaxed));
+    }
+
+    /// A job for the photo open in Develop waits for the mosaic Develop is
+    /// decoding rather than decoding the file a second time (#291 review);
+    /// a job for another photo, or once Develop moves on, does not wait.
+    #[test]
+    fn a_job_for_the_photo_in_develop_renders_from_its_mosaic() {
+        let workspace =
+            std::env::temp_dir().join(format!("pwl-developed-mosaic-{}", std::process::id()));
+        let renderer = DevelopedRenderer::new(ThumbnailStore::new(&workspace.join("cache")), None);
+        let (open, other) = (
+            PhotoId::from_catalog("open"),
+            PhotoId::from_catalog("other"),
+        );
+        let cancel = AtomicBool::new(false);
+        let shared = &renderer.shared;
+        assert!(shared.develop_mosaic(&open, &cancel).is_none(), "none open");
+        renderer.set_develop_photo(Some(open.clone()));
+        let started = Instant::now();
+        assert!(shared.develop_mosaic(&other, &cancel).is_none());
+        assert!(started.elapsed() < Duration::from_secs(1), "no wait");
+
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        let camera = raw_loader::RawDecoder.decode(&fixture).expect("decodes");
+        let mosaic = Arc::new(MosaicSource::new(camera).expect("a mosaic"));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| shared.develop_mosaic(&open, &cancel));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waiting.is_finished(), "waits while Develop decodes");
+            renderer.develop_decoded(&open, &mosaic);
+            let handed = waiting.join().unwrap().expect("Develop's mosaic");
+            assert!(Arc::ptr_eq(&handed, &mosaic));
+        });
+        std::thread::scope(|scope| {
+            renderer.set_develop_photo(Some(other.clone()));
+            let waiting = scope.spawn(|| shared.develop_mosaic(&open, &cancel));
+            assert!(waiting.join().unwrap().is_none(), "Develop moved on");
+            let waiting = scope.spawn(|| shared.develop_mosaic(&other, &cancel));
+            std::thread::sleep(Duration::from_millis(50));
+            cancel.store(true, Ordering::Relaxed);
+            assert!(waiting.join().unwrap().is_none(), "cancelled");
+        });
+        drop(renderer);
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 
     /// A decode that cannot be interrupted (#234): dropping the renderer

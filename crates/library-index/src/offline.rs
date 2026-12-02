@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use catalog_sqlite::{
     Availability, CacheEntry, CatalogError, EditCatalog, Library, LibraryPhoto, OfflineMark,
@@ -46,8 +46,9 @@ use raw_loader::{EmbeddedPreview, ExifOrientation, InspectOptions, RawDecoder};
 use render_core::{RenderControl, RenderError};
 
 use crate::developed::{
-    DevelopedSource, camera_of, developed_key, developed_key_at, photo_camera, render_developed_at,
-    shows_develop_edits,
+    DevelopedSource, RenderPriority, camera_of, developed_entry, developed_key, developed_key_at,
+    developed_look, develops_without_preview, photo_camera, photo_develops_without_preview,
+    render_developed_at,
 };
 use crate::service::{Notify, ScanGate, set_utility_priority};
 use crate::thumbnail::{
@@ -153,13 +154,19 @@ pub(crate) fn write_embedded_preview(
     )
 }
 
+/// Whether a candidate shows its developed look even unedited (#291).
+fn candidate_without_preview(candidate: &PreviewCandidate) -> bool {
+    develops_without_preview(candidate.indexed, candidate.thumbnail.as_ref())
+}
+
 /// A candidate's camera as camera profiles name it (#254).
 fn candidate_camera(candidate: &PreviewCandidate) -> Option<String> {
     camera_of(candidate.make.as_deref(), candidate.model.as_deref())
 }
 
 /// The preview a photo should have now: developed with its settings when
-/// they change its look, else from the embedded preview.
+/// they change its look, or when it has no embedded preview (#291), else
+/// from the embedded preview.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WantedPreview {
     Embedded {
@@ -176,20 +183,22 @@ pub enum WantedPreview {
 
 impl WantedPreview {
     /// The preview of `photo` (its `camera` as [`crate::photo_camera`]
-    /// names it). Resolves its camera profile, reading the profile folders
-    /// if need be: call it off the UI thread.
+    /// names it), `without_preview` as [`crate::develops_without_preview`]
+    /// says. Resolves its camera profile, reading the profile folders if
+    /// need be: call it off the UI thread.
     pub fn of(
         photo: &PhotoId,
         fingerprint: &str,
         settings: Option<&DevelopSettings>,
         camera: Option<&str>,
+        without_preview: bool,
     ) -> Self {
-        match settings.filter(|settings| shows_develop_edits(settings)) {
+        match developed_look(settings, without_preview) {
             Some(settings) => {
                 let render_key = settings.resolved_render_key_for(camera);
                 Self::Developed {
                     key: developed_key_at(photo, fingerprint, &render_key, PREVIEW_LONG_EDGE),
-                    settings: Box::new(settings.clone()),
+                    settings: Box::new(settings),
                     render_key,
                 }
             }
@@ -566,7 +575,14 @@ impl OfflinePreviews {
         };
         let current = photo.fingerprint.as_deref().is_some_and(|fingerprint| {
             let camera = photo_camera(photo.metadata.as_ref());
-            WantedPreview::of(&photo.id, fingerprint, settings.as_ref(), camera.as_deref()).key()
+            WantedPreview::of(
+                &photo.id,
+                fingerprint,
+                settings.as_ref(),
+                camera.as_deref(),
+                photo_develops_without_preview(&photo),
+            )
+            .key()
                 == entry.cache_key
         });
         Some(StoredView {
@@ -581,9 +597,16 @@ impl OfflinePreviews {
 impl OfflinePreviews {
     /// The thumbnail of the photo at `path` when its original cannot be
     /// read and it has no offline preview: what the Loupe shows as
-    /// "Thumbnail only". Reads the catalog, like [`Self::stored_view`].
-    pub fn offline_thumbnail(&self, path: &Path) -> Option<(LibraryPhoto, ThumbnailPixels)> {
-        let photo = {
+    /// "Thumbnail only", with the entry it was read from. A photo with no
+    /// embedded preview shows its developed thumbnail, when one was made
+    /// (#291): the one for its settings now, else the last one made for it
+    /// ([`ThumbnailStore::stored_developed`]). Reads the catalog, like
+    /// [`Self::stored_view`].
+    pub fn offline_thumbnail(
+        &self,
+        path: &Path,
+    ) -> Option<(LibraryPhoto, CacheEntry, ThumbnailPixels)> {
+        let (photo, entry) = {
             let mut lookup = self.lookup.lock().ok()?;
             if lookup.is_none() {
                 *lookup = Some((
@@ -591,14 +614,40 @@ impl OfflinePreviews {
                     EditCatalog::open(&self.catalog_path).ok()?,
                 ));
             }
-            let (library, _) = lookup.as_ref()?;
-            library.photo_at_path(path).ok()??
+            let (library, edits) = lookup.as_ref()?;
+            let photo = library.photo_at_path(path).ok()??;
+            if photo.availability == Availability::Online || photo.preview.is_some() {
+                return None;
+            }
+            let entry = match &photo.thumbnail {
+                Some(entry) => entry.clone(),
+                None if photo_develops_without_preview(&photo) => {
+                    let fingerprint = photo.fingerprint.as_deref()?;
+                    let settings = if photo.has_develop_state {
+                        edits
+                            .committed_settings(std::slice::from_ref(&photo.id))
+                            .ok()?
+                            .remove(&photo.id)
+                    } else {
+                        None
+                    };
+                    let settings = developed_look(settings.as_ref(), true)?;
+                    let camera = photo_camera(photo.metadata.as_ref());
+                    let render_key = settings.resolved_render_key_for(camera.as_deref());
+                    let key = developed_key(&photo.id, fingerprint, &render_key);
+                    // Its settings, process or profile may have changed
+                    // while away: then the last one made stands in.
+                    self.store.stored_developed(
+                        &photo.id,
+                        Some(&developed_entry(&key, fingerprint, &render_key)),
+                    )?
+                }
+                None => return None,
+            };
+            (photo, entry)
         };
-        if photo.availability == Availability::Online || photo.preview.is_some() {
-            return None;
-        }
-        let pixels = self.store.load(photo.thumbnail.as_ref()?).ok()?;
-        Some((photo, pixels))
+        let pixels = self.store.load(&entry).ok()?;
+        Some((photo, entry, pixels))
     }
 }
 
@@ -654,6 +703,7 @@ impl Plan {
             fingerprint,
             self.settings.get(&candidate.id),
             candidate_camera(candidate).as_deref(),
+            candidate_without_preview(candidate),
         ))
     }
 }
@@ -864,6 +914,7 @@ impl Pass {
             &fingerprint,
             settings.as_ref(),
             candidate_camera(&candidate).as_deref(),
+            candidate_without_preview(&candidate),
         );
         let existing = candidate.preview.as_ref().map(|preview| &preview.entry);
         let current = existing.is_some_and(|entry| entry.cache_key == wanted.key());
@@ -994,6 +1045,7 @@ impl Pass {
                     DevelopedSource::File(path),
                     settings,
                     PREVIEW_LONG_EDGE,
+                    RenderPriority::Background,
                     &control,
                 )
                 .map_err(|error| match error {
@@ -1066,6 +1118,7 @@ impl Pass {
                 return Ok(PassEnd::Finished);
             }
         };
+        let planned = SystemTime::now();
         let mut plans = match self.plan() {
             Ok(plans) => plans,
             Err(error) => {
@@ -1080,7 +1133,7 @@ impl Pass {
         self.summarize(&plans);
         self.publish();
 
-        self.move_thumbnails(&plans, keeping, generation)?;
+        self.move_thumbnails(&plans, keeping, planned, generation)?;
         self.mark_stale(&plans);
         self.evict(&mut plans, budget, free_now);
         self.summarize(&plans);
@@ -1137,13 +1190,22 @@ impl Pass {
 
     /// Step 1: thumbnails of offline-capable volumes go where
     /// [`ThumbnailKeeping`] says; durable developed thumbnails no photo
-    /// uses any more are deleted.
+    /// uses any more are deleted. The last developed thumbnail of a photo
+    /// with no embedded preview stays until its current one is made, online
+    /// or not: nothing makes it in the background, so a volume mounted for a
+    /// moment would otherwise leave such photos blank once it is away again
+    /// (#291 review). Records of last thumbnails
+    /// ([`ThumbnailStore::remember_developed`]) of photos that are gone or
+    /// no longer need one, written before the pass's plan (`planned`), are
+    /// deleted.
     fn move_thumbnails(
         &mut self,
         plans: &[Plan],
         keeping: ThumbnailKeeping,
+        planned: SystemTime,
         generation: u64,
     ) -> Result<(), Interrupt> {
+        self.forget_last_developed(plans, planned);
         if self.config.store.durable_dir().is_none() {
             return Ok(());
         }
@@ -1193,29 +1255,41 @@ impl Pass {
         let mut current = HashSet::new();
         for plan in plans {
             for candidate in &plan.candidates {
-                let (Some(settings), Some(fingerprint)) = (
+                let Some(fingerprint) = candidate.fingerprint.as_deref() else {
+                    continue;
+                };
+                let Some(settings) = developed_look(
                     plan.settings.get(&candidate.id),
-                    candidate.fingerprint.as_deref(),
+                    candidate_without_preview(candidate),
                 ) else {
                     continue;
                 };
-                if !shows_develop_edits(settings) {
-                    continue;
-                }
                 let render_key =
                     settings.resolved_render_key_for(candidate_camera(candidate).as_deref());
                 let key = developed_key(&candidate.id, fingerprint, &render_key);
                 let store = &self.config.store;
+                let mut keys = vec![key];
+                // A photo with no embedded preview whose new look is not
+                // made yet keeps its last one (#291 review): it is all it
+                // can show while its volume is away.
+                if candidate_without_preview(candidate)
+                    && !store.contains_developed(&keys[0])
+                    && let Some(last) = store.last_developed(&candidate.id)
+                {
+                    keys.push(last.cache_key);
+                }
                 let (from, to) = match target {
                     Storage::Durable => (Storage::Cache, Storage::Durable),
                     Storage::Cache => (Storage::Durable, Storage::Cache),
                 };
-                if store.developed_path_in(from, &key).is_file()
-                    && store.move_developed(&key, from, to).is_ok()
-                {
-                    self.totals.moved_thumbnails += 1;
+                for key in keys {
+                    if store.developed_path_in(from, &key).is_file()
+                        && store.move_developed(&key, from, to).is_ok()
+                    {
+                        self.totals.moved_thumbnails += 1;
+                    }
+                    current.insert(key);
                 }
-                current.insert(key);
             }
         }
         if let Ok(stored) = self.config.store.developed_keys_in(Storage::Durable) {
@@ -1228,6 +1302,20 @@ impl Pass {
             }
         }
         Ok(())
+    }
+
+    /// The part of step 1 that deletes records of last developed thumbnails
+    /// no photo needs: only photos on offline-capable volumes with no
+    /// embedded preview keep one.
+    fn forget_last_developed(&self, plans: &[Plan], planned: SystemTime) {
+        let store = &self.config.store;
+        let keep: HashSet<PathBuf> = plans
+            .iter()
+            .flat_map(|plan| &plan.candidates)
+            .filter(|candidate| candidate_without_preview(candidate))
+            .map(|candidate| store.last_developed_path(&candidate.id))
+            .collect();
+        store.forget_last_developed(&keep, planned);
     }
 
     /// Step 2: a preview that no longer shows the photo's settings (they
@@ -1572,19 +1660,55 @@ mod tests {
     #[test]
     fn a_developed_preview_is_wanted_only_for_edits_beyond_framing() {
         let photo = PhotoId::from_catalog("a");
-        let plain = WantedPreview::of(&photo, "fp", None, None);
+        let plain = WantedPreview::of(&photo, "fp", None, None, false);
         assert!(!plain.developed());
         let mut framed = DevelopSettings::default();
         framed.adjustments.geometry.quarter_turns = 1;
-        assert_eq!(WantedPreview::of(&photo, "fp", Some(&framed), None), plain);
+        assert_eq!(
+            WantedPreview::of(&photo, "fp", Some(&framed), None, false),
+            plain
+        );
         let mut edited = DevelopSettings::default();
         edited.adjustments.light.exposure_ev = 0.5;
-        let developed = WantedPreview::of(&photo, "fp", Some(&edited), None);
+        let developed = WantedPreview::of(&photo, "fp", Some(&edited), None, false);
         assert!(developed.developed());
         assert_ne!(developed.key(), plain.key());
         assert_ne!(
             developed.key(),
-            WantedPreview::of(&photo, "fp2", Some(&edited), None).key()
+            WantedPreview::of(&photo, "fp2", Some(&edited), None, false).key()
+        );
+    }
+
+    /// A photo with no embedded preview (#291) has a developed preview even
+    /// unedited: of the defaults, of its framing, or of its edits.
+    #[test]
+    fn a_photo_without_an_embedded_preview_wants_a_developed_one() {
+        let photo = PhotoId::from_catalog("a");
+        let unedited = WantedPreview::of(&photo, "fp", None, None, true);
+        let WantedPreview::Developed { settings, .. } = &unedited else {
+            panic!("{unedited:?}");
+        };
+        assert_eq!(**settings, DevelopSettings::default());
+        assert_ne!(
+            unedited.key(),
+            WantedPreview::of(&photo, "fp", None, None, false).key()
+        );
+        assert_eq!(
+            WantedPreview::of(&photo, "fp", Some(&DevelopSettings::default()), None, true),
+            unedited,
+            "reset to the defaults, the same preview"
+        );
+        let mut framed = DevelopSettings::default();
+        framed.adjustments.geometry.quarter_turns = 1;
+        let turned = WantedPreview::of(&photo, "fp", Some(&framed), None, true);
+        assert!(turned.developed());
+        assert_ne!(turned.key(), unedited.key(), "framing is rendered");
+        let mut edited = DevelopSettings::default();
+        edited.adjustments.light.exposure_ev = 0.5;
+        assert_eq!(
+            WantedPreview::of(&photo, "fp", Some(&edited), None, true),
+            WantedPreview::of(&photo, "fp", Some(&edited), None, false),
+            "edits are developed either way"
         );
     }
 

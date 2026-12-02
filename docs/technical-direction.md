@@ -6188,6 +6188,53 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
   framed by the decode workers (#87), which costs nothing to make and is
   byte for byte what it was. An offline photo, or one whose render fails,
   falls back to the framed embedded thumbnail.
+- **No embedded preview (#291).** A photo the indexer read (Validated or
+  Opens) whose file has no embedded preview it could use, such as Apple's
+  ProRAW DNGs and the film scanners' LinearRaw DNGs, has no embedded
+  thumbnail, so `library_index::develops_without_preview` makes it
+  *developed* even unedited: `developed_look` gives its committed settings
+  (geometry alone included, as there is no preview to frame) or the
+  defaults. Nothing changes at index time: the tile asks for it when shown,
+  like an edited photo's, through the two render threads below, and it is
+  keyed by the render key, so a new process version (or camera profile)
+  renders it again. Its offline preview (`WantedPreview`) is developed the
+  same way, the pass moves its developed thumbnail to the durable store
+  with the others and keeps it, and offline without a preview it stands in
+  as the thumbnail (`OfflinePreviews::offline_thumbnail`). The tile says
+  *Developing…* until it is rendered and *No preview* only when the render
+  fails. Unsupported files only ever show an embedded preview (#282), and
+  a photo with a thumbnail, embedded or Lightroom's, is never developed for
+  want of one.
+  - *Its last look.* With no embedded thumbnail to fall back on, a change
+    of key (its settings, synced or edited away, a new process version or
+    camera profile) would leave it blank while its volume is away. So the
+    renderer records the key of each such photo's developed thumbnail it
+    makes or reads (`ThumbnailStore::remember_developed`, a small file
+    beside the thumbnails, in the durable store when there is one, as the
+    render threads have no catalog connection), for photos on volumes that
+    can be away (network and external ones, or one not known yet). The
+    pass's step 1 deletes the records of photos that are gone or no longer
+    need one. When the current key's file
+    is missing, the decode worker sends the last one back with the miss and
+    the tile shows it meanwhile; the Loupe's stand-in and Info's
+    *Thumbnail only* use the same lookup (`ThumbnailStore::stored_developed`);
+    and the pass's step 1 keeps the old durable file until the new one is
+    made, deleting it then. It keeps it while the volume is online too:
+    nothing renders the new look in the background, so a volume mounted for
+    a moment would otherwise leave such photos blank once away again. The offline
+    badge stays ◌ for such a photo unless it has develop edits (↻).
+  - *Memory.* A developed thumbnail rendered from the file holds a decoded
+    RAW, up to about a gigabyte for a very large scan's reduced read
+    (#285). At most `FILE_RENDERS` (2) such renders run at once across the
+    grid's renderer, Survey's tiles and the offline pass; a render from an
+    already decoded source does not count. The offline pass is background
+    work (`RenderPriority::Background`): it holds at most one of the two,
+    and waits while a grid, filmstrip or Survey tile waits, so it never
+    starves the tiles on screen; Survey's tiles are on screen
+    (`RenderPriority::Interactive`). One stuck on a network volume that
+    stopped answering still holds its permit until it gives up (#234). A job for the photo open in
+    Develop or the Loupe waits (up to 5 s) for the mosaic Develop is
+    decoding and renders from it, rather than decoding the file again.
 - **Exact, not approximated.** A developed thumbnail is a real render
   through render-core: `library_index::render_developed` asks for a
   512 px long edge (`THUMBNAIL_LONG_EDGE`) with
@@ -6716,9 +6763,11 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    (`03-tiers-opens-develop.png`, `03-tiers-validated-cr2-develop.png`);
    an iPhone 16 Pro Max ProRAW DNG (LinearRaw, #279) is at the Opens tier
    too and develops with its own BaselineExposure, −1.26 EV
-   (`03-tiers-proraw-info.png`, `03-tiers-proraw-develop.png`), and so
-   does a synthetic floating-point DNG, as an HDR merge saves one
-   (`03-tiers-hdr-develop.png`), its values past white unclipped at −2 EV
+   (`03-tiers-proraw-info.png`, `03-tiers-proraw-develop.png`), and,
+   having no embedded preview, its grid tile shows its developed look
+   rather than *No preview* (`03-tiers-proraw-grid.png`, #291); a
+   synthetic floating-point DNG, as an HDR merge saves one, opens at
+   the Opens tier too and develops (`03-tiers-hdr-develop.png`), its values past white unclipped at −2 EV
    (`03-tiers-hdr-develop-minus-2ev.png`, #285);
    then it reopens the demo folder (#275). `--only tiers` runs this step
    alone.

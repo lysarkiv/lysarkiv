@@ -66,6 +66,21 @@ pub fn install_callbacks(
     });
 
     let controller = Rc::downgrade(library);
+    editor.develop.set_decoded_listener(move |path, mosaic| {
+        let Some(library) = controller.upgrade() else {
+            return;
+        };
+        if let Ok(mut library) = library.try_borrow_mut() {
+            library.develop_decoded(path, mosaic);
+            return;
+        }
+        let (path, mosaic) = (path.to_path_buf(), std::sync::Arc::clone(mosaic));
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            library.borrow_mut().develop_decoded(&path, &mosaic);
+        });
+    });
+
+    let controller = Rc::downgrade(library);
     editor.set_profiles_listener(move || {
         let Some(library) = controller.upgrade() else {
             return;
