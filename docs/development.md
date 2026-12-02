@@ -26,9 +26,24 @@ cargo test --release --locked -q --workspace --no-fail-fast
 ```
 
 The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
-RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer) and the Nikon Z 50's 12-
-and 14-bit lossless NEFs (Bayer); see
-[their provenance](../fixtures/raw/README.md).
+RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer), the Nikon Z 50's 12-
+and 14-bit lossless NEFs (Bayer), and the Canon EOS 5D Mark II's and EOS 5D's
+CR2s (Bayer); see [their provenance](../fixtures/raw/README.md). The Canon
+EOS 10D's CRW is an Opens-tier fixture.
+
+`cargo xtask raw-corpus` checks a wider set of CC0 files from the DNGLab
+RawDB, listed with their sha256 in `xtask/raw-corpus.json`, without
+committing them. It downloads each file once into
+`~/Library/Caches/pwl-raw-corpus` (or `$PWL_RAW_CORPUS_CACHE`; `--cache DIR`),
+verifies its sha256, and for each file reports the tier, the preview size,
+the decode time and a binned develop's mean, failing if a tier or refusal
+differs from the manifest's `expect`. `--also LIST` adds local files (one
+path per line, relative to the list; never copied or uploaded) for the same
+report, failing on an error other than a clean refusal, `--only TEXT`
+filters by name, `--offline` uses the cache alone, and the JSON summary goes
+to `target/raw-corpus/summary.json` (`--out FILE`). Only CC0 files belong in
+the manifest; a body is promoted to Validated by committing one of them as a
+fixture with a pinned develop.
 
 `photo-workflow-desktop --commands` prints every command (id, label, menu,
 keys and parameters) as JSON; see [Desktop

@@ -34,7 +34,17 @@ pub struct ValidatedBody {
 }
 
 /// Every validated body, sorted by make and model.
-pub const VALIDATED_BODIES: [ValidatedBody; 4] = [
+pub const VALIDATED_BODIES: [ValidatedBody; 6] = [
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS 5D",
+        fixtures: &["canon-eos-5d-iso400.cr2"],
+    },
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS 5D Mark II",
+        fixtures: &["canon-eos-5d-mark-ii-iso800.cr2"],
+    },
     ValidatedBody {
         make: "Fujifilm",
         model: "GFX 50R",
@@ -205,7 +215,13 @@ mod tests {
         assert_eq!(camera_tier(" fujifilm ", "x-pro2"), SupportTier::Validated);
         assert_eq!(camera_tier("Fujifilm", "X-Pro1"), SupportTier::Opens);
         assert_eq!(camera_tier("Nikon", "Z 5"), SupportTier::Opens);
-        assert_eq!(camera_tier("Canon", "EOS 5D Mark II"), SupportTier::Opens);
+        assert_eq!(
+            camera_tier("Canon", "EOS 5D Mark II"),
+            SupportTier::Validated
+        );
+        assert_eq!(camera_tier("Canon", "EOS 5D"), SupportTier::Validated);
+        assert_eq!(camera_tier("Canon", "EOS 5D Mark III"), SupportTier::Opens);
+        assert_eq!(camera_tier("Canon", "EOS-1D Mark II"), SupportTier::Opens);
         assert_eq!(camera_tier("", ""), SupportTier::Opens);
     }
 }

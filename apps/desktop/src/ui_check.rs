@@ -6274,10 +6274,10 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
 }
 
 /// The fixtures folder of every format (#274, #275): the Library indexes
-/// all six photos, the Z 50's two NEFs among them, each with its camera and
+/// all eight photos, the Z 50's two NEFs among them, each with its camera and
 /// lens and a thumbnail; the Canon EOS 10D CRW, an Opens-tier camera, says
-/// "Camera not validated" in Info and the validated bodies say nothing; D
-/// opens the 14-bit NEF in Develop.
+/// "Camera not validated" in Info and the validated bodies (the Canon CR2s
+/// among them) say nothing; D opens the 14-bit NEF in Develop.
 #[test]
 fn the_library_indexes_every_fixture_format_nefs_included() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
@@ -6295,12 +6295,13 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
-    wait_for_grid(&mut ui, &library, 6);
+    wait_for_grid(&mut ui, &library, 8);
     let photos: Vec<catalog_sqlite::LibraryPhoto> =
         library.borrow().photos().into_iter().cloned().collect();
     let formats: Vec<&str> = photos.iter().map(|photo| photo.format.as_str()).collect();
     // The fixtures the grid shows, in order (format-list: ok).
-    assert_eq!(formats, ["crw", "raf", "raf", "nef", "nef", "pef"]);
+    let expected = ["crw", "cr2", "cr2", "raf", "raf", "nef", "nef", "pef"];
+    assert_eq!(formats, expected);
     let support = |index: usize| {
         library
             .borrow_mut()

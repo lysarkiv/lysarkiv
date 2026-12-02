@@ -39,7 +39,8 @@ DNG and others (the desktop app's and `pwl render`'s `--help` list every
 extension). Each camera has a support tier:
 
 - **Validated**: the camera has a pinned reference file and develop in the
-  test suite, and gets the lens corrections its maker records in the file.
+  test suite, and gets the lens corrections its maker records in the file
+  where the app reads them (Fujifilm and Nikon; Canon's are not read yet).
 - **Opens**: any other camera whose file decodes to a colour filter array
   mosaic (Bayer or X-Trans). It develops fully, without in-file lens
   corrections except Fujifilm's (every RAF's embedded profile is applied,
@@ -54,6 +55,8 @@ These cameras are validated:
 
 | Camera | File | Sensor |
 |---|---|---|
+| Canon EOS 5D | CR2 | Bayer, full frame |
+| Canon EOS 5D Mark II | CR2 | Bayer, full frame |
 | Fujifilm GFX 50R | RAF | Bayer, medium format |
 | Fujifilm X-Pro2 | RAF | X-Trans |
 | Nikon Z 50 | NEF (12- and 14-bit lossless) | Bayer, DX |

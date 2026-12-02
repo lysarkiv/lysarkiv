@@ -6603,11 +6603,14 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    turns it off, and checks the `.lrcat` and every file of its previews
    are byte-identical (#185).
 9. after the Nikon NEF step, opens a folder of links to the Canon EOS 10D
-   CRW (Opens tier) and the K10D PEF (Validated): the CRW is indexed, Info's Camera & Lens says
+   CRW (Opens tier), the Canon EOS 5D Mark II CR2 and the K10D PEF
+   (Validated): the CRW is indexed, Info's Camera & Lens says
    **Support: Camera not validated** (`03-tiers-opens-info.png`) and the
-   K10D has no such row, and the CRW develops with its controls enabled
-   and no banner (`03-tiers-opens-develop.png`); then it reopens the demo
-   folder (#275). `--only tiers` runs this step alone.
+   CR2 (`03-tiers-validated-cr2-info.png`) and K10D have no such row, and
+   the CRW and CR2 develop with their controls enabled and no banner
+   (`03-tiers-opens-develop.png`, `03-tiers-validated-cr2-develop.png`);
+   then it reopens the demo folder (#275). `--only tiers` runs this step
+   alone.
 
 Each step checks `ui.inspect`: the Library's status, culling of the
 active photo, the filter and shown count, mode, the

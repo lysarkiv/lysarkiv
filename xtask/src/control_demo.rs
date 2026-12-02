@@ -3253,8 +3253,9 @@ fn link_fixtures(
 
 /// The fixtures [`support_tiers`] opens (#275): a camera at each tier that
 /// develops, by the tier it is at.
-const TIER_FIXTURES: [(&str, &str); 2] = [
+const TIER_FIXTURES: [(&str, &str); 3] = [
     ("canon-eos-10d.crw", "opens"),
+    ("canon-eos-5d-mark-ii-iso800.cr2", "validated"),
     ("pentax-k10d-iso100.pef", "validated"),
 ];
 
@@ -3263,7 +3264,10 @@ const TIER_FIXTURES: [(&str, &str); 2] = [
 /// decodes that has no pinned fixture, is indexed, and Info's Camera & Lens section says "Camera
 /// not validated" (`03-tiers-opens-info.png`); it opens and renders in
 /// Develop like any other photo, with no banner
-/// (`03-tiers-opens-develop.png`). The validated K10D has no such line.
+/// (`03-tiers-opens-develop.png`). The validated bodies have no such line:
+/// the Canon EOS 5D Mark II's CR2 (`03-tiers-validated-cr2-info.png`), which
+/// develops the same way (`03-tiers-validated-cr2-develop.png`), and the
+/// K10D's PEF.
 /// The folder the demo had open is opened again, with the photo and view it
 /// found, for the steps after this one.
 fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
@@ -3342,13 +3346,17 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             note == expected,
             &format!("Info says {expected:?} of {file}, at the {tier} tier: {note:?}"),
         )?;
-        if tier != "opens" {
+        let shots = if tier == "opens" {
+            "03-tiers-opens"
+        } else if file.ends_with(".cr2") {
+            "03-tiers-validated-cr2"
+        } else {
             continue;
-        }
-        client.screenshot("03-tiers-opens-info")?;
-        client.check_labelled("the Info panel of an Opens-tier camera")?;
+        };
+        client.screenshot(&format!("{shots}-info"))?;
+        client.check_labelled(&format!("the Info panel of a camera at the {tier} tier"))?;
         client.execute("library.open", json!({}))?;
-        let shot = client.screenshot("03-tiers-opens-develop")?;
+        let shot = client.screenshot(&format!("{shots}-develop"))?;
         let develop = &shot["inspect"];
         eprintln!(
             "tiers: {file} in Develop: render {}, controls {}",

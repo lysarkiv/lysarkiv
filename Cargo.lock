@@ -6892,6 +6892,7 @@ dependencies = [
  "pulldown-cmark",
  "raw-loader",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
