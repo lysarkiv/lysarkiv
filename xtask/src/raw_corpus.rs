@@ -16,7 +16,9 @@
 //! scene-linear develop at 1/4 or 1/6 size). A refusal is the Unsupported
 //! tier with its reason. The summary goes to `target/raw-corpus/summary.json`
 //! (or `--out FILE`), and the run fails if a corpus file is not at its
-//! expected tier, misses its preview, or does not develop.
+//! expected tier, misses its preview, or does not develop, or if a local
+//! file errors (rather than being cleanly refused) or develops non-finite
+//! or black.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -225,6 +227,16 @@ fn fetch(
             "--location",
             "--retry",
             "3",
+            // RawDB's Retry-After runs to minutes; past this budget, or on a
+            // stalled connection, the file fails and the next run resumes.
+            "--retry-max-time",
+            "600",
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "60",
         ])
         .arg("--output")
         .arg(&part)
@@ -335,9 +347,14 @@ fn check(path: &Path) -> Value {
             let image = level.image();
             let pixels = image.pixels();
             let mut mean = [0.0_f64; 3];
+            let mut non_finite = 0_usize;
             for pixel in pixels {
                 for (sum, value) in mean.iter_mut().zip(pixel) {
-                    *sum += f64::from(*value);
+                    if value.is_finite() {
+                        *sum += f64::from(*value);
+                    } else {
+                        non_finite += 1;
+                    }
                 }
             }
             let count = pixels.len().max(1) as f64;
@@ -351,6 +368,7 @@ fn check(path: &Path) -> Value {
                     "factor": factor,
                     "size": [size.width(), size.height()],
                     "mean": mean,
+                    "non_finite": non_finite,
                     "checksum": format!("{:016x}", image.checksum()),
                 }),
             );
@@ -404,12 +422,45 @@ fn problems(file: &CorpusFile, result: &Value) -> Vec<String> {
     if file.preview && result["preview"].is_null() {
         problems.push("no embedded preview".to_owned());
     }
-    let mean = result["bin"]["mean"].as_array();
-    if !mean.is_some_and(|mean| {
-        mean.iter()
-            .any(|value| value.as_f64().is_some_and(|v| v > 0.0))
-    }) {
-        problems.push("the binned develop is black".to_owned());
+    problems.extend(develop_problems(result));
+    problems
+}
+
+/// What is wrong with a local (`--also`) file's result: it has no
+/// expectation, so a clean refusal is fine but an error is not.
+fn local_problems(result: &Value) -> Vec<String> {
+    match result["tier"].as_str().unwrap_or("error") {
+        "unsupported" => Vec::new(),
+        "validated" | "opens" => develop_problems(result),
+        _ => vec![format!(
+            "error: {}",
+            result["reason"].as_str().unwrap_or("no reason")
+        )],
+    }
+}
+
+/// What is wrong with a binned develop: a channel that is not finite, or
+/// an image that is black.
+fn develop_problems(result: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let bin = &result["bin"];
+    let non_finite = bin["non_finite"].as_u64();
+    if non_finite != Some(0) {
+        problems.push(format!(
+            "the binned develop has {} non-finite samples",
+            non_finite.map_or_else(|| "uncounted".to_owned(), |count| count.to_string())
+        ));
+    }
+    let mean: Option<Vec<f64>> = bin["mean"]
+        .as_array()
+        .and_then(|mean| mean.iter().map(Value::as_f64).collect());
+    match mean {
+        Some(mean) if mean.len() == 3 && mean.iter().all(|value| value.is_finite()) => {
+            if !mean.iter().any(|value| *value > 0.0) {
+                problems.push("the binned develop is black".to_owned());
+            }
+        }
+        _ => problems.push("the binned develop has no finite channel means".to_owned()),
     }
     problems
 }
@@ -457,27 +508,32 @@ fn read_manifest(xtask: &Path) -> Result<Vec<CorpusFile>, Box<dyn Error>> {
     Ok(files)
 }
 
+/// The paths in an `--also` list; a relative one is relative to the list.
 fn read_also(list: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let text = fs::read_to_string(list).map_err(|error| format!("{}: {error}", list.display()))?;
+    let base = list.parent().unwrap_or(Path::new(""));
     Ok(text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(PathBuf::from)
+        .map(|line| base.join(line))
         .collect())
 }
 
 /// Reruns this command from a release build: a debug decode is many times
-/// slower.
+/// slower. It runs in the same directory, so relative `--also`, `--cache`
+/// and `--out` paths mean the same.
 fn rerun_in_release(arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .ok_or("xtask is not inside the workspace")?;
+        .ok_or("xtask is not inside the workspace")?
+        .join("Cargo.toml");
     let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(root)
         .env(RELEASE_VARIABLE, "1")
+        .arg("run")
+        .arg("--manifest-path")
+        .arg(manifest)
         .args([
-            "run",
             "--release",
             "--locked",
             "-q",
@@ -571,11 +627,15 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         } else {
             (json!({ "tier": "error", "reason": "not a file" }), None)
         };
-        println!("{}", line(&path.display().to_string(), &result, &[]));
+        let problems = local_problems(&result);
+        println!("{}", line(&path.display().to_string(), &result, &problems));
+        failures += usize::from(!problems.is_empty());
         local.push(json!({
             "path": path.display().to_string(),
             "sha256": digest,
             "bytes": fs::metadata(path).map(|metadata| metadata.len()).ok(),
+            "ok": problems.is_empty(),
+            "problems": problems,
             "result": result,
         }));
     }
@@ -612,7 +672,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         out.display()
     );
     if failures > 0 {
-        return Err(format!("{failures} corpus files are not as expected").into());
+        return Err(format!("{failures} files are not as expected").into());
     }
     Ok(())
 }
@@ -714,8 +774,11 @@ mod tests {
         assert!(problems(&file, &refused).is_empty());
         let other = json!({ "tier": "unsupported", "reason": "Foveon" });
         assert_eq!(problems(&file, &other).len(), 1);
-        let opens =
-            json!({ "tier": "opens", "preview": [1, 1], "bin": { "mean": [0.1, 0.1, 0.1] } });
+        let opens = json!({
+            "tier": "opens",
+            "preview": [1, 1],
+            "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
+        });
         assert_eq!(problems(&file, &opens).len(), 1);
         let file = CorpusFile {
             expect: "opens".into(),
@@ -723,7 +786,53 @@ mod tests {
             ..file
         };
         assert!(problems(&file, &opens).is_empty());
-        let black = json!({ "tier": "opens", "preview": null, "bin": { "mean": [0.0, 0.0, 0.0] } });
+        let black = json!({
+            "tier": "opens",
+            "preview": null,
+            "bin": { "mean": [0.0, 0.0, 0.0], "non_finite": 0 }
+        });
         assert_eq!(problems(&file, &black).len(), 2);
+        // `json!` writes a NaN mean as `null`.
+        let nan = json!({
+            "tier": "opens",
+            "preview": [1, 1],
+            "bin": { "mean": [f64::NAN, 0.1, 0.1], "non_finite": 4 }
+        });
+        assert_eq!(problems(&file, &nan).len(), 2);
+    }
+
+    #[test]
+    fn a_local_file_fails_on_an_error_but_not_a_refusal() {
+        let refused = json!({ "tier": "unsupported", "reason": "a film scan" });
+        assert!(local_problems(&refused).is_empty());
+        for error in [
+            json!({ "tier": "error", "reason": "panicked: too large" }),
+            json!({ "tier": "error", "reason": "not a file" }),
+            json!({}),
+        ] {
+            assert_eq!(local_problems(&error).len(), 1, "{error}");
+        }
+        let opens = json!({ "tier": "opens", "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 } });
+        assert!(local_problems(&opens).is_empty());
+        let inf =
+            json!({ "tier": "validated", "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 1 } });
+        assert_eq!(local_problems(&inf).len(), 1);
+    }
+
+    #[test]
+    fn also_paths_are_relative_to_their_list() {
+        let directory = std::env::temp_dir().join(format!("pwl-also-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let list = directory.join("list.txt");
+        fs::write(&list, "# samples\nlocal.cr2\n\n/elsewhere/x.nef\n").unwrap();
+        let paths = read_also(&list).unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            paths,
+            [
+                directory.join("local.cr2"),
+                PathBuf::from("/elsewhere/x.nef")
+            ]
+        );
     }
 }

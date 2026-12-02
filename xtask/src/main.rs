@@ -81,8 +81,9 @@ Commands:
       inspected (metadata and embedded preview), decoded and binned (a
       coarse scene-linear develop), and its tier (validated, opens or
       unsupported with the reason) is compared with the one the manifest
-      expects. --also LIST adds local files (one path per line; only read,
-      no expectation), --only keeps the corpus files whose maker, model or
+      expects. --also LIST adds local files (one path per line, relative to
+      the list; only read, and failing only on an error rather than a clean
+      refusal), --only keeps the corpus files whose maker, model or
       path contains TEXT, --offline uses the cache alone. Prints a line per
       file and writes a JSON summary to target/raw-corpus/summary.json (or
       --out FILE). Runs from a release build.

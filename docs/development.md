@@ -38,7 +38,8 @@ committing them. It downloads each file once into
 verifies its sha256, and for each file reports the tier, the preview size,
 the decode time and a binned develop's mean, failing if a tier or refusal
 differs from the manifest's `expect`. `--also LIST` adds local files (one
-path per line, never copied or uploaded) for the same report, `--only TEXT`
+path per line, relative to the list; never copied or uploaded) for the same
+report, failing on an error other than a clean refusal, `--only TEXT`
 filters by name, `--offline` uses the cache alone, and the JSON summary goes
 to `target/raw-corpus/summary.json` (`--out FILE`). Only CC0 files belong in
 the manifest; a body is promoted to Validated by committing one of them as a
