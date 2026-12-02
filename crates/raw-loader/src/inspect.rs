@@ -113,6 +113,15 @@ pub struct EmbeddedPreview {
 }
 
 impl EmbeddedPreview {
+    /// `rgb` must be `width * height * 3` bytes.
+    pub(crate) fn new(dimensions: Dimensions, rgb: Vec<u8>) -> Self {
+        debug_assert_eq!(
+            rgb.len() as u64,
+            u64::from(dimensions.width()) * u64::from(dimensions.height()) * 3
+        );
+        Self { dimensions, rgb }
+    }
+
     pub fn dimensions(&self) -> Dimensions {
         self.dimensions
     }
@@ -162,6 +171,62 @@ impl RawDecoder {
             });
         }
         contain_panic(path, || inspect_source(&source, path, options))?
+    }
+
+    /// The embedded preview of a file [`RawDecoder::inspect`] refuses
+    /// (#282), and how it is meant to be displayed, so the Library can
+    /// show an Unsupported photo. Read without the refusals, with panics
+    /// contained; `None` when the file has no preview this crate reads.
+    pub fn unsupported_preview(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Option<(EmbeddedPreview, ExifOrientation)> {
+        let path = path.as_ref();
+        supported_extension(path).ok()?;
+        let source = RawSource::new(path).ok()?;
+        let maker = Maker::of_file(source.buf());
+        // A maker's own JPEG first: rawler panics on some of these files
+        // (an X3F's image data is unimplemented).
+        if let Some(preview) = contain_panic(path, || maker_preview(maker, source.buf()))
+            .ok()
+            .flatten()
+        {
+            let orientation = maker
+                .orientation(source.buf())
+                .unwrap_or(ExifOrientation::Normal);
+            return Some((preview, orientation));
+        }
+        // rawler's Orientation is kept even when it has no preview: the
+        // picture may then be the RGB strip image read below.
+        let (preview, orientation) = contain_panic(path, || {
+            let decoder = rawler::get_decoder(&source).ok()?;
+            let params = RawDecodeParams::default();
+            let orientation = decoder
+                .raw_metadata(&source, &params)
+                .ok()
+                .and_then(|metadata| metadata.exif.orientation)
+                .map(ExifOrientation::from_exif);
+            Some((
+                embedded_preview(decoder.as_ref(), &source, &params),
+                orientation,
+            ))
+        })
+        .ok()
+        .flatten()
+        .unwrap_or((None, None));
+        let (preview, orientation) = match preview {
+            Some(preview) => (preview, orientation),
+            None => {
+                let (preview, own) = contain_panic(path, || crate::rgb_tiff::largest(source.buf()))
+                    .ok()
+                    .flatten()?;
+                (preview, own.or(orientation))
+            }
+        };
+        let orientation = orientation
+            .or_else(|| maker.orientation(source.buf()))
+            .unwrap_or(ExifOrientation::Normal);
+        Some((preview, orientation))
     }
 }
 

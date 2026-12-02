@@ -623,6 +623,52 @@ fn a_crw_only_extractor_bump_reads_only_crws_again() {
     );
 }
 
+/// A file the decoder refuses keeps its embedded preview as its thumbnail
+/// (#282); a file with nothing readable has none.
+#[test]
+fn an_unsupported_photo_keeps_its_embedded_preview() {
+    let workspace = Workspace::new("unsupported-preview");
+    let root = workspace.root();
+    fs::create_dir_all(&root).expect("root");
+    let scan = raw_loader::samples::film_scan_nef("Nikon", "Nikon SUPER COOLSCAN 5000 ED", 60, 40);
+    fs::write(root.join("ROLL1_1.nef"), scan).expect("scan");
+    fs::write(root.join("blank.nef"), b"II*\0 nothing more").expect("blank");
+    let config = workspace.config();
+    let cache = config.cache_dir.clone();
+    let mut service = IndexService::new(config);
+    let first = run_scan(&mut service, &root);
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+
+    let scan = by_name(&first, "ROLL1_1.nef");
+    assert_eq!(scan.index_state, IndexState::Unsupported);
+    assert!(
+        scan.index_message
+            .as_deref()
+            .is_some_and(|message| message.contains("film scan")),
+        "{:?}",
+        scan.index_message
+    );
+    let thumbnail = scan.thumbnail.as_ref().expect("the scan's picture");
+    assert_eq!((thumbnail.width, thumbnail.height), (60, 40));
+    let store = ThumbnailStore::new(&cache);
+    assert!(store.entry_path(thumbnail).is_file());
+
+    let blank = by_name(&first, "blank.nef");
+    assert_ne!(blank.index_state, IndexState::Indexed);
+    assert!(blank.thumbnail.is_none());
+
+    // Scanned again, unchanged: nothing is read again.
+    let again = run_scan(&mut service, &root);
+    assert_eq!(again.progress.queued, 0);
+    assert_eq!(
+        again.photos[&scan.id]
+            .thumbnail
+            .as_ref()
+            .map(|entry| &entry.cache_key),
+        Some(&thumbnail.cache_key)
+    );
+}
+
 /// A photo an older decoder refused is read again once the decoder's
 /// support grows (#279), and only once.
 #[test]

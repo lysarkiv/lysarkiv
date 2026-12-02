@@ -54,8 +54,14 @@ Coolscan film scans saved as NEF (RGB in IFD0 and no raw SubIFD), High
 Efficiency NEFs, LinearRaw frames from a camera container (Canon sRAW and
 mRAW), floating-point LinearRaw DNGs (HDR merges, #285), other non-CFA
 layouts, and frames over 500 megapixels (rawler panics allocating them;
-`inspect` contains the panic; #285). Unsupported files show no thumbnail
-yet (#282).
+`inspect` contains the panic; #285).
+`RawDecoder::unsupported_preview` reads the picture of a file `inspect`
+refuses (#282), so the Library can show it: a maker's JPEG (a CRW's, or the
+largest JPEG section of an X3F, `x3f.rs`), then rawler's full, preview or
+thumbnail image, then the largest uncompressed 8-bit RGB strip image in
+IFD0 or its SubIFDs (a film scan, `rgb_tiff.rs`, up to 200 M samples), with
+panics contained. `samples::film_scan_nef` builds a synthetic film scan for
+tests and the control demo.
 
 ### LinearRaw DNGs (#279)
 

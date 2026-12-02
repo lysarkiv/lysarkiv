@@ -193,8 +193,10 @@
 //!    validated" in Info and develops fully with no banner, and the
 //!    validated K10D says nothing; an iPhone 16 Pro Max ProRAW DNG
 //!    (LinearRaw, #279) is at the Opens tier too and develops with its own
-//!    BaselineExposure (`03-tiers-proraw-*.png`; `--only tiers` runs this
-//!    alone);
+//!    BaselineExposure (`03-tiers-proraw-*.png`); a film scan saved as NEF,
+//!    unsupported, shows its picture marked UNSUPPORTED in the grid and
+//!    read-only in Develop and the Loupe (`03-tiers-unsupported-*.png`,
+//!    #282; `--only tiers` runs this alone);
 //!    `03-process-old.png` and `03-process-updated.png`: the fixtures' last
 //!    photo, seeded in the catalog with an edit under process 2, opens
 //!    with Sharpening greyed out and an Update button on its heading,
@@ -3263,6 +3265,53 @@ const TIER_FIXTURES: [(&str, &str); 4] = [
     ("pentax-k10d-iso100.pef", "validated"),
 ];
 
+/// The synthetic film scan [`support_tiers`] adds (#282).
+const FILM_SCAN: &str = "nikon-scan-roll1.nef";
+
+/// The film scan, unsupported, in the grid with its picture and the
+/// UNSUPPORTED badge (`03-tiers-unsupported-grid.png`), then read-only in
+/// Develop with the reason (`03-tiers-unsupported-develop.png`) and in the
+/// Loupe with its chip (`03-tiers-unsupported-loupe.png`) (#282).
+fn unsupported_scan(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let grid = client.screenshot("03-tiers-unsupported-grid")?;
+    let current = &grid["inspect"]["library"]["current"];
+    eprintln!(
+        "tiers: {FILM_SCAN}: state {}, thumbnail {}",
+        current["index_state"], current["thumbnail"]
+    );
+    check(
+        current["index_state"] == "unsupported" && current["thumbnail"].is_string(),
+        &format!("{FILM_SCAN} is unsupported, with its picture as its thumbnail"),
+    )?;
+    client.execute("library.open", json!({}))?;
+    let shot = client.screenshot("03-tiers-unsupported-develop")?;
+    let develop = &shot["inspect"];
+    let view = &develop["library"]["offline_view"];
+    eprintln!(
+        "tiers: {FILM_SCAN} in Develop: controls {}, chip {}, notice {}",
+        develop["controls_enabled"], view["chip"], view["notice"]
+    );
+    check(
+        develop["mode"] == "develop"
+            && develop["controls_enabled"] == false
+            && view["active"] == true
+            && view["kind"] == "preview"
+            && view["notice"]
+                .as_str()
+                .is_some_and(|notice| notice.contains("film scan")),
+        &format!("{FILM_SCAN} opens read-only in Develop, saying why"),
+    )?;
+    client.execute("view.loupe", json!({}))?;
+    let shot = client.screenshot("03-tiers-unsupported-loupe")?;
+    let chip = &shot["inspect"]["library"]["offline_view"]["chip"];
+    check(
+        shot["inspect"]["mode"] == "loupe" && chip == "Not supported · embedded preview",
+        &format!("{FILM_SCAN} shows its picture in the Loupe, marked: {chip}"),
+    )?;
+    client.execute("view.grid", json!({}))?;
+    Ok(())
+}
+
 /// The support tiers (#275), in a folder of their own (`tiers/photos`,
 /// links to [`TIER_FIXTURES`]): the Canon EOS 10D's CRW, a camera rawler
 /// decodes that has no pinned fixture, is indexed, and Info's Camera & Lens section says "Camera
@@ -3282,6 +3331,11 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let names: Vec<&str> = TIER_FIXTURES.iter().map(|(name, _)| *name).collect();
     let photos = link_fixtures(&root.join(FIXTURES), &names, &dir.join("photos"))?;
+    // An unsupported file with a picture (#282): a synthetic film scan.
+    fs::write(
+        photos.join(FILM_SCAN),
+        raw_loader::samples::film_scan_nef("Nikon", "Nikon SUPER COOLSCAN 5000 ED", 1500, 1000),
+    )?;
     // The steps after this one expect the photo and view it found.
     let before = client.call("ui.inspect", json!({}))?;
     let was_develop = before["mode"] == "develop";
@@ -3331,9 +3385,9 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             .as_str()
             .map(str::to_owned)
     };
-    open(client, &photos, Some(TIER_FIXTURES.len()))?;
+    open(client, &photos, Some(TIER_FIXTURES.len() + 1))?;
     client.execute("view.info", json!({ "shown": true }))?;
-    for index in 0..TIER_FIXTURES.len() {
+    for index in 0..=TIER_FIXTURES.len() {
         client.execute("library.select", json!({ "index": index }))?;
         let inspect =
             client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]
@@ -3342,6 +3396,10 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        if file == FILM_SCAN {
+            unsupported_scan(client)?;
+            continue;
+        }
         let tier = TIER_FIXTURES
             .iter()
             .find(|(name, _)| *name == file)

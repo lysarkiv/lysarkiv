@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
-    Availability, CollectionId, LibraryPhoto, OfflineMark, PhotoId, PreviewPolicy,
+    Availability, CollectionId, IndexState, LibraryPhoto, OfflineMark, PhotoId, PreviewPolicy,
     ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
 };
 use library_index::{OfflineStatus, PassActivity, PolicyCost, VolumePreviewStatus};
@@ -47,9 +47,9 @@ pub(super) struct OfflineView {
     /// The availability menu's choice, and each source's.
     pub availability: Option<AvailabilityChoice>,
     pub availabilities: HashMap<Source, AvailabilityChoice>,
-    /// The photo open in the Loupe or Develop, and whether its original
-    /// was offline when last published: when that changes, `reopen` opens
-    /// it again.
+    /// The photo open in the Loupe or Develop, and whether it was read-only
+    /// (offline or Unsupported) when last published: when that changes,
+    /// `reopen` opens it again.
     published: Option<(PhotoId, bool)>,
     reopen: Option<Box<dyn Fn()>>,
     sheet_rows: Rc<VecModel<OfflineVolumeRow>>,
@@ -127,6 +127,17 @@ impl OfflineShows {
             Self::Thumbnail => "Thumbnail only · original offline",
             Self::Nothing => "No preview · original offline",
         }
+    }
+}
+
+/// What an unsupported photo shows in the Loupe, Compare and Develop
+/// (#282): its embedded preview, kept as its thumbnail when the index read
+/// one, and the chip over it.
+fn unsupported_view(photo: &LibraryPhoto) -> (&'static str, &'static str) {
+    if photo.thumbnail.is_some() {
+        ("preview", "Not supported · embedded preview")
+    } else {
+        ("none", "Not supported · no preview")
     }
 }
 
@@ -246,6 +257,13 @@ impl LibraryController {
         (photo.availability == Availability::Offline).then(|| self.volume_name(photo.volume))
     }
 
+    /// Why the photo open in Develop or the Loupe cannot be exported, when
+    /// the decoder does not support it (#282).
+    pub fn develop_unsupported(&self) -> Option<String> {
+        let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id))?;
+        Self::unsupported_reason(photo)
+    }
+
     /// Whether `photo`'s volume is a network or external one.
     fn on_offline_capable(&self, photo: &LibraryPhoto) -> bool {
         self.volume_status(photo.volume)
@@ -357,17 +375,30 @@ impl LibraryController {
         let state = app.global::<OfflineViewState>();
         let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id));
         let shows = photo.and_then(|photo| self.offline_shows(photo));
-        state.set_active(shows.is_some());
-        state.set_kind(shows.map_or("", OfflineShows::kind).into());
-        state.set_chip(shows.map_or("", OfflineShows::chip).into());
+        let unsupported = photo.filter(|photo| photo.index_state == IndexState::Unsupported);
+        let (kind, chip) = match (unsupported, shows) {
+            (Some(photo), _) => unsupported_view(photo),
+            (None, Some(shows)) => (shows.kind(), shows.chip()),
+            (None, None) => ("", ""),
+        };
+        state.set_active(unsupported.is_some() || shows.is_some());
+        state.set_kind(kind.into());
+        state.set_chip(chip.into());
         let volume = photo.and_then(|photo| self.volume_status(photo.volume));
-        let (notice, connectable) = match (shows, volume) {
-            (Some(_), Some(status)) => notice(&status.volume),
-            (Some(_), None) => (
+        let (notice, connectable) = match (unsupported, shows, volume) {
+            (Some(photo), _, _) => (
+                format!(
+                    "{}. It can be viewed, but not developed or exported.",
+                    Self::unsupported_reason(photo).unwrap_or_default()
+                ),
+                false,
+            ),
+            (None, Some(_), Some(status)) => notice(&status.volume),
+            (None, Some(_), None) => (
                 "The original is offline. Connect its volume to edit.".to_owned(),
                 false,
             ),
-            (None, _) => (String::new(), false),
+            (None, None, _) => (String::new(), false),
         };
         state.set_notice(notice.into());
         state.set_connectable(connectable);
@@ -382,19 +413,16 @@ impl LibraryController {
             .compare_photo
             .as_ref()
             .and_then(|id| self.photo(id))
-            .and_then(|photo| self.offline_shows(photo));
-        state.set_candidate_chip(candidate.map_or("", OfflineShows::chip).into());
+            .and_then(|photo| {
+                if photo.index_state == IndexState::Unsupported {
+                    return Some(unsupported_view(photo).1);
+                }
+                self.offline_shows(photo).map(OfflineShows::chip)
+            });
+        state.set_candidate_chip(candidate.unwrap_or("").into());
 
-        let now = photo.map(|photo| {
-            (
-                photo.id.clone(),
-                photo.availability == Availability::Offline,
-            )
-        });
-        let changed = matches!(
-            (&self.offline_view.published, &now),
-            (Some((was, before)), Some((id, offline))) if was == id && before != offline
-        );
+        let now = photo.map(|photo| (photo.id.clone(), LibraryController::read_only(photo)));
+        let changed = read_only_changed(self.offline_view.published.as_ref(), now.as_ref());
         self.offline_view.published = now;
         if changed && let Some(reopen) = &self.offline_view.reopen {
             reopen();
@@ -582,6 +610,16 @@ impl LibraryController {
             },
         })
     }
+}
+
+/// Whether the photo open in the Loupe or Develop became, or stopped
+/// being, read-only (offline or Unsupported) since it was last published,
+/// so it must open again: as a stand-in, or with a full decode.
+fn read_only_changed(before: Option<&(PhotoId, bool)>, now: Option<&(PhotoId, bool)>) -> bool {
+    matches!(
+        (before, now),
+        (Some((was, before)), Some((id, read_only))) if was == id && before != read_only
+    )
 }
 
 /// Develop's notice, and whether Connect can mount the volume.
@@ -780,5 +818,36 @@ mod tests {
             "No preview · original offline"
         );
         assert_eq!(OfflineShows::Lightroom.kind(), "lightroom");
+    }
+
+    #[test]
+    fn an_open_photo_reopens_when_it_becomes_or_stops_being_read_only() {
+        use super::super::info::tests::photo;
+
+        let published =
+            |photo: &LibraryPhoto| (photo.id.clone(), LibraryController::read_only(photo));
+        let indexed = published(&photo(IndexState::Indexed));
+        let pending = published(&photo(IndexState::Pending));
+        let unsupported = published(&photo(IndexState::Unsupported));
+        let mut offline = photo(IndexState::Indexed);
+        offline.availability = Availability::Offline;
+        let offline = published(&offline);
+
+        // A re-read that makes an Unsupported photo developable, and one
+        // that refuses a photo still being indexed.
+        assert!(read_only_changed(Some(&unsupported), Some(&indexed)));
+        assert!(read_only_changed(Some(&pending), Some(&unsupported)));
+        assert!(read_only_changed(Some(&indexed), Some(&offline)));
+        assert!(read_only_changed(Some(&offline), Some(&indexed)));
+        // Offline to Unsupported is read-only either way.
+        assert!(!read_only_changed(Some(&offline), Some(&unsupported)));
+        assert!(!read_only_changed(Some(&pending), Some(&indexed)));
+        assert!(!read_only_changed(None, Some(&unsupported)));
+        let mut other = photo(IndexState::Indexed);
+        other.id = PhotoId::from_catalog("b");
+        assert!(!read_only_changed(
+            Some(&unsupported),
+            Some(&published(&other))
+        ));
     }
 }

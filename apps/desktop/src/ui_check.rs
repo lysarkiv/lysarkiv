@@ -42,6 +42,7 @@ mod profile_checks;
 mod relink_checks;
 mod sliders_sections_checks;
 mod tone_curve_checks;
+mod unsupported_checks;
 mod volume_checks;
 
 const WIDTH: u32 = 1120;

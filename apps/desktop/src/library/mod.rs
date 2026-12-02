@@ -2165,7 +2165,7 @@ impl LibraryController {
                 id: photo.id.clone(),
                 path: photo.path.clone(),
                 developable: Self::develop_blocker(photo).is_none(),
-                offline: photo.availability == Availability::Offline,
+                offline: Self::read_only(photo),
             })
             .collect();
         let sequence = PhotoSequence::new(entries, generation);
@@ -2329,38 +2329,49 @@ impl LibraryController {
 
     /// Why the selected photo cannot be opened in the Loupe or Develop, if
     /// it cannot. An offline photo opens read-only from its offline preview
-    /// (#227, step 3).
+    /// (#227, step 3), and an unsupported one from its embedded preview
+    /// (#282): see [`Self::read_only`].
     pub fn develop_blocker(photo: &LibraryPhoto) -> Option<String> {
         match photo.availability {
-            Availability::Offline => {}
-            Availability::Missing => {
-                return Some(format!(
-                    "{} is missing: it was not found when its folder was last scanned",
-                    photo.file_name
-                ));
-            }
-            Availability::Online => {}
+            Availability::Missing => Some(format!(
+                "{} is missing: it was not found when its folder was last scanned",
+                photo.file_name
+            )),
+            Availability::Offline | Availability::Online => None,
         }
-        match photo.index_state {
-            IndexState::Unsupported => Some(format!(
+    }
+
+    /// Whether `photo` opens read-only, never decoded: its original is
+    /// offline, or the decoder does not support it.
+    pub fn read_only(photo: &LibraryPhoto) -> bool {
+        photo.availability == Availability::Offline || photo.index_state == IndexState::Unsupported
+    }
+
+    /// Why an unsupported photo cannot be developed or exported.
+    pub fn unsupported_reason(photo: &LibraryPhoto) -> Option<String> {
+        (photo.index_state == IndexState::Unsupported).then(|| {
+            format!(
                 "{} is not supported: {}",
                 photo.file_name,
                 photo
                     .index_message
                     .as_deref()
                     .unwrap_or("unknown camera or format")
-            )),
-            _ => None,
-        }
+            )
+        })
     }
 
     /// Why the photo cannot be exported (or developed from its original),
-    /// if it cannot: offline, besides [`Self::develop_blocker`].
+    /// if it cannot: offline or unsupported, besides
+    /// [`Self::develop_blocker`].
     pub fn export_blocker(photo: &LibraryPhoto) -> Option<String> {
+        if let Some(blocker) = Self::develop_blocker(photo) {
+            return Some(blocker);
+        }
         if photo.availability == Availability::Offline {
             return Some(format!("{} is offline", photo.file_name));
         }
-        Self::develop_blocker(photo)
+        Self::unsupported_reason(photo)
     }
 
     /// Shows `message` in the status line.

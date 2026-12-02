@@ -879,6 +879,9 @@ impl Host {
                 "current": current.map(|photo| json!({
                     "file": photo.file_name,
                     "availability": photo.availability.as_str(),
+                    // An unsupported file's picture (#282).
+                    "index_state": format!("{:?}", photo.index_state).to_lowercase(),
+                    "thumbnail": photo.thumbnail.as_ref().map(|entry| format!("{}x{}", entry.width, entry.height)),
                     "volume": photo.volume.value(),
                     // What it shows while away (#227 step 3).
                     "offline_shows": library.offline_shows(photo).map(|shows| shows.kind()),

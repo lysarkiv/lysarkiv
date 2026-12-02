@@ -865,6 +865,78 @@ fn only_the_newest_backups_are_kept() {
     );
 }
 
+/// An unsupported photo records its embedded preview's thumbnail (#282);
+/// without one, the thumbnail it had stays.
+#[test]
+fn an_unsupported_photo_keeps_a_thumbnail() {
+    let workspace = Workspace::new("unsupported-thumbnail");
+    let scan_nef = workspace.source("scans/roll.nef");
+    let sigma = workspace.source("scans/dp1.x3f");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let unsupported = |id: &PhotoId, identity, thumbnail| IndexedPhoto {
+        id: id.clone(),
+        identity,
+        fingerprint: Some("fp".to_owned()),
+        outcome: IndexOutcome::Unsupported {
+            message: "a film scan".to_owned(),
+            thumbnail,
+        },
+    };
+
+    let scan = library.begin_scan(root.id).expect("scan");
+    let registered = library
+        .register(scan, &[file(&scan_nef, 10, 1), file(&sigma, 20, 2)])
+        .expect("register");
+    let ids: Vec<PhotoId> = registered.iter().map(|r| r.photo.id.clone()).collect();
+    library
+        .record_indexed(
+            scan,
+            &[
+                unsupported(&ids[0], identity(10, 1), Some(thumbnail("roll", "fp"))),
+                indexed(&ids[1], identity(20, 2), "dp1"),
+            ],
+        )
+        .expect("record");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    // The second, as if read again by a decoder that refuses it and finds
+    // no preview.
+    let scan = library.begin_scan(root.id).expect("scan 2");
+    library
+        .register(scan, &[file(&scan_nef, 10, 1), file(&sigma, 21, 2)])
+        .expect("register 2");
+    library
+        .record_indexed(scan, &[unsupported(&ids[1], identity(21, 2), None)])
+        .expect("record 2");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish 2");
+
+    let photos = library
+        .photos_under(&root.path, &PhotoFilter::default())
+        .expect("photos");
+    let by_id = |id: &PhotoId| photos.iter().find(|photo| &photo.id == id).unwrap();
+    assert_eq!(by_id(&ids[0]).index_state, IndexState::Unsupported);
+    assert_eq!(
+        by_id(&ids[0])
+            .thumbnail
+            .as_ref()
+            .map(|entry| entry.cache_key.as_str()),
+        Some("roll")
+    );
+    assert_eq!(by_id(&ids[1]).index_state, IndexState::Unsupported);
+    assert_eq!(
+        by_id(&ids[1])
+            .thumbnail
+            .as_ref()
+            .map(|entry| entry.cache_key.as_str()),
+        Some("dp1"),
+        "kept"
+    );
+}
+
 #[test]
 fn scans_register_index_and_reconcile_incrementally() {
     let workspace = Workspace::new("scan");
@@ -889,7 +961,10 @@ fn scans_register_index_and_reconcile_incrementally() {
                     id: ids[1].clone(),
                     identity: identity(20, 2),
                     fingerprint: None,
-                    outcome: IndexOutcome::Unsupported("camera not supported".to_owned()),
+                    outcome: IndexOutcome::Unsupported {
+                        message: "camera not supported".to_owned(),
+                        thumbnail: None,
+                    },
                 },
                 // A stale result for an older version of c is dropped.
                 indexed(&ids[2], identity(31, 3), "stale"),

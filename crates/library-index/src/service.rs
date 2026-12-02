@@ -103,7 +103,8 @@ pub fn needs_refresh(path: &Path, version: u32) -> bool {
 /// once, when a scan next finds them online.
 ///
 /// - 1: LinearRaw DNGs: Apple ProRAW and film scanners (#279).
-pub const SUPPORT_VERSION: u32 = 1;
+/// - 2: the embedded preview of a file that stays unsupported (#282).
+pub const SUPPORT_VERSION: u32 = 2;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;
@@ -1581,14 +1582,47 @@ fn index_file(
         },
     ) {
         Ok(inspection) => inspection,
-        Err(
-            error @ (RawDecodeError::UnsupportedFormat { .. }
-            | RawDecodeError::UnsupportedCamera { .. }),
-        ) => {
+        Err(error @ RawDecodeError::UnsupportedFormat { .. }) => {
             return done(
                 Some(fingerprint),
-                IndexOutcome::Unsupported(error.to_string()),
+                IndexOutcome::Unsupported {
+                    message: error.to_string(),
+                    thumbnail: None,
+                },
             );
+        }
+        // A file the decoder refuses still shows its embedded preview
+        // (#282).
+        Err(error @ RawDecodeError::UnsupportedCamera { .. }) => {
+            let thumbnail = match decoder.unsupported_preview(&job.path) {
+                Some((preview, orientation)) => {
+                    match store.write_in(storage, &job.id, &fingerprint, preview, orientation) {
+                        Ok(entry) => Some(entry),
+                        Err(_) => return WorkResult::Deferred,
+                    }
+                }
+                None => None,
+            };
+            // Without a preview, the thumbnail it had (Lightroom's) stays.
+            let replaced_thumbnail = job.previous_thumbnail.clone().filter(|previous| {
+                thumbnail
+                    .as_ref()
+                    .is_some_and(|entry| &entry.cache_key != previous)
+            });
+            return WorkResult::Done {
+                indexed: Box::new(IndexedPhoto {
+                    id: job.id,
+                    identity: job.identity,
+                    fingerprint: Some(fingerprint),
+                    outcome: IndexOutcome::Unsupported {
+                        message: error.to_string(),
+                        thumbnail,
+                    },
+                }),
+                replaced_thumbnail,
+                preview: None,
+                reoriented: false,
+            };
         }
         Err(_) if job.refresh => return WorkResult::Deferred,
         Err(error) => return done(Some(fingerprint), IndexOutcome::Failed(error.to_string())),

@@ -168,27 +168,39 @@ pub fn load_standin_from(
             origin: stored.origin,
         });
     }
-    let inspection = match RawDecoder.inspect(
-        path,
-        InspectOptions {
-            embedded_preview: true,
-        },
-    ) {
-        Ok(inspection) => inspection,
-        Err(error) => {
+    let inspected = RawDecoder
+        .inspect(
+            path,
+            InspectOptions {
+                embedded_preview: true,
+            },
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|inspection| match inspection.preview {
+            Some(preview) => Ok((
+                preview,
+                inspection.capture.orientation,
+                inspection.capture.in_camera_aspect,
+            )),
+            None => Err("no embedded preview".to_owned()),
+        });
+    // A file the decoder refuses may still carry a preview (#282).
+    let read = inspected.or_else(|reason| {
+        RawDecoder
+            .unsupported_preview(path)
+            .map(|(preview, orientation)| (preview, orientation, None))
+            .ok_or(reason)
+    });
+    let (preview, orientation, in_camera_aspect) = match read {
+        Ok(read) => read,
+        Err(reason) => {
             return StandinResult::Unavailable {
                 path: path.to_path_buf(),
-                reason: error.to_string(),
+                reason,
             };
         }
     };
-    let Some(preview) = inspection.preview else {
-        return StandinResult::Unavailable {
-            path: path.to_path_buf(),
-            reason: "no embedded preview".to_owned(),
-        };
-    };
-    let orientation = Orientation::from_exif(inspection.capture.orientation.exif_value());
+    let orientation = Orientation::from_exif(orientation.exif_value());
     let dimensions = preview.dimensions();
     let (width, height, rgba8) = orient_and_bound(
         (dimensions.width(), dimensions.height()),
@@ -204,10 +216,8 @@ pub fn load_standin_from(
     if let Some(store) = store {
         store.captured(path, &oriented);
     }
-    let aspect = inspection
-        .capture
-        .in_camera_aspect
-        .map(|aspect| (u32::from(aspect.width()), u32::from(aspect.height())));
+    let aspect =
+        in_camera_aspect.map(|aspect| (u32::from(aspect.width()), u32::from(aspect.height())));
     let framed = frame_preview(&oriented, orientation, geometry, aspect).unwrap_or(oriented);
     StandinResult::Ready(Standin {
         path: path.to_path_buf(),
@@ -457,6 +467,30 @@ mod tests {
     fn at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
         let i = ((y * width + x) * 4) as usize;
         [rgba[i], rgba[i + 1], rgba[i + 2]]
+    }
+
+    /// A file the decoder refuses stands in with its picture (#282).
+    #[test]
+    fn an_unsupported_file_stands_in_with_its_picture() {
+        let dir = std::env::temp_dir().join(format!("standin-unsupported-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let scan = dir.join("ROLL1_1.nef");
+        let scan_bytes =
+            raw_loader::samples::film_scan_nef("Nikon", "Nikon SUPER COOLSCAN 5000 ED", 60, 40);
+        std::fs::write(&scan, scan_bytes).expect("scan");
+        let blank = dir.join("blank.nef");
+        std::fs::write(&blank, b"II*\0 nothing more").expect("blank");
+        let read = load_standin(&scan, Geometry::default(), 2048);
+        let none = load_standin(&blank, Geometry::default(), 2048);
+        let _ = std::fs::remove_dir_all(&dir);
+        match read {
+            StandinResult::Ready(standin) => {
+                assert_eq!((standin.width, standin.height), (60, 40));
+                assert_eq!(standin.origin, StandinOrigin::Embedded);
+            }
+            StandinResult::Unavailable { reason, .. } => panic!("{reason}"),
+        }
+        assert!(matches!(none, StandinResult::Unavailable { .. }));
     }
 
     #[test]

@@ -745,6 +745,10 @@ pub fn jobs(
             left_out.offline.insert(volume, 1);
             return (jobs, left_out);
         }
+        if let Some(reason) = library.borrow().develop_unsupported() {
+            left_out.other.push(reason);
+            return (jobs, left_out);
+        }
         let edits = editor.edits.borrow();
         if let Some(source) = editor.photo() {
             match edits.document().committed().to_edit_parameters() {

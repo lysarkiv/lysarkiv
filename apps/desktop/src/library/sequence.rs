@@ -24,11 +24,11 @@ use catalog_sqlite::PhotoId;
 pub struct SequenceEntry {
     pub id: PhotoId,
     pub path: PathBuf,
-    /// Whether Develop (or the Loupe) can open it: not missing and not an
-    /// unsupported format.
+    /// Whether Develop (or the Loupe) can open it: not missing.
     pub developable: bool,
-    /// Its original is offline (#227, step 3): it opens read-only from its
-    /// offline preview and is never decoded or prefetched.
+    /// Its original is offline (#227, step 3), or the decoder does not
+    /// support it (#282): it opens read-only from its offline or embedded
+    /// preview and is never decoded or prefetched.
     pub offline: bool,
 }
 
@@ -86,7 +86,7 @@ impl PhotoSequence {
     }
 
     /// The nearest developable photo after (`forward`) or before `from`,
-    /// skipping offline and unsupported ones.
+    /// skipping those that cannot open (missing ones).
     pub fn next_developable(&self, from: &PhotoId, forward: bool) -> Option<&SequenceEntry> {
         let start = self.position(from)?;
         if forward {
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn developable_steps_skip_offline_and_unsupported_photos() {
+    fn developable_steps_skip_photos_that_cannot_open() {
         let sequence = sequence(&[true, false, false, true, false]);
         let id = |text: &str| PhotoId::from_catalog(text);
         assert_eq!(

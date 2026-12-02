@@ -111,7 +111,10 @@ fn scan_root(
                     id: id.clone(),
                     identity: file.identity.clone(),
                     fingerprint: Some(format!("fp-{}", file.identity.byte_size)),
-                    outcome: IndexOutcome::Unsupported("test".to_owned()),
+                    outcome: IndexOutcome::Unsupported {
+                        message: "test".to_owned(),
+                        thumbnail: None,
+                    },
                 })
                 .collect::<Vec<_>>(),
         )

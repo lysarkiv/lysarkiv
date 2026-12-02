@@ -313,12 +313,13 @@ fn prepare(
     (prefetch, standins)
 }
 
-/// Whether `id`'s original is offline (#227, step 3).
+/// Whether `id` shows read-only, never decoded: its original is offline
+/// (#227, step 3) or unsupported (#282).
 fn is_offline(library: &RefCell<LibraryController>, id: &PhotoId) -> bool {
     library
         .borrow()
         .photo(id)
-        .is_some_and(|photo| photo.availability == catalog_sqlite::Availability::Offline)
+        .is_some_and(LibraryController::read_only)
 }
 
 /// A prefetched photo's stand-in, framed by its edits.
