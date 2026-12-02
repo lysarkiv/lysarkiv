@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata};
+use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
 
 use image_domain::Dimensions;
@@ -63,6 +64,9 @@ pub struct CaptureMetadata {
     /// recipe, embedded IPTC and XMP, read by [`crate::read_metadata`]. A
     /// sidecar is not read here; see [`crate::read_xmp_sidecar`].
     pub details: Box<PhotoDetails>,
+    /// Whether the frame is demosaiced (LinearRaw, #279), as far as the
+    /// container's geometry says; it caps the tier at Opens.
+    pub linear_raw: bool,
 }
 
 /// An exposure time as the rational the camera recorded, e.g. 1/250 s.
@@ -170,6 +174,9 @@ fn inspect_source(
         Err(error @ RawDecodeError::UnsupportedCamera { .. }) => return Err(error),
         Err(_) => None,
     };
+    let linear_raw = dummy
+        .as_ref()
+        .is_some_and(|raw| matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw));
     let dimensions = dummy.and_then(|raw| {
         Dimensions::new(
             u32::try_from(raw.width).ok()?,
@@ -179,6 +186,7 @@ fn inspect_source(
     });
     let exif_orientation = metadata.exif.orientation.is_some();
     let mut capture = capture_metadata(metadata, dimensions);
+    capture.linear_raw = linear_raw;
     if capture.capture_time.is_none() {
         capture.capture_time = maker.capture_time(source.buf());
     }
@@ -281,6 +289,7 @@ fn capture_metadata(metadata: RawMetadata, dimensions: Option<Dimensions>) -> Ca
         in_camera_aspect: None,
         dynamic_range: None,
         details: Box::default(),
+        linear_raw: false,
     }
 }
 

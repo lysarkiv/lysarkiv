@@ -344,6 +344,7 @@ fn support_note(photo: &LibraryPhoto) -> Option<String> {
     let tier = raw_loader::camera_tier(
         metadata.make.as_deref().unwrap_or_default(),
         metadata.model.as_deref().unwrap_or_default(),
+        &photo.format,
     );
     tier.note().map(str::to_owned)
 }

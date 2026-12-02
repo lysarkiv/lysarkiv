@@ -729,7 +729,7 @@ mod tests {
             assert!(seen.insert(&file.sha256), "{} is listed twice", file.path);
             if file.expect == "validated" {
                 assert_eq!(
-                    raw_loader::camera_tier(&file.maker, &file.model),
+                    raw_loader::camera_tier(&file.maker, &file.model, &file.extension()),
                     raw_loader::SupportTier::Validated,
                     "{}",
                     file.name()

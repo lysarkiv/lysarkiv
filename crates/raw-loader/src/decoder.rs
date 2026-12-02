@@ -121,13 +121,12 @@ impl RawDecoder {
             return Err(RawDecodeError::UnsupportedCamera { message });
         }
         let linear = matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw);
-        if linear
-            && raw.cpp == 3
-            && let Some(balance) = crate::dng::analog_balance(source.buf())
-        {
-            for matrix in raw.color_matrix.values_mut() {
-                crate::dng::apply_analog_balance(matrix, balance);
-            }
+        if linear && raw.cpp == 3 {
+            crate::dng::fold_analog_balance(
+                source.buf(),
+                raw.color_matrix.values_mut(),
+                &mut raw.wb_coeffs,
+            );
         }
         checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
@@ -167,7 +166,7 @@ impl RawDecoder {
             in_camera_aspect: maker.in_camera_aspect(source.buf()),
             embedded_lens: Box::new(maker.embedded_lens_data(
                 source.buf(),
-                crate::support::camera_tier(&raw.clean_make, &raw.clean_model),
+                crate::support::file_tier(&raw.clean_make, &raw.clean_model, path, linear),
             )),
             dynamic_range: maker.as_shot_dynamic_range(source.buf()),
             baseline_exposure: if linear {

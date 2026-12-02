@@ -39,10 +39,11 @@ DNG and others (the desktop app's and `pwl render`'s `--help` list every
 extension). Each camera has a support tier:
 
 - **Validated**: the camera has a pinned reference file and develop in the
-  test suite, and gets the lens corrections its maker records in the file
-  where the app reads them (Fujifilm and Nikon; Canon's are not read yet).
-- **Opens**: any other camera whose file decodes to a colour filter array
-  mosaic (Bayer or X-Trans), or a demosaiced (LinearRaw) DNG such as Apple
+  test suite, in that file's format, and gets the lens corrections its maker
+  records in the file where the app reads them (Fujifilm and Nikon; Canon's
+  are not read yet). The same camera's DNG, converted or demosaiced, opens.
+- **Opens**: any other camera or format whose file decodes to a colour
+  filter array mosaic (Bayer or X-Trans), or a demosaiced (LinearRaw) DNG such as Apple
   ProRAW or a film scanner's DNG (#279). It develops fully, without in-file
   lens corrections except Fujifilm's (every RAF's embedded profile is
   applied, as before the tiers), and the Info

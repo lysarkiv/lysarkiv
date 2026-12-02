@@ -34,10 +34,15 @@ entries of `VALIDATED_BODIES` by a test.
 
 `support.rs` holds the tiers. **Validated** bodies (`VALIDATED_BODIES`) each
 have a pinned CC0 fixture and develop checksum in `tests/raw_loader.rs`, and a
-test fails if a body's fixture is missing from `fixtures/raw/SHA256SUMS`.
+test fails if a body's fixture is missing from `fixtures/raw/SHA256SUMS`. A
+body is validated only in its fixtures' format and never for a LinearRaw
+frame (`camera_tier(make, model, format)`), so a Z 50 or 5D Mark II DNG
+opens and gets no maker-note lens corrections. No body is validated on a
+DNG (a test holds that), which lets the catalog's make, model and format
+give a photo's tier without the photometric.
 **Opens** is any other file that decodes to a 2×2 Bayer or 6×6 X-Trans
 mosaic, or a LinearRaw DNG of one or three integer channels (#279);
-`CaptureMetadata::support_tier()` and `CameraRaw::support_tier()` report
+`CaptureMetadata::support_tier(path)` and `CameraRaw::support_tier()` report
 it, and the desktop Info panel shows "Camera not validated".
 **Unsupported** files are refused with `UnsupportedCamera` and a reason:
 Sigma X3F (Foveon, before rawler's unimplemented decoder can panic), Nikon

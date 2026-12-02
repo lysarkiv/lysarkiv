@@ -818,13 +818,17 @@ fn reviewed_fixtures_are_the_validated_bodies() {
             )
             .expect("inspects");
         assert_eq!(
-            inspection.capture.support_tier(),
+            inspection.capture.support_tier(&path),
             SupportTier::Validated,
             "{}",
             fixture.file_name
         );
         assert_eq!(
-            raw_loader::camera_tier(fixture.make, fixture.model),
+            raw_loader::camera_tier(
+                fixture.make,
+                fixture.model,
+                fixture.file_name.rsplit_once('.').expect("extension").1
+            ),
             SupportTier::Validated,
             "{}",
             fixture.file_name
@@ -832,7 +836,7 @@ fn reviewed_fixtures_are_the_validated_bodies() {
         assert_eq!(SupportTier::Validated.note(), None);
     }
     assert_eq!(
-        raw_loader::camera_tier("Canon", "EOS 10D").note(),
+        raw_loader::camera_tier("Canon", "EOS 10D", "crw").note(),
         Some("Camera not validated")
     );
 }
@@ -868,7 +872,7 @@ fn an_unvalidated_camera_opens_and_develops() {
         ),
         ("Canon", "EOS 10D")
     );
-    assert_eq!(inspection.capture.support_tier(), SupportTier::Opens);
+    assert_eq!(inspection.capture.support_tier(&path), SupportTier::Opens);
     // rawler exposes no CRW EXIF; the loader reads the CIFF TimeStamp and
     // ImageInfo rotation.
     assert_eq!(
@@ -946,7 +950,7 @@ fn a_linear_raw_dng_opens_and_develops() {
         ),
         ("Apple", "iPhone 16 Pro Max")
     );
-    assert_eq!(inspection.capture.support_tier(), SupportTier::Opens);
+    assert_eq!(inspection.capture.support_tier(&path), SupportTier::Opens);
     assert_eq!(
         inspection.capture.dimensions,
         Some(Dimensions::new(4032, 3024).expect("dimensions"))
@@ -955,6 +959,21 @@ fn a_linear_raw_dng_opens_and_develops() {
 
     let camera = RawDecoder.decode(&path).expect("decodes");
     assert_eq!(camera.support_tier(), SupportTier::Opens);
+    assert!(camera.metadata().is_linear_raw());
+    // From a validated body, even in its validated format, LinearRaw opens:
+    // no validated develop covers demosaiced samples.
+    let nef = path.with_extension("nef");
+    let mut as_z_50 = inspection.capture.clone();
+    (as_z_50.make, as_z_50.model) = ("Nikon".to_owned(), "Z 50".to_owned());
+    assert!(as_z_50.linear_raw);
+    assert_eq!(as_z_50.support_tier(&nef), SupportTier::Opens);
+    as_z_50.linear_raw = false;
+    assert_eq!(as_z_50.support_tier(&nef), SupportTier::Validated);
+    assert_eq!(as_z_50.support_tier(&path), SupportTier::Opens, "a DNG");
+    let mut as_z_50 = camera.metadata().clone();
+    (as_z_50.make, as_z_50.model) = ("Nikon".to_owned(), "Z 50".to_owned());
+    as_z_50.source = nef;
+    assert_eq!(as_z_50.support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().components_per_pixel, 3);
     assert_eq!(camera.metadata().baseline_exposure, Some(-1.258_367_7));
     assert_eq!(camera.in_camera_aspect_crop().expect("a frame"), None);
