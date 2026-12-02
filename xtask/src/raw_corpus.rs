@@ -6,7 +6,21 @@
 //! (<https://rawdb.dnglab.org>), each pinned by SHA-256 with the tier it is
 //! expected at. They are downloaded once into a cache outside the
 //! repository (`~/Library/Caches/pwl-raw-corpus`, or `--cache DIR`, or
-//! `PWL_RAW_CORPUS_CACHE`) and never committed. `--also LIST` adds local
+//! `PWL_RAW_CORPUS_CACHE`) and never committed.
+//!
+//! The SHA-256 is a file's identity; where it comes from is not. Each file
+//! is fetched from the first source that has it: every mirror (`--source
+//! BASE`, repeatable, then `PWL_RAW_CORPUS_SOURCE`, whitespace-separated,
+//! then the manifest's `mirrors`), as `BASE/<sha256>.<extension>`, the
+//! cache's own layout, and last RawDB. A mirror is the cache's files
+//! uploaded as they are, for example as release assets; only CC0 files may
+//! be mirrored, and the manifest admits no others.
+//!
+//! An entry may pin its process 4 develop (`develop`: dimensions and the
+//! FNV-1a RGB-f32 checksum, as `fixtures/raw` pins its fixtures). A pinned
+//! `validated` entry is how a body in `raw_loader::VALIDATED_BODIES` is
+//! validated without a fixture in the repository (#281); a test holds every
+//! body to one or the other. `--also LIST` adds local
 //! files (one path per line, `#` comments), which are only read and have no
 //! expectation: Thomas's own samples go through the same checks without
 //! leaving his machine.
@@ -16,7 +30,8 @@
 //! scene-linear develop at 1/4 or 1/6 size). A refusal is the Unsupported
 //! tier with its reason. The summary goes to `target/raw-corpus/summary.json`
 //! (or `--out FILE`), and the run fails if a corpus file is not at its
-//! expected tier, misses its preview, or does not develop, or if a local
+//! expected tier, misses its preview, does not develop, or develops other
+//! than its pin, or if a local
 //! file errors (rather than being cleanly refused) or develops non-finite
 //! or black.
 
@@ -29,12 +44,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use raw_loader::{InspectOptions, MosaicSource, RawDecodeError, RawDecoder};
+use image_domain::ProcessVersion;
+use raw_loader::{InspectOptions, MosaicSource, RawDecodeError, RawDecoder, RawDeveloper};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = "raw-corpus.json";
 const CACHE_VARIABLE: &str = "PWL_RAW_CORPUS_CACHE";
+const SOURCE_VARIABLE: &str = "PWL_RAW_CORPUS_SOURCE";
+/// The process a corpus develop is pinned at, as the fixtures are.
+const PINNED_PROCESS: ProcessVersion = ProcessVersion::V4;
 /// Set by the debug build when it reruns itself in release.
 const RELEASE_VARIABLE: &str = "PWL_RAW_CORPUS_RELEASE";
 
@@ -50,6 +69,8 @@ pub struct Options {
     offline: bool,
     /// Where the JSON summary goes.
     out: Option<PathBuf>,
+    /// Mirrors to fetch from before the manifest's (base URLs).
+    sources: Vec<String>,
 }
 
 impl Options {
@@ -68,6 +89,9 @@ impl Options {
                 "--only" => options.only = Some(value("--only")?),
                 "--out" => options.out = Some(PathBuf::from(value("--out")?)),
                 "--offline" => options.offline = true,
+                "--source" => options
+                    .sources
+                    .push(value("--source")?.trim_end_matches('/').to_owned()),
                 other => return Err(format!("unknown raw-corpus argument `{other}`")),
             }
         }
@@ -89,6 +113,46 @@ struct CorpusFile {
     reason: Option<String>,
     /// Whether the file has an embedded preview the Library can show.
     preview: bool,
+    /// Its pinned process 4 develop.
+    develop: Option<DevelopPin>,
+}
+
+/// A corpus file's develop at [`PINNED_PROCESS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DevelopPin {
+    dimensions: [u32; 2],
+    /// FNV-1a over the RGB-f32 pixels, 16 hex digits.
+    checksum: String,
+}
+
+impl DevelopPin {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        if value["process"].as_u64() != Some(u64::from(PINNED_PROCESS.number())) {
+            return Err(format!(
+                "a develop pin is not at process {}: {value}",
+                PINNED_PROCESS.number()
+            ));
+        }
+        let dimensions = value["dimensions"]
+            .as_array()
+            .filter(|size| size.len() == 2)
+            .and_then(|size| {
+                Some([
+                    u32::try_from(size[0].as_u64()?).ok()?,
+                    u32::try_from(size[1].as_u64()?).ok()?,
+                ])
+            })
+            .ok_or_else(|| format!("a develop pin has no `dimensions`: {value}"))?;
+        let checksum = value["checksum"]
+            .as_str()
+            .filter(|text| text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| format!("a develop pin has no 16-digit `checksum`: {value}"))?
+            .to_ascii_lowercase();
+        Ok(Self {
+            dimensions,
+            checksum,
+        })
+    }
 }
 
 impl CorpusFile {
@@ -111,6 +175,10 @@ impl CorpusFile {
             expect: text("expect")?,
             reason: value["reason"].as_str().map(str::to_owned),
             preview: value["preview"].as_bool().unwrap_or(true),
+            develop: match &value["develop"] {
+                Value::Null => None,
+                pin => Some(DevelopPin::from_json(pin)?),
+            },
         };
         if !matches!(file.expect.as_str(), "validated" | "opens" | "unsupported") {
             return Err(format!("{}: unknown tier `{}`", file.path, file.expect));
@@ -124,6 +192,9 @@ impl CorpusFile {
         if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("{}: not a SHA-256: {}", file.path, file.sha256));
         }
+        if file.develop.is_some() && file.expect == "unsupported" {
+            return Err(format!("{}: an unsupported file has no develop", file.path));
+        }
         Ok(file)
     }
 
@@ -133,6 +204,22 @@ impl CorpusFile {
             .and_then(|extension| extension.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase()
+    }
+
+    /// Where to fetch the file from, in order: each mirror, then RawDB.
+    fn urls(&self, mirrors: &[String]) -> Vec<String> {
+        mirrors
+            .iter()
+            .map(|base| {
+                format!(
+                    "{}/{}.{}",
+                    base.trim_end_matches('/'),
+                    self.sha256,
+                    self.extension()
+                )
+            })
+            .chain([self.url()])
+            .collect()
     }
 
     fn url(&self) -> String {
@@ -196,6 +283,7 @@ fn default_cache() -> Result<PathBuf, Box<dyn Error>> {
 fn fetch(
     file: &CorpusFile,
     cache: &Path,
+    mirrors: &[String],
     offline: bool,
 ) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let target = cache.join(format!("{}.{}", file.sha256, file.extension()));
@@ -219,45 +307,108 @@ fn fetch(
         file.name(),
         file.size as f64 / 1e6
     );
-    let status = Command::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--retry",
-            "3",
-            // RawDB's Retry-After runs to minutes; past this budget, or on a
-            // stalled connection, the file fails and the next run resumes.
-            "--retry-max-time",
-            "600",
-            "--connect-timeout",
-            "30",
-            "--speed-limit",
-            "1024",
-            "--speed-time",
-            "60",
-        ])
-        .arg("--output")
-        .arg(&part)
-        .arg(file.url())
-        .status()?;
-    if !status.success() {
-        let _ = fs::remove_file(&part);
-        return Err(format!("downloading {} failed: {status}", file.url()).into());
+    let mut failures = Vec::new();
+    for url in file.urls(mirrors) {
+        match download(file, &url, &part) {
+            Ok(()) => {
+                fs::rename(&part, &target)?;
+                return Ok(Some(target));
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&part);
+                failures.push(error.to_string());
+            }
+        }
     }
-    let digest = sha256(&part)?;
+    Err(failures.join("; ").into())
+}
+
+/// How long one file may wait on rate limits (HTTP 429 or 503 with a
+/// `Retry-After`) in all: RawDB asks for about nine minutes once a few
+/// hundred MB have been fetched.
+const RATE_LIMIT_BUDGET_SECONDS: u64 = 900;
+
+/// Downloads `url` to `part` and checks it is `file`, waiting out a rate
+/// limit within [`RATE_LIMIT_BUDGET_SECONDS`].
+fn download(file: &CorpusFile, url: &str, part: &Path) -> Result<(), Box<dyn Error>> {
+    let headers = part.with_extension("headers");
+    let mut waited = 0;
+    let result = loop {
+        let output = Command::new("curl")
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--retry",
+                "3",
+                // Past this budget, or on a stalled connection, the file
+                // fails and the next run resumes.
+                "--retry-max-time",
+                "600",
+                "--connect-timeout",
+                "30",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "60",
+                "--write-out",
+                "%{http_code}",
+            ])
+            .arg("--dump-header")
+            .arg(&headers)
+            .arg("--output")
+            .arg(part)
+            .arg(url)
+            .output()?;
+        if output.status.success() {
+            break Ok(());
+        }
+        let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let wait = matches!(code.as_str(), "429" | "503")
+            .then(|| retry_after(&fs::read_to_string(&headers).unwrap_or_default()))
+            .flatten();
+        match wait {
+            Some(seconds) if waited + seconds <= RATE_LIMIT_BUDGET_SECONDS => {
+                eprintln!("raw-corpus: {url} is rate-limited (HTTP {code}); waiting {seconds} s");
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
+                waited += seconds;
+            }
+            _ => {
+                break Err(format!(
+                    "downloading {url} failed: HTTP {code}, {} ({})",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+        }
+    };
+    let _ = fs::remove_file(&headers);
+    result?;
+    let digest = sha256(part)?;
     if digest != file.sha256 {
-        let _ = fs::remove_file(&part);
         return Err(format!(
-            "{}: downloaded SHA-256 {digest}, expected {}",
-            file.name(),
+            "{url}: downloaded SHA-256 {digest}, expected {}",
             file.sha256
         )
         .into());
     }
-    fs::rename(&part, &target)?;
-    Ok(Some(target))
+    Ok(())
+}
+
+/// The last response's `Retry-After`, in seconds (at least one).
+fn retry_after(headers: &str) -> Option<u64> {
+    headers
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("retry-after")
+                .then(|| value.trim().parse::<u64>().ok())
+                .flatten()
+        })
+        .map(|seconds| seconds.max(1))
 }
 
 fn milliseconds(started: Instant) -> f64 {
@@ -272,9 +423,10 @@ fn refusal(error: &RawDecodeError) -> Option<String> {
     }
 }
 
-/// Inspects, decodes and bins `path`. The tier is `validated`, `opens`,
-/// `unsupported` (refused, with the reason) or `error` (anything else).
-fn check(path: &Path) -> Value {
+/// Inspects, decodes and bins `path`, and with `develop` develops it whole
+/// at [`PINNED_PROCESS`]. The tier is `validated`, `opens`, `unsupported`
+/// (refused, with the reason) or `error` (anything else).
+fn check(path: &Path, develop: bool) -> Value {
     let mut result = BTreeMap::<&str, Value>::new();
     let decoder = RawDecoder;
     let started = Instant::now();
@@ -331,6 +483,35 @@ fn check(path: &Path) -> Value {
     };
     result.insert("decode_ms", json!(milliseconds(started)));
     result.insert("tier", json!(camera.support_tier().as_str()));
+    if develop {
+        let started = Instant::now();
+        match RawDeveloper.develop_for_process(&camera, PINNED_PROCESS) {
+            Ok(image) => {
+                let mut maximum = [f32::NEG_INFINITY; 3];
+                for pixel in image.pixels() {
+                    for (most, value) in maximum.iter_mut().zip(pixel) {
+                        *most = most.max(*value);
+                    }
+                }
+                let size = image.dimensions();
+                result.insert(
+                    "develop",
+                    json!({
+                        "process": PINNED_PROCESS.number(),
+                        "dimensions": [size.width(), size.height()],
+                        "checksum": format!("{:016x}", image.checksum()),
+                        "maximum": maximum,
+                        "ms": milliseconds(started),
+                    }),
+                );
+            }
+            Err(error) => {
+                result.insert("tier", json!("error"));
+                result.insert("reason", json!(format!("develop: {error}")));
+                return json!(result);
+            }
+        }
+    }
     let started = Instant::now();
     let binned = MosaicSource::new(camera).and_then(|source| {
         let factor = *source
@@ -384,8 +565,8 @@ fn check(path: &Path) -> Value {
 }
 
 /// [`check`], with a panic reported as an `error` rather than ending the run.
-fn check_contained(path: &Path) -> Value {
-    catch_unwind(AssertUnwindSafe(|| check(path))).unwrap_or_else(|panic| {
+fn check_contained(path: &Path, develop: bool) -> Value {
+    catch_unwind(AssertUnwindSafe(|| check(path, develop))).unwrap_or_else(|panic| {
         let message = panic
             .downcast_ref::<String>()
             .cloned()
@@ -421,6 +602,33 @@ fn problems(file: &CorpusFile, result: &Value) -> Vec<String> {
     }
     if file.preview && result["preview"].is_null() {
         problems.push("no embedded preview".to_owned());
+    }
+    if let Some(pin) = &file.develop {
+        let develop = &result["develop"];
+        let dimensions = develop["dimensions"]
+            .as_array()
+            .map(|size| size.iter().filter_map(Value::as_u64).collect::<Vec<_>>());
+        let checksum = develop["checksum"].as_str();
+        if dimensions.as_deref() != Some(&pin.dimensions.map(u64::from)[..])
+            || checksum != Some(pin.checksum.as_str())
+        {
+            problems.push(format!(
+                "the process {} develop is {} {}, pinned {}x{} {}",
+                PINNED_PROCESS.number(),
+                dimensions.map_or_else(
+                    || "-".to_owned(),
+                    |size| size
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join("x")
+                ),
+                checksum.unwrap_or("-"),
+                pin.dimensions[0],
+                pin.dimensions[1],
+                pin.checksum
+            ));
+        }
     }
     problems.extend(develop_problems(result));
     problems
@@ -476,7 +684,7 @@ fn line(name: &str, result: &Value, problems: &[String]) -> String {
     let detail = match result["tier"].as_str() {
         Some("unsupported" | "error") => result["reason"].as_str().unwrap_or_default().to_owned(),
         _ => format!(
-            "{} {}, preview {}, bin {} {}, inspect {} ms, decode {} ms, bin {} ms",
+            "{} {}, preview {}, bin {} {}, inspect {} ms, decode {} ms, bin {} ms{}",
             result["make"].as_str().unwrap_or_default(),
             result["model"].as_str().unwrap_or_default(),
             size(&result["preview"]),
@@ -485,6 +693,14 @@ fn line(name: &str, result: &Value, problems: &[String]) -> String {
             result["inspect_ms"],
             result["decode_ms"],
             result["bin_ms"],
+            result["develop"]["checksum"]
+                .as_str()
+                .map(|checksum| format!(
+                    ", develop {} {checksum} in {} ms",
+                    size(&result["develop"]["dimensions"]),
+                    result["develop"]["ms"]
+                ))
+                .unwrap_or_default(),
         ),
     };
     let mut text = format!(
@@ -497,7 +713,8 @@ fn line(name: &str, result: &Value, problems: &[String]) -> String {
     text
 }
 
-fn read_manifest(xtask: &Path) -> Result<Vec<CorpusFile>, Box<dyn Error>> {
+/// The manifest's files and its mirrors (base URLs).
+fn read_manifest(xtask: &Path) -> Result<(Vec<CorpusFile>, Vec<String>), Box<dyn Error>> {
     let manifest: Value = serde_json::from_str(&fs::read_to_string(xtask.join(MANIFEST))?)?;
     let files = manifest["files"]
         .as_array()
@@ -505,7 +722,33 @@ fn read_manifest(xtask: &Path) -> Result<Vec<CorpusFile>, Box<dyn Error>> {
         .iter()
         .map(CorpusFile::from_json)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(files)
+    let mirrors = match &manifest["mirrors"] {
+        Value::Null => Vec::new(),
+        Value::Array(mirrors) => mirrors
+            .iter()
+            .map(|mirror| {
+                mirror
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a mirror is not a URL: {mirror}"))
+            })
+            .collect::<Result<_, _>>()?,
+        other => return Err(format!("raw-corpus.json `mirrors` is not a list: {other}").into()),
+    };
+    Ok((files, mirrors))
+}
+
+/// Every mirror, in the order they are tried: `--source`, then
+/// `PWL_RAW_CORPUS_SOURCE`, then the manifest's.
+fn mirrors(options: &[String], variable: Option<&str>, manifest: &[String]) -> Vec<String> {
+    options
+        .iter()
+        .map(String::as_str)
+        .chain(variable.into_iter().flat_map(str::split_whitespace))
+        .chain(manifest.iter().map(String::as_str))
+        .map(|base| base.trim_end_matches('/').to_owned())
+        .filter(|base| !base.is_empty())
+        .collect()
 }
 
 /// The paths in an `--also` list; a relative one is relative to the list.
@@ -563,7 +806,10 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         Some(cache) => cache,
         None => default_cache()?,
     };
-    let files: Vec<CorpusFile> = read_manifest(xtask)?
+    let (files, manifest_mirrors) = read_manifest(xtask)?;
+    let variable = std::env::var(SOURCE_VARIABLE).ok();
+    let mirrors = mirrors(&options.sources, variable.as_deref(), &manifest_mirrors);
+    let files: Vec<CorpusFile> = files
         .into_iter()
         .filter(|file| {
             options.only.as_deref().is_none_or(|only| {
@@ -577,9 +823,14 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         None => Vec::new(),
     };
     eprintln!(
-        "raw-corpus: {} corpus files (cache {}), {} local files",
+        "raw-corpus: {} corpus files (cache {}{}), {} local files",
         files.len(),
         cache.display(),
+        if mirrors.is_empty() {
+            String::new()
+        } else {
+            format!(", mirrors {}", mirrors.join(" "))
+        },
         also.len()
     );
 
@@ -587,9 +838,9 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
     let mut failures = 0;
     let mut skipped = 0;
     for file in &files {
-        let (result, problems) = match fetch(file, &cache, options.offline) {
+        let (result, problems) = match fetch(file, &cache, &mirrors, options.offline) {
             Ok(Some(path)) => {
-                let result = check_contained(&path);
+                let result = check_contained(&path, true);
                 let problems = problems(file, &result);
                 (result, problems)
             }
@@ -623,7 +874,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
     let mut local = Vec::new();
     for path in &also {
         let (result, digest) = if path.is_file() {
-            (check_contained(path), sha256(path).ok())
+            (check_contained(path, false), sha256(path).ok())
         } else {
             (json!({ "tier": "error", "reason": "not a file" }), None)
         };
@@ -686,13 +937,18 @@ mod tests {
         let parse = |text: &str| Options::parse(text.split_whitespace().map(str::to_owned));
         assert_eq!(parse("").unwrap(), Options::default());
         assert_eq!(
-            parse("--also list.txt --cache /c --only 5D --offline --out s.json").unwrap(),
+            parse(
+                "--also list.txt --cache /c --only 5D --offline --out s.json \
+                 --source https://a/ --source https://b"
+            )
+            .unwrap(),
             Options {
                 also: Some("list.txt".into()),
                 cache: Some("/c".into()),
                 only: Some("5D".into()),
                 offline: true,
                 out: Some("s.json".into()),
+                sources: vec!["https://a".into(), "https://b".into()],
             }
         );
         assert!(parse("--also").is_err());
@@ -711,6 +967,7 @@ mod tests {
             expect: "opens".into(),
             reason: None,
             preview: true,
+            develop: None,
         };
         assert_eq!(
             file.url(),
@@ -718,11 +975,42 @@ mod tests {
              raw_modes/Canon%20EOS%205D%20Mark%20II_ISO_100_RAW.CR2"
         );
         assert_eq!(file.extension(), "cr2");
+        let mirror = format!("https://example.org/samples/{}.cr2", "0".repeat(64));
+        assert_eq!(
+            file.urls(&["https://example.org/samples/".into()]),
+            [mirror, file.url()]
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_says_how_long_to_wait() {
+        let headers = "HTTP/2 302\r\nlocation: x\r\n\r\nHTTP/2 429 \r\n\
+                       content-type: application/json\r\nRetry-After: 537\r\n\r\n";
+        assert_eq!(retry_after(headers), Some(537));
+        assert_eq!(retry_after("HTTP/2 429\r\nretry-after: 0\r\n"), Some(1));
+        assert_eq!(retry_after("HTTP/2 429\r\n"), None);
+        assert_eq!(
+            retry_after("retry-after: Wed, 21 Oct 2015 07:28:00 GMT"),
+            None
+        );
+    }
+
+    #[test]
+    fn mirrors_come_from_options_then_the_variable_then_the_manifest() {
+        assert_eq!(
+            mirrors(
+                &["https://a/".into()],
+                Some(" https://b  https://c "),
+                &["https://d".into()]
+            ),
+            ["https://a", "https://b", "https://c", "https://d"]
+        );
+        assert!(mirrors(&[], Some("  "), &[]).is_empty());
     }
 
     #[test]
     fn the_manifest_is_cc0_pinned_and_covers_every_validated_body() {
-        let files = read_manifest(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (files, _) = read_manifest(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         assert!(!files.is_empty());
         let mut seen = std::collections::BTreeSet::new();
         for file in &files {
@@ -736,21 +1024,26 @@ mod tests {
                 );
             }
         }
+        // Every validated body has a pinned reference: fixtures in the
+        // repository, or a pinned corpus file in its format.
         for body in raw_loader::VALIDATED_BODIES {
-            let listed = files.iter().any(|file| {
+            let pinned = files.iter().any(|file| {
                 file.expect == "validated"
+                    && file.develop.is_some()
                     && file.maker.eq_ignore_ascii_case(body.make)
                     && file.model.eq_ignore_ascii_case(body.model)
+                    && body.validates(&file.extension())
             });
-            let fixture = body.fixtures.iter().all(|name| {
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../fixtures/raw")
-                    .join(name)
-                    .is_file()
-            });
+            let fixtures = !body.fixtures.is_empty()
+                && body.fixtures.iter().all(|name| {
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../fixtures/raw")
+                        .join(name)
+                        .is_file()
+                });
             assert!(
-                listed || fixture,
-                "{} {} has neither a corpus file nor a fixture",
+                pinned || fixtures,
+                "{} {} has neither a fixture nor a pinned corpus file",
                 body.make,
                 body.model
             );
@@ -769,6 +1062,7 @@ mod tests {
             expect: "unsupported".into(),
             reason: Some("sRAW".into()),
             preview: true,
+            develop: None,
         };
         let refused = json!({ "tier": "unsupported", "reason": "Canon sRAW and mRAW" });
         assert!(problems(&file, &refused).is_empty());
@@ -799,6 +1093,53 @@ mod tests {
             "bin": { "mean": [f64::NAN, 0.1, 0.1], "non_finite": 4 }
         });
         assert_eq!(problems(&file, &nan).len(), 2);
+    }
+
+    #[test]
+    fn a_develop_other_than_its_pin_is_a_problem() {
+        let pin = json!({ "process": 4, "dimensions": [6, 4], "checksum": "00000000000000AB" });
+        let file = CorpusFile {
+            maker: "Canon".into(),
+            model: "EOS 6D".into(),
+            path: "x.cr2".into(),
+            size: 1,
+            sha256: "0".repeat(64),
+            license: "CC0 1.0".into(),
+            expect: "validated".into(),
+            reason: None,
+            preview: true,
+            develop: Some(DevelopPin::from_json(&pin).unwrap()),
+        };
+        let result = |dimensions: [u32; 2], checksum: &str| {
+            json!({
+                "tier": "validated",
+                "preview": [1, 1],
+                "develop": { "dimensions": dimensions, "checksum": checksum },
+                "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
+            })
+        };
+        assert!(problems(&file, &result([6, 4], "00000000000000ab")).is_empty());
+        assert_eq!(
+            problems(&file, &result([6, 4], "00000000000000ac")).len(),
+            1
+        );
+        assert_eq!(
+            problems(&file, &result([4, 6], "00000000000000ab")).len(),
+            1
+        );
+        let undeveloped = json!({
+            "tier": "validated",
+            "preview": [1, 1],
+            "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
+        });
+        assert_eq!(problems(&file, &undeveloped).len(), 1);
+        for wrong in [
+            json!({ "process": 5, "dimensions": [6, 4], "checksum": "00000000000000ab" }),
+            json!({ "process": 4, "dimensions": [6], "checksum": "00000000000000ab" }),
+            json!({ "process": 4, "dimensions": [6, 4], "checksum": "ab" }),
+        ] {
+            assert!(DevelopPin::from_json(&wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

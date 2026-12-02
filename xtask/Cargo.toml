@@ -8,6 +8,7 @@ publish.workspace = true
 camera-profiles = { path = "../crates/camera-profiles" }
 catalog-sqlite = { path = "../crates/catalog-sqlite" }
 develop-settings = { path = "../crates/develop-settings" }
+image-domain = { path = "../crates/image-domain" }
 lightroom-import = { path = "../crates/lightroom-import" }
 raw-loader = { path = "../crates/raw-loader" }
 image.workspace = true

@@ -52,11 +52,36 @@ whose in-file distortion polynomial the loader applies) and Canon Bayer CR2
 They do not establish broad camera compatibility or production RAW quality.
 
 All but the CRW and the iPhone DNG are fixtures of the validated bodies
-(`raw_loader::VALIDATED_BODIES`, #275). The Canon CR2 frames are the
+(`raw_loader::VALIDATED_BODIES`, #275).
+
+A body is validated in one of two ways, and a test
+(`the_manifest_is_cc0_pinned_and_covers_every_validated_body` in
+`xtask/src/raw_corpus.rs`) fails if one has neither:
+
+- **An in-repo fixture**, listed here and in `SHA256SUMS`, whose develop is
+  pinned in `crates/raw-loader/tests/raw_loader.rs` and so checked by
+  `cargo test`. Used for the first bodies and for anything the tests need
+  offline.
+- **A pinned corpus entry** (#281): a CC0 file in `xtask/raw-corpus.json`
+  with `"expect": "validated"` and a `develop` pin (process 4, developed
+  dimensions and FNV-1a checksum), kept out of git and checked by
+  `cargo xtask raw-corpus`, which fails on a pin mismatch. The Canon EOS-1D
+  Mark III, 20D, 30D, 5D Mark III and 6D (CR2) and the Fujifilm X-Pro1,
+  XF10 and GFX 50S (RAF) are validated this way, so their roughly 200 MB of
+  samples do not grow the repository.
+
+The corpus identifies a file by its sha256, not its URL. Each entry records
+its RawDB path and licence (only `CC0 1.0` is accepted), and the runner tries
+mirrors first, each holding files as `{base}/{sha256}.{ext}` (the cache's own
+layout): `--source BASE` (repeatable), then `$PWL_RAW_CORPUS_SOURCE`
+(whitespace-separated), then the manifest's `mirrors`, then RawDB. A future
+CC0 samples repository (for example GitHub release assets) only needs its base
+URL added to `mirrors`. A mirror must hold the same CC0 bytes; anything else
+fails the sha256 check. The Canon CR2 frames are the
 sensor crop the file records, the camera JPEG's image area (5D Mark II 168,56
 5616x3744; 5D 100,39 4368x2912); Canon's in-file lens data is not read.
 
-The Canon EOS 10D CRW (ISO 200, 3088x2056 developed) is the one fixture of the
+The Canon EOS 10D CRW (ISO 200, f/5.9, 1/91 s, 24 mm, 3088x2056 developed) is the one fixture of the
 **Opens** tier: a camera rawler decodes as a Bayer mosaic that develops fully
 with rawler's colour matrix and no in-file lens corrections (Canon's are not
 read; of the makers whose are, only Fujifilm's apply to bodies that are not

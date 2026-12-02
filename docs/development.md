@@ -38,13 +38,19 @@ committing them. It downloads each file once into
 `~/Library/Caches/pwl-raw-corpus` (or `$PWL_RAW_CORPUS_CACHE`; `--cache DIR`),
 verifies its sha256, and for each file reports the tier, the preview size,
 the decode time and a binned develop's mean, failing if a tier or refusal
-differs from the manifest's `expect`. `--also LIST` adds local files (one
+differs from the manifest's `expect` or a `validated` entry's full
+process-4 develop differs from its `develop` pin (dimensions and checksum). `--also LIST` adds local files (one
 path per line, relative to the list; never copied or uploaded) for the same
 report, failing on an error other than a clean refusal, `--only TEXT`
 filters by name, `--offline` uses the cache alone, and the JSON summary goes
-to `target/raw-corpus/summary.json` (`--out FILE`). Only CC0 files belong in
-the manifest; a body is promoted to Validated by committing one of them as a
-fixture with a pinned develop.
+to `target/raw-corpus/summary.json` (`--out FILE`). Files are fetched by sha256 from
+mirrors first (`--source BASE`, repeatable, then `$PWL_RAW_CORPUS_SOURCE`,
+then the manifest's `mirrors`; each holds `{base}/{sha256}.{ext}`), then
+from RawDB, waiting out a rate limit's `Retry-After` for up to 15 minutes.
+Only CC0 files belong in the manifest; a body is promoted to Validated
+either by committing one as a fixture with a pinned develop, or by pinning
+its corpus entry's develop (#281). A cold run downloads 23 files (430 MB);
+a cached one takes about 25 s.
 
 `photo-workflow-desktop --commands` prints every command (id, label, menu,
 keys and parameters) as JSON; see [Desktop

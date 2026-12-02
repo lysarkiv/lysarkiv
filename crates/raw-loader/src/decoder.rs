@@ -148,6 +148,11 @@ impl RawDecoder {
                 .or(exif.recommended_exposure_index)
                 .filter(|iso| *iso > 0)
         });
+        let iso = iso.or_else(|| {
+            maker
+                .exposure(source.buf())
+                .and_then(|exposure| exposure.iso)
+        });
 
         let width = u32::try_from(raw.width).map_err(|_| DomainError::DimensionsTooLarge)?;
         let height = u32::try_from(raw.height).map_err(|_| DomainError::DimensionsTooLarge)?;

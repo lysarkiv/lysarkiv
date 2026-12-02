@@ -70,7 +70,9 @@ use crate::thumbnail::ThumbnailStore;
 ///   embedded IPTC/XMP and an existing `.xmp` sidecar.
 /// - 4: a Canon CRW's capture time and orientation, from its CIFF heap
 ///   (#275).
-pub const EXTRACTOR_VERSION: u32 = 4;
+/// - 5: a Canon CRW's ISO, aperture, shutter speed and focal length, from
+///   its CIFF `ShotInfo` (#281).
+pub const EXTRACTOR_VERSION: u32 = 5;
 /// Bumped when the decoder opens files it refused before. Unsupported
 /// photos indexed before the catalog first saw this version are read again
 /// once, when a scan next finds them online.

@@ -80,6 +80,28 @@ impl ExposureTime {
     pub fn seconds(self) -> f64 {
         f64::from(self.numerator) / f64::from(self.denominator)
     }
+
+    /// `seconds` as a camera writes it: 1/n below a third of a second,
+    /// else tenths. `None` unless positive and finite.
+    pub(crate) fn from_seconds(seconds: f64) -> Option<Self> {
+        if !(seconds.is_finite() && seconds > 0.0) || seconds > f64::from(u32::MAX / 10) {
+            return None;
+        }
+        let (numerator, denominator) = if seconds < 0.3 {
+            (1, (1.0 / seconds).round().min(f64::from(u32::MAX)) as u32)
+        } else {
+            let tenths = (seconds * 10.0).round() as u32;
+            if tenths.is_multiple_of(10) {
+                (tenths / 10, 1)
+            } else {
+                (tenths, 10)
+            }
+        };
+        (denominator > 0).then_some(Self {
+            numerator,
+            denominator,
+        })
+    }
 }
 
 /// The embedded camera preview, decoded to packed RGB8 in **stored**
@@ -192,6 +214,14 @@ fn inspect_source(
     }
     if !exif_orientation && let Some(orientation) = maker.orientation(source.buf()) {
         capture.orientation = orientation;
+    }
+    if let Some(exposure) = maker.exposure(source.buf()) {
+        capture.iso = capture.iso.or(exposure.iso);
+        capture.f_number = capture.f_number.or(exposure.f_number);
+        capture.exposure_time = capture
+            .exposure_time
+            .or_else(|| exposure.exposure_time.and_then(ExposureTime::from_seconds));
+        capture.focal_length_mm = capture.focal_length_mm.or(exposure.focal_length_mm);
     }
     capture.in_camera_aspect = maker.in_camera_aspect(source.buf());
     capture.dynamic_range = maker.as_shot_dynamic_range(source.buf());
@@ -329,4 +359,24 @@ pub(crate) fn contain_panic<T>(path: &Path, work: impl FnOnce() -> T) -> Result<
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExposureTime;
+
+    #[test]
+    fn seconds_read_as_a_camera_writes_them() {
+        let time = |seconds| {
+            ExposureTime::from_seconds(seconds).map(|time| (time.numerator, time.denominator))
+        };
+        assert_eq!(time(2_f64.powf(-6.5)), Some((1, 91)));
+        assert_eq!(time(1.0 / 4000.0), Some((1, 4000)));
+        assert_eq!(time(0.5), Some((5, 10)));
+        assert_eq!(time(2.0), Some((2, 1)));
+        assert_eq!(time(1.6), Some((16, 10)));
+        for nothing in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e12] {
+            assert_eq!(time(nothing), None);
+        }
+    }
 }

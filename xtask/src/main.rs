@@ -74,14 +74,18 @@ Commands:
       --only tiers runs only the support tiers step (#275): an Opens-tier
       camera's Info note and develop, and a Validated CR2's.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
+             [--source BASE]...
       Check every camera in the RAW corpus (#275): the CC0 files listed in
-      xtask/raw-corpus.json, downloaded from the DNGLab RawDB by SHA-256
-      into ~/Library/Caches/pwl-raw-corpus (or --cache DIR, or
+      xtask/raw-corpus.json, downloaded by SHA-256 from each --source BASE,
+      $PWL_RAW_CORPUS_SOURCE and the manifest's mirrors (as
+      BASE/SHA256.EXT), then the DNGLab RawDB, into
+      ~/Library/Caches/pwl-raw-corpus (or --cache DIR, or
       $PWL_RAW_CORPUS_CACHE), never into the repository. Each file is
       inspected (metadata and embedded preview), decoded and binned (a
       coarse scene-linear develop), and its tier (validated, opens or
       unsupported with the reason) is compared with the one the manifest
-      expects. --also LIST adds local files (one path per line, relative to
+      expects; a validated body's pinned process-4 develop (#281) must
+      match its dimensions and checksum. --also LIST adds local files (one path per line, relative to
       the list; only read, and failing only on an error rather than a clean
       refusal), --only keeps the corpus files whose maker, model or
       path contains TEXT, --offline uses the cache alone. Prints a line per

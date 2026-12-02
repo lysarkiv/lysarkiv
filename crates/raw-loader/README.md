@@ -22,9 +22,10 @@ new hard-coded list of three or more extensions (silenced with a
 and is the one place maker-specific readers are dispatched from: the
 Fujifilm FujiIFD (aspect, lens profile, dynamic range, film simulation), the
 Nikon MakerNote (distortion, Picture Control, High Efficiency and film-scan
-refusals), Canon's CRW embedded JPEG, capture time and orientation
-(`crw.rs`, from the CIFF heap's `JpgFromRaw`, `TimeStamp` and `ImageInfo`
-rotation; rawler exposes no CRW preview or EXIF) and Sigma's X3F refusal. `Other` makes use rawler alone.
+refusals), Canon's CRW embedded JPEG, capture time, orientation and
+exposure (`crw.rs`, from the CIFF heap's `JpgFromRaw`, `TimeStamp`,
+`ImageInfo` rotation, `ShotInfo` and `FocalLength`; rawler exposes no CRW
+preview or EXIF) and Sigma's X3F refusal. `Other` makes use rawler alone.
 In-file lens data reaches a body only when it is Validated, or its maker
 `trusts_lens_data_for_all_bodies()`: Fujifilm, whose FujiIFD profiles were
 applied to every RAF before the tiers and still are. Nikon's distortion is
@@ -33,9 +34,12 @@ the image area each record was checked at) is kept equal to the Nikon
 entries of `VALIDATED_BODIES` by a test.
 
 `support.rs` holds the tiers. **Validated** bodies (`VALIDATED_BODIES`) each
-have a pinned CC0 fixture and develop checksum in `tests/raw_loader.rs`, and a
-test fails if a body's fixture is missing from `fixtures/raw/SHA256SUMS`. A
-body is validated only in its fixtures' format and never for a LinearRaw
+have a pinned CC0 reference develop in one format: either a fixture in
+`fixtures/raw` with its develop checksum in `tests/raw_loader.rs` (a test
+fails if it is missing from `fixtures/raw/SHA256SUMS`), or, keeping larger
+samples out of git, a RAW-corpus entry in `xtask/raw-corpus.json` with a
+`develop` pin that `cargo xtask raw-corpus` checks (#281). An xtask test
+fails if a body has neither. A body is validated only in its format and never for a LinearRaw
 frame (`camera_tier(make, model, format)`), so a Z 50 or 5D Mark II DNG
 opens and gets no maker-note lens corrections. No body is validated on a
 DNG (a test holds that), which lets the catalog's make, model and format

@@ -1,7 +1,7 @@
 //! Canon CRW (CIFF) reads `rawler` 0.7.2 lacks (#275): the embedded JPEG
 //! the camera wrote beside the raw data (`JpgFromRaw`, tag `0x2007` in the
-//! root heap), for the Library's thumbnail, and the capture time and
-//! orientation the camera recorded. `rawler`'s CRW decoder exposes no
+//! root heap), for the Library's thumbnail, and the capture time,
+//! orientation and exposure the camera recorded. `rawler`'s CRW decoder exposes no
 //! preview and no EXIF, so without this a CRW shows an empty tile, has no
 //! capture date, and a portrait frame shows on its side.
 //!
@@ -10,11 +10,17 @@
 //! the file. A heap's last four bytes are the offset of its table: a `u16`
 //! entry count, then ten-byte entries of tag (`u16`), size and offset
 //! (`u32`s, relative to the heap's start). A tag whose top two bits are
-//! clear keeps its data in the heap; bits 11 to 13 are its type, and types
-//! `0x2800` and `0x3000` are heaps themselves. The `ImageProps` heap
-//! (`0x300a`) holds `ImageInfo` (`0x1810`: `i32`s, the fourth the rotation
-//! in degrees) and `TimeStamp` (`0x180e`: `u32`s, the first the capture time
-//! in seconds since 1970, the camera's clock read as UTC).
+//! clear keeps its data in the heap, and one whose top bits are `01` keeps
+//! up to eight bytes in place of the size and offset; bits 11 to 13 are its
+//! type, and types `0x2800` and `0x3000` are heaps themselves. The
+//! `ImageProps` heap (`0x300a`) holds `ImageInfo` (`0x1810`: `i32`s, the
+//! fourth the rotation in degrees) and `TimeStamp` (`0x180e`: `u32`s, the
+//! first the capture time in seconds since 1970, the camera's clock read as
+//! UTC). The `ExifInformation` heap (`0x300b`) holds `ShotInfo` (`0x102a`:
+//! `i16`s in Canon's APEX units: ISO, aperture and shutter speed),
+//! `FocalLength` (`0x5029`, kept in its entry: `u16`s, the second in focal
+//! units) and `CameraSettings` (`0x102d`: `i16`s, the 26th the focal units
+//! per mm), as in a CR2's maker note.
 
 use crate::metadata::ExifOrientation;
 
@@ -22,7 +28,12 @@ const SIGNATURE: &[u8] = b"HEAPCCDR";
 const JPG_FROM_RAW: u16 = 0x2007;
 const IMAGE_INFO: u16 = 0x1810;
 const TIME_STAMP: u16 = 0x180e;
+const SHOT_INFO: u16 = 0x102a;
+const FOCAL_LENGTH: u16 = 0x1029;
+const CAMERA_SETTINGS: u16 = 0x102d;
 const LOCATION_BITS: u16 = 0xc000;
+/// Location bits saying the data is the entry's own eight bytes.
+const IN_RECORD: u16 = 0x4000;
 const TYPE_BITS: u16 = 0x3800;
 const HEAP_TYPES: [u16; 2] = [0x2800, 0x3000];
 /// How deep heaps are followed; Canon's files nest three levels.
@@ -63,6 +74,71 @@ pub(crate) fn orientation(file: &[u8]) -> Option<ExifOrientation> {
         270 | -90 => Some(ExifOrientation::Rotate270Cw),
         _ => None,
     }
+}
+
+/// The exposure the camera recorded in a CRW's `ShotInfo`, as ExifTool
+/// reads it. Each field is `None` when the file records none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Exposure {
+    pub(crate) iso: Option<u32>,
+    pub(crate) f_number: Option<f32>,
+    /// Seconds.
+    pub(crate) exposure_time: Option<f64>,
+    pub(crate) focal_length_mm: Option<f32>,
+}
+
+/// The exposure the camera recorded, `None` unless the file is a CRW with
+/// a `ShotInfo`.
+pub(crate) fn exposure(file: &[u8]) -> Option<Exposure> {
+    let root = Heap::root(file)?;
+    let shot = root.find(SHOT_INFO, 0)?;
+    let value = |index: usize| {
+        root.u16_at(shot, index * 2)
+            .map(|value| value as i16)
+            .filter(|value| *value != 0)
+    };
+    // `BaseISO` times `AutoISO`, ExifTool's composite ISO.
+    let iso = value(2).map(|base| {
+        let auto = value(1).map_or(1.0, |auto| 2_f64.powf(f64::from(auto) / 32.0));
+        (100.0 / 32.0 * 2_f64.powf(f64::from(base) / 32.0) * auto).round() as u32
+    });
+    // The actual aperture and time, else the ones the meter aimed for.
+    let f_number = value(21)
+        .or_else(|| value(4))
+        .map(|aperture| 2_f64.powf(canon_ev(aperture) / 2.0) as f32);
+    let exposure_time = value(22)
+        .or_else(|| value(5))
+        .map(|time| 2_f64.powf(-canon_ev(time)));
+    let focal_length_mm = root.find(FOCAL_LENGTH, 0).and_then(|focal| {
+        let length = root.u16_at(focal, 2).filter(|length| *length > 0)?;
+        let units = root
+            .find(CAMERA_SETTINGS, 0)
+            .and_then(|settings| root.u16_at(settings, 25 * 2))
+            .filter(|units| *units > 0)
+            .unwrap_or(1);
+        Some(f32::from(length) / f32::from(units))
+    });
+    Some(Exposure {
+        iso: iso.filter(|iso| *iso > 0),
+        f_number: f_number.filter(|f| f.is_finite() && *f > 0.0),
+        exposure_time: exposure_time.filter(|t| t.is_finite() && *t > 0.0),
+        focal_length_mm,
+    })
+}
+
+/// A Canon APEX value in stops: 32 a stop, with `0x0c` and `0x14` in the
+/// low five bits meaning one and two thirds.
+fn canon_ev(value: i16) -> f64 {
+    let sign = if value < 0 { -1.0 } else { 1.0 };
+    let value = i32::from(value).abs();
+    let fraction = value & 0x1f;
+    let whole = f64::from(value - fraction);
+    let fraction = match fraction {
+        0x0c => 32.0 / 3.0,
+        0x14 => 64.0 / 3.0,
+        other => f64::from(other),
+    };
+    sign * (whole + fraction) / 32.0
 }
 
 /// One CIFF heap and the file's byte order.
@@ -107,8 +183,8 @@ impl<'a> Heap<'a> {
         })
     }
 
-    /// Each entry's tag and, when it is kept in this heap and lies inside
-    /// it, its data.
+    /// Each entry's tag, without its location bits, and, when it is kept
+    /// in this heap or in the entry itself and lies inside it, its data.
     fn entries(self) -> impl Iterator<Item = (u16, Option<&'a [u8]>)> {
         let bytes = self.bytes;
         let table = bytes
@@ -122,14 +198,16 @@ impl<'a> Heap<'a> {
         (0..count).map_while(move |index| {
             let entry = table?.checked_add(2)?.checked_add(index * 10)?;
             let tag = self.u16_at(bytes, entry)?;
-            let data = (tag & LOCATION_BITS == 0)
-                .then(|| {
+            let data = match tag & LOCATION_BITS {
+                0 => (|| {
                     let size = self.u32_at(bytes, entry + 2)? as usize;
                     let offset = self.u32_at(bytes, entry + 6)? as usize;
                     bytes.get(offset..offset.checked_add(size)?)
-                })
-                .flatten();
-            Some((tag, data))
+                })(),
+                IN_RECORD => bytes.get(entry + 2..entry + 10),
+                _ => None,
+            };
+            Some((tag & !LOCATION_BITS, data))
         })
     }
 
@@ -206,6 +284,12 @@ mod tests {
         let mut table = (entries.len() as u16).to_le_bytes().to_vec();
         for (tag, data) in entries {
             table.extend_from_slice(&tag.to_le_bytes());
+            if tag & LOCATION_BITS == IN_RECORD {
+                let mut record = [0; 8];
+                record[..data.len()].copy_from_slice(data);
+                table.extend_from_slice(&record);
+                continue;
+            }
             table.extend_from_slice(&(data.len() as u32).to_le_bytes());
             table.extend_from_slice(&(heap.len() as u32).to_le_bytes());
             heap.extend_from_slice(data);
@@ -247,6 +331,56 @@ mod tests {
         assert_eq!(capture_time(&image_props(0, 0)), None);
         let flat = ciff(&[(0x2005, b"raw data")]);
         assert_eq!((capture_time(&flat), orientation(&flat)), (None, None));
+    }
+
+    #[test]
+    fn exposure_comes_from_shot_info_and_focal_length() {
+        // The EOS 10D fixture's values: ISO 200, f/5.9 (aimed at f/5.6),
+        // 1/91 s and 24 mm.
+        let mut shot = [0_i16; 33];
+        shot[..7].copy_from_slice(&[66, 0, 192, 212, 159, 208, 32]);
+        shot[21] = 164;
+        shot[22] = 208;
+        let shot: Vec<u8> = shot.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let focal: Vec<u8> = [0_u16, 24, 914, 610]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let information = heap(&[(SHOT_INFO, &shot), (IN_RECORD | FOCAL_LENGTH, &focal)]);
+        let file = ciff(&[(0x2005, b"raw data"), (0x300b, &information)]);
+        let read = exposure(&file).unwrap();
+        assert_eq!(read.iso, Some(200));
+        assert!((read.f_number.unwrap() - 5.9).abs() < 0.01);
+        assert!((1.0 / read.exposure_time.unwrap() - 90.5).abs() < 0.1);
+        assert_eq!(read.focal_length_mm, Some(24.0));
+
+        // Auto ISO doubles the base; thirds of a stop; focal units.
+        let mut shot = [0_i16; 23];
+        shot[1] = 32;
+        shot[2] = 160;
+        shot[4] = 0x4c;
+        shot[5] = 0x74;
+        let shot: Vec<u8> = shot.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let focal: Vec<u8> = [0_u16, 2160, 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut settings = vec![0_u8; 52];
+        settings[50..].copy_from_slice(&32_u16.to_le_bytes());
+        let information = heap(&[
+            (SHOT_INFO, &shot),
+            (IN_RECORD | FOCAL_LENGTH, &focal),
+            (CAMERA_SETTINGS, &settings),
+        ]);
+        let file = ciff(&[(0x300b, &information)]);
+        let read = exposure(&file).unwrap();
+        assert_eq!(read.iso, Some(200));
+        assert!((read.f_number.unwrap() - 2_f32.powf(7.0 / 6.0)).abs() < 1e-4);
+        assert!((read.exposure_time.unwrap() - 2_f64.powf(-11.0 / 3.0)).abs() < 1e-9);
+        assert_eq!(read.focal_length_mm, Some(67.5));
+
+        assert_eq!(exposure(&image_props(1, 0)), None);
+        assert_eq!(exposure(b"II*\0 not a CRW"), None);
     }
 
     #[test]

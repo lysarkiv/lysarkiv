@@ -1,5 +1,6 @@
 {
   "source": "DNGLab RawDB, https://rawdb.dnglab.org (CC0 1.0 files only)",
+  "mirrors": [],
   "files": [
     {
       "maker": "Canon",
@@ -64,7 +65,12 @@
       "size": 14312777,
       "sha256": "860b5c9791548db8081823e3852c436a439e648ea863b0def05e99aac6e9e726",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [3888, 2592],
+        "checksum": "dcfe50acd9b30914"
+      }
     },
     {
       "maker": "Canon",
@@ -91,7 +97,12 @@
       "size": 7489116,
       "sha256": "db78660d48589130d99e0bc621424851eb0f84df052634fb5bc89c7a02fe7033",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [3504, 2336],
+        "checksum": "7338669cad933f05"
+      }
     },
     {
       "maker": "Canon",
@@ -100,7 +111,12 @@
       "size": 9254110,
       "sha256": "fb216f8df8d7abca4eb9d9f8dc594c1d2b69d0a6369fb8b4107743343c37144f",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [3504, 2336],
+        "checksum": "a3ea3b0f55953699"
+      }
     },
     {
       "maker": "Canon",
@@ -109,7 +125,12 @@
       "size": 25965009,
       "sha256": "ec069b178b9383d80c72f8cdc1b79bd54ca451e7c20793b109d8ad73bef6bdf6",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [5760, 3840],
+        "checksum": "d214ebcd244b192f"
+      }
     },
     {
       "maker": "Canon",
@@ -128,7 +149,12 @@
       "size": 23207438,
       "sha256": "360842779d08fe4805b4a2fe4979f06fdc6da982c85c3acb181f25bcf4c9f536",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [5472, 3648],
+        "checksum": "16cc6005115d95cd"
+      }
     },
     {
       "maker": "Canon",
@@ -155,7 +181,12 @@
       "size": 26146816,
       "sha256": "0b1046c299d9eb222a8f003bd047f2a34f507da0d1704ac32cefbc82f799d121",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [4896, 3264],
+        "checksum": "314bb71e4aeaf261"
+      }
     },
     {
       "maker": "Fujifilm",
@@ -164,7 +195,12 @@
       "size": 42982912,
       "sha256": "0486676fdbbdc7f3f4c63cd45aa76581cbc1316f4c9baef8781bced0fbc137db",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [6000, 4000],
+        "checksum": "b72c2d5b4a6d7343"
+      }
     },
     {
       "maker": "Fujifilm",
@@ -173,7 +209,12 @@
       "size": 50106976,
       "sha256": "a7124d13910e0241a6b035154bc1fcdb7be4439371d043b1e1950a0251feb51e",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "validated",
+      "develop": {
+        "process": 4,
+        "dimensions": [8256, 6192],
+        "checksum": "e9f5f1dc5d55553d"
+      }
     },
     {
       "maker": "Nikon",

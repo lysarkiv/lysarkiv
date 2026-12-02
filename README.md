@@ -38,8 +38,9 @@ Nikon NEF, Fujifilm RAF, Pentax PEF, Sony ARW, Olympus ORF, Panasonic RW2,
 DNG and others (the desktop app's and `pwl render`'s `--help` list every
 extension). Each camera has a support tier:
 
-- **Validated**: the camera has a pinned reference file and develop in the
-  test suite, in that file's format, and gets the lens corrections its maker
+- **Validated**: the camera has a pinned CC0 reference file and develop,
+  in that file's format, checked by the test suite or by the RAW corpus
+  (`cargo xtask raw-corpus`), and gets the lens corrections its maker
   records in the file where the app reads them (Fujifilm and Nikon; Canon's
   are not read yet). The same camera's DNG, converted or demosaiced, opens.
 - **Opens**: any other camera or format whose file decodes to a colour
@@ -56,19 +57,27 @@ extension). Each camera has a support tier:
   film scans saved as NEF, Canon sRAW and mRAW, floating-point (HDR merge)
   DNGs and frames over 500 megapixels (#285), and High Efficiency NEFs.
 
-Canon CRW files have no EXIF that rawler reads; their capture time and
-orientation come from the CRW's own (CIFF) records, so portrait frames
-stand upright and sort by date. Exposure settings (ISO, aperture, shutter)
-are not read from CRWs yet (#281).
+Canon CRW files have no EXIF that rawler reads; their capture time,
+orientation and exposure (ISO, aperture, shutter speed and focal length)
+come from the CRW's own (CIFF) records, so portrait frames stand upright,
+sort by date and show their settings in Info.
 
 These cameras are validated:
 
 | Camera | File | Sensor |
 |---|---|---|
+| Canon EOS-1D Mark III | CR2 | Bayer, APS-H |
+| Canon EOS 20D | CR2 | Bayer, APS-C |
+| Canon EOS 30D | CR2 | Bayer, APS-C |
 | Canon EOS 5D | CR2 | Bayer, full frame |
 | Canon EOS 5D Mark II | CR2 | Bayer, full frame |
+| Canon EOS 5D Mark III | CR2 | Bayer, full frame |
+| Canon EOS 6D | CR2 | Bayer, full frame |
 | Fujifilm GFX 50R | RAF | Bayer, medium format |
+| Fujifilm GFX 50S | RAF | Bayer, medium format |
+| Fujifilm X-Pro1 | RAF | X-Trans |
 | Fujifilm X-Pro2 | RAF | X-Trans |
+| Fujifilm XF10 | RAF | Bayer, APS-C |
 | Nikon Z 50 | NEF (12- and 14-bit lossless) | Bayer, DX |
 | Pentax K10D | PEF | Bayer |
 
