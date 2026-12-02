@@ -5,6 +5,7 @@
 
 use crate::details::tiff::{Ifd, Tiff};
 use crate::inspect::EmbeddedPreview;
+use crate::metadata::ExifOrientation;
 use image_domain::Dimensions;
 
 const SUB_IFDS: u16 = 0x014a;
@@ -17,20 +18,31 @@ const STRIP_OFFSETS: u16 = 0x0111;
 const SAMPLES_PER_PIXEL: u16 = 0x0115;
 const STRIP_BYTE_COUNTS: u16 = 0x0117;
 const PLANAR_CONFIGURATION: u16 = 0x011c;
+const ORIENTATION: u16 = 0x0112;
 const RGB: i64 = 2;
 /// Larger images are not read: a preview does not need them.
 const MAX_SAMPLES: u64 = 200_000_000;
 
-/// The largest such image in IFD0 or its `SubIFDs`, `None` if there is
-/// none or it does not fit the file.
-pub(crate) fn largest(file: &[u8]) -> Option<EmbeddedPreview> {
+/// The largest such image in IFD0 or its `SubIFDs`, and its Orientation
+/// tag (its own, else IFD0's); `None` if there is no such image or it does
+/// not fit the file.
+pub(crate) fn largest(file: &[u8]) -> Option<(EmbeddedPreview, Option<ExifOrientation>)> {
     let tiff = Tiff::parse(file)?;
     let first = tiff.first_ifd()?;
+    let orientation = |ifd: &Ifd| {
+        let value = ifd.entry(ORIENTATION)?.int(0)?;
+        Some(ExifOrientation::from_exif(u16::try_from(value).ok()?))
+    };
+    let fallback = orientation(&first);
     std::iter::once(first)
         .chain(first.sub_ifds(SUB_IFDS))
-        .filter_map(|ifd| layout(&ifd))
-        .max_by_key(|layout| u64::from(layout.0.width()) * u64::from(layout.0.height()))
-        .and_then(|(dimensions, strips)| read(file, dimensions, &strips))
+        .filter_map(|ifd| Some((layout(&ifd)?, orientation(&ifd))))
+        .max_by_key(|((dimensions, _), _)| {
+            u64::from(dimensions.width()) * u64::from(dimensions.height())
+        })
+        .and_then(|((dimensions, strips), own)| {
+            Some((read(file, dimensions, &strips)?, own.or(fallback)))
+        })
 }
 
 /// An 8-bit chunky RGB uncompressed image's size and strips.
@@ -89,13 +101,23 @@ mod tests {
     /// A little-endian TIFF whose IFD0 is a `width`×`height` RGB image
     /// stored in two strips after the IFD.
     fn rgb_tiff(width: u32, height: u32, bits: u16, compression: u16) -> (Vec<u8>, Vec<u8>) {
+        rotated_rgb_tiff(width, height, bits, compression, None)
+    }
+
+    fn rotated_rgb_tiff(
+        width: u32,
+        height: u32,
+        bits: u16,
+        compression: u16,
+        orientation: Option<u16>,
+    ) -> (Vec<u8>, Vec<u8>) {
         let writer = Writer {
             little_endian: true,
         };
         let pixels: Vec<u8> = (0..width * height * 3).map(|value| value as u8).collect();
         let half = pixels.len() / 2;
         let start = 2048_u32;
-        let fields = vec![
+        let mut fields = vec![
             writer.field_u32(WIDTH, width),
             writer.field_u32(HEIGHT, height),
             writer.field_u16(BITS_PER_SAMPLE, &[bits, bits, bits]),
@@ -111,6 +133,9 @@ mod tests {
                 &[half as u16, (pixels.len() - half) as u16],
             ),
         ];
+        if let Some(orientation) = orientation {
+            fields.push(writer.field_u16(ORIENTATION, &[orientation]));
+        }
         let mut file = writer.tiff(fields);
         file.resize(start as usize, 0);
         file.extend_from_slice(&pixels);
@@ -120,9 +145,18 @@ mod tests {
     #[test]
     fn an_rgb_strip_image_is_read() {
         let (file, pixels) = rgb_tiff(6, 4, 8, 1);
-        let preview = largest(&file).expect("a preview");
+        let (preview, orientation) = largest(&file).expect("a preview");
         assert_eq!(preview.dimensions(), Dimensions::new(6, 4).unwrap());
         assert_eq!(preview.rgb8(), &pixels[..]);
+        assert_eq!(orientation, None);
+    }
+
+    #[test]
+    fn a_rotated_rgb_strip_image_keeps_its_orientation() {
+        let (file, _) = rotated_rgb_tiff(6, 4, 8, 1, Some(8));
+        let (preview, orientation) = largest(&file).expect("a preview");
+        assert_eq!(preview.dimensions(), Dimensions::new(6, 4).unwrap());
+        assert_eq!(orientation, Some(ExifOrientation::Rotate270Cw));
     }
 
     #[test]

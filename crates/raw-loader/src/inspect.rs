@@ -196,7 +196,9 @@ impl RawDecoder {
                 .unwrap_or(ExifOrientation::Normal);
             return Some((preview, orientation));
         }
-        let read = contain_panic(path, || {
+        // rawler's Orientation is kept even when it has no preview: the
+        // picture may then be the RGB strip image read below.
+        let (preview, orientation) = contain_panic(path, || {
             let decoder = rawler::get_decoder(&source).ok()?;
             let params = RawDecodeParams::default();
             let orientation = decoder
@@ -204,19 +206,22 @@ impl RawDecoder {
                 .ok()
                 .and_then(|metadata| metadata.exif.orientation)
                 .map(ExifOrientation::from_exif);
-            let preview = embedded_preview(decoder.as_ref(), &source, &params)?;
-            Some((preview, orientation))
+            Some((
+                embedded_preview(decoder.as_ref(), &source, &params),
+                orientation,
+            ))
         })
         .ok()
-        .flatten();
-        let (preview, orientation) = match read {
-            Some(read) => read,
-            None => (
-                contain_panic(path, || crate::rgb_tiff::largest(source.buf()))
+        .flatten()
+        .unwrap_or((None, None));
+        let (preview, orientation) = match preview {
+            Some(preview) => (preview, orientation),
+            None => {
+                let (preview, own) = contain_panic(path, || crate::rgb_tiff::largest(source.buf()))
                     .ok()
-                    .flatten()?,
-                None,
-            ),
+                    .flatten()?;
+                (preview, own.or(orientation))
+            }
         };
         let orientation = orientation
             .or_else(|| maker.orientation(source.buf()))

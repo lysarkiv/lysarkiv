@@ -1214,6 +1214,25 @@ fn a_refused_film_scan_still_has_a_preview() {
 }
 
 #[test]
+fn a_rotated_film_scan_preview_keeps_its_orientation() {
+    let scan = raw_loader::samples::rotated_film_scan_nef(
+        "Nikon",
+        "Nikon SUPER COOLSCAN 5000 ED",
+        12,
+        8,
+        6,
+    );
+    assert_refused("ROLL2_4.nef", &scan, "is a film scan");
+    let path = temp_path("rotated-preview", "ROLL2_4.nef");
+    fs::write(&path, &scan).expect("write");
+    let read = RawDecoder.unsupported_preview(&path);
+    fs::remove_file(&path).expect("cleanup");
+    let (preview, orientation) = read.expect("a preview");
+    assert_eq!(preview.dimensions(), Dimensions::new(12, 8).unwrap());
+    assert_eq!(orientation, ExifOrientation::Rotate90Cw);
+}
+
+#[test]
 fn unsupported_extension_is_rejected_before_reading_content() {
     let path = temp_path("unsupported", "not-raw.txt");
     fs::write(&path, b"not a raw file").expect("write unsupported file");
