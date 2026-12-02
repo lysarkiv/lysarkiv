@@ -2930,3 +2930,40 @@ fn a_straightened_render_places_the_vignettes_through_the_framing_map() {
     }
     assert!(worst <= 1, "a straightened window differs by {worst}");
 }
+
+/// Without a chosen profile, process 14 renders a LinearRaw DNG through the
+/// profile its IFD0 embeds (#284): Apple's matrices and ProfileToneCurve.
+/// Process 13 renders it without one, as before, and a file that embeds
+/// none (the PEF) has none to bind.
+#[test]
+fn process_fourteen_binds_the_profile_a_dng_embeds() {
+    let Some(proraw) = fixture("apple-iphone-16-pro-max-proraw.dng") else {
+        return;
+    };
+    let Some(pef) = fixture(PEF) else {
+        return;
+    };
+    for process in [ProcessVersion::V13, ProcessVersion::V14] {
+        let edits = edits(process, 0.0);
+        assert_eq!(edits.profile, None);
+        let camera = RawDecoder.decode(&proraw).expect("decodes");
+        let embedded = camera.metadata().embedded_profile.expect("embeds one");
+        assert_eq!(embedded.profile().name(), "Apple Embedded Color Profile");
+        assert!(embedded.profile().parts().tone_curve.is_some());
+        let source =
+            MosaicSource::with_options(camera, source_options(&edits)).expect("ProRAW source");
+        let stage = render_core::profile_stage(&source, &edits);
+        match process {
+            ProcessVersion::V14 => {
+                let stage = stage.expect("binds the embedded profile");
+                assert_eq!(stage.profile, embedded);
+                assert_eq!(stage.gain, 1.0);
+            }
+            _ => assert_eq!(stage, None, "{process}"),
+        }
+        let camera = RawDecoder.decode(&pef).expect("decodes");
+        assert!(camera.metadata().embedded_profile.is_none());
+        let source = MosaicSource::with_options(camera, source_options(&edits)).expect("source");
+        assert_eq!(render_core::profile_stage(&source, &edits), None);
+    }
+}

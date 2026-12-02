@@ -1,10 +1,12 @@
 //! Project-owned camera metadata captured at decode time.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use image_domain::Dimensions;
+use image_domain::{Dimensions, ProcessVersion, ProfileRef, ProfileStage};
 
 use crate::dynamic_range::AsShotDynamicRange;
+use crate::gain_map::GainTableMap;
 use crate::lens::EmbeddedLensData;
 use crate::region::PixelRect;
 
@@ -47,6 +49,17 @@ pub struct CameraMetadata {
     /// in EV (#279); `None` for every other file. Applied in every process
     /// (see [`crate::BaselineExposure::from_ev`]).
     pub baseline_exposure: Option<f32>,
+    /// A LinearRaw DNG's `ProfileGainTableMap` (Apple ProRAW, #284); `None`
+    /// for every other file. Process 14 applies it
+    /// ([`crate::GainTableMapping::Embedded`]).
+    pub gain_table_map: Option<Arc<GainTableMap>>,
+    /// The camera profile a LinearRaw DNG embeds, when it has a
+    /// `ProfileToneCurve` (Apple ProRAW, #284): its IFD0 profile tags, with
+    /// the file's `AnalogBalance` folded into the colour matrices as the
+    /// develop folds it, and without `BaselineExposureOffset` (the develop's
+    /// baseline exposure includes it). `None` for every other file. Process
+    /// 14 renders with it while no camera profile is chosen.
+    pub embedded_profile: Option<ProfileRef>,
     /// The photo's identity from its own content (#265): a hash of the
     /// camera, the mosaic's size and samples spread over the decoded mosaic,
     /// before any correction. The same file, or a copy of it, gets the same
@@ -56,6 +69,21 @@ pub struct CameraMetadata {
 }
 
 impl CameraMetadata {
+    /// The profile the photo renders with when none is chosen (#284): from
+    /// process 14, the one its LinearRaw DNG embeds, bound to its camera
+    /// matrix and the white balance `multipliers`; else none.
+    pub fn embedded_profile_stage(
+        &self,
+        process: ProcessVersion,
+        camera_to_working: [[f64; 3]; 3],
+        multipliers: [f32; 3],
+    ) -> Option<ProfileStage> {
+        if !process.applies_dng_rendering() {
+            return None;
+        }
+        ProfileStage::bind(self.embedded_profile?, camera_to_working, multipliers)
+    }
+
     /// The grain's seed (#265): the fingerprint folded to 32 bits.
     pub const fn grain_seed(&self) -> u32 {
         (self.fingerprint ^ (self.fingerprint >> 32)) as u32

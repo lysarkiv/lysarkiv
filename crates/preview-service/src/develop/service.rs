@@ -129,6 +129,9 @@ pub struct OpenedImage {
     /// Whether the file has a usable lateral chromatic aberration profile,
     /// whatever the process and setting.
     pub has_chromatic_profile: bool,
+    /// Whether the source applies the DNG's ProfileGainTableMap (#284):
+    /// process 14 and later, LinearRaw DNGs that record one.
+    pub gain_map_applied: bool,
     /// The file's embedded lens distortion profile, under a process that
     /// corrects it (7 and later, #92); framing applies it while the
     /// geometry's profile corrections are on.
@@ -641,6 +644,7 @@ fn try_open_image(
         vignetting_corrected: source.corrects_vignetting(),
         chromatic_corrected: source.corrects_chromatic_aberration(),
         has_chromatic_profile: source.has_chromatic_profile(),
+        gain_map_applied: source.applies_gain_table_map(),
         lens: source.lens_distortion(),
         has_lens_profile: raw_loader::DistortionCorrection::Embedded
             .model(

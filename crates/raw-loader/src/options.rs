@@ -4,6 +4,7 @@ use image_domain::ProcessVersion;
 
 use crate::chromatic::ChromaticCorrection;
 use crate::dynamic_range::DynamicRangeCompensation;
+use crate::gain_map::GainTableMapping;
 use crate::highlights::HighlightMode;
 use crate::lens::{DistortionCorrection, VignettingCorrection};
 use crate::xtrans::XTransDemosaic;
@@ -27,6 +28,8 @@ pub struct DevelopOptions {
     /// photo with Profile corrections off develops with
     /// [`ChromaticCorrection::Off`] whatever its process.
     pub chromatic: ChromaticCorrection,
+    /// A LinearRaw DNG's `ProfileGainTableMap` (#284).
+    pub gain_table_map: GainTableMapping,
 }
 
 impl DevelopOptions {
@@ -42,6 +45,7 @@ impl DevelopOptions {
             distortion: DistortionCorrection::for_process(process),
             dynamic_range: DynamicRangeCompensation::for_process(process),
             chromatic: ChromaticCorrection::for_process(process),
+            gain_table_map: GainTableMapping::for_process(process),
         }
     }
 
@@ -71,6 +75,7 @@ impl DevelopOptions {
             distortion: DistortionCorrection::LATEST,
             dynamic_range: DynamicRangeCompensation::LATEST,
             chromatic: ChromaticCorrection::LATEST,
+            gain_table_map: GainTableMapping::LATEST,
         }
     }
 }
@@ -129,6 +134,27 @@ mod tests {
             },
             DevelopOptions::for_process(ProcessVersion::V12)
         );
+    }
+
+    #[test]
+    fn process_fourteen_adds_only_the_gain_table_map() {
+        let fourteen = DevelopOptions::for_process(ProcessVersion::V14);
+        assert_eq!(fourteen.gain_table_map, GainTableMapping::Embedded);
+        assert_eq!(
+            DevelopOptions {
+                gain_table_map: GainTableMapping::Off,
+                ..fourteen
+            },
+            DevelopOptions::for_process(ProcessVersion::V13)
+        );
+        for process in ProcessVersion::ALL {
+            if process < ProcessVersion::V14 {
+                assert_eq!(
+                    DevelopOptions::for_process(process).gain_table_map,
+                    GainTableMapping::Off
+                );
+            }
+        }
     }
 
     #[test]

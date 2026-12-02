@@ -596,7 +596,10 @@ impl SpatialLook {
             // Process 10's vignetting is in the final pass (#189).
             ProcessVersion::V9 | ProcessVersion::V10 => Some(Self::BASE_V9),
             // Processes 12 and 13 change only the develop (#167, #213).
-            ProcessVersion::V11 | ProcessVersion::V12 | ProcessVersion::V13 => Some(Self::BASE_V11),
+            ProcessVersion::V11
+            | ProcessVersion::V12
+            | ProcessVersion::V13
+            | ProcessVersion::V14 => Some(Self::BASE_V11),
         }
     }
 

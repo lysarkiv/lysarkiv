@@ -4473,6 +4473,7 @@ dependencies = [
 name = "raw-loader"
 version = "0.1.0"
 dependencies = [
+ "camera-profiles",
  "image",
  "image-domain",
  "photo-metadata",

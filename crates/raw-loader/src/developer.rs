@@ -72,6 +72,9 @@ impl RawDeveloper {
     /// With [`crate::VignettingCorrection::Embedded`] and a usable embedded
     /// profile, each pixel is then scaled by the vignetting gain at its
     /// position (see the `lens` module). With
+    /// [`crate::GainTableMapping::Embedded`] and a LinearRaw DNG that records
+    /// a `ProfileGainTableMap`, each pixel is then scaled by the map's gain
+    /// (#284). With
     /// [`crate::DynamicRangeCompensation::AsShot`] and a file recording DR
     /// 200 % or 400 %, each pixel then gets the baseline exposure and its
     /// highlight roll-off (see [`crate::BaselineExposure`]).
@@ -111,16 +114,30 @@ impl RawDeveloper {
         let vignetting = options
             .vignetting
             .gain(&camera.metadata().embedded_lens, dimensions);
-        let baseline = options.dynamic_range.baseline_for(camera.metadata());
-        if vignetting.is_none() && baseline.is_none() {
+        let gain_map = if camera.is_linear() {
+            options
+                .gain_table_map
+                .stage(camera, camera.linear_image()?.developed_rect())
+        } else {
+            None
+        };
+        let baseline = options
+            .dynamic_range
+            .baseline_for(camera.metadata())
+            .map(|baseline| match gain_map {
+                Some(_) => baseline.without_rolloff(),
+                None => baseline,
+            });
+        if vignetting.is_none() && gain_map.is_none() && baseline.is_none() {
             return Ok(developed);
         }
+        let frame = PixelRect::new(0, 0, dimensions.width(), dimensions.height());
         let mut pixels = developed.into_pixels();
         if let Some(vignetting) = vignetting {
-            vignetting.apply(
-                &mut pixels,
-                PixelRect::new(0, 0, dimensions.width(), dimensions.height()),
-            );
+            vignetting.apply(&mut pixels, frame);
+        }
+        if let Some(gain_map) = gain_map {
+            gain_map.apply(&mut pixels, frame);
         }
         if let Some(baseline) = baseline {
             baseline.apply(&mut pixels);

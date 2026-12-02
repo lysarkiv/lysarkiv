@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use image_domain::{CameraProfile, ProfileChoice, ProfileRef, ProfileStage};
+use image_domain::{CameraProfile, ProfileChoice, ProfileParts, ProfileRef, ProfileStage};
 use sha2::{Digest, Sha256};
 
 use crate::dcp::{self, DcpError, MAX_DCP_BYTES};
@@ -82,6 +82,8 @@ struct Library {
     /// Loaded files: path to hash, and the file's stamp when it was read.
     loaded: HashMap<PathBuf, (String, Stamp)>,
     by_hash: HashMap<String, (ProfileRef, PathBuf)>,
+    /// Profiles embedded in photos (#284), by the hash of their parts.
+    embedded: HashMap<String, ProfileRef>,
     interned_bytes: usize,
     resolved: HashMap<(ProfileChoice, String), (Instant, Option<Resolved>)>,
     /// Choices being resolved in the background for [`try_resolve`].
@@ -489,6 +491,31 @@ pub fn load(path: &Path) -> Result<(String, ProfileRef), LoadError> {
             .insert(hash.clone(), (interned, path.to_owned()));
         remember(library, &hash);
         Ok((hash.clone(), interned))
+    })
+}
+
+/// Validates and interns a profile a photo embeds (#284), such as a DNG's
+/// (see [`crate::parse_dng`]): equal parts give the same [`ProfileRef`],
+/// so every decode of a photo binds the same profile. Embedded profiles
+/// share [`MAX_INTERNED_BYTES`] with the library's.
+pub fn intern_embedded(parts: ProfileParts) -> Result<ProfileRef, LoadError> {
+    let hash = hash_of(&dcp::write(&parts));
+    if let Some(known) = with_library(|library| library.embedded.get(&hash).copied()) {
+        return Ok(known);
+    }
+    let profile = CameraProfile::new(parts).map_err(DcpError::Profile)?;
+    let size = interned_size(&profile);
+    with_library(|library| {
+        if let Some(known) = library.embedded.get(&hash) {
+            return Ok(*known);
+        }
+        if library.interned_bytes + size > MAX_INTERNED_BYTES {
+            return Err(LoadError::TooMuchInterned);
+        }
+        library.interned_bytes += size;
+        let interned = ProfileRef(Box::leak(Box::new(profile)));
+        library.embedded.insert(hash, interned);
+        Ok(interned)
     })
 }
 

@@ -79,6 +79,20 @@ impl<'a> Tiff<'a> {
         })
     }
 
+    pub(crate) fn byte_at(&self, at: usize) -> Option<u8> {
+        self.bytes.get(at).copied()
+    }
+
+    /// Eight bytes at `at` in the file's byte order (an IEEE double's bits).
+    pub(crate) fn u64_at(&self, at: usize) -> Option<u64> {
+        let bytes = self.bytes.get(at..at.checked_add(8)?)?.try_into().ok()?;
+        Some(if self.little_endian {
+            u64::from_le_bytes(bytes)
+        } else {
+            u64::from_be_bytes(bytes)
+        })
+    }
+
     /// Signed rational at byte `at` (numerator, then denominator); a zero
     /// denominator is `None`.
     pub(crate) fn srational_at(&self, at: usize) -> Option<f64> {

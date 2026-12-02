@@ -39,6 +39,7 @@ mod details;
 mod developer;
 mod dng;
 mod dynamic_range;
+mod gain_map;
 mod highlights;
 mod inspect;
 mod lens;
@@ -71,6 +72,7 @@ pub use dynamic_range::{
     AsShotDynamicRange, BASELINE_ROLLOFF_KNEE, BASELINE_ROLLOFF_WHITE, BaselineExposure,
     DynamicRangeCompensation, DynamicRangeMode,
 };
+pub use gain_map::{GainTableMap, GainTableMapping};
 pub use highlights::{HIGHLIGHT_ROLLOFF_START, HighlightMode};
 pub use inspect::{CaptureMetadata, EmbeddedPreview, ExposureTime, InspectOptions, RawInspection};
 pub use lens::{

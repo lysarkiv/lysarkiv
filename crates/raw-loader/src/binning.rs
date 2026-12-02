@@ -25,6 +25,9 @@
 //! - **Vignetting.** A source that corrects vignetting (process 5) scales
 //!   each block by the gain at the block centre, where a developed region
 //!   scales each pixel by the gain at its own centre.
+//! - **Gain table map.** A LinearRaw source that applies a DNG's
+//!   `ProfileGainTableMap` (process 14, #284) then applies it to each
+//!   block at the block centre, on the block's mean.
 //! - **Baseline exposure.** A source that compensates the camera's dynamic
 //!   range setting (process 8, #174) then applies the baseline and its
 //!   highlight roll-off to each block, as a developed region does to each
@@ -547,6 +550,7 @@ impl LinearBinner<'_> {
         let threshold = self.image.clip_thresholds();
         let area = (k * k) as f32;
         let vignetting = self.source.vignetting();
+        let gain_map = self.source.gain_map();
         let baseline = self.source.baseline();
         let half_block = k as f64 / 2.0;
         let mut index = 0;
@@ -568,12 +572,16 @@ impl LinearBinner<'_> {
                     }
                 }
                 let mut pixel = self.calibration.apply(sums.map(|sum| sum / area));
+                let centre = (
+                    f64::from(self.grid.origin_x) + (block_x * k) as f64 + half_block,
+                    f64::from(self.grid.origin_y) + (block_y * k) as f64 + half_block,
+                );
                 if let Some(vignetting) = vignetting {
-                    let gain = vignetting.at(
-                        f64::from(self.grid.origin_x) + (block_x * k) as f64 + half_block,
-                        f64::from(self.grid.origin_y) + (block_y * k) as f64 + half_block,
-                    );
+                    let gain = vignetting.at(centre.0, centre.1);
                     pixel = pixel.map(|channel| channel * gain);
+                }
+                if let Some(gain_map) = gain_map {
+                    pixel = gain_map.apply_pixel(centre.0, centre.1, pixel);
                 }
                 if let Some(baseline) = baseline {
                     pixel = baseline.apply_pixel(pixel);

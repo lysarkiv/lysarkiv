@@ -10,12 +10,12 @@
 pub mod dcp;
 mod library;
 
-pub use dcp::{DcpError, DcpHeader, parse, read_header, write};
+pub use dcp::{DcpError, DcpHeader, parse, parse_dng, read_header, write};
 pub use library::{
     ENV_DIRS, LoadError, Lookup, MAX_INTERNED_BYTES, MISSING_RECHECK, ProfileEntry, Resolved,
-    camera_model, default_dirs, dirs, has_profile_named, hash_of, index_ready, indexed_files, load,
-    normalise_model, profiles_for, refresh, resolve, set_dirs, settled, stage_for, try_resolve,
-    try_stage_for, warm,
+    camera_model, default_dirs, dirs, has_profile_named, hash_of, index_ready, indexed_files,
+    intern_embedded, load, normalise_model, profiles_for, refresh, resolve, set_dirs, settled,
+    stage_for, try_resolve, try_stage_for, warm,
 };
 
 use image_domain::{HsvTable, ProfileCalibration, ProfileParts};
@@ -180,6 +180,31 @@ mod tests {
             Err(DcpError::NotAProfile)
         ));
         assert!(parse(&[]).is_err());
+    }
+
+    #[test]
+    fn a_dng_embedded_profile_reads_and_interns_once() {
+        let parts = synthetic();
+        let dcp = write(&parts);
+        // The same IFD behind a TIFF header: how a DNG's IFD0 carries it.
+        let mut dng = dcp.clone();
+        dng[2..4].copy_from_slice(&42_u16.to_le_bytes());
+        assert_eq!(&dcp[..2], b"II");
+        assert!(matches!(parse_dng(&dcp), Err(DcpError::NotAProfile)));
+        assert!(matches!(parse(&dng), Err(DcpError::NotAProfile)));
+        let read = parse_dng(&dng).expect("parses");
+        assert_eq!(read.name, parts.name);
+        assert_eq!(read.tone_curve, parts.tone_curve);
+        assert_eq!(read.hue_sat_maps, parts.hue_sat_maps);
+        assert_eq!(read.calibrations.len(), 2);
+
+        let first = intern_embedded(read.clone()).expect("interns");
+        let again = intern_embedded(parse_dng(&dng).expect("parses")).expect("interns");
+        assert_eq!(first, again, "equal parts share one profile");
+        assert_eq!(first.profile().parts().tone_curve, parts.tone_curve);
+        let mut other = read;
+        other.tone_curve = Some(vec![[0.0, 0.0], [0.5, 0.4], [1.0, 1.0]]);
+        assert_ne!(intern_embedded(other).expect("interns"), first);
     }
 
     #[test]

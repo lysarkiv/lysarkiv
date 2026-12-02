@@ -193,7 +193,8 @@
 //!    validated" in Info and develops fully with no banner, and the
 //!    validated K10D says nothing; an iPhone 16 Pro Max ProRAW DNG
 //!    (LinearRaw, #279) is at the Opens tier too and develops with its own
-//!    BaselineExposure (`03-tiers-proraw-*.png`); a film scan saved as NEF,
+//!    BaselineExposure, and from process 14 its ProfileGainTableMap and
+//!    embedded profile (#284; `03-tiers-proraw-*.png`); a film scan saved as NEF,
 //!    unsupported, shows its picture marked UNSUPPORTED in the grid and
 //!    read-only in Develop and the Loupe (`03-tiers-unsupported-*.png`,
 //!    #282; `--only tiers` runs this alone);
@@ -3455,6 +3456,20 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             check(
                 applied.is_some_and(|ev| (ev + 1.258).abs() < 0.001),
                 &format!("{file} develops with its BaselineExposure: {applied:?}"),
+            )?;
+            // Process 14 (#284): Apple's local tone map and the profile the
+            // DNG embeds, with its tone curve, while none is chosen.
+            let rendering = &develop["dng_rendering"];
+            eprintln!(
+                "tiers: {file}: process {}, DNG rendering {rendering}",
+                develop["process_version"]
+            );
+            check(
+                develop["process_version"] == develop["latest_process"]
+                    && develop["profile"].is_null()
+                    && rendering["gain_map"] == true
+                    && rendering["embedded_profile"] == "Apple Embedded Color Profile",
+                &format!("{file} renders with its gain map and embedded profile: {rendering}"),
             )?;
         }
         client.execute("view.grid", json!({}))?;

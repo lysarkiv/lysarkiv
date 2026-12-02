@@ -85,9 +85,46 @@ The DNG's `BaselineExposure` plus `BaselineExposureOffset` (`dng.rs`,
 `CameraMetadata::baseline_exposure`, read for LinearRaw DNGs only) applies
 in every process through `BaselineExposure::from_ev`: a negative one as a
 plain gain, a positive one with the dynamic range baseline's highlight
-roll-off. Apple's ProfileGainTableMap and the DNG's own tone curve are not
-read yet (#284). The CC0 iPhone 16 Pro Max fixture pins the develop
+roll-off. The CC0 iPhone 16 Pro Max fixture pins the develop
 (`0xa4ae403e4d378c5f`, process 4) and region/bin agreement.
+
+### Apple's local tone mapping and the embedded profile (process 14, #284)
+
+From process 14 a LinearRaw DNG also renders through what Apple records
+for it (`ProcessVersion::applies_dng_rendering`):
+
+- **ProfileGainTableMap** (`gain_map.rs`; the DNG 1.6 tag in the raw
+  IFD, or DNG 1.7's `ProfileGainTableMap2` in IFD0, preferred). A grid of
+  gain tables over the active area, looked up per pixel by a weight of its
+  linear ProPhoto RGB (`MapInputWeights`) scaled by `2^BaselineExposure`,
+  and interpolated over the table and the grid at the pixel's centre. It
+  scales all three channels after the lens vignetting gain and before the
+  baseline, in the whole-frame develop, regions (exactly the same bytes)
+  and binned levels (the gain at the block's centre). Under a map the
+  baseline is a plain gain, as the DNG SDK applies it, not the roll-off.
+- **The embedded camera profile** (`dng::embedded_profile`, parsed by
+  `camera_profiles::parse_dng` and interned once per content): its colour
+  matrices, forward matrices, HueSatMap and LookTable, and its
+  `ProfileToneCurve` in place of the base curve, bound like a DCP
+  (`CameraMetadata::embedded_profile_stage`) when the photo has no profile of
+  its own. A profile the user chooses replaces it. Only for three-channel
+  frames that embed a tone curve; `BaselineExposureOffset` is taken from
+  the file's own baseline (above) rather than the profile, and a profile
+  with forward matrices is skipped when the file has a non-unity
+  `AnalogBalance`.
+
+Process 13 and earlier render these files exactly as before (the V13
+develop is pinned, `0xc308dd8f8be0265a`; V14 `0x391a98146cb21c62`). On the
+CC0 iPhone 12 Pro corpus file and Thomas's iPhone 13 Pro ProRAWs the
+render's luminance correlates 0.98–0.998 with Apple's embedded preview,
+mean within ±0.1 EV (one file −0.44 EV, as Core Image itself renders it),
+against 0.915–0.988 and up to +0.66 EV under process 13.
+
+JPEG XL-compressed ProRAW (iPhone 14 Pro and later, some files) decodes
+tone-mapped in rawler 0.7.2 / jxl-oxide 0.12 (a Rec. 2408 map from the
+file's 1000-nit intensity target), about 1.7 EV too bright (#290), so
+neither stage binds for a JPEG XL frame (`dng::jpeg_xl_compressed`) and
+process 14 renders it as process 13 does.
 
 ## Develop paths
 

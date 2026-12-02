@@ -44,7 +44,9 @@
 //! A positive one protected highlights like a DR setting and gets the same
 //! roll-off, with the brightest level landing at [`BASELINE_ROLLOFF_WHITE`]
 //! from one stop up; below one stop the landing point rises linearly
-//! towards 1, so a tiny baseline compresses next to nothing.
+//! towards 1, so a tiny baseline compresses next to nothing. From process
+//! 14 a DNG whose `ProfileGainTableMap` applies gets its baseline as a
+//! plain gain instead, as the DNG SDK applies it (#284, `gain_map`).
 
 use image_domain::ProcessVersion;
 
@@ -240,6 +242,19 @@ impl BaselineExposure {
             softness: softness as f32,
             inverse_softness: (1.0 / softness) as f32,
         })
+    }
+
+    /// This baseline as a plain gain, without the highlight roll-off: how
+    /// the DNG SDK applies a `BaselineExposure`. A LinearRaw DNG whose
+    /// `ProfileGainTableMap` applies (process 14, #284) gets it, as the map
+    /// already compresses the highlights the baseline lifts.
+    pub fn without_rolloff(self) -> Self {
+        Self {
+            knee: f32::INFINITY,
+            softness: 1.0,
+            inverse_softness: 1.0,
+            ..self
+        }
     }
 
     /// Whole stops of exposure added: a dynamic range baseline's 1 or 2. A
@@ -443,6 +458,23 @@ mod tests {
                 assert!(y > previous, "{ev}");
                 previous = y;
             }
+        }
+    }
+
+    #[test]
+    fn without_its_rolloff_a_baseline_is_a_plain_gain() {
+        let baseline = BaselineExposure::from_ev(3.017)
+            .expect("baseline")
+            .without_rolloff();
+        assert_eq!(baseline.ev(), 3.017);
+        let gain = 2.0_f32.powf(3.017);
+        for level in [0.01, 0.2, 1.0, 3.0] {
+            let pixel = baseline.apply_pixel([level, level * 0.5, level * 0.25]);
+            assert!(
+                (pixel[0] - level * gain).abs() <= 1e-6 * level * gain,
+                "{level}"
+            );
+            assert_eq!(pixel[1] / pixel[0], 0.5);
         }
     }
 }

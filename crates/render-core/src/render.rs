@@ -354,19 +354,24 @@ pub fn source_options(edits: &EditParameters) -> DevelopOptions {
 
 /// The camera profile `edits` choose (#254), resolved for `source`'s camera
 /// and bound to its camera matrix and the white balance the edits develop
-/// with; `None` without a choice or when the camera has no such profile
-/// (the photo then renders without one). The Develop view binds it the same
-/// way.
+/// with; `None` when the camera has no such profile (the photo then renders
+/// without one). Without a choice, process 14 binds the profile a LinearRaw
+/// DNG embeds (#284, [`raw_loader::CameraMetadata::embedded_profile`]).
+/// The Develop view binds it the same way.
 pub fn profile_stage(source: &MosaicSource, edits: &EditParameters) -> Option<ProfileStage> {
-    let choice = edits.profile?;
     let metadata = source.metadata();
     let white_balance = source.camera_white_balance();
-    camera_profiles::stage_for(
-        Some(choice),
-        &camera_profiles::camera_model(&metadata.make, &metadata.model),
-        white_balance.camera_to_working(),
-        white_balance.developed_multipliers(edits.white_balance),
-    )
+    let camera_to_working = white_balance.camera_to_working();
+    let multipliers = white_balance.developed_multipliers(edits.white_balance);
+    match edits.profile {
+        Some(choice) => camera_profiles::stage_for(
+            Some(choice),
+            &camera_profiles::camera_model(&metadata.make, &metadata.model),
+            camera_to_working,
+            multipliers,
+        ),
+        None => metadata.embedded_profile_stage(edits.process, camera_to_working, multipliers),
+    }
 }
 
 /// Where the output's pixels come from. This is the one place render

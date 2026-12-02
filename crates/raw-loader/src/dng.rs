@@ -1,5 +1,7 @@
 //! The DNG tags this crate reads beyond `rawler` (#279).
 
+use image_domain::ProfileRef;
+
 use crate::details::tiff::Tiff;
 
 const DNG_VERSION: u16 = 0xc612;
@@ -8,6 +10,9 @@ const BASELINE_EXPOSURE_OFFSET: u16 = 0xc7a5;
 const ANALOG_BALANCE: u16 = 0xc627;
 const AS_SHOT_NEUTRAL: u16 = 0xc628;
 const AS_SHOT_WHITE_XY: u16 = 0xc629;
+const COMPRESSION: u16 = 0x0103;
+/// JPEG XL (DNG 1.7).
+const JPEG_XL: i64 = 52546;
 
 /// Whether the file is a DNG: a TIFF whose IFD0 has `DNGVersion`, which is
 /// also how `rawler` picks its DNG decoder.
@@ -15,6 +20,18 @@ pub(crate) fn is_dng(file: &[u8]) -> bool {
     Tiff::parse(file)
         .and_then(|tiff| tiff.first_ifd())
         .is_some_and(|ifd| ifd.entry(DNG_VERSION).is_some())
+}
+
+/// Whether the raw image is JPEG XL-compressed. rawler 0.7.2 decodes such
+/// tiles through jxl-oxide's tone map for an HDR intensity target, so they
+/// are not scene-linear (#290) and the DNG rendering of #284 would land on
+/// already tone-mapped values.
+pub(crate) fn jpeg_xl_compressed(file: &[u8]) -> bool {
+    Tiff::parse(file)
+        .and_then(|tiff| tiff.first_ifd())
+        .and_then(crate::gain_map::raw_image_ifd)
+        .and_then(|ifd| ifd.entry(COMPRESSION)?.int(0))
+        == Some(JPEG_XL)
 }
 
 /// IFD0's `BaselineExposure` plus `BaselineExposureOffset`, in EV: how far
@@ -89,6 +106,30 @@ pub(crate) fn fold_analog_balance<'a>(
     true
 }
 
+/// The camera profile a DNG embeds in IFD0, for rendering (#284; see
+/// [`crate::CameraMetadata::embedded_profile`]): `None` without a
+/// `ProfileToneCurve`, when the profile does not parse or validate, or
+/// when a non-unity `AnalogBalance` meets a `ForwardMatrix` (the profile
+/// stage has no place for the balance there).
+pub(crate) fn embedded_profile(file: &[u8]) -> Option<ProfileRef> {
+    let mut parts = camera_profiles::parse_dng(file).ok()?;
+    parts.tone_curve.as_ref()?;
+    if let Some(balance) = analog_balance(file).filter(|balance| *balance != [1.0; 3]) {
+        for calibration in &mut parts.calibrations {
+            if calibration.forward_matrix.is_some() {
+                return None;
+            }
+            for (row, gain) in calibration.color_matrix.iter_mut().zip(balance) {
+                for value in row {
+                    *value *= gain;
+                }
+            }
+        }
+    }
+    parts.baseline_exposure_offset = 0.0;
+    camera_profiles::intern_embedded(parts).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +162,23 @@ mod tests {
             assert_eq!(baseline_exposure(&plain), None);
         }
         assert!(!is_dng(b"not a tiff"));
+    }
+
+    #[test]
+    fn tells_a_jpeg_xl_raw_image() {
+        let writer = Writer {
+            little_endian: true,
+        };
+        let jxl = writer.tiff(vec![writer.field_u32(COMPRESSION, 52546)]);
+        assert!(jpeg_xl_compressed(&jxl));
+        let ljpeg = writer.tiff(vec![writer.field_u32(COMPRESSION, 7)]);
+        assert!(!jpeg_xl_compressed(&ljpeg));
+        let preview = writer.tiff(vec![
+            writer.field_u32(0x00fe, 1),
+            writer.field_u32(COMPRESSION, 52546),
+        ]);
+        assert!(!jpeg_xl_compressed(&preview), "IFD0 a preview, no SubIFD");
+        assert!(!jpeg_xl_compressed(b"not a tiff"));
     }
 
     #[test]
