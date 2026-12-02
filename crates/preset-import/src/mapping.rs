@@ -776,8 +776,9 @@ impl Builder<'_> {
         };
         if name == "Embedded" {
             return Outcome::Skipped(Skip::Unsupported(
-                "the file's embedded profile: process 14 renders a LinearRaw DNG with \
-                 it while no profile is chosen, and other files have none",
+                "the file's embedded profile: process 14 renders with it only for a \
+                 LinearRaw DNG with an embedded tone curve while no profile is chosen; \
+                 PWL does not use it otherwise",
             ));
         }
         if is_legacy_acr(name) {
