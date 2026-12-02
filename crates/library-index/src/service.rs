@@ -73,8 +73,11 @@ use crate::thumbnail::ThumbnailStore;
 /// - 5: a Canon CRW's ISO, aperture, shutter speed and focal length, from
 ///   its CIFF `ShotInfo` (#281).
 ///
-/// A bump that changes only some formats lists them in
-/// [`FORMAT_EXTRACTOR_VERSIONS`], so only their photos are read again.
+/// Bumping this alone re-reads nothing: a bump that changes every format
+/// also raises [`ALL_FORMATS_EXTRACTOR_VERSION`] to it, and one that changes
+/// only some formats lists them at it in [`FORMAT_EXTRACTOR_VERSIONS`], so
+/// only their photos are read again. A test holds this version to the
+/// highest of those.
 pub const EXTRACTOR_VERSION: u32 = 5;
 /// The version below which a photo of any format is read again: the last
 /// bump that changed every format's metadata.
@@ -1757,7 +1760,12 @@ mod tests {
             assert!(*version <= EXTRACTOR_VERSION, "{format}");
             assert!(*version > ALL_FORMATS_EXTRACTOR_VERSION, "{format}");
         }
-        const { assert!(ALL_FORMATS_EXTRACTOR_VERSION <= EXTRACTOR_VERSION) };
+        // Every bump raises one of them, or it would re-read nothing.
+        let highest = FORMAT_EXTRACTOR_VERSIONS
+            .iter()
+            .map(|(_, version)| *version)
+            .fold(ALL_FORMATS_EXTRACTOR_VERSION, u32::max);
+        assert_eq!(EXTRACTOR_VERSION, highest);
         let refresh = |name: &str, version| needs_refresh(Path::new(name), version);
         assert!(refresh("/p/a.crw", 4));
         assert!(refresh("/p/A.CRW", 3));
