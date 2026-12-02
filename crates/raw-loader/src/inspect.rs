@@ -177,7 +177,14 @@ fn inspect_source(
         )
         .ok()
     });
+    let exif_orientation = metadata.exif.orientation.is_some();
     let mut capture = capture_metadata(metadata, dimensions);
+    if capture.capture_time.is_none() {
+        capture.capture_time = maker.capture_time(source.buf());
+    }
+    if !exif_orientation && let Some(orientation) = maker.orientation(source.buf()) {
+        capture.orientation = orientation;
+    }
     capture.in_camera_aspect = maker.in_camera_aspect(source.buf());
     capture.dynamic_range = maker.as_shot_dynamic_range(source.buf());
     capture.details = Box::new(crate::details::read_metadata(source.buf()));

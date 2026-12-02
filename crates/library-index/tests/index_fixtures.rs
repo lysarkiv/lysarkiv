@@ -9,14 +9,15 @@ use std::time::Duration;
 
 use catalog_sqlite::{
     Availability, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId,
-    ScanOutcome,
+    PreviewOrigin, ScanOutcome,
 };
 #[path = "../../catalog-sqlite/tests/common/mod.rs"]
 mod common;
 use common::DOWNGRADE_TO_V6;
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use library_index::{
-    IndexConfig, IndexEvent, IndexService, ScanGeneration, ScanProgress, THUMBNAIL_LONG_EDGE,
+    EncodedPreview, IndexConfig, IndexEvent, IndexService, ScanGeneration, ScanProgress,
+    THUMBNAIL_LONG_EDGE, ThumbnailStore,
 };
 
 const FIXTURES: [&str; 3] = [
@@ -505,6 +506,80 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_absent_folders(
         document.committed()
     );
     assert_eq!(run_scan(&mut service, &root).progress.queued, 0, "once");
+}
+
+/// An extractor that reads a photo's orientation differently (a CRW's
+/// CIFF rotation, #275) leaves its offline preview sideways under the same
+/// key: the re-read discards it, and keeps the others.
+#[test]
+fn a_re_read_that_turns_a_photo_discards_its_offline_preview() {
+    let workspace = Workspace::new("reoriented");
+    workspace.populate();
+    let root = workspace.root();
+    let config = workspace.config();
+    let catalog = config.catalog_path.clone();
+    let store = config.thumbnails();
+    let mut service = IndexService::new(workspace.config());
+    let first = run_scan(&mut service, &root);
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+    let turned = by_name(&first, FIXTURES[2]).clone();
+    let kept = by_name(&first, FIXTURES[1]).clone();
+    assert_eq!(turned.metadata.as_ref().unwrap().orientation, 1);
+
+    let mut library = Library::open(&catalog).expect("library");
+    let mut keys = Vec::new();
+    for photo in [&turned, &kept] {
+        let fingerprint = photo.fingerprint.clone().expect("fingerprint");
+        let key = ThumbnailStore::preview_key(&photo.id, &fingerprint);
+        let encoded = EncodedPreview {
+            width: 1,
+            height: 1,
+            jpeg: b"sideways".to_vec(),
+        };
+        let entry = store
+            .write_preview(&key, &encoded, PreviewOrigin::Embedded, &fingerprint, None)
+            .expect("preview");
+        library
+            .record_preview(&photo.id, &entry, false)
+            .expect("record");
+        keys.push(key);
+    }
+    drop(library);
+    // As an older extractor left them: one photo with another orientation.
+    let connection = rusqlite::Connection::open(&catalog).expect("raw");
+    connection
+        .execute_batch("UPDATE photo_metadata SET extractor_version = 1")
+        .expect("older extractor");
+    connection
+        .execute(
+            "UPDATE photo_metadata SET orientation = 6 WHERE photo_id = ?1",
+            [turned.id.as_str()],
+        )
+        .expect("turned");
+    drop(connection);
+
+    let back = run_scan(&mut service, &root);
+    assert_eq!(back.outcome, ScanOutcome::Completed, "{:?}", back.message);
+    assert_eq!(back.progress.queued, FIXTURES.len() as u64);
+    assert_eq!(
+        back.photos[&turned.id]
+            .metadata
+            .as_ref()
+            .unwrap()
+            .orientation,
+        1
+    );
+    let library = Library::open(&catalog).expect("library");
+    assert_eq!(library.stored_preview(&turned.id).expect("read"), None);
+    assert!(!store.preview_path(&keys[0]).exists(), "file removed");
+    assert_eq!(
+        library
+            .stored_preview(&kept.id)
+            .expect("read")
+            .map(|preview| preview.entry.cache_key),
+        Some(keys[1].clone())
+    );
+    assert!(store.preview_path(&keys[1]).is_file(), "file kept");
 }
 
 /// An existing `.xmp` sidecar is read into the details and never changed;

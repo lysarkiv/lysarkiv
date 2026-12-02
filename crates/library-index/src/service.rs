@@ -67,7 +67,9 @@ use crate::thumbnail::ThumbnailStore;
 /// - 2: the in-camera aspect (#87).
 /// - 3: the full read-only details (#191): EXIF, the Fujifilm recipe,
 ///   embedded IPTC/XMP and an existing `.xmp` sidecar.
-pub const EXTRACTOR_VERSION: u32 = 3;
+/// - 4: a Canon CRW's capture time and orientation, from its CIFF heap
+///   (#275).
+pub const EXTRACTOR_VERSION: u32 = 4;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;
@@ -935,6 +937,10 @@ struct Job {
     /// imported while offline, #227 step 5): the photo is new here all
     /// the same.
     previous_lightroom: bool,
+    /// The EXIF orientation (1..=8) the catalog has for it, if indexed: an
+    /// extractor that reads it differently (a CRW's CIFF rotation, #275)
+    /// leaves its offline preview sideways, under the same key.
+    previous_orientation: Option<u16>,
     /// Re-reads an indexed photo whose metadata an older extractor wrote. A
     /// failure is deferred rather than recorded, so a volume that goes away
     /// mid-scan leaves the photo indexed with what it had.
@@ -1013,6 +1019,9 @@ enum WorkResult {
         replaced_thumbnail: Option<String>,
         /// The offline preview made at index time (#227, step 3).
         preview: Option<catalog_sqlite::CacheEntry>,
+        /// The orientation read differs from the one stored: an offline
+        /// preview made from the old one is discarded, to be made again.
+        reoriented: bool,
     },
     /// Not recorded, so the photo stays pending and is retried next scan
     /// (for example when the cache directory is not writable).
@@ -1333,6 +1342,11 @@ impl ScanContext {
                             .thumbnail
                             .as_ref()
                             .is_some_and(|thumbnail| thumbnail.origin == PreviewOrigin::Lightroom),
+                        previous_orientation: entry
+                            .photo
+                            .metadata
+                            .as_ref()
+                            .map(|metadata| metadata.orientation),
                         refresh,
                     });
                     outstanding += 1;
@@ -1406,13 +1420,21 @@ impl ScanContext {
         let mut indexed = Vec::with_capacity(results.len());
         let mut replaced = Vec::new();
         let mut previews = Vec::new();
+        let mut reoriented = Vec::new();
         for result in results {
             if let WorkResult::Done {
                 indexed: photo,
                 replaced_thumbnail,
                 preview,
+                reoriented: turned,
             } = result
             {
+                if turned {
+                    reoriented.push((
+                        photo.id.clone(),
+                        preview.as_ref().map(|entry| entry.cache_key.clone()),
+                    ));
+                }
                 if let Some(preview) = preview {
                     previews.push((photo.id.clone(), preview));
                 }
@@ -1429,6 +1451,7 @@ impl ScanContext {
         if indexed.is_empty() {
             return Ok(());
         }
+        discard_reoriented_previews(library, store, &reoriented)?;
         for (photo, preview) in &previews {
             library.record_preview(photo, preview, false)?;
         }
@@ -1500,6 +1523,7 @@ fn index_file(
         }),
         replaced_thumbnail: None,
         preview: None,
+        reoriented: false,
     };
     let fingerprint = match fingerprint(&job.path) {
         Ok(fingerprint) => fingerprint,
@@ -1564,6 +1588,10 @@ fn index_file(
     let mut details = std::mem::take(&mut capture.details);
     // Read-only: an existing sidecar is shown, never created or changed.
     details.sidecar = raw_loader::read_xmp_sidecar(&job.path);
+    let metadata = photo_metadata(capture);
+    let reoriented = job
+        .previous_orientation
+        .is_some_and(|previous| previous != metadata.orientation);
     WorkResult::Done {
         indexed: Box::new(IndexedPhoto {
             id: job.id,
@@ -1571,14 +1599,43 @@ fn index_file(
             fingerprint: Some(fingerprint),
             outcome: IndexOutcome::Indexed {
                 extractor_version: EXTRACTOR_VERSION,
-                metadata: Box::new(photo_metadata(capture)),
+                metadata: Box::new(metadata),
                 details: Some(details),
                 thumbnail,
             },
         }),
         replaced_thumbnail,
         preview: offline_preview,
+        reoriented,
     }
+}
+
+/// Discards the offline previews of photos whose orientation was read
+/// differently: a preview's key names the photo, its file version and its
+/// settings, not the orientation, so the old one would stay. The offline
+/// pass makes a pinned one again. `reoriented` pairs each photo with the
+/// key of the preview made for it at index time, which stays.
+fn discard_reoriented_previews(
+    library: &mut Library,
+    store: &ThumbnailStore,
+    reoriented: &[(PhotoId, Option<String>)],
+) -> Result<(), CatalogError> {
+    let mut gone = Vec::new();
+    for (photo, made) in reoriented {
+        if let Some(old) = library.stored_preview(photo)?
+            && made.as_ref() != Some(&old.entry.cache_key)
+        {
+            gone.push((photo.clone(), old.entry.cache_key));
+        }
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    library.remove_previews(&gone)?;
+    for (_, key) in &gone {
+        store.remove_preview(key);
+    }
+    Ok(())
 }
 
 /// Maps `raw-loader` capture metadata to the catalog's normalized form.
@@ -1685,6 +1742,7 @@ mod tests {
                 },
                 previous_thumbnail: None,
                 previous_lightroom: false,
+                previous_orientation: None,
                 refresh: false,
             });
         }
