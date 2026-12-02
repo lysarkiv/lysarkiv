@@ -2786,8 +2786,11 @@ largest V700 ones, 13920×14095 RGB 16-bit, are 588 million samples
 - **What is read reduced.** LinearRaw, one or three samples a pixel,
   uncompressed chunky strips of 8- or 16-bit integers or 32-bit floats,
   one black level per channel, no linearization table: what film scanners
-  write. A file under 500 MB is never probed. Any other frame over the
-  limits stays unsupported, with the reason in the message.
+  write. Every `.dng` is probed (its header and IFDs only; other formats
+  are never read reduced), since a frame can be over 50,000 samples a row
+  in a file under 500 MB. Any other frame over the limits stays
+  unsupported, with the reason in the message. The probe and the reduced
+  read run inside the decoder's panic containment, like rawler.
 - **Measured** (release, M-series laptop, a copy of Thomas's largest V700
   scan): inspect 0.28 s and 40 MB peak (it decoded the whole frame
   before, and panicked); `pwl render` at full size 3.7 s and 0.94 GB peak,

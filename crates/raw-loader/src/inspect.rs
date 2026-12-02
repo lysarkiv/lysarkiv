@@ -159,7 +159,8 @@ impl RawDecoder {
     ) -> Result<RawInspection, RawDecodeError> {
         let path = path.as_ref();
         supported_extension(path)?;
-        let crate::large::Opened { source, large } = crate::large::open(path)?;
+        let crate::large::Opened { source, large } =
+            contain_panic(path, || crate::large::open(path))??;
         let length = source.buf().len();
         if length < 8 {
             return Err(RawDecodeError::Malformed {

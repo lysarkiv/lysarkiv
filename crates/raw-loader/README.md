@@ -105,8 +105,10 @@ integer frame's samples ÷ 65,535 develops as the integer one does.
 rawler 0.7 refuses (by panicking) to allocate a frame of more than 500
 million samples or 50,000 samples a row or column, and maps the whole
 file, so an Epson V700 scan of 13920×14095 RGB (588 million samples,
-1.2 GB) could not open. `large.rs` reads such a LinearRaw DNG reduced: for
-a file of at least 500 MB whose raw frame is over the limits, rawler reads
+1.2 GB) could not open. `large.rs` reads such a LinearRaw DNG reduced. A
+`.dng`'s header and IFDs are read first; when its raw frame is over the
+limits (whatever the file's length: a 21165×7055 8-bit RGB scan is under
+500 MB but 63,495 samples a row), rawler reads
 everything but the samples from a proxy, a buffer of the file's length
 holding every byte except the raw strips (left zero, untouched pages), with
 the raw IFD's size patched to 1×1 and its crop tags hidden. The frame is

@@ -98,7 +98,8 @@ impl RawDecoder {
         supported_extension(path)?;
         checkpoint()?;
 
-        let crate::large::Opened { source, large } = crate::large::open(path)?;
+        let crate::large::Opened { source, large } =
+            contain_panic(path, || crate::large::open(path))??;
         let length = source.buf().len();
         if length < 8 {
             return Err(RawDecodeError::Malformed {
@@ -119,7 +120,7 @@ impl RawDecoder {
             return Err(RawDecodeError::UnsupportedCamera { message });
         }
         if let Some(large) = &large {
-            large.read_into(&mut raw, cancel)?;
+            contain_panic(path, || large.read_into(&mut raw, cancel))??;
         }
         let linear = matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw);
         // A float frame's white is 1.0 (the DNG SDK's), whatever `rawler`

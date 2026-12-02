@@ -78,9 +78,6 @@ const MAX_FACTOR: usize = 64;
 /// The limits a file is held to; [`Limits::DEFAULT`] but in tests.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
-    /// Files shorter than this are not probed: an uncompressed frame over
-    /// `max_samples` of at least one byte a sample is longer.
-    pub(crate) min_file_bytes: u64,
     pub(crate) max_samples: usize,
     pub(crate) max_side: usize,
     pub(crate) budget_bytes: usize,
@@ -88,7 +85,6 @@ pub(crate) struct Limits {
 
 impl Limits {
     pub(crate) const DEFAULT: Self = Self {
-        min_file_bytes: RAWLER_MAX_SAMPLES as u64,
         max_samples: RAWLER_MAX_SAMPLES,
         max_side: RAWLER_MAX_SIDE,
         budget_bytes: BUDGET_BYTES,
@@ -127,6 +123,13 @@ pub(crate) struct Opened {
 
 /// Opens `path` for `rawler`: memory-mapped as usual, or, for a LinearRaw
 /// DNG over `rawler`'s limits that this module reads, as a proxy.
+///
+/// Only a `.dng` is probed (no other format is read reduced, and a scan
+/// of CR2s or NEFs pays no extra open): its header and IFDs alone, read
+/// into a zeroed buffer of the file's length whose untouched pages are
+/// never allocated, decide; the rest of the proxy is read only for a frame
+/// over the limits, which may be over 50,000 samples a side in a file of
+/// any length.
 pub(crate) fn open(path: &Path) -> Result<Opened, RawDecodeError> {
     let io = |source| RawDecodeError::Io {
         path: path.to_path_buf(),
@@ -134,7 +137,11 @@ pub(crate) fn open(path: &Path) -> Result<Opened, RawDecodeError> {
     };
     let limits = limits();
     let length = std::fs::metadata(path).map_err(io)?.len();
-    if length >= limits.min_file_bytes.max(8) {
+    let dng = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dng"));
+    if dng && length >= 8 {
         let mut file = File::open(path).map_err(io)?;
         if let Some((proxy, large)) = Large::probe(path, &mut file, length, &limits)? {
             let source = RawSource::new_from_shared_vec(Arc::new(proxy)).with_path(path);
@@ -278,6 +285,10 @@ impl Large {
         let (Some(width), Some(height)) = (number(IMAGE_WIDTH), number(IMAGE_LENGTH)) else {
             return Ok(None);
         };
+        // An empty frame is `rawler`'s to refuse.
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
         let channels = number(SAMPLES_PER_PIXEL).unwrap_or(1);
         let samples = width.saturating_mul(height).saturating_mul(channels);
         let row_samples = width.saturating_mul(channels);
@@ -685,10 +696,9 @@ mod tests {
     use crate::samples::{LinearRawDng, LinearSamples};
 
     /// Limits under which a frame of more than `max_samples` samples is
-    /// read reduced, whatever the file's length.
+    /// read reduced.
     fn limits(max_samples: usize) -> Limits {
         Limits {
-            min_file_bytes: 0,
             max_samples,
             ..Limits::DEFAULT
         }
@@ -855,7 +865,6 @@ mod tests {
         let dng = LinearRawDng::gradient(40, 30, 3, false);
         let (_dir, path) = write(&dng, "budget");
         let budget = |budget_bytes| Limits {
-            min_file_bytes: 0,
             max_samples: 40 * 30 * 3 - 1,
             budget_bytes,
             ..Limits::DEFAULT
@@ -925,5 +934,59 @@ mod tests {
         assert!(opened.large.is_none());
         let opened = with_limits(limits(16 * 8 * 3), || super::open(&path)).expect("opens");
         assert!(opened.large.is_none());
+    }
+
+    /// A frame over `rawler`'s 50,000 samples a row is read reduced however
+    /// short it is, and so however small the file (#285 review: a
+    /// 21165×7055 8-bit RGB scan is 448 MB).
+    #[test]
+    fn a_wide_short_frame_reads_reduced() {
+        let dng = LinearRawDng::gradient(50, 4, 3, false);
+        let (_dir, path) = write(&dng, "wide");
+        let wide = Limits {
+            max_side: 100,
+            ..Limits::DEFAULT
+        };
+        let camera = with_limits(wide, || RawDecoder.decode(&path)).expect("decodes");
+        assert_eq!(camera.metadata().decode_reduction, Some(2));
+        assert_eq!((camera.raw.width, camera.raw.height), (25, 2));
+        let mut tall = LinearRawDng::gradient(4, 50, 1, false);
+        tall.rows_per_strip = 3;
+        let (_dir, path) = write(&tall, "tall");
+        let tall = Limits {
+            max_side: 40,
+            ..Limits::DEFAULT
+        };
+        let camera = with_limits(tall, || RawDecoder.decode(&path)).expect("decodes");
+        assert_eq!(camera.metadata().decode_reduction, Some(2));
+        assert_eq!((camera.raw.width, camera.raw.height), (2, 25));
+    }
+
+    /// A frame with no rows or no columns is left to `rawler`, which
+    /// refuses to decode it: no panic escapes, in inspect or decode.
+    #[test]
+    fn an_empty_frame_is_not_read_reduced() {
+        for (name, width, height, max_side) in [("no-rows", 40, 0, 30), ("no-columns", 0, 60, 30)] {
+            let dng = LinearRawDng::gradient(width, height, 3, false);
+            let (_dir, path) = write(&dng, name);
+            let limits = Limits {
+                max_side,
+                ..Limits::DEFAULT
+            };
+            with_limits(limits, || {
+                let opened = super::open(&path).expect("opens");
+                assert!(opened.large.is_none(), "{name}");
+                assert!(RawDecoder.decode(&path).is_err(), "{name}");
+                // Inspect is lenient: the file may list with no size.
+                if let Ok(inspection) = RawDecoder.inspect(
+                    &path,
+                    InspectOptions {
+                        embedded_preview: false,
+                    },
+                ) {
+                    assert_eq!(inspection.capture.dimensions, None, "{name}");
+                }
+            });
+        }
     }
 }
