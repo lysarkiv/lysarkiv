@@ -142,14 +142,19 @@ fn u32_at(bytes: &[u8], at: usize, big_endian: bool) -> Option<u32> {
     })
 }
 
-/// The byte order and IFD offset of a header.
+/// The byte order and IFD offset of a `.dcp` header.
 fn header(bytes: &[u8]) -> Result<(bool, u64), DcpError> {
+    header_with(bytes, DCP_MAGIC)
+}
+
+/// The byte order and IFD offset of a header with `magic`.
+fn header_with(bytes: &[u8], magic: u16) -> Result<(bool, u64), DcpError> {
     let big_endian = match bytes.get(..2) {
         Some(b"II") => false,
         Some(b"MM") => true,
         _ => return Err(DcpError::NotAProfile),
     };
-    if u16_at(bytes, 2, big_endian) != Some(DCP_MAGIC) {
+    if u16_at(bytes, 2, big_endian) != Some(magic) {
         return Err(DcpError::NotAProfile);
     }
     let offset = u32_at(bytes, 4, big_endian).ok_or(DcpError::NotAProfile)?;
@@ -203,7 +208,12 @@ fn entries(ifd: &[u8], at: u64, big_endian: bool, file_len: u64) -> Result<Vec<E
 
 impl Ifd {
     fn parse(bytes: &[u8]) -> Result<Self, DcpError> {
-        let (big_endian, at) = header(bytes)?;
+        Self::parse_with(bytes, DCP_MAGIC)
+    }
+
+    /// The first IFD of a file whose header has `magic`.
+    fn parse_with(bytes: &[u8], magic: u16) -> Result<Self, DcpError> {
+        let (big_endian, at) = header_with(bytes, magic)?;
         let start = usize::try_from(at).map_err(|_| DcpError::Malformed("IFD offset"))?;
         let ifd = bytes
             .get(start..)
@@ -359,7 +369,24 @@ pub fn parse(bytes: &[u8]) -> Result<CameraProfile, DcpError> {
         return Err(DcpError::TooLarge);
     }
     let ifd = Ifd::parse(bytes)?;
-    let values = Values { bytes, ifd: &ifd };
+    Ok(CameraProfile::new(parts_of(&Values { bytes, ifd: &ifd })?)?)
+}
+
+/// The camera profile a DNG embeds (#284): the profile tags of its IFD0,
+/// read as a `.dcp` file's are. The parts are not validated yet, so a
+/// caller can adjust them first (fold the file's `AnalogBalance` into the
+/// colour matrices, say) before [`CameraProfile::new`]. Fails as
+/// [`parse`] does, and with [`DcpError::NotAProfile`] for a file that is
+/// not a TIFF.
+pub fn parse_dng(bytes: &[u8]) -> Result<ProfileParts, DcpError> {
+    const TIFF_MAGIC: u16 = 42;
+    let ifd = Ifd::parse_with(bytes, TIFF_MAGIC)?;
+    parts_of(&Values { bytes, ifd: &ifd })
+}
+
+/// The profile tags of an IFD.
+fn parts_of(values: &Values<'_>) -> Result<ProfileParts, DcpError> {
+    let ifd = values.ifd;
     // ProfileDynamicRange: SHORT version, SHORT range (1 is HDR), FLOAT
     // hint, as eight undefined bytes in the file's byte order.
     if let Some(entry) = ifd.find(tag::PROFILE_DYNAMIC_RANGE)
@@ -438,7 +465,7 @@ pub fn parse(bytes: &[u8]) -> Result<CameraProfile, DcpError> {
         embed_policy: values.integer(tag::PROFILE_EMBED_POLICY)?,
         copyright: values.text(tag::PROFILE_COPYRIGHT),
     };
-    Ok(CameraProfile::new(parts)?)
+    Ok(parts)
 }
 
 /// What the library index needs of a profile, read from its header and IFD

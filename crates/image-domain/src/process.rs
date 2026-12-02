@@ -105,13 +105,21 @@ pub enum ProcessVersion {
     /// instead of turning cyan. Pixels with no channel near clipping
     /// develop exactly as under [`Self::V12`].
     V13,
+    /// [`Self::V13`] with a LinearRaw DNG's own rendering (#284): where the
+    /// file records a `ProfileGainTableMap` (Apple ProRAW), the as-shot
+    /// development applies its local gains
+    /// (`raw_loader::GainTableMapping::Embedded`), and where it records a
+    /// `ProfileToneCurve`, its embedded profile renders the photo while no
+    /// camera profile is chosen, its tone curve in place of the base curve.
+    /// Every other file renders exactly as under [`Self::V13`].
+    V14,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V13;
+    pub const LATEST: Self = Self::V14;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -125,6 +133,7 @@ impl ProcessVersion {
         Self::V11,
         Self::V12,
         Self::V13,
+        Self::V14,
     ];
 
     /// The stable persisted number for this process.
@@ -143,6 +152,7 @@ impl ProcessVersion {
             Self::V11 => 11,
             Self::V12 => 12,
             Self::V13 => 13,
+            Self::V14 => 14,
         }
     }
 
@@ -163,6 +173,7 @@ impl ProcessVersion {
             11 => Some(Self::V11),
             12 => Some(Self::V12),
             13 => Some(Self::V13),
+            14 => Some(Self::V14),
             _ => None,
         }
     }
@@ -173,7 +184,14 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 | Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
+            Self::V7
+            | Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14 => true,
         }
     }
 
@@ -183,7 +201,7 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
+            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 => true,
         }
     }
 
@@ -200,7 +218,7 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
+            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 => true,
         }
     }
 
@@ -217,7 +235,7 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
+            Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 => true,
         }
     }
 
@@ -237,7 +255,29 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 | Self::V13 => true,
+            Self::V12 | Self::V13 | Self::V14 => true,
+        }
+    }
+
+    /// Whether a LinearRaw DNG renders with its own `ProfileGainTableMap`
+    /// and embedded profile (#284).
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn applies_dng_rendering(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13 => false,
+            Self::V14 => true,
         }
     }
 }
@@ -258,7 +298,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(14), None);
+        assert_eq!(ProcessVersion::from_number(15), None);
     }
 
     #[test]

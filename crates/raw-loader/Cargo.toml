@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+camera-profiles = { path = "../camera-profiles" }
 image-domain = { path = "../image-domain" }
 image.workspace = true
 photo-metadata = { path = "../photo-metadata" }

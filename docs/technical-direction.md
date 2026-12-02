@@ -227,6 +227,7 @@ Processes so far:
 | 11 | Noise-aware sharpening (`SpatialLook::BASE_V11`, #176): above base ISO the sharpening's edge mask turns on by itself, centred on twice the luminance noise the ISO adds to base ISO's (#172's noise model, `0.015 · √(2^stops − 1)` stops, lowered as `√level_scale` on coarser levels), so flat areas are not sharpened while edges are; Masking takes over where it asks for more. On the ISO 100 fixtures with the model's noise added, default sharpening lifts flat-area noise at most ×1.03 at ISO 400–3200 (process 10: ×1.19–1.62) and keeps 99–100 % of the edges' sharpening. At base ISO (100) or below, and for files without an ISO, process 11 renders process 10's bytes exactly; source, linear, final pass and framing are process 10's. See [Noise-aware sharpening](#noise-aware-sharpening-process-11-176) |
 | 12 | Lateral chromatic aberration from the RAF's embedded Fujifilm profile (`raw_loader::ChromaticCorrection::Embedded`, #167): while the photo's Profile corrections is on, red and blue sensor samples are moved onto green's magnification by the lens's recorded per-channel radial scale, on the CFA mosaic before demosaicing (all of it on Bayer, `X_TRANS_GAIN` = 0.65 of it on X-Trans, as measured). The corrected mosaic replaces the decoded one, so every develop, region, tile and binned level reads the same samples. Profile corrections off, or a file without a usable profile (non-Fujifilm, manual lenses' zero profiles, implausible values), renders process 11's bytes exactly; linear, spatial, final pass and framing are process 11's. See [Lateral chromatic aberration](#lateral-chromatic-aberration-process-12-167) |
 | 13 | Hue-preserving highlight reconstruction (`raw_loader::HighlightMode::ReconstructHue`, #213): a channel in the highlight roll-off moves towards a floor its unclipped neighbours imply (green: the geometric mean `√(r·b)` of red and blue; red and blue: the smaller of the other two) and only on to the neutral brightest channel as the other two channels clip too, instead of straight to the brightest channel. A bright sky whose green clipped before its blue stays blue instead of turning cyan when Exposure or Highlights are lowered (DSCF1753: 177° → 212°, clear sky 212°); fully clipped pixels are still neutral, and pixels with no channel above 0.9 of the white level develop bit for bit as in process 12, whose lateral chromatic aberration correction it keeps. See [Hue-preserving highlight reconstruction](#hue-preserving-highlight-reconstruction-process-13-213) |
+| 14 | DNG rendering for LinearRaw DNGs (`ProcessVersion::applies_dng_rendering`, #284): Apple ProRAW's `ProfileGainTableMap` (local tone mapping, `raw_loader::GainTableMapping::Embedded`) scales each pixel after the lens vignetting gain, with `BaselineExposure` then a plain gain as in the DNG SDK; and, when the photo has no profile chosen, the DNG's embedded camera profile (matrices, HueSatMap, LookTable and `ProfileToneCurve` in place of the base curve) binds like a DCP. On Thomas's iPhone 13 Pro ProRAWs the render tracks Apple's embedded preview (luminance correlation 0.993–0.998 and mean within ±0.1 EV on 8 of 9; process 13: 0.915–0.988, +0.30 to +0.66 EV). Every CFA file, a JPEG XL-compressed frame (#290) and a LinearRaw DNG with neither a map nor an embedded tone curve render process 13's bytes exactly. See [DNG rendering](#dng-rendering-process-14-284) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -1607,7 +1608,7 @@ into durable crates (production code does not depend on `spikes/`):
   as-shot dynamic range baseline, V9 V8's source with the second Presence
   model in the spatial stage, V12 also the lateral chromatic aberration
   correction of #167, V13 also the hue-preserving highlight reconstruction
-  of #213), and an edit that changes the process (for example undoing a
+  of #213, V14 also a LinearRaw DNG's ProfileGainTableMap of #284), and an edit that changes the process (for example undoing a
   process update) re-opens the photo under a new source id, so no tile
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
@@ -2694,6 +2695,61 @@ Process 13 adds `HighlightMode::ReconstructHue`:
   their hue, and only for photos moved to it with **Update to Current
   Process**; new photos get it. It builds on process 12 (#167, lateral
   chromatic aberration), which it keeps.
+
+### DNG rendering, process 14 (#284)
+
+Apple ProRAW records how Apple renders it: a `ProfileGainTableMap` (a
+local tone map, DNG 1.6, or `ProfileGainTableMap2` in IFD0, DNG 1.7) and
+an embedded camera profile with a `ProfileToneCurve`. #279 developed the
+linear frame without either, so ProRAWs came out flat and bright against
+Apple's own preview.
+
+- **Gain map** (`raw_loader::gain_map`). Written from the DNG
+  specification and the DNG SDK's order of operations. Per pixel, a weight
+  from its linear ProPhoto RGB (`MapInputWeights` over r, g, b, min, max)
+  is scaled by `2^BaselineExposure`, then clamped to 0..1, then raised to
+  the map's gamma; it picks a gain in the table, interpolated over the table and
+  bilinearly over the grid at the pixel's centre relative to the active
+  area. It applies after the lens vignetting gain and before the baseline,
+  in the whole-frame develop and regions (bit-identical, pinned) and binned
+  levels (gain at the block's centre).
+- **Baseline under a map.** The SDK's exposure ramp is linear. With #279's
+  roll-off on top of the map, Thomas's 13 Pro files (BaselineExposure
+  +2.3 to +4.5 EV) had their highlights compressed twice and sat low
+  against Apple's preview; with a plain gain the 95th percentiles land
+  within 0.03 of it on 8 of 9. Without a map the roll-off stays.
+- **Embedded profile** (`camera_profiles::parse_dng`,
+  `CameraMetadata::embedded_profile_stage`). Parsed from IFD0 like a DCP,
+  interned once per content, and bound when the photo has no profile of
+  its own; a chosen profile replaces it. Three-channel frames with a tone
+  curve only. Its `BaselineExposureOffset` is not applied again (the
+  file's baseline already includes it), and a profile with forward
+  matrices is skipped when the file's `AnalogBalance` is not unity (the
+  forward matrices assume the unbalanced camera space).
+- **Reference.** Core Image's `CIRAWFilter` with local tone mapping on
+  matches the embedded previews (correlation 0.98–0.999) and uses the map
+  (a constant-1 map renders as local tone mapping off). With a constant-1
+  map our base develop equals Core Image's on the iPhone 12 Pro. Against
+  the embedded previews, at 1024 px, luminance cube-root correlation and
+  mean ratio:
+
+  | File | Process 13 | Process 14 |
+  |---|---|---|
+  | CC0 iPhone 12 Pro (corpus) | 0.950, +0.01 EV | 0.996, +0.01 EV |
+  | Thomas's iPhone 13 Pro, 8 of 9 | 0.915–0.988, +0.30 to +0.66 EV | 0.993–0.998, −0.07 to +0.09 EV |
+  | Thomas's iPhone 13 Pro, the 9th | 0.945, +0.22 EV | 0.980, −0.44 EV (Core Image: −0.45 EV) |
+
+- **Not covered.** JPEG XL-compressed ProRAW decodes tone-mapped in
+  rawler/jxl-oxide (#290), so neither stage binds for a JPEG XL frame
+  (`dng::jpeg_xl_compressed`): on the CC0 iPhone 15 Pro the map on top of
+  that tone map rendered +1.29 EV, against −0.18 EV without it. Auto
+  tone still measures through the base curve. While it binds, the Profile
+  menu's first entry and the collapsed summary read "Embedded (<name>)";
+  choosing it stores no profile, as before. PWL's own colour on a process
+  14 LinearRaw DNG needs an explicit stored choice (#293).
+- **Look stability.** Process 13's develop of the CC0 fixture is pinned
+  unchanged; CFA files render the same bytes under 14. Existing edits
+  keep their process until **Update to Current Process**.
 
 ### The exposure vignette and the reusable mask (#197)
 

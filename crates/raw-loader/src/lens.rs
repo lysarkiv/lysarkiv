@@ -337,7 +337,8 @@ impl VignettingCorrection {
             | ProcessVersion::V10
             | ProcessVersion::V11
             | ProcessVersion::V12
-            | ProcessVersion::V13 => Self::Embedded,
+            | ProcessVersion::V13
+            | ProcessVersion::V14 => Self::Embedded,
         }
     }
 

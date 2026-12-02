@@ -1139,6 +1139,21 @@ impl DevelopController {
         ))
     }
 
+    /// The DNG rendering the open photo's source applies (#284): whether
+    /// its ProfileGainTableMap applies, and the profile the DNG embeds when
+    /// its process renders with it (process 14 and later; a chosen profile
+    /// replaces it). `None` until it is open.
+    pub fn dng_rendering(&self) -> Option<(bool, Option<String>)> {
+        let pool = self.pool.borrow();
+        let opened = pool.as_ref()?.current()?.opened()?;
+        let embedded = opened
+            .metadata
+            .embedded_profile
+            .filter(|_| opened.process.applies_dng_rendering())
+            .map(|profile| profile.profile().name().to_owned());
+        Some((opened.gain_map_applied, embedded))
+    }
+
     /// The open photo's dynamic range setting (#174), whatever its process;
     /// `None` until it is open and for files that record none.
     pub fn dynamic_range(&self) -> Option<raw_loader::AsShotDynamicRange> {

@@ -1436,16 +1436,24 @@ impl DevelopView {
     /// background the photo shows without it, and [`Self::rebind_profile`]
     /// binds it once `camera_profiles::settled` moves.
     fn profile_stage(&self, edits: &EditParameters) -> Option<image_domain::ProfileStage> {
-        let choice = edits.profile?;
         let opened = self.opened.as_ref()?;
-        camera_profiles::try_stage_for(
-            Some(choice),
-            &camera_profiles::camera_model(&opened.metadata.make, &opened.metadata.model),
-            opened.white_balance.camera_to_working(),
-            opened
-                .white_balance
-                .developed_multipliers(edits.white_balance),
-        )
+        let camera_to_working = opened.white_balance.camera_to_working();
+        let multipliers = opened
+            .white_balance
+            .developed_multipliers(edits.white_balance);
+        match edits.profile {
+            Some(choice) => camera_profiles::try_stage_for(
+                Some(choice),
+                &camera_profiles::camera_model(&opened.metadata.make, &opened.metadata.model),
+                camera_to_working,
+                multipliers,
+            ),
+            None => opened.metadata.embedded_profile_stage(
+                edits.process,
+                camera_to_working,
+                multipliers,
+            ),
+        }
     }
 
     /// Binds the camera profile (#254) again, now that the background has

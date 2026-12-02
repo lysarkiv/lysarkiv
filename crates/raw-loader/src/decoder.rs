@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rawler::RawImage;
@@ -14,6 +15,7 @@ use image_domain::{Dimensions, DomainError};
 
 use crate::developer::DevelopError;
 use crate::formats::{RawFormat, extension_list, raw_format};
+use crate::gain_map::GainTableMap;
 use crate::inspect::contain_panic;
 use crate::maker::Maker;
 use crate::metadata::{CameraMetadata, ExifOrientation};
@@ -121,6 +123,9 @@ impl RawDecoder {
             return Err(RawDecodeError::UnsupportedCamera { message });
         }
         let linear = matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw);
+        // A JPEG XL frame decodes tone-mapped (#290): its gain map and
+        // embedded tone curve would apply on top of a tone map.
+        let dng_rendering = linear && !crate::dng::jpeg_xl_compressed(source.buf());
         if linear && raw.cpp == 3 {
             crate::dng::fold_analog_balance(
                 source.buf(),
@@ -173,6 +178,16 @@ impl RawDecoder {
             dynamic_range: maker.as_shot_dynamic_range(source.buf()),
             baseline_exposure: if linear {
                 crate::dng::baseline_exposure(source.buf())
+            } else {
+                None
+            },
+            gain_table_map: if dng_rendering {
+                GainTableMap::read(source.buf()).map(Arc::new)
+            } else {
+                None
+            },
+            embedded_profile: if dng_rendering && raw.cpp == 3 {
+                crate::dng::embedded_profile(source.buf())
             } else {
                 None
             },

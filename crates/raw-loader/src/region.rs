@@ -41,6 +41,7 @@ use crate::developer::{
     xtrans_neighbor_offsets,
 };
 use crate::dynamic_range::{BaselineExposure, DynamicRangeCompensation};
+use crate::gain_map::{GainMapStage, GainTableMapping};
 use crate::highlights::HighlightMode;
 use crate::lens::{DistortionCorrection, VignettingCorrection, VignettingGain};
 use crate::linear::develop_linear;
@@ -166,6 +167,9 @@ pub struct MosaicSource {
     dynamic_range_compensation: DynamicRangeCompensation,
     baseline: Option<BaselineExposure>,
     chromatic_correction: ChromaticCorrection,
+    gain_table_mapping: GainTableMapping,
+    /// The LinearRaw DNG gain table map applied (#284).
+    gain_map: Option<GainMapStage>,
     /// Whether the file has a chromatic aberration profile usable for the
     /// developed frame.
     chromatic_profile: bool,
@@ -315,6 +319,8 @@ impl MosaicSource {
             dynamic_range_compensation: options.dynamic_range,
             baseline,
             chromatic_correction: options.chromatic,
+            gain_table_mapping: options.gain_table_map,
+            gain_map: None,
             chromatic_profile,
             auto_white_balance: std::sync::OnceLock::new(),
         })
@@ -335,7 +341,14 @@ impl MosaicSource {
         let lens_distortion = options
             .distortion
             .model(&camera.metadata().embedded_lens, dimensions);
-        let baseline = options.dynamic_range.baseline_for(camera.metadata());
+        let gain_map = options.gain_table_map.stage(&camera, developed);
+        let baseline = options
+            .dynamic_range
+            .baseline_for(camera.metadata())
+            .map(|baseline| match gain_map {
+                Some(_) => baseline.without_rolloff(),
+                None => baseline,
+            });
         Ok(Self {
             camera,
             layout: CfaLayout::Linear,
@@ -352,6 +365,8 @@ impl MosaicSource {
             dynamic_range_compensation: options.dynamic_range,
             baseline,
             chromatic_correction: options.chromatic,
+            gain_table_mapping: options.gain_table_map,
+            gain_map,
             chromatic_profile: false,
             auto_white_balance: std::sync::OnceLock::new(),
         })
@@ -380,6 +395,7 @@ impl MosaicSource {
             distortion: self.distortion_correction,
             dynamic_range: self.dynamic_range_compensation,
             chromatic: self.chromatic_correction,
+            gain_table_map: self.gain_table_mapping,
         }
     }
 
@@ -423,6 +439,12 @@ impl MosaicSource {
     /// pixels do not depend on it.
     pub fn lens_distortion(&self) -> Option<image_domain::LensDistortion> {
         self.lens_distortion
+    }
+
+    /// Whether this source applies a LinearRaw DNG's gain table map
+    /// (#284): its options ask for it and the file records one.
+    pub fn applies_gain_table_map(&self) -> bool {
+        self.gain_map.is_some()
     }
 
     /// Whether this source applies a vignetting gain: its options ask for
@@ -504,6 +526,10 @@ impl MosaicSource {
         self.baseline
     }
 
+    pub(crate) fn gain_map(&self) -> Option<&GainMapStage> {
+        self.gain_map.as_ref()
+    }
+
     /// Develops `region`, given in developed-frame coordinates, at the as-shot
     /// white balance.
     ///
@@ -512,17 +538,23 @@ impl MosaicSource {
     /// proportional to the region plus [`Self::demosaic_margin`] on each side;
     /// the largest buffer holds the margin-expanded region in RGB `f32`.
     pub fn develop_region(&self, region: PixelRect) -> Result<WorkingLinearRgb, DevelopError> {
-        self.develop_region_calibrated(region, &self.calibration, self.baseline)
+        self.develop_region_calibrated(
+            region,
+            &self.calibration,
+            self.gain_map.as_ref(),
+            self.baseline,
+        )
     }
 
-    /// As [`Self::develop_region`] without the baseline exposure: the
+    /// As [`Self::develop_region`] without the gain table map and the
+    /// baseline exposure: the
     /// recorded levels, for measurements that test them against the sensor's
     /// clip.
     pub(crate) fn develop_region_without_baseline(
         &self,
         region: PixelRect,
     ) -> Result<WorkingLinearRgb, DevelopError> {
-        self.develop_region_calibrated(region, &self.calibration, None)
+        self.develop_region_calibrated(region, &self.calibration, None, None)
     }
 
     /// As [`Self::develop_region`], with the white balance `multipliers`
@@ -537,13 +569,14 @@ impl MosaicSource {
         multipliers: [f32; 3],
     ) -> Result<WorkingLinearRgb, DevelopError> {
         let calibration = self.calibration.clone().with_multipliers(Some(multipliers));
-        self.develop_region_calibrated(region, &calibration, self.baseline)
+        self.develop_region_calibrated(region, &calibration, self.gain_map.as_ref(), self.baseline)
     }
 
     fn develop_region_calibrated(
         &self,
         region: PixelRect,
         calibration: &WorkingCalibration,
+        gain_map: Option<&GainMapStage>,
         baseline: Option<BaselineExposure>,
     ) -> Result<WorkingLinearRgb, DevelopError> {
         if !region.fits_in(self.dimensions.width(), self.dimensions.height()) {
@@ -564,6 +597,9 @@ impl MosaicSource {
             let mut pixels = develop_linear(&image, output, calibration);
             if let Some(vignetting) = &self.vignetting {
                 vignetting.apply(&mut pixels, region);
+            }
+            if let Some(gain_map) = gain_map {
+                gain_map.apply(&mut pixels, region);
             }
             if let Some(baseline) = baseline {
                 baseline.apply(&mut pixels);

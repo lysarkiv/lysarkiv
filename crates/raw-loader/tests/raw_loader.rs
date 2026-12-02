@@ -1112,6 +1112,43 @@ fn a_linear_raw_dng_opens_and_develops() {
         (5300.0..5550.0).contains(&as_shot.temperature_k) && (0.0..25.0).contains(&as_shot.tint),
         "{as_shot:?}"
     );
+    assert!(!source.applies_gain_table_map(), "process 4");
+
+    // Process 14 (#284) applies the file's ProfileGainTableMap (12 × 16
+    // points of 257) before its BaselineExposure, which is then a plain
+    // gain. Process 13 and earlier develop as before.
+    let camera = source.into_camera();
+    let map = camera.metadata().gain_table_map.as_ref().expect("a map");
+    assert_eq!(map.points(), (12, 16, 257));
+    assert!(camera.metadata().embedded_profile.is_some());
+    let thirteen = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V13)
+        .expect("develops");
+    assert_eq!(
+        thirteen.checksum(),
+        0xc308_dd8f_8be0_265a,
+        "iPhone 16 Pro Max process 13 developed checksum, as before #284"
+    );
+    let fourteen = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V14)
+        .expect("develops");
+    assert_eq!(
+        fourteen.checksum(),
+        0x391a_9814_6cb2_1c62,
+        "iPhone 16 Pro Max process 14 developed checksum"
+    );
+    let source = MosaicSource::for_process(camera, ProcessVersion::V14).expect("source");
+    assert!(source.applies_gain_table_map());
+    let region = PixelRect::new(1234, 567, 301, 199);
+    let tile = source.develop_region(region).expect("region");
+    for row in 0..region.height as usize {
+        let start = (region.y as usize + row) * 4032 + region.x as usize;
+        assert_eq!(
+            &fourteen.pixels()[start..start + region.width as usize],
+            &tile.pixels()[row * region.width as usize..][..region.width as usize],
+            "process 14 row {row}"
+        );
+    }
 }
 
 /// A little-endian TIFF whose IFD0 holds `Make`, `Model` and an RGB
