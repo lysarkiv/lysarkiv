@@ -42,15 +42,18 @@ extension). Each camera has a support tier:
   test suite, and gets the lens corrections its maker records in the file
   where the app reads them (Fujifilm and Nikon; Canon's are not read yet).
 - **Opens**: any other camera whose file decodes to a colour filter array
-  mosaic (Bayer or X-Trans). It develops fully, without in-file lens
-  corrections except Fujifilm's (every RAF's embedded profile is applied,
-  as before the tiers), and the Info
-  panel says **Camera not validated**.
+  mosaic (Bayer or X-Trans), or a demosaiced (LinearRaw) DNG such as Apple
+  ProRAW or a film scanner's DNG (#279). It develops fully, without in-file
+  lens corrections except Fujifilm's (every RAF's embedded profile is
+  applied, as before the tiers), and the Info
+  panel says **Camera not validated**. A LinearRaw DNG develops with its
+  colour matrix and its `BaselineExposure`, but not yet Apple's
+  ProfileGainTableMap or tone curve (#284), so ProRAW looks flatter than
+  the iPhone's rendering; a monochrome scan develops in grey.
 - **Unsupported**: the Library lists the file and the photo says why it
   cannot be developed, such as Sigma X3F (Foveon, #280), Nikon Coolscan
-  film scans saved as NEF, demosaiced (LinearRaw) DNGs such as Apple
-  ProRAW and scanner DNGs (#279), Canon sRAW and mRAW, and High Efficiency
-  NEFs.
+  film scans saved as NEF, Canon sRAW and mRAW, floating-point (HDR merge)
+  DNGs and frames over 500 megapixels (#285), and High Efficiency NEFs.
 
 Canon CRW files have no EXIF that rawler reads; their capture time and
 orientation come from the CRW's own (CIFF) records, so portrait frames

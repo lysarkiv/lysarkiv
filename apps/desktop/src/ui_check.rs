@@ -6273,11 +6273,12 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The fixtures folder of every format (#274, #275): the Library indexes
-/// all eight photos, the Z 50's two NEFs among them, each with its camera and
-/// lens and a thumbnail; the Canon EOS 10D CRW, an Opens-tier camera, says
-/// "Camera not validated" in Info and the validated bodies (the Canon CR2s
-/// among them) say nothing; D opens the 14-bit NEF in Develop.
+/// The fixtures folder of every format (#274, #275, #279): the Library
+/// indexes all nine photos, the Z 50's two NEFs among them, each with its
+/// camera and lens and a thumbnail (bar the iPhone ProRAW DNG, which embeds
+/// no preview); the Canon EOS 10D CRW and the ProRAW DNG, Opens-tier files,
+/// say "Camera not validated" in Info and the validated bodies (the Canon
+/// CR2s among them) say nothing; D opens the 14-bit NEF in Develop.
 #[test]
 fn the_library_indexes_every_fixture_format_nefs_included() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
@@ -6299,8 +6300,10 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
     let photos: Vec<catalog_sqlite::LibraryPhoto> =
         library.borrow().photos().into_iter().cloned().collect();
     let formats: Vec<&str> = photos.iter().map(|photo| photo.format.as_str()).collect();
-    // The fixtures the grid shows, in order (format-list: ok).
-    let expected = ["crw", "cr2", "cr2", "raf", "raf", "nef", "nef", "pef"];
+    let expected = [
+        // The fixtures the grid shows, in order (format-list: ok).
+        "dng", "crw", "cr2", "cr2", "raf", "raf", "nef", "nef", "pef",
+    ];
     assert_eq!(formats, expected);
     let support = |index: usize| {
         library
@@ -6316,7 +6319,9 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
             .map(|row| row["value"].clone())
     };
     for (index, photo) in photos.iter().enumerate() {
-        let expected = (photo.format == "crw").then(|| serde_json::json!("Camera not validated"));
+        // The Opens-tier fixtures (format-list: ok).
+        let opens = matches!(photo.format.as_str(), "crw" | "dng");
+        let expected = opens.then(|| serde_json::json!("Camera not validated"));
         assert_eq!(support(index), expected, "{}", photo.file_name);
         assert_eq!(
             photo.index_state,
@@ -6324,7 +6329,13 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
             "{}",
             photo.file_name
         );
-        assert!(photo.thumbnail.is_some(), "{}", photo.file_name);
+        let embeds_preview = photo.format != "dng";
+        assert_eq!(
+            photo.thumbnail.is_some(),
+            embeds_preview,
+            "{}",
+            photo.file_name
+        );
     }
     for photo in photos.iter().filter(|photo| photo.format == "nef") {
         assert_eq!(

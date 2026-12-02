@@ -4,7 +4,9 @@
 //!   fixture and reference develop in `fixtures/raw`. It gets the in-file
 //!   lens corrections its maker's reader applies.
 //! - **Opens**: any other file that decodes to an RGB colour filter array
-//!   mosaic (2×2 Bayer or 6×6 X-Trans). It develops fully with the
+//!   mosaic (2×2 Bayer or 6×6 X-Trans), or a LinearRaw DNG of one or three
+//!   integer channels (#279, [`crate::CfaLayout::Linear`]). It develops
+//!   fully with the
 //!   decoder's colour matrix or a DCP, and no in-file corrections, except
 //!   Fujifilm's FujiIFD lens profiles, which were applied to every RAF
 //!   before the tiers existed and still are
@@ -16,7 +18,7 @@
 //! The formats themselves are listed in [`crate::formats`].
 
 use rawler::RawImage;
-use rawler::rawimage::RawPhotometricInterpretation;
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 
 use crate::decoder::CameraRaw;
 use crate::formats::SupportTier;
@@ -109,19 +111,29 @@ impl CameraRaw {
 
 /// Why a decoded frame cannot be developed, for the banner; `None` when it
 /// is an RGB colour filter array mosaic the developer reads (one sample per
-/// pixel, a 2×2 Bayer or 6×6 X-Trans pattern). Checked at decode and
-/// inspection, so such a file is unsupported in the Library, not a failure
-/// in Develop.
-pub(crate) fn develop_input_refusal(raw: &RawImage) -> Option<String> {
+/// pixel, a 2×2 Bayer or 6×6 X-Trans pattern), or a LinearRaw DNG of one or
+/// three integer channels (#279: Apple ProRAW, film scans). Checked at
+/// decode and inspection, so such a file is unsupported in the Library, not
+/// a failure in Develop. `file` is the whole file, to tell a DNG from
+/// another container.
+pub(crate) fn develop_input_refusal(raw: &RawImage, file: &[u8]) -> Option<String> {
     match &raw.photometric {
-        RawPhotometricInterpretation::LinearRaw if raw.cpp == 1 => Some(
-            "single-channel LinearRaw DNGs (monochrome scans) are not supported yet".to_owned(),
-        ),
-        RawPhotometricInterpretation::LinearRaw => Some(
-            "demosaiced (LinearRaw) RGB raws, such as Apple ProRAW and scanner DNGs or \
-             Canon sRAW and mRAW, are not supported yet"
+        RawPhotometricInterpretation::LinearRaw if !crate::dng::is_dng(file) => Some(
+            "demosaiced (LinearRaw) raws from a camera container, such as Canon sRAW and \
+             mRAW, are not supported"
                 .to_owned(),
         ),
+        RawPhotometricInterpretation::LinearRaw if !matches!(raw.cpp, 1 | 3) => Some(format!(
+            "{}-component LinearRaw DNGs are not supported",
+            raw.cpp
+        )),
+        RawPhotometricInterpretation::LinearRaw => match raw.data {
+            RawImageData::Integer(_) => None,
+            RawImageData::Float(_) => Some(
+                "floating-point LinearRaw DNGs (such as HDR merges) are not supported yet"
+                    .to_owned(),
+            ),
+        },
         RawPhotometricInterpretation::BlackIsZero => Some(
             "monochrome raws (a sensor without a colour filter array) are not supported".to_owned(),
         ),

@@ -43,6 +43,7 @@ use crate::developer::{
 use crate::dynamic_range::{BaselineExposure, DynamicRangeCompensation};
 use crate::highlights::HighlightMode;
 use crate::lens::{DistortionCorrection, VignettingCorrection, VignettingGain};
+use crate::linear::develop_linear;
 use crate::metadata::CameraMetadata;
 use crate::mosaic::{CfaMosaic, SensorRect};
 use crate::options::DevelopOptions;
@@ -104,6 +105,9 @@ pub enum CfaLayout {
     Bayer,
     /// A 6x6 Fujifilm X-Trans pattern.
     XTrans,
+    /// A LinearRaw DNG frame (#279), demosaiced already: one or three
+    /// samples per pixel, read with no interpolation.
+    Linear,
 }
 
 impl CfaLayout {
@@ -114,14 +118,15 @@ impl CfaLayout {
         match self {
             Self::Bayer => BAYER_DEMOSAIC_MARGIN,
             Self::XTrans => XTransDemosaic::LATEST.margin(),
+            Self::Linear => 0,
         }
     }
 
-    /// Supported binning factors, finest first: Bayer 2 and 4, X-Trans 3 and
-    /// 6 (an X-Trans 2x2 block can miss a colour).
+    /// Supported binning factors, finest first: Bayer and LinearRaw 2 and 4,
+    /// X-Trans 3 and 6 (an X-Trans 2x2 block can miss a colour).
     pub const fn bin_factors(self) -> &'static [u32] {
         match self {
-            Self::Bayer => &[2, 4],
+            Self::Bayer | Self::Linear => &[2, 4],
             Self::XTrans => &[3, 6],
         }
     }
@@ -132,6 +137,7 @@ impl fmt::Display for CfaLayout {
         formatter.write_str(match self {
             Self::Bayer => "Bayer",
             Self::XTrans => "X-Trans",
+            Self::Linear => "LinearRaw",
         })
     }
 }
@@ -183,7 +189,8 @@ impl MosaicSource {
     /// decoded mosaic is retained as is.
     ///
     /// Fails for anything other than a single-component RGB Bayer or X-Trans
-    /// mosaic of integer samples. Develops and bins with
+    /// mosaic of integer samples, or a LinearRaw frame of one or three
+    /// integer channels (#279). Develops and bins with
     /// [`DevelopOptions::LATEST`].
     pub fn new(camera: CameraRaw) -> Result<Self, DevelopError> {
         Self::with_options(camera, DevelopOptions::LATEST)
@@ -229,6 +236,9 @@ impl MosaicSource {
             return Err(DevelopError::Cancelled);
         }
         let highlights = options.highlights;
+        if camera.is_linear() {
+            return Self::linear(camera, options);
+        }
         let mosaic = camera.cfa_mosaic()?;
         let layout = match mosaic.pattern_size() {
             (2, 2) => CfaLayout::Bayer,
@@ -280,6 +290,7 @@ impl MosaicSource {
                     xtrans_neighbor_offsets(&config.cfa),
                 )
             }
+            CfaLayout::Linear => return Err(DevelopError::UnsupportedComponents),
         };
         let vignetting = options
             .vignetting
@@ -287,9 +298,7 @@ impl MosaicSource {
         let lens_distortion = options
             .distortion
             .model(&camera.metadata().embedded_lens, dimensions);
-        let baseline = options
-            .dynamic_range
-            .baseline(camera.metadata().dynamic_range.as_ref());
+        let baseline = options.dynamic_range.baseline_for(camera.metadata());
         Ok(Self {
             camera,
             layout,
@@ -307,6 +316,43 @@ impl MosaicSource {
             baseline,
             chromatic_correction: options.chromatic,
             chromatic_profile,
+            auto_white_balance: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// A LinearRaw frame's source: no chromatic aberration correction (the
+    /// frame is demosaiced already) and no interpolation margin.
+    fn linear(camera: CameraRaw, options: DevelopOptions) -> Result<Self, DevelopError> {
+        let developed = camera.linear_image()?.developed_rect();
+        let dimensions = Dimensions::new(
+            u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+            u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+        )?;
+        let calibration = WorkingCalibration::for_linear(&camera, options.highlights)?;
+        let vignetting = options
+            .vignetting
+            .gain(&camera.metadata().embedded_lens, dimensions);
+        let lens_distortion = options
+            .distortion
+            .model(&camera.metadata().embedded_lens, dimensions);
+        let baseline = options.dynamic_range.baseline_for(camera.metadata());
+        Ok(Self {
+            camera,
+            layout: CfaLayout::Linear,
+            calibration,
+            developed,
+            interpolated: developed,
+            dimensions,
+            xtrans_demosaic: options.xtrans_demosaic,
+            xtrans_offsets: Vec::new(),
+            vignetting_correction: options.vignetting,
+            vignetting,
+            distortion_correction: options.distortion,
+            lens_distortion,
+            dynamic_range_compensation: options.dynamic_range,
+            baseline,
+            chromatic_correction: options.chromatic,
+            chromatic_profile: false,
             auto_white_balance: std::sync::OnceLock::new(),
         })
     }
@@ -365,9 +411,9 @@ impl MosaicSource {
         self.chromatic_profile
     }
 
-    /// The baseline exposure this source applies for the camera's dynamic
-    /// range setting (#174): its options ask for it and the file records
-    /// DR 200 % or 400 %.
+    /// The baseline exposure this source applies: for the camera's dynamic
+    /// range setting (#174) when its options ask for it and the file records
+    /// DR 200 % or 400 %, or a LinearRaw DNG's own (#279).
     pub fn baseline_exposure(&self) -> Option<BaselineExposure> {
         self.baseline
     }
@@ -390,6 +436,7 @@ impl MosaicSource {
         match self.layout {
             CfaLayout::Bayer => BAYER_DEMOSAIC_MARGIN,
             CfaLayout::XTrans => self.xtrans_demosaic.margin(),
+            CfaLayout::Linear => 0,
         }
     }
 
@@ -420,9 +467,13 @@ impl MosaicSource {
         self.camera
     }
 
-    /// Bytes held by the retained `u16` mosaic, the source's dominant cost.
+    /// Bytes held by the retained `u16` mosaic (or LinearRaw frame), the
+    /// source's dominant cost.
     pub fn mosaic_bytes(&self) -> usize {
-        self.camera.raw.width * self.camera.raw.height * std::mem::size_of::<u16>()
+        self.camera.raw.width
+            * self.camera.raw.height
+            * self.camera.raw.cpp.max(1)
+            * std::mem::size_of::<u16>()
     }
 
     pub(crate) fn mosaic(&self) -> Result<CfaMosaic<'_>, DevelopError> {
@@ -507,8 +558,19 @@ impl MosaicSource {
             width: region.width as usize,
             height: region.height as usize,
         };
-        let mosaic = self.mosaic()?;
         let dimensions = Dimensions::new(region.width, region.height)?;
+        if self.layout == CfaLayout::Linear {
+            let image = self.camera.linear_image()?;
+            let mut pixels = develop_linear(&image, output, calibration);
+            if let Some(vignetting) = &self.vignetting {
+                vignetting.apply(&mut pixels, region);
+            }
+            if let Some(baseline) = baseline {
+                baseline.apply(&mut pixels);
+            }
+            return WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain);
+        }
+        let mosaic = self.mosaic()?;
         if self.layout == CfaLayout::XTrans
             && self.xtrans_demosaic == XTransDemosaic::ResidualInterpolation
         {
@@ -532,6 +594,7 @@ impl MosaicSource {
             CfaLayout::XTrans => {
                 self.interpolate_xtrans(&samples, input, output, &mosaic, calibration)?
             }
+            CfaLayout::Linear => unreachable!("LinearRaw regions return above"),
         };
         if let Some(vignetting) = &self.vignetting {
             vignetting.apply(&mut pixels, region);

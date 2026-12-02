@@ -21,6 +21,10 @@ use crate::volumes::{
 };
 use crate::{CatalogError, PhotoId, open_connection, unix_time_ms};
 
+/// The `library_settings` key recording `version:unix_ms` for
+/// [`Library::support_epoch`].
+const SUPPORT_KEY: &str = "index.support_version";
+
 /// A folder the user opened as a library root.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RootId(pub(crate) i64);
@@ -154,6 +158,10 @@ pub struct Registered {
     /// re-reads an indexed photo whose metadata an older extractor wrote,
     /// keeping it indexed meanwhile.
     pub extractor_version: Option<u32>,
+    /// When the photo was last indexed, Unix ms. The indexer retries an
+    /// unsupported photo indexed before the decoder's support grew; see
+    /// [`Library::support_epoch`].
+    pub indexed_unix_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,6 +668,25 @@ impl Library {
         Ok(scan)
     }
 
+    /// The time from which the decoder has supported what `version` names:
+    /// unsupported photos indexed earlier deserve another read. The first
+    /// call with a newer version records it with the current time; later
+    /// calls return that time, so each photo is retried once per version.
+    pub fn support_epoch(&mut self, version: u32) -> Result<i64, CatalogError> {
+        let stored = self.library_setting(SUPPORT_KEY)?.and_then(|value| {
+            let (stored, since) = value.split_once(':')?;
+            Some((stored.parse::<u32>().ok()?, since.parse::<i64>().ok()?))
+        });
+        if let Some((stored, since)) = stored
+            && stored >= version
+        {
+            return Ok(since);
+        }
+        let now = unix_time_ms();
+        self.set_library_setting(SUPPORT_KEY, &format!("{version}:{now}"))?;
+        Ok(now)
+    }
+
     /// Records files found by `scan` in one transaction. New paths get new
     /// photo ids; known paths keep theirs (with culling and edits) and are
     /// marked present and seen. Paths are filed under the scanned root's
@@ -780,11 +807,17 @@ impl Library {
                 )
                 .optional()?
                 .and_then(|version| u32::try_from(version).ok());
+            let indexed_unix_ms = transaction.query_row(
+                "SELECT indexed_unix_ms FROM photos WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get::<_, Option<i64>>(0),
+            )?;
             let photo = query_photo(&transaction, &id)?.ok_or(CatalogError::UnknownPhoto(id))?;
             result.push(Registered {
                 photo,
                 needs_index,
                 extractor_version,
+                indexed_unix_ms,
             });
         }
         transaction.commit()?;

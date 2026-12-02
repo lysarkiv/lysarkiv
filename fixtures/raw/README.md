@@ -1,6 +1,6 @@
 # RAW fixture provenance
 
-These eight files are exact samples published by the DNGLab RawDB under CC0
+These nine files are exact samples published by the DNGLab RawDB under CC0
 1.0. The public set records are committed beside the fixtures, and RawDB's
 [sample contribution policy](https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md)
 requires submitters to own their images and license every sample set under CC0.
@@ -17,6 +17,7 @@ specific authorship claim.
 | `canon-eos-10d.crw` | [`Canon/EOS 10D`](https://rawdb.dnglab.org/api/sets/Canon/EOS%2010D): `raw_modes/EOS 10D.CRW` | 7,787,330 | `b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02` |
 | `canon-eos-5d-mark-ii-iso800.cr2` | [`Canon/EOS 5D Mark II`](https://rawdb.dnglab.org/api/sets/Canon/EOS%205D%20Mark%20II): `raw_modes/Canon EOS 5D Mark II_ISO_800_RAW.CR2` | 27,110,065 | `12b3ad6aed9fbcd19ba3bfffcd0769aa5a041d610205eee840bf4b2c420dffae` |
 | `canon-eos-5d-iso400.cr2` | [`Canon/EOS 5D`](https://rawdb.dnglab.org/api/sets/Canon/EOS%205D): `raw_modes/Canon EOS 5D_ISO_400.CR2` | 12,841,893 | `b30089172973388d03e192a14a63f750e22914dfc01db5713b6b3bce3c9baeee` |
+| `apple-iphone-16-pro-max-proraw.dng` | [`Apple/iPhone 16 Pro Max`](https://rawdb.dnglab.org/api/sets/Apple/iPhone%2016%20Pro%20Max): `raw_modes/Apple_iPhone16_pro_max_ljpeg_by_procam.dng` | 10,218,436 | `5a65e5bf3d68e336e1ea98a2ee0828c7e9c0805d03f8c6aea7c8f9c070e79b03` |
 
 Download endpoints:
 
@@ -28,12 +29,15 @@ Download endpoints:
 - <https://rawdb.dnglab.org/api/download/Canon/EOS%2010D/raw_modes/EOS%2010D.CRW>
 - <https://rawdb.dnglab.org/api/download/Canon/EOS%205D%20Mark%20II/raw_modes/Canon%20EOS%205D%20Mark%20II_ISO_800_RAW.CR2>
 - <https://rawdb.dnglab.org/api/download/Canon/EOS%205D/raw_modes/Canon%20EOS%205D_ISO_400.CR2>
+- <https://rawdb.dnglab.org/api/download/Apple/iPhone%2016%20Pro%20Max/raw_modes/Apple_iPhone16_pro_max_ljpeg_by_procam.dng>
 
 The Pentax and Fujifilm files were acquired on 2026-08-18, the Nikon Z 50
 files on 2026-12-01 (#274), and the Canon files (EOS 10D, EOS 5D Mark II,
-EOS 5D) on 2026-12-01 and 2026-12-02 (#275). The Z 50's set record is
-`nikon-z-50-rawdb-set.json`, and each Canon body's is
-`canon-<body>-rawdb-set.json`. Verify the committed bytes from
+EOS 5D) on 2026-12-01 and 2026-12-02 (#275), and the Apple iPhone 16 Pro
+Max ProRAW DNG on 2026-12-02 (#279). The Z 50's set record is
+`nikon-z-50-rawdb-set.json`, each Canon body's is
+`canon-<body>-rawdb-set.json`, and the iPhone's is
+`apple-iphone-16-pro-max-rawdb-set.json`. Verify the committed bytes from
 this directory with:
 
 ```sh
@@ -47,7 +51,7 @@ whose in-file distortion polynomial the loader applies) and Canon Bayer CR2
 (the EOS 5D Mark II's 14-bit and the EOS 5D's 12-bit lossless JPEG) inputs.
 They do not establish broad camera compatibility or production RAW quality.
 
-All but the CRW are fixtures of the validated bodies
+All but the CRW and the iPhone DNG are fixtures of the validated bodies
 (`raw_loader::VALIDATED_BODIES`, #275). The Canon CR2 frames are the
 sensor crop the file records, the camera JPEG's image area (5D Mark II 168,56
 5616x3744; 5D 100,39 4368x2912); Canon's in-file lens data is not read.
@@ -59,6 +63,14 @@ read; of the makers whose are, only Fujifilm's apply to bodies that are not
 validated), and that the Info panel marks "Camera not validated". Its develop
 is pinned too (FNV-1a `df1fa24b00b09dbb`, process 4) so a change to the
 generic path is seen, but that does not make the body validated.
+
+The Apple iPhone 16 Pro Max DNG (Apple ProRAW written by a third-party
+camera app, ISO 50, 4032x3024, orientation normal, no embedded preview) is
+the **Opens**-tier LinearRaw fixture (#279): three demosaiced 16-bit
+channels with black 0, white 65535, the DNG's colour matrices and
+`BaselineExposure` −1.258 EV. Its process 4 develop is pinned (FNV-1a
+`a4ae403e4d378c5f`), and its regions and binned levels are checked against
+it.
 
 The isolated `spikes/raw-region/` experiment also uses the first three sources for
 LibRaw 0.22.2 metadata/full-half discovery, exact cropbox core/seam evidence,

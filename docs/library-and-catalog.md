@@ -340,7 +340,12 @@ any root work.
 **Index state.** `pending`, `indexed`, `unsupported` (a listed format the
 loader cannot read, such as an unsupported camera) or `failed` (with a
 message). Unsupported and failed files are shown, not hidden, and are not
-retried until their identity changes. Results are recorded only if the photo
+retried until their identity changes, with one exception: when the decoder
+learns to open files it refused before, the indexer's `SUPPORT_VERSION`
+grows (1 since #279 added LinearRaw DNGs), and a scan reads each
+`unsupported` photo indexed before the catalog first saw that version once
+more. The catalog keeps `version:unix_ms` under
+`library_settings.index.support_version`. Results are recorded only if the photo
 still has the identity they were computed for.
 
 **Extractor versions.** `photo_metadata.extractor_version` records which

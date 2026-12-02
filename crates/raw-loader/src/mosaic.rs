@@ -198,6 +198,15 @@ impl CameraRaw {
         })
     }
 
+    /// The developed rectangle of a CFA mosaic or a LinearRaw frame.
+    pub(crate) fn developed_sensor_rect(&self) -> Result<SensorRect, DevelopError> {
+        if self.is_linear() {
+            Ok(self.linear_image()?.developed_rect())
+        } else {
+            Ok(self.cfa_mosaic()?.developed_rect())
+        }
+    }
+
     /// The exact calibration [`crate::RawDeveloper::develop_as_shot`] uses.
     pub fn as_shot_calibration(&self) -> Result<AsShotCalibration, DevelopError> {
         self.as_shot_calibration_with(HighlightMode::LATEST)
@@ -209,7 +218,9 @@ impl CameraRaw {
         &self,
         highlights: HighlightMode,
     ) -> Result<AsShotCalibration, DevelopError> {
-        if crate::developer::is_xtrans(self) {
+        if self.is_linear() {
+            WorkingCalibration::for_linear(self, highlights).map(AsShotCalibration)
+        } else if crate::developer::is_xtrans(self) {
             WorkingCalibration::for_xtrans(self, highlights).map(AsShotCalibration)
         } else {
             WorkingCalibration::for_bayer(self, highlights).map(AsShotCalibration)

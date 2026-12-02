@@ -913,6 +913,168 @@ fn an_unvalidated_camera_opens_and_develops() {
     );
 }
 
+/// A LinearRaw DNG opens and develops at the Opens tier (#279): Apple
+/// ProRAW from an iPhone 16 Pro Max, RawDB CC0 like the reviewed fixtures.
+/// Its pixels are their own three samples through the file's colour matrix,
+/// with the DNG's `BaselineExposure`; regions are the whole frame bit for
+/// bit, and binned levels are the means of the samples.
+#[test]
+fn a_linear_raw_dng_opens_and_develops() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw/apple-iphone-16-pro-max-proraw.dng");
+    let bytes = fs::read(&path).expect("fixture reads");
+    let hex: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "5a65e5bf3d68e336e1ea98a2ee0828c7e9c0805d03f8c6aea7c8f9c070e79b03"
+    );
+    let inspection = RawDecoder
+        .inspect(
+            &path,
+            InspectOptions {
+                embedded_preview: false,
+            },
+        )
+        .expect("inspects");
+    assert_eq!(
+        (
+            inspection.capture.make.as_str(),
+            inspection.capture.model.as_str()
+        ),
+        ("Apple", "iPhone 16 Pro Max")
+    );
+    assert_eq!(inspection.capture.support_tier(), SupportTier::Opens);
+    assert_eq!(
+        inspection.capture.dimensions,
+        Some(Dimensions::new(4032, 3024).expect("dimensions"))
+    );
+    assert_eq!(inspection.capture.orientation, ExifOrientation::Normal);
+
+    let camera = RawDecoder.decode(&path).expect("decodes");
+    assert_eq!(camera.support_tier(), SupportTier::Opens);
+    assert_eq!(camera.metadata().components_per_pixel, 3);
+    assert_eq!(camera.metadata().baseline_exposure, Some(-1.258_367_7));
+    assert_eq!(camera.in_camera_aspect_crop().expect("a frame"), None);
+    let developed = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V4)
+        .expect("develops");
+    assert_eq!(
+        developed.dimensions(),
+        Dimensions::new(4032, 3024).expect("dimensions")
+    );
+    assert!(
+        developed
+            .pixels()
+            .iter()
+            .all(|pixel| pixel.iter().all(|value| value.is_finite()))
+    );
+    assert_eq!(
+        developed.checksum(),
+        0xa4ae_403e_4d37_8c5f,
+        "iPhone 16 Pro Max developed checksum"
+    );
+
+    let source = MosaicSource::for_process(camera, ProcessVersion::V4).expect("source");
+    assert_eq!(source.layout(), raw_loader::CfaLayout::Linear);
+    assert_eq!(source.demosaic_margin(), 0);
+    assert_eq!(source.mosaic_bytes(), 4032 * 3024 * 3 * 2);
+    assert_eq!(
+        source.baseline_exposure().map(BaselineExposure::ev),
+        Some(-1.258_367_7)
+    );
+    assert!(!source.has_chromatic_profile());
+    for region in [
+        PixelRect::new(0, 0, 4032, 3024),
+        PixelRect::new(0, 0, 1, 1),
+        PixelRect::new(1234, 567, 301, 199),
+        PixelRect::new(4031, 3023, 1, 1),
+    ] {
+        let tile = source.develop_region(region).expect("region");
+        for row in 0..region.height as usize {
+            let start = (region.y as usize + row) * 4032 + region.x as usize;
+            let expected = &developed.pixels()[start..start + region.width as usize];
+            let got = &tile.pixels()[row * region.width as usize..][..region.width as usize];
+            assert!(
+                expected
+                    .iter()
+                    .zip(got)
+                    .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)),
+                "{region:?} row {row}"
+            );
+        }
+    }
+    for factor in [2, 4] {
+        let grid = source.bin_grid(factor).expect("grid");
+        assert_eq!(grid.origin(), (0, 0));
+        assert_eq!(
+            grid.dimensions(),
+            Dimensions::new(4032 / factor, 3024 / factor).expect("dimensions")
+        );
+        let level = source.bin(factor).expect("bins");
+        let part = source
+            .bin_region(grid, PixelRect::new(17, 9, 40, 30))
+            .expect("bins a region");
+        for row in 0..30 {
+            let start = (9 + row) * grid.dimensions().width() as usize + 17;
+            assert_eq!(
+                &level.image().pixels()[start..start + 40],
+                &part.image().pixels()[row * 40..][..40],
+                "factor {factor} row {row}"
+            );
+        }
+        // Below the highlight roll-off, a block is the mean of its pixels
+        // (calibration and baseline are linear there).
+        let (mut compared, k) = (0, factor as usize);
+        for (index, block) in level.image().pixels().iter().enumerate().step_by(97) {
+            let (bx, by) = (index % (4032 / k), index / (4032 / k));
+            let mut mean = [0.0_f64; 3];
+            let mut bright = false;
+            for y in by * k..(by + 1) * k {
+                for x in bx * k..(bx + 1) * k {
+                    let pixel = developed.pixels()[y * 4032 + x];
+                    bright |= pixel.iter().any(|&c| c > 0.25);
+                    for c in 0..3 {
+                        mean[c] += f64::from(pixel[c]) / (k * k) as f64;
+                    }
+                }
+            }
+            if bright {
+                continue;
+            }
+            for c in 0..3 {
+                assert!(
+                    (f64::from(block[c]) - mean[c]).abs() < 1e-5,
+                    "factor {factor} block {bx},{by}: {block:?} vs {mean:?}"
+                );
+            }
+            compared += 1;
+        }
+        assert!(
+            compared > 1000,
+            "factor {factor}: {compared} blocks compared"
+        );
+    }
+    let auto = source
+        .auto_white_balance_rgb()
+        .expect("estimates")
+        .expect("an estimate");
+    assert!(auto.iter().all(|c| c.is_finite() && *c > 0.0), "{auto:?}");
+    // The file stores AsShotNeutral 1 1 1 after an AnalogBalance of
+    // 2.35 1 1.76: folded into the colour matrix, as shot reads as the
+    // daylight it was, not the matrix's own white.
+    let as_shot = source
+        .camera_white_balance()
+        .as_shot()
+        .expect("as-shot temperature");
+    assert!(
+        (5300.0..5550.0).contains(&as_shot.temperature_k) && (0.0..25.0).contains(&as_shot.tint),
+        "{as_shot:?}"
+    );
+}
+
 /// A little-endian TIFF whose IFD0 holds `Make`, `Model` and an RGB
 /// `PhotometricInterpretation`: the shape of a Nikon Scan NEF.
 fn rgb_tiff(make: &str, model: &str) -> Vec<u8> {

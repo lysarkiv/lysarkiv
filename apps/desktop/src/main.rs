@@ -62,9 +62,10 @@ Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [--preset
 Open a camera RAW file in the zoomable Develop view (a binned draft appears
 first, then regional 1:2 and 1:1 tiles as you zoom), or a FOLDER in the
 Library. Every format rawler reads is accepted (CR2, CR3, CRW, DNG, NEF, RAF,
-ARW, ORF, RW2 and more); cameras outside the reviewed fixtures open with a
+ARW, ORF, RW2 and more), as are demosaiced (LinearRaw) DNGs such as Apple
+ProRAW; cameras outside the reviewed fixtures open with a
 \"Camera not validated\" note, and files that cannot be developed (Sigma
-X3F, film-scanner NEFs, LinearRaw DNGs) say why. When no path is given, a source-checkout run opens the
+X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, a source-checkout run opens the
 reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 (File > Open Folder… and recent folders) and logs to
 ~/Library/Logs/Photo Workflow Lab/.

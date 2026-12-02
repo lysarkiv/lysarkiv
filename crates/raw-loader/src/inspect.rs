@@ -162,7 +162,7 @@ fn inspect_source(
             _ => None,
         },
         Ok(Ok(raw)) => {
-            if let Some(message) = crate::support::develop_input_refusal(&raw) {
+            if let Some(message) = crate::support::develop_input_refusal(&raw, source.buf()) {
                 return Err(RawDecodeError::UnsupportedCamera { message });
             }
             Some(raw)
