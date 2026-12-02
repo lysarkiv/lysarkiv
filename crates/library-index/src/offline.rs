@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use catalog_sqlite::{
     Availability, CacheEntry, CatalogError, EditCatalog, Library, LibraryPhoto, OfflineMark,
@@ -46,8 +46,9 @@ use raw_loader::{EmbeddedPreview, ExifOrientation, InspectOptions, RawDecoder};
 use render_core::{RenderControl, RenderError};
 
 use crate::developed::{
-    DevelopedSource, camera_of, developed_entry, developed_key, developed_key_at, developed_look,
-    develops_without_preview, photo_camera, photo_develops_without_preview, render_developed_at,
+    DevelopedSource, RenderPriority, camera_of, developed_entry, developed_key, developed_key_at,
+    developed_look, develops_without_preview, photo_camera, photo_develops_without_preview,
+    render_developed_at,
 };
 use crate::service::{Notify, ScanGate, set_utility_priority};
 use crate::thumbnail::{
@@ -1044,6 +1045,7 @@ impl Pass {
                     DevelopedSource::File(path),
                     settings,
                     PREVIEW_LONG_EDGE,
+                    RenderPriority::Background,
                     &control,
                 )
                 .map_err(|error| match error {
@@ -1116,6 +1118,7 @@ impl Pass {
                 return Ok(PassEnd::Finished);
             }
         };
+        let planned = SystemTime::now();
         let mut plans = match self.plan() {
             Ok(plans) => plans,
             Err(error) => {
@@ -1130,7 +1133,7 @@ impl Pass {
         self.summarize(&plans);
         self.publish();
 
-        self.move_thumbnails(&plans, keeping, generation)?;
+        self.move_thumbnails(&plans, keeping, planned, generation)?;
         self.mark_stale(&plans);
         self.evict(&mut plans, budget, free_now);
         self.summarize(&plans);
@@ -1188,14 +1191,21 @@ impl Pass {
     /// Step 1: thumbnails of offline-capable volumes go where
     /// [`ThumbnailKeeping`] says; durable developed thumbnails no photo
     /// uses any more are deleted. The last developed thumbnail of a photo
-    /// with no embedded preview stays while its volume is away and its
-    /// current one is not made yet, and goes once that one is.
+    /// with no embedded preview stays until its current one is made, online
+    /// or not: nothing makes it in the background, so a volume mounted for a
+    /// moment would otherwise leave such photos blank once it is away again
+    /// (#291 review). Records of last thumbnails
+    /// ([`ThumbnailStore::remember_developed`]) of photos that are gone or
+    /// no longer need one, written before the pass's plan (`planned`), are
+    /// deleted.
     fn move_thumbnails(
         &mut self,
         plans: &[Plan],
         keeping: ThumbnailKeeping,
+        planned: SystemTime,
         generation: u64,
     ) -> Result<(), Interrupt> {
+        self.forget_last_developed(plans, planned);
         if self.config.store.durable_dir().is_none() {
             return Ok(());
         }
@@ -1259,11 +1269,10 @@ impl Pass {
                 let key = developed_key(&candidate.id, fingerprint, &render_key);
                 let store = &self.config.store;
                 let mut keys = vec![key];
-                // A photo with no embedded preview, away, whose new look
-                // is not made yet keeps its last one (#291 review): it is
-                // all it can show until its volume is back.
-                if plan.volume.state != VolumeState::Online
-                    && candidate_without_preview(candidate)
+                // A photo with no embedded preview whose new look is not
+                // made yet keeps its last one (#291 review): it is all it
+                // can show while its volume is away.
+                if candidate_without_preview(candidate)
                     && !store.contains_developed(&keys[0])
                     && let Some(last) = store.last_developed(&candidate.id)
                 {
@@ -1293,6 +1302,20 @@ impl Pass {
             }
         }
         Ok(())
+    }
+
+    /// The part of step 1 that deletes records of last developed thumbnails
+    /// no photo needs: only photos on offline-capable volumes with no
+    /// embedded preview keep one.
+    fn forget_last_developed(&self, plans: &[Plan], planned: SystemTime) {
+        let store = &self.config.store;
+        let keep: HashSet<PathBuf> = plans
+            .iter()
+            .flat_map(|plan| &plan.candidates)
+            .filter(|candidate| candidate_without_preview(candidate))
+            .map(|candidate| store.last_developed_path(&candidate.id))
+            .collect();
+        store.forget_last_developed(&keep, planned);
     }
 
     /// Step 2: a preview that no longer shows the photo's settings (they

@@ -6211,18 +6211,27 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
     renderer records the key of each such photo's developed thumbnail it
     makes or reads (`ThumbnailStore::remember_developed`, a small file
     beside the thumbnails, in the durable store when there is one, as the
-    render threads have no catalog connection). When the current key's file
+    render threads have no catalog connection), for photos on volumes that
+    can be away (network and external ones, or one not known yet). The
+    pass's step 1 deletes the records of photos that are gone or no longer
+    need one. When the current key's file
     is missing, the decode worker sends the last one back with the miss and
     the tile shows it meanwhile; the Loupe's stand-in and Info's
     *Thumbnail only* use the same lookup (`ThumbnailStore::stored_developed`);
-    and the pass's step 1 keeps the old durable file while the volume is
-    away and the new one is not made, deleting it once it is. The offline
+    and the pass's step 1 keeps the old durable file until the new one is
+    made, deleting it then. It keeps it while the volume is online too:
+    nothing renders the new look in the background, so a volume mounted for
+    a moment would otherwise leave such photos blank once away again. The offline
     badge stays ◌ for such a photo unless it has develop edits (↻).
   - *Memory.* A developed thumbnail rendered from the file holds a decoded
     RAW, up to about a gigabyte for a very large scan's reduced read
     (#285). At most `FILE_RENDERS` (2) such renders run at once across the
     grid's renderer, Survey's tiles and the offline pass; a render from an
-    already decoded source does not count. A job for the photo open in
+    already decoded source does not count. Survey and the offline pass are
+    background work (`RenderPriority::Background`): they hold at most one
+    of the two, and wait while a grid or filmstrip tile waits, so they
+    never starve the tiles on screen. One stuck on a network volume that
+    stopped answering still holds its permit until it gives up (#234). A job for the photo open in
     Develop or the Loupe waits (up to 5 s) for the mosaic Develop is
     decoding and renders from it, rather than decoding the file again.
 - **Exact, not approximated.** A developed thumbnail is a real render

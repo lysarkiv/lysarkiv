@@ -36,8 +36,9 @@ use catalog_sqlite::{IndexState, LibraryPhoto, PhotoId};
 use develop_settings::{DevelopSettings, RenderKey};
 use image_domain::Geometry;
 use library_index::{
-    DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, developed_key_at,
-    developed_look, photo_camera, photo_develops_without_preview, render_developed_at,
+    DEVELOPED_BUDGET_BYTES, DevelopedSource, RenderPriority, ThumbnailStore, developed_entry,
+    developed_key_at, developed_look, photo_camera, photo_develops_without_preview,
+    render_developed_at,
 };
 use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, StandinStore, load_standin_from};
 use render_core::{RenderControl, RenderError};
@@ -585,7 +586,13 @@ fn render(
         worker_start: Some(super::developed::on_screen_priority),
     };
     let source = DevelopedSource::File(&job.path);
-    let image = match render_developed_at(source, settings, job.bucket, &control) {
+    let image = match render_developed_at(
+        source,
+        settings,
+        job.bucket,
+        RenderPriority::Background,
+        &control,
+    ) {
         Ok(image) => image,
         Err(RenderError::Cancelled) => return None,
         Err(error) => return Some((Err(error.to_string()), false)),

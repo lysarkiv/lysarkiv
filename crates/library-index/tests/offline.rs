@@ -207,6 +207,28 @@ impl Setup {
         );
     }
 
+    /// Puts the share's folder back and mounts it again.
+    fn plug_back(&self) {
+        fs::rename(self.base.join("away"), &self.share).unwrap();
+        self.mounts.mount(&self.share);
+        self.monitor.refresh(RefreshReason::Mounted);
+        let volume = self.volume();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.monitor.next_event(remaining).expect("monitor event") {
+                VolumeEvent::Volumes { came_online, .. } if came_online.contains(&volume) => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            self.library().volume(volume).unwrap().unwrap().state,
+            VolumeState::Online
+        );
+    }
+
     fn preview_files(&self) -> usize {
         count_files(&self.store.durable_dir().unwrap().join("previews"))
     }
@@ -620,7 +642,9 @@ fn a_photo_without_an_embedded_preview_is_developed_offline_too() {
 /// The look of a photo with no embedded preview changes while its share is
 /// away (here its settings, as a sync or a process update would): the new
 /// developed thumbnail cannot be made, so its last one stays in the durable
-/// store and stands in (#291 review), until the new one is made.
+/// store and stands in (#291 review), until the new one is made. Mounting
+/// the share for a moment, with nothing shown, does not make it, so the
+/// last one stays then too. Records of photos that are gone are deleted.
 #[test]
 fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
     let setup = Setup::with_fixtures("unpreviewed-away", &["apple-iphone-16-pro-max-proraw.dng"]);
@@ -643,11 +667,31 @@ fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
         (key, image)
     };
     let (old, image) = develop(&DevelopSettings::default());
+    // A record of a photo no longer in the catalog.
+    let gone = catalog_sqlite::PhotoId::from_catalog("gone");
+    setup
+        .store
+        .remember_developed(
+            &gone,
+            &library_index::developed_entry(&old, "fp", &DevelopSettings::default().render_key()),
+        )
+        .unwrap();
+    assert!(setup.store.last_developed(&gone).is_some());
+    std::thread::sleep(Duration::from_millis(20));
     let previews = setup.previews(plenty);
     setup.set_policy(PreviewPolicy::Viewed);
     settle(&previews);
     let durable = |key: &str| setup.store.developed_path_in(Storage::Durable, key);
     assert!(durable(&old).is_file(), "moved to the durable store");
+    assert!(setup.store.last_developed(&gone).is_none(), "forgotten");
+    assert_eq!(
+        setup
+            .store
+            .last_developed(&photo.id)
+            .map(|entry| entry.cache_key),
+        Some(old.clone()),
+        "its own record is kept"
+    );
 
     setup.unplug();
     let mut edited = DevelopSettings::default();
@@ -670,6 +714,18 @@ fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
     assert_eq!(entry.origin, PreviewOrigin::Developed);
     assert_eq!(entry.cache_key, old);
     assert_eq!((pixels.width, pixels.height), image.dimensions());
+
+    // Mounted for a while with nothing shown, then away again: the new
+    // look was not made, so the last one is still there.
+    setup.plug_back();
+    settle(&previews);
+    assert!(durable(&old).is_file(), "kept while mounted");
+    setup.unplug();
+    settle(&previews);
+    let (_, entry, _) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the last developed thumbnail still stands in");
+    assert_eq!(entry.cache_key, old);
 
     // Its replacement made (the share back for a moment): the old one goes.
     let away = setup.base.join("away");

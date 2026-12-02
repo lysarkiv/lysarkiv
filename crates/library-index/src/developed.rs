@@ -26,7 +26,9 @@
 //!   ([`ThumbnailStore::remember_developed`]), so it has something to show
 //!   while its new look cannot be made (#291 review).
 //! - **How many.** At most [`FILE_RENDERS`] renders decode their RAW at
-//!   once, wherever they run. Reading a file marks it recently used.
+//!   once, wherever they run; background ones ([`RenderPriority`]) hold at
+//!   most one of them and wait while a tile on screen waits. Reading a file
+//!   marks it recently used.
 
 use std::fs;
 use std::io;
@@ -182,22 +184,42 @@ pub enum DevelopedSource<'a> {
     Decoded(&'a MosaicSource),
 }
 
-/// Renders `settings` at thumbnail size, oriented and framed, as 8-bit sRGB.
+/// Who is waiting for a developed render, which decides its turn for one of
+/// [`FILE_RENDERS`] (#291 review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderPriority {
+    /// A tile the user is looking at: the grid's and the filmstrip's
+    /// thumbnails. Served before any background render that waits.
+    Interactive,
+    /// Work the user is not waiting on: the offline previews' pass and
+    /// Survey's tiles. Holds at most [`BACKGROUND_FILE_RENDERS`] at once.
+    Background,
+}
+
+/// Renders `settings` at thumbnail size, oriented and framed, as 8-bit sRGB,
+/// for a tile on screen ([`RenderPriority::Interactive`]).
 pub fn render_developed(
     source: DevelopedSource<'_>,
     settings: &DevelopSettings,
     control: &RenderControl<'_>,
 ) -> Result<RgbImage, RenderError> {
-    render_developed_at(source, settings, THUMBNAIL_LONG_EDGE, control)
+    render_developed_at(
+        source,
+        settings,
+        THUMBNAIL_LONG_EDGE,
+        RenderPriority::Interactive,
+        control,
+    )
 }
 
 /// [`render_developed`] at `long_edge` pixels, from the coarsest binned
 /// level that still has a block per output pixel. A render from the file
-/// waits for one of [`FILE_RENDERS`] first.
+/// waits for one of [`FILE_RENDERS`] first, in its `priority`'s turn.
 pub fn render_developed_at(
     source: DevelopedSource<'_>,
     settings: &DevelopSettings,
     long_edge: u32,
+    priority: RenderPriority,
     control: &RenderControl<'_>,
 ) -> Result<RgbImage, RenderError> {
     let request = RenderRequest {
@@ -206,7 +228,7 @@ pub fn render_developed_at(
     };
     let rendered = match source {
         DevelopedSource::File(path) => {
-            let _permit = FileRenders::acquire(control.cancel)?;
+            let _permit = FILE_RENDER_PERMITS.acquire(priority, control.cancel)?;
             render_core::render_scaled_with(path, &request, SourceScale::Binned, control)?
         }
         DevelopedSource::Decoded(source) => {
@@ -224,53 +246,106 @@ pub fn render_developed_at(
 /// source (the photo open in Develop) do not count.
 pub const FILE_RENDERS: usize = 2;
 
+/// How many of [`FILE_RENDERS`] background renders
+/// ([`RenderPriority::Background`]) may hold at once, so the other is
+/// always there for a tile on screen. A background render stuck on a
+/// network volume that stopped answering holds its permit until it gives
+/// up (#234).
+pub const BACKGROUND_FILE_RENDERS: usize = 1;
+
 /// The permits of [`FILE_RENDERS`].
 struct FileRenders {
-    running: Mutex<usize>,
+    slots: Mutex<Slots>,
     freed: Condvar,
 }
 
-static FILE_RENDER_PERMITS: FileRenders = FileRenders {
-    running: Mutex::new(0),
-    freed: Condvar::new(),
-};
+#[derive(Default)]
+struct Slots {
+    running: usize,
+    background: usize,
+    /// Interactive renders waiting for a permit: background ones wait
+    /// behind them.
+    waiting: usize,
+}
+
+static FILE_RENDER_PERMITS: FileRenders = FileRenders::new();
 
 /// Held while a render decodes and renders its RAW.
-struct FileRenderPermit;
+struct FileRenderPermit<'a> {
+    renders: &'a FileRenders,
+    background: bool,
+}
 
 impl FileRenders {
-    /// Waits for a permit, checking `cancel` meanwhile.
-    fn acquire(cancel: Option<&AtomicBool>) -> Result<FileRenderPermit, RenderError> {
-        let permits = &FILE_RENDER_PERMITS;
-        let mut running = permits
-            .running
+    const fn new() -> Self {
+        Self {
+            slots: Mutex::new(Slots {
+                running: 0,
+                background: 0,
+                waiting: 0,
+            }),
+            freed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Slots> {
+        self.slots
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        loop {
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Waits for a permit in `priority`'s turn, checking `cancel` meanwhile.
+    fn acquire(
+        &self,
+        priority: RenderPriority,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<FileRenderPermit<'_>, RenderError> {
+        let background = priority == RenderPriority::Background;
+        let mut slots = self.lock();
+        if !background {
+            slots.waiting += 1;
+        }
+        let acquired = loop {
             if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-                return Err(RenderError::Cancelled);
+                break Err(RenderError::Cancelled);
             }
-            if *running < FILE_RENDERS {
-                *running += 1;
-                return Ok(FileRenderPermit);
+            let free = slots.running < FILE_RENDERS;
+            let turn =
+                !background || (slots.background < BACKGROUND_FILE_RENDERS && slots.waiting == 0);
+            if free && turn {
+                slots.running += 1;
+                if background {
+                    slots.background += 1;
+                }
+                break Ok(FileRenderPermit {
+                    renders: self,
+                    background,
+                });
             }
-            running = permits
+            slots = self
                 .freed
-                .wait_timeout(running, Duration::from_millis(25))
+                .wait_timeout(slots, Duration::from_millis(25))
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
+        };
+        if !background {
+            slots.waiting -= 1;
+            // A background render may have waited for this one only.
+            self.freed.notify_all();
         }
+        acquired
     }
 }
 
-impl Drop for FileRenderPermit {
+impl Drop for FileRenderPermit<'_> {
     fn drop(&mut self) {
-        let permits = &FILE_RENDER_PERMITS;
-        *permits
-            .running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
-        permits.freed.notify_one();
+        let mut slots = self.renders.lock();
+        slots.running -= 1;
+        if self.background {
+            slots.background -= 1;
+        }
+        drop(slots);
+        self.renders.freed.notify_all();
     }
 }
 
@@ -355,14 +430,36 @@ impl ThumbnailStore {
     /// Where the last developed thumbnail of `photo` is recorded: in the
     /// durable store when there is one (a photo whose volume is away may
     /// have nothing else to show), else in the cache.
-    fn last_developed_path(&self, photo: &PhotoId) -> PathBuf {
+    pub(crate) fn last_developed_path(&self, photo: &PhotoId) -> PathBuf {
         let name = hex(&Sha256::digest(photo.as_str().as_bytes()));
         let shard = |range: std::ops::Range<usize>| name.get(range).unwrap_or("__").to_owned();
-        self.thumbnail_root(Storage::Durable)
-            .join("developed-last")
+        self.last_developed_root()
             .join(shard(0..2))
             .join(shard(2..4))
             .join(format!("{name}.key"))
+    }
+
+    fn last_developed_root(&self) -> PathBuf {
+        self.thumbnail_root(Storage::Durable).join("developed-last")
+    }
+
+    /// Deletes the records of [`Self::remember_developed`] other than
+    /// `keep` (by [`Self::last_developed_path`]) that were written before
+    /// `written_before`: those of photos that are gone or no longer need
+    /// one. A record written since (a photo indexed meanwhile) is kept.
+    /// Returns how many were deleted.
+    pub(crate) fn forget_last_developed(
+        &self,
+        keep: &std::collections::HashSet<PathBuf>,
+        written_before: SystemTime,
+    ) -> usize {
+        let mut records = Vec::new();
+        collect_records(&self.last_developed_root(), &mut records);
+        records
+            .into_iter()
+            .filter(|(path, written)| !keep.contains(path) && *written < written_before)
+            .filter(|(path, _)| fs::remove_file(path).is_ok())
+            .count()
     }
 
     /// Records `entry`, a developed thumbnail of `photo` just made or read,
@@ -463,6 +560,27 @@ fn is_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Every record of [`ThumbnailStore::remember_developed`] below
+/// `directory`, with when it was written.
+fn collect_records(directory: &Path, records: &mut Vec<(PathBuf, SystemTime)>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let path = entry.path();
+        if metadata.is_dir() {
+            collect_records(&path, records);
+        } else if path.extension().is_some_and(|extension| extension == "key")
+            && let Ok(written) = metadata.modified()
+        {
+            records.push((path, written));
+        }
+    }
 }
 
 /// Every cached `.jpg` below `directory`: path, size and last use.
@@ -842,27 +960,98 @@ mod tests {
                 .is_dir(),
             "recorded in the durable store"
         );
+
+        // Records of photos no longer kept go; one written since stays.
+        store
+            .remember_developed(&other, &new_entry_for(&other))
+            .unwrap();
+        let kept: std::collections::HashSet<PathBuf> = [store.last_developed_path(&photo)].into();
+        let before = SystemTime::now() + Duration::from_secs(1);
+        assert_eq!(
+            store.forget_last_developed(&kept, SystemTime::UNIX_EPOCH),
+            0
+        );
+        assert_eq!(store.forget_last_developed(&kept, before), 1);
+        assert!(!store.last_developed_path(&other).exists());
+        assert!(store.last_developed(&photo).is_some());
         let _ = fs::remove_dir_all(&workspace);
+
+        fn new_entry_for(photo: &PhotoId) -> CacheEntry {
+            let render_key = DevelopSettings::default().render_key();
+            developed_entry(&developed_key(photo, "fp", &render_key), "fp", &render_key)
+        }
     }
 
     #[test]
     fn at_most_two_renders_decode_a_file_at_once() {
-        let first = FileRenders::acquire(None).unwrap();
-        let second = FileRenders::acquire(None).unwrap();
+        use RenderPriority::Interactive;
+        let renders = FileRenders::new();
+        let first = renders.acquire(Interactive, None).unwrap();
+        let second = renders.acquire(Interactive, None).unwrap();
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let third = scope.spawn(|| FileRenders::acquire(Some(&cancel)).is_ok());
+            let third = scope.spawn(|| renders.acquire(Interactive, Some(&cancel)).is_ok());
             std::thread::sleep(Duration::from_millis(100));
             assert!(!third.is_finished(), "waits for a permit");
             cancel.store(true, Ordering::Relaxed);
             assert!(!third.join().unwrap(), "cancelled while waiting");
         });
         std::thread::scope(|scope| {
-            let third = scope.spawn(|| FileRenders::acquire(None).is_ok());
+            let third = scope.spawn(|| renders.acquire(Interactive, None).is_ok());
             std::thread::sleep(Duration::from_millis(50));
             drop(first);
             assert!(third.join().unwrap(), "a freed permit is taken");
         });
         drop(second);
+        assert_eq!(renders.lock().running, 0);
+    }
+
+    #[test]
+    fn background_renders_leave_a_permit_for_the_tiles_on_screen() {
+        use RenderPriority::{Background, Interactive};
+        let renders = FileRenders::new();
+        let offline = renders.acquire(Background, None).unwrap();
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let survey = scope.spawn(|| renders.acquire(Background, Some(&cancel)).is_ok());
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!survey.is_finished(), "at most one background render");
+            let tile = renders
+                .acquire(Interactive, None)
+                .expect("the other is free");
+            cancel.store(true, Ordering::Relaxed);
+            assert!(!survey.join().unwrap());
+            drop(tile);
+        });
+        drop(offline);
+
+        // Both permits busy, a tile and a background render waiting: the
+        // tile is served first, the background one only after it.
+        let first = renders.acquire(Interactive, None).unwrap();
+        let second = renders.acquire(Interactive, None).unwrap();
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            let order = &order;
+            let renders = &renders;
+            scope.spawn(move || {
+                let permit = renders.acquire(Background, None).unwrap();
+                order.lock().unwrap().push("background");
+                drop(permit);
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            scope.spawn(move || {
+                let permit = renders.acquire(Interactive, None).unwrap();
+                order.lock().unwrap().push("tile");
+                std::thread::sleep(Duration::from_millis(100));
+                drop(permit);
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            drop(first);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(*order.lock().unwrap(), ["tile"], "the tile goes first");
+            drop(second);
+        });
+        assert_eq!(*order.lock().unwrap(), ["tile", "background"]);
+        assert_eq!(renders.lock().running, 0);
     }
 }

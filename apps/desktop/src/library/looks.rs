@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId};
+use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId, VolumeId};
 use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
     developed_entry, developed_key, developed_look, photo_camera, photo_develops_without_preview,
@@ -84,6 +84,9 @@ pub(super) struct Looks {
     rendering: HashSet<String>,
     /// Photos whose cells asked for an image in the last tile update.
     pub visible: HashSet<PhotoId>,
+    /// Volumes known to be internal disks, which are never offline: their
+    /// photos' last developed thumbnails are not recorded.
+    local_volumes: HashSet<VolumeId>,
 }
 
 impl Looks {
@@ -95,6 +98,7 @@ impl Looks {
             shown: HashMap::new(),
             rendering: HashSet::new(),
             visible: HashSet::new(),
+            local_volumes: HashSet::new(),
         }
     }
 
@@ -103,6 +107,21 @@ impl Looks {
         self.unreadable.clear();
         self.settings.clear();
         self.rendering.clear();
+    }
+
+    /// The volumes that are not offline-capable (internal disks), from the
+    /// volume monitor's list.
+    pub fn set_local_volumes(&mut self, volumes: impl IntoIterator<Item = VolumeId>) {
+        self.local_volumes = volumes.into_iter().collect();
+    }
+
+    /// Whether `photo`'s developed thumbnail is recorded as its last one
+    /// ([`library_index::ThumbnailStore::remember_developed`]): it has no
+    /// embedded preview to show while away, and its volume can be away
+    /// (or is not known yet; the offline previews' pass deletes the record
+    /// otherwise).
+    fn remembers(&self, photo: &LibraryPhoto) -> bool {
+        photo_develops_without_preview(photo) && !self.local_volumes.contains(&photo.volume)
     }
 
     pub fn has_settings(&self, photo: &PhotoId) -> bool {
@@ -233,7 +252,13 @@ impl Looks {
                     if let Some(renderer) = sources.renderer
                         && photo.availability == Availability::Online
                     {
-                        renderer.request(render_job(photo, &look, &key, None));
+                        renderer.request(render_job(
+                            photo,
+                            &look,
+                            &key,
+                            None,
+                            self.remembers(photo),
+                        ));
                     }
                 } else if let Some(loader) = sources.loader {
                     if photo_develops_without_preview(photo) {
@@ -333,7 +358,7 @@ impl Looks {
         if let Some(renderer) = renderer
             && photo.availability == Availability::Online
         {
-            renderer.request(render_job(photo, &look, key, None));
+            renderer.request(render_job(photo, &look, key, None, self.remembers(photo)));
         }
     }
 
@@ -416,7 +441,8 @@ impl Looks {
                 }
                 self.rendering.insert(key.clone());
                 let not_before = Instant::now() + delay;
-                let mut job = render_job(photo, &look, &key, Some(not_before));
+                let mut job =
+                    render_job(photo, &look, &key, Some(not_before), self.remembers(photo));
                 job.mosaic = mosaic;
                 renderer.request(job);
             }
@@ -448,6 +474,7 @@ fn render_job(
     look: &Look,
     key: &str,
     eager_after: Option<Instant>,
+    remember: bool,
 ) -> RenderJob {
     let Look::Developed {
         entry,
@@ -470,7 +497,7 @@ fn render_job(
         not_before: eager_after.unwrap_or_else(Instant::now),
         eager: eager_after.is_some(),
         mosaic: None,
-        remember: photo_develops_without_preview(photo),
+        remember,
     }
 }
 
@@ -588,6 +615,24 @@ mod tests {
         assert!(looks.thumbnail(&photo).is_some(), "Develop's stand-in");
     }
 
+    /// Only a photo with no embedded preview on a volume that can be away
+    /// (or not known yet) has its last developed thumbnail recorded.
+    #[test]
+    fn the_last_look_is_recorded_only_where_it_can_be_needed() {
+        let photo = crate::library::info::tests::photo(IndexState::Indexed);
+        let mut looks = Looks::new(8);
+        assert!(looks.remembers(&photo), "its volume is not known yet");
+        looks.set_local_volumes([photo.volume]);
+        assert!(!looks.remembers(&photo), "an internal disk");
+        looks.set_local_volumes([]);
+        assert!(looks.remembers(&photo));
+        let mut previewed = photo.clone();
+        let render_key = DevelopSettings::default().render_key();
+        // Any thumbnail entry: an embedded preview's in the catalog.
+        previewed.thumbnail = Some(library_index::developed_entry("k", "fp", &render_key));
+        assert!(!looks.remembers(&previewed), "it has its embedded preview");
+    }
+
     /// A tile's key (#254) waits for the photo's camera profile to settle,
     /// then names the file its own camera resolves to, and so does the job
     /// that renders it: installing the profile makes a new thumbnail.
@@ -626,7 +671,7 @@ mod tests {
         );
         let after = developed(&looks);
         assert_ne!(after.key(), before.key(), "keyed on the photo's camera");
-        let job = render_job(&photo, &after, &after.key(), None);
+        let job = render_job(&photo, &after, &after.key(), None, true);
         assert_eq!(job.camera.as_deref(), Some("PWL Looks Camera Y2"));
         let Look::Developed { render_key, .. } = after else {
             unreachable!()

@@ -924,6 +924,12 @@ impl LibraryController {
                     }
                 }
                 self.volume_list = volumes;
+                self.looks.set_local_volumes(
+                    self.volume_list
+                        .iter()
+                        .filter(|status| !status.volume.kind.offline_capable())
+                        .map(|status| status.volume.id),
+                );
                 if !came_online.is_empty() || !went_offline.is_empty() {
                     self.previews_changed();
                 }

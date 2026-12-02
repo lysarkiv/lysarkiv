@@ -672,9 +672,6 @@ mod tests {
         assert!(queue.in_flight[1].cancel.load(Ordering::Relaxed));
     }
 
-    /// A decode that cannot be interrupted (#234): dropping the renderer
-    /// cancels it and returns without waiting.
-    #[cfg(unix)]
     /// A job for the photo open in Develop waits for the mosaic Develop is
     /// decoding rather than decoding the file a second time (#291 review);
     /// a job for another photo, or once Develop moves on, does not wait.
@@ -720,6 +717,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&workspace);
     }
 
+    /// A decode that cannot be interrupted (#234): dropping the renderer
+    /// cancels it and returns without waiting.
+    #[cfg(unix)]
     #[test]
     fn dropping_the_renderer_does_not_wait_for_a_stuck_decode() {
         use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
