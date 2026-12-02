@@ -1,8 +1,12 @@
 //! How far each camera is supported (#275).
 //!
 //! - **Validated**: the body is in [`VALIDATED_BODIES`], with a pinned CC0
-//!   fixture and reference develop in `fixtures/raw`, and the file is in the
-//!   format of that fixture and is not LinearRaw. It gets the in-file lens
+//!   reference develop, and the file is in the format it was validated in
+//!   and is not LinearRaw. The reference is either a fixture in
+//!   `fixtures/raw`, checked by this crate's tests, or a file of the RAW
+//!   corpus (`xtask/raw-corpus.json`, #281), downloaded by SHA-256 and
+//!   checked by `cargo xtask raw-corpus`; a test there holds every body to
+//!   one or the other. It gets the in-file lens
 //!   corrections its maker's reader applies. The same body's DNG (a
 //!   conversion, or a demosaiced LinearRaw one) holds other data and opens.
 //! - **Opens**: any other file that decodes to an RGB colour filter array
@@ -29,41 +33,99 @@ use crate::formats::SupportTier;
 use crate::inspect::CaptureMetadata;
 use crate::metadata::CameraMetadata;
 
-/// A camera body with a pinned fixture and reference develop.
+/// A camera body with a pinned reference develop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValidatedBody {
     /// The make and model as [`CameraMetadata`] reports them.
     pub make: &'static str,
     pub model: &'static str,
-    /// Its pinned fixtures, file names in `fixtures/raw`.
+    /// The format it is validated in: an extension, lower case.
+    pub format: &'static str,
+    /// Its pinned fixtures, file names in `fixtures/raw`. Empty for a body
+    /// pinned in the RAW corpus instead (`xtask/raw-corpus.json`), whose
+    /// files are not in the repository.
     pub fixtures: &'static [&'static str],
 }
 
 /// Every validated body, sorted by make and model.
-pub const VALIDATED_BODIES: [ValidatedBody; 6] = [
+// format-list: ok (each body's own format)
+pub const VALIDATED_BODIES: [ValidatedBody; 14] = [
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS 20D",
+        format: "cr2",
+        fixtures: &[],
+    },
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS 30D",
+        format: "cr2",
+        fixtures: &[],
+    },
     ValidatedBody {
         make: "Canon",
         model: "EOS 5D",
+        format: "cr2",
         fixtures: &["canon-eos-5d-iso400.cr2"],
     },
     ValidatedBody {
         make: "Canon",
         model: "EOS 5D Mark II",
+        format: "cr2",
         fixtures: &["canon-eos-5d-mark-ii-iso800.cr2"],
+    },
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS 5D Mark III",
+        format: "cr2",
+        fixtures: &[],
+    },
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS 6D",
+        format: "cr2",
+        fixtures: &[],
+    },
+    ValidatedBody {
+        make: "Canon",
+        model: "EOS-1D Mark III",
+        format: "cr2",
+        fixtures: &[],
     },
     ValidatedBody {
         make: "Fujifilm",
         model: "GFX 50R",
+        format: "raf",
         fixtures: &["fujifilm-gfx-50r-iso100-compressed.raf"],
     },
     ValidatedBody {
         make: "Fujifilm",
+        model: "GFX 50S",
+        format: "raf",
+        fixtures: &[],
+    },
+    ValidatedBody {
+        make: "Fujifilm",
+        model: "X-Pro1",
+        format: "raf",
+        fixtures: &[],
+    },
+    ValidatedBody {
+        make: "Fujifilm",
         model: "X-Pro2",
+        format: "raf",
         fixtures: &["fujifilm-x-pro2-iso500-compressed.raf"],
+    },
+    ValidatedBody {
+        make: "Fujifilm",
+        model: "XF10",
+        format: "raf",
+        fixtures: &[],
     },
     ValidatedBody {
         make: "Nikon",
         model: "Z 50",
+        format: "nef",
         fixtures: &[
             "nikon-z-50-iso250-12bit-lossless.nef",
             "nikon-z-50-iso250-14bit-lossless.nef",
@@ -72,19 +134,16 @@ pub const VALIDATED_BODIES: [ValidatedBody; 6] = [
     ValidatedBody {
         make: "Pentax",
         model: "K10D",
+        format: "pef",
         fixtures: &["pentax-k10d-iso100.pef"],
     },
 ];
 
 impl ValidatedBody {
     /// Whether this body was validated on files of `format` (an extension,
-    /// any case): the format of one of its fixtures.
+    /// any case).
     pub fn validates(&self, format: &str) -> bool {
-        self.fixtures.iter().any(|fixture| {
-            fixture
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(format.trim()))
-        })
+        self.format.eq_ignore_ascii_case(format.trim())
     }
 }
 
@@ -206,7 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validated_bodies_are_sorted_and_have_fixtures() {
+    fn validated_bodies_are_sorted_and_in_a_known_format() {
         for pair in VALIDATED_BODIES.windows(2) {
             assert!(
                 (pair[0].make, pair[0].model) < (pair[1].make, pair[1].model),
@@ -214,7 +273,9 @@ mod tests {
             );
         }
         for body in VALIDATED_BODIES {
-            assert!(!body.fixtures.is_empty(), "{body:?}");
+            let format = crate::formats::raw_format(body.format)
+                .unwrap_or_else(|| panic!("{body:?} is not in an accepted format"));
+            assert_eq!(format.extension, body.format, "{body:?}");
         }
     }
 
@@ -244,10 +305,11 @@ mod tests {
         let sums = std::fs::read_to_string(root.join("SHA256SUMS")).expect("SHA256SUMS");
         let mut validated = std::collections::BTreeSet::new();
         for body in VALIDATED_BODIES {
+            validated.insert(body.format);
             for fixture in body.fixtures {
                 let format = crate::formats::raw_format_of(std::path::Path::new(fixture))
                     .unwrap_or_else(|| panic!("{fixture} is not an accepted format"));
-                validated.insert(format.extension);
+                assert_eq!(format.extension, body.format, "{fixture}");
                 assert!(
                     root.join(fixture).is_file(),
                     "{fixture} is not in fixtures/raw"
@@ -273,15 +335,18 @@ mod tests {
         use SupportTier::{Opens, Validated};
         // Each row's format is the file's own; this is no list of formats.
         let cases = [
-            ("Nikon", "Z 50", "nef", Validated),           // format-list: ok
-            (" fujifilm ", "x-pro2", "RAF", Validated),    // format-list: ok
-            ("Fujifilm", "X-Pro1", "raf", Opens),          // format-list: ok
-            ("Nikon", "Z 5", "nef", Opens),                // format-list: ok
-            ("Canon", "EOS 5D Mark II", "cr2", Validated), // format-list: ok
-            ("Canon", "EOS 5D", "cr2", Validated),         // format-list: ok
-            ("Canon", "EOS 5D Mark III", "cr2", Opens),    // format-list: ok
-            ("Canon", "EOS-1D Mark II", "cr2", Opens),     // format-list: ok
-            ("", "", "dng", Opens),                        // format-list: ok
+            ("Nikon", "Z 50", "nef", Validated),            // format-list: ok
+            (" fujifilm ", "x-pro2", "RAF", Validated),     // format-list: ok
+            ("Fujifilm", "X-Pro1", "raf", Validated),       // format-list: ok
+            ("Fujifilm", "X-E1", "raf", Opens),             // format-list: ok
+            ("Nikon", "Z 5", "nef", Opens),                 // format-list: ok
+            ("Canon", "EOS 5D Mark II", "cr2", Validated),  // format-list: ok
+            ("Canon", "EOS 5D", "cr2", Validated),          // format-list: ok
+            ("Canon", "EOS 5D Mark III", "cr2", Validated), // format-list: ok
+            ("canon", "eos-1d mark iii", "CR2", Validated), // format-list: ok
+            ("Canon", "EOS 5D Mark IV", "cr2", Opens),      // format-list: ok
+            ("Canon", "EOS-1D Mark II", "cr2", Opens),      // format-list: ok
+            ("", "", "dng", Opens),                         // format-list: ok
         ];
         for (make, model, format, tier) in cases {
             assert_eq!(

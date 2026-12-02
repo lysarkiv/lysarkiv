@@ -157,6 +157,15 @@ impl Maker {
         }
     }
 
+    /// The exposure a maker records outside EXIF (a Canon CRW's CIFF
+    /// `ShotInfo`); `None` when the file records none there.
+    pub(crate) fn exposure(self, file: &[u8]) -> Option<crate::crw::Exposure> {
+        match self {
+            Self::Canon => crate::crw::exposure(file),
+            Self::Fujifilm | Self::Nikon | Self::Sigma | Self::Other => None,
+        }
+    }
+
     /// Why the file cannot be decoded, when that is known from its bytes
     /// before `rawler` runs; `None` when it may be.
     pub(crate) fn unsupported_mode(self, file: &[u8]) -> Option<String> {

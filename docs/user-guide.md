@@ -549,7 +549,7 @@ and dynamic range) or the **Nikon Picture Control** for a NEF (its name,
 and the one a custom Picture Control is based on), **IPTC** when the file, its XMP sidecar or your edits
 have any, and **File**. Its **Collections** row lists the
 [collections](#collections) the photo is in. For a camera that opens but
-has no reference file in the test suite, **Camera & Lens** has a
+has no pinned reference file, **Camera & Lens** has a
 **Support: Camera not validated** row: the photo develops fully, but
 without the in-file lens corrections a validated camera gets, except a
 Fujifilm camera's, whose embedded lens profile applies to every RAF (see

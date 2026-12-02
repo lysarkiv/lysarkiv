@@ -6887,6 +6887,7 @@ dependencies = [
  "catalog-sqlite",
  "develop-settings",
  "image",
+ "image-domain",
  "lightroom-import",
  "png",
  "pulldown-cmark",

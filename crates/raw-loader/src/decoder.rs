@@ -130,7 +130,9 @@ impl RawDecoder {
         }
         checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
-        // read still develops, shown as stored and denoised as base ISO.
+        // read still develops, shown as stored and denoised as base ISO. A
+        // CRW's CIFF ISO is for Info and the catalog only: denoising by it
+        // would change existing CRW renders without a new process (#288).
         let exif = decoder
             .raw_metadata(&source, &RawDecodeParams::default())
             .ok()

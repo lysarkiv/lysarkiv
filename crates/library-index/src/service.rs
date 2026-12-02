@@ -70,7 +70,34 @@ use crate::thumbnail::ThumbnailStore;
 ///   embedded IPTC/XMP and an existing `.xmp` sidecar.
 /// - 4: a Canon CRW's capture time and orientation, from its CIFF heap
 ///   (#275).
-pub const EXTRACTOR_VERSION: u32 = 4;
+/// - 5: a Canon CRW's ISO, aperture, shutter speed and focal length, from
+///   its CIFF `ShotInfo` (#281).
+///
+/// Bumping this alone re-reads nothing: a bump that changes every format
+/// also raises [`ALL_FORMATS_EXTRACTOR_VERSION`] to it, and one that changes
+/// only some formats lists them at it in [`FORMAT_EXTRACTOR_VERSIONS`], so
+/// only their photos are read again. A test holds this version to the
+/// highest of those.
+pub const EXTRACTOR_VERSION: u32 = 5;
+/// The version below which a photo of any format is read again: the last
+/// bump that changed every format's metadata.
+const ALL_FORMATS_EXTRACTOR_VERSION: u32 = 3;
+/// Formats (lower-case extensions) whose metadata a later bump changed, and
+/// the version below which their photos are read again.
+const FORMAT_EXTRACTOR_VERSIONS: &[(&str, u32)] = &[("crw", 5)];
+
+/// Whether a photo at `path` indexed by extractor `version` is read again.
+pub fn needs_refresh(path: &Path, version: u32) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let required = FORMAT_EXTRACTOR_VERSIONS
+        .iter()
+        .find(|(format, _)| extension.as_deref() == Some(*format))
+        .map_or(ALL_FORMATS_EXTRACTOR_VERSION, |(_, version)| *version);
+    version < required
+}
 /// Bumped when the decoder opens files it refused before. Unsupported
 /// photos indexed before the catalog first saw this version are read again
 /// once, when a scan next finds them online.
@@ -1332,7 +1359,7 @@ impl ScanContext {
                     && entry.photo.index_state == IndexState::Indexed
                     && entry
                         .extractor_version
-                        .is_some_and(|version| version < EXTRACTOR_VERSION);
+                        .is_some_and(|version| needs_refresh(&entry.photo.path, version));
                 let retry = entry.photo.index_state == IndexState::Unsupported
                     && entry
                         .indexed_unix_ms
@@ -1726,6 +1753,29 @@ pub fn normalize_exif_time(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_formats_a_bump_changed_are_read_again() {
+        for (format, version) in FORMAT_EXTRACTOR_VERSIONS {
+            assert!(*version <= EXTRACTOR_VERSION, "{format}");
+            assert!(*version > ALL_FORMATS_EXTRACTOR_VERSION, "{format}");
+        }
+        // Every bump raises one of them, or it would re-read nothing.
+        let highest = FORMAT_EXTRACTOR_VERSIONS
+            .iter()
+            .map(|(_, version)| *version)
+            .fold(ALL_FORMATS_EXTRACTOR_VERSION, u32::max);
+        assert_eq!(EXTRACTOR_VERSION, highest);
+        let refresh = |name: &str, version| needs_refresh(Path::new(name), version);
+        assert!(refresh("/p/a.crw", 4));
+        assert!(refresh("/p/A.CRW", 3));
+        assert!(!refresh("/p/a.crw", EXTRACTOR_VERSION));
+        for name in ["/p/a.cr2", "/p/a.nef", "/p/a.RAF", "/p/noextension"] {
+            assert!(!refresh(name, 4), "{name}");
+            assert!(!refresh(name, 3), "{name}");
+            assert!(refresh(name, 2), "{name}");
+        }
+    }
 
     #[test]
     fn exif_times_normalize_to_sortable_text() {

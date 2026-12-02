@@ -880,6 +880,23 @@ fn an_unvalidated_camera_opens_and_develops() {
         Some("2008:12:06 14:33:42")
     );
     assert_eq!(inspection.capture.orientation, ExifOrientation::Normal);
+    // And the CIFF ShotInfo and FocalLength, as ExifTool reads them.
+    assert_eq!(inspection.capture.iso, Some(200));
+    assert_eq!(
+        inspection
+            .capture
+            .f_number
+            .map(|f| (f * 10.0).round() / 10.0),
+        Some(5.9)
+    );
+    assert_eq!(
+        inspection.capture.exposure_time,
+        Some(raw_loader::ExposureTime {
+            numerator: 1,
+            denominator: 91
+        })
+    );
+    assert_eq!(inspection.capture.focal_length_mm, Some(24.0));
     // rawler exposes no CRW preview; the loader reads the CIFF JpgFromRaw.
     assert_eq!(
         inspection
@@ -892,6 +909,9 @@ fn an_unvalidated_camera_opens_and_develops() {
     assert_eq!(camera.support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().orientation, ExifOrientation::Normal);
+    // The CIFF ISO is for Info only: denoising by it would change existing
+    // CRW renders without a new process (#288).
+    assert_eq!(camera.metadata().iso, None);
     assert_eq!(
         *camera.metadata().embedded_lens,
         raw_loader::EmbeddedLensData::default()
