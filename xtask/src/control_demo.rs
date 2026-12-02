@@ -3468,7 +3468,8 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
                 develop["process_version"] == develop["latest_process"]
                     && develop["profile"].is_null()
                     && rendering["gain_map"] == true
-                    && rendering["embedded_profile"] == "Apple Embedded Color Profile",
+                    && rendering["embedded_profile"] == "Apple Embedded Color Profile"
+                    && rendering["profile_summary"] == "Embedded (Apple Embedded Color Profile)",
                 &format!("{file} renders with its gain map and embedded profile: {rendering}"),
             )?;
         }

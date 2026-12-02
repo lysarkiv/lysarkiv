@@ -1150,13 +1150,19 @@ impl Host {
             serde_json::Value::Null
         };
         // Process 14's DNG rendering (#284): whether the open photo's
-        // ProfileGainTableMap applies, and the profile its DNG embeds (used
-        // while `profile` is null); null until it is open.
+        // ProfileGainTableMap applies, the profile its DNG embeds (used
+        // while `profile` is null) and the Profile section's summary (the
+        // embedded profile's while it binds); null until it is open.
+        let profile_summary = app.global::<crate::ProfileState>().get_summary();
         inspected["dng_rendering"] = in_develop
             .then(|| self.editor.develop.dng_rendering())
             .flatten()
             .map_or(Value::Null, |(gain_map, embedded)| {
-                json!({ "gain_map": gain_map, "embedded_profile": embedded })
+                json!({
+                    "gain_map": gain_map,
+                    "embedded_profile": embedded,
+                    "profile_summary": profile_summary.as_str(),
+                })
             });
         inspected["camera_profiles"] = if in_develop {
             crate::camera_profile::inspect_installed(camera.as_deref())

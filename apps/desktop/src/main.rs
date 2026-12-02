@@ -946,7 +946,16 @@ impl Editor {
         vignette.set_style_index(i32::try_from(index).unwrap_or_default());
         vignette.set_summary(edits.effects_summary().into());
         lut::sync(app, &edits, &self.luts.borrow());
-        camera_profile::sync(app, &edits, self.develop.camera_model().as_deref());
+        let embedded = self
+            .develop
+            .dng_rendering()
+            .and_then(|(_, embedded)| embedded);
+        camera_profile::sync(
+            app,
+            &edits,
+            self.develop.camera_model().as_deref(),
+            embedded.as_deref(),
+        );
         tone_curve::sync(app, &edits);
         sync_lens(app, &edits, self.develop.lens_profiles());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());

@@ -2706,9 +2706,9 @@ Apple's own preview.
 
 - **Gain map** (`raw_loader::gain_map`). Written from the DNG
   specification and the DNG SDK's order of operations. Per pixel, a weight
-  from its linear ProPhoto RGB (`MapInputWeights` over r, g, b, min, max,
-  clipped to 0..1) times `2^BaselineExposure`, clamped and raised to the
-  map's gamma, picks a gain in the table, interpolated over the table and
+  from its linear ProPhoto RGB (`MapInputWeights` over r, g, b, min, max)
+  is scaled by `2^BaselineExposure`, then clamped to 0..1, then raised to
+  the map's gamma; it picks a gain in the table, interpolated over the table and
   bilinearly over the grid at the pixel's centre relative to the active
   area. It applies after the lens vignetting gain and before the baseline,
   in the whole-frame develop and regions (bit-identical, pinned) and binned
@@ -2743,8 +2743,10 @@ Apple's own preview.
   rawler/jxl-oxide (#290), so neither stage binds for a JPEG XL frame
   (`dng::jpeg_xl_compressed`): on the CC0 iPhone 15 Pro the map on top of
   that tone map rendered +1.29 EV, against −0.18 EV without it. Auto
-  tone still measures through the base curve. The Profile menu does not
-  name the embedded profile; it shows the photo's own choice (none).
+  tone still measures through the base curve. While it binds, the Profile
+  menu's first entry and the collapsed summary read "Embedded (<name>)";
+  choosing it stores no profile, as before. PWL's own colour on a process
+  14 LinearRaw DNG needs an explicit stored choice (#293).
 - **Look stability.** Process 13's develop of the CC0 fixture is pinned
   unchanged; CFA files render the same bytes under 14. Existing edits
   keep their process until **Update to Current Process**.

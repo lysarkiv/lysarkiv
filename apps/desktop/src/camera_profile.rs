@@ -157,48 +157,81 @@ fn entry(label: &str, params: serde_json::Value) -> (SharedString, SharedString)
 
 /// The section's menu, summary and warning for the photo's profile:
 /// "None", then the camera's profiles, plus the photo's own if the camera
-/// lacks it.
-pub fn sync(app: &AppWindow, edits: &EditController, camera: Option<&str>) {
+/// lacks it. `embedded` is the profile the open DNG embeds when its
+/// process renders with it and nothing is chosen (process 14, #284).
+pub fn sync(app: &AppWindow, edits: &EditController, camera: Option<&str>, embedded: Option<&str>) {
     let state = app.global::<ProfileState>();
     state.set_heading(i32::try_from(heading_index()).unwrap_or_default());
     let profile = edits.profile();
     let ready = camera_profiles::index_ready();
-    let mut entries = vec![entry("None", serde_json::json!({ "name": null }))];
-    if let (Some(camera), true) = (camera, ready) {
-        for installed in camera_profiles::profiles_for(camera) {
-            entries.push(entry(
-                &installed.name,
-                serde_json::json!({ "name": installed.name }),
-            ));
-        }
-    }
-    let mut index = 0;
-    if !profile.is_default() {
-        index = match entries
-            .iter()
-            .skip(1)
-            .position(|(label, _)| label.as_str() == profile.name)
-        {
-            Some(found) => found + 1,
-            None => {
-                entries.push(entry(
-                    &profile.name,
-                    serde_json::json!({ "name": profile.name }),
-                ));
-                entries.len() - 1
-            }
-        };
-    }
-    let (names, params): (Vec<SharedString>, Vec<SharedString>) = entries.into_iter().unzip();
+    let installed: Vec<String> = match (camera, ready) {
+        (Some(camera), true) => camera_profiles::profiles_for(camera)
+            .into_iter()
+            .map(|installed| installed.name)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let menu = menu(profile, &installed, embedded);
+    let (names, params): (Vec<SharedString>, Vec<SharedString>) = menu.entries.into_iter().unzip();
     set_strings(&state.get_names(), &names, |model| state.set_names(model));
     set_strings(&state.get_params(), &params, |model| {
         state.set_params(model)
     });
-    state.set_index(i32::try_from(index).unwrap_or_default());
-    state.set_has_profile(!profile.is_default());
-    state.set_summary(profile.name.as_str().into());
+    state.set_index(i32::try_from(menu.index).unwrap_or_default());
+    state.set_has_profile(menu.summary.is_some());
+    state.set_summary(menu.summary.unwrap_or_default().into());
     state.set_missing(missing(profile, camera));
     state.set_loading(!ready);
+}
+
+/// The Profile menu's entries (label, parameters), the selected one and
+/// the collapsed heading's summary (`None` with nothing to name).
+#[derive(Debug, PartialEq)]
+struct Menu {
+    entries: Vec<(SharedString, SharedString)>,
+    index: usize,
+    summary: Option<String>,
+}
+
+/// The menu for `profile` among the camera's `installed` profiles. With
+/// no choice and an `embedded` profile binding, the first entry is that
+/// profile, "Embedded (<name>)": choosing no profile renders with it.
+fn menu(profile: &ProfileAdjustments, installed: &[String], embedded: Option<&str>) -> Menu {
+    let embedded = embedded.map(|name| format!("Embedded ({name})"));
+    let first = match (&embedded, profile.is_default()) {
+        (Some(label), true) => label.as_str(),
+        _ => "None",
+    };
+    let mut entries = vec![entry(first, serde_json::json!({ "name": null }))];
+    for name in installed {
+        entries.push(entry(name, serde_json::json!({ "name": name })));
+    }
+    if profile.is_default() {
+        return Menu {
+            entries,
+            index: 0,
+            summary: embedded,
+        };
+    }
+    let index = match entries
+        .iter()
+        .skip(1)
+        .position(|(label, _)| label.as_str() == profile.name)
+    {
+        Some(found) => found + 1,
+        None => {
+            entries.push(entry(
+                &profile.name,
+                serde_json::json!({ "name": profile.name }),
+            ));
+            entries.len() - 1
+        }
+    };
+    Menu {
+        entries,
+        index,
+        summary: Some(profile.name.clone()),
+    }
 }
 
 /// The section's heading index in `LayoutState.collapsed`.
@@ -353,6 +386,44 @@ mod tests {
                 .map(|installed| installed.len()),
             Some(2)
         );
+    }
+
+    #[test]
+    fn an_embedded_profile_names_the_unchosen_entry_and_the_summary() {
+        let installed = vec!["Adobe Standard".to_owned()];
+        let labels = |menu: &Menu| -> Vec<String> {
+            menu.entries
+                .iter()
+                .map(|(label, _)| label.to_string())
+                .collect()
+        };
+        let none = ProfileAdjustments::default();
+        let plain = menu(&none, &installed, None);
+        assert_eq!(labels(&plain), ["None", "Adobe Standard"]);
+        assert_eq!((plain.index, plain.summary), (0, None));
+
+        let embedded = menu(&none, &installed, Some("Apple Embedded Color Profile"));
+        assert_eq!(
+            labels(&embedded),
+            ["Embedded (Apple Embedded Color Profile)", "Adobe Standard"]
+        );
+        assert_eq!(embedded.entries[0].1, r#"{"name":null}"#);
+        assert_eq!(embedded.index, 0);
+        assert_eq!(
+            embedded.summary.as_deref(),
+            Some("Embedded (Apple Embedded Color Profile)")
+        );
+
+        // A chosen profile replaces the embedded one: the first entry is
+        // "None" again.
+        let chosen = menu(
+            &ProfileAdjustments::named("Adobe Standard"),
+            &installed,
+            Some("Apple Embedded Color Profile"),
+        );
+        assert_eq!(labels(&chosen), ["None", "Adobe Standard"]);
+        assert_eq!(chosen.index, 1);
+        assert_eq!(chosen.summary.as_deref(), Some("Adobe Standard"));
     }
 
     #[test]
