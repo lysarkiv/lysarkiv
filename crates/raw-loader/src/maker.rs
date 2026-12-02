@@ -16,7 +16,7 @@ use photo_metadata::labels;
 use crate::details::tiff::Tiff;
 use crate::dynamic_range::AsShotDynamicRange;
 use crate::lens::EmbeddedLensData;
-use crate::metadata::AspectRatio;
+use crate::metadata::{AspectRatio, ExifOrientation};
 use photo_metadata::formats::SupportTier;
 
 const RAF_MAGIC: &[u8] = b"FUJIFILMCCD-RAW ";
@@ -134,6 +134,25 @@ impl Maker {
     pub(crate) fn embedded_jpeg(self, file: &[u8]) -> Option<&[u8]> {
         match self {
             Self::Canon => crate::crw::embedded_jpeg(file),
+            Self::Fujifilm | Self::Nikon | Self::Sigma | Self::Other => None,
+        }
+    }
+
+    /// The capture time a maker records outside EXIF (a Canon CRW's CIFF
+    /// `TimeStamp`), as EXIF writes it; `None` when the file has EXIF or
+    /// records none.
+    pub(crate) fn capture_time(self, file: &[u8]) -> Option<String> {
+        match self {
+            Self::Canon => crate::crw::capture_time(file),
+            Self::Fujifilm | Self::Nikon | Self::Sigma | Self::Other => None,
+        }
+    }
+
+    /// The orientation a maker records outside EXIF (a Canon CRW's CIFF
+    /// `ImageInfo` rotation); `None` when the file has EXIF or records none.
+    pub(crate) fn orientation(self, file: &[u8]) -> Option<ExifOrientation> {
+        match self {
+            Self::Canon => crate::crw::orientation(file),
             Self::Fujifilm | Self::Nikon | Self::Sigma | Self::Other => None,
         }
     }

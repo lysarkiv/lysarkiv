@@ -129,7 +129,9 @@ impl RawDecoder {
         let orientation = exif
             .as_ref()
             .and_then(|exif| exif.orientation)
-            .map_or(ExifOrientation::Normal, ExifOrientation::from_exif);
+            .map(ExifOrientation::from_exif)
+            .or_else(|| maker.orientation(source.buf()))
+            .unwrap_or(ExifOrientation::Normal);
         let iso = exif.and_then(|exif| {
             exif.iso_speed_ratings
                 .map(u32::from)

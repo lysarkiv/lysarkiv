@@ -22,8 +22,9 @@ new hard-coded list of three or more extensions (silenced with a
 and is the one place maker-specific readers are dispatched from: the
 Fujifilm FujiIFD (aspect, lens profile, dynamic range, film simulation), the
 Nikon MakerNote (distortion, Picture Control, High Efficiency and film-scan
-refusals), Canon's CRW embedded JPEG (`crw.rs`; rawler exposes no CRW
-preview) and Sigma's X3F refusal. `Other` makes use rawler alone.
+refusals), Canon's CRW embedded JPEG, capture time and orientation
+(`crw.rs`, from the CIFF heap's `JpgFromRaw`, `TimeStamp` and `ImageInfo`
+rotation; rawler exposes no CRW preview or EXIF) and Sigma's X3F refusal. `Other` makes use rawler alone.
 In-file lens data reaches a body only when it is Validated, or its maker
 `trusts_lens_data_for_all_bodies()`: Fujifilm, whose FujiIFD profiles were
 applied to every RAF before the tiers and still are. Nikon's distortion is
@@ -41,8 +42,9 @@ report it, and the desktop Info panel shows "Camera not validated".
 Sigma X3F (Foveon, before rawler's unimplemented decoder can panic), Nikon
 Coolscan film scans saved as NEF (RGB in IFD0 and no raw SubIFD), High
 Efficiency NEFs, demosaiced LinearRaw files (Apple ProRAW, scanner DNGs,
-Canon sRAW and mRAW), other non-CFA layouts, and frames over 500 megapixels
-(rawler panics allocating them; `inspect` contains the panic).
+Canon sRAW and mRAW; an RGB develop input is #279), other non-CFA layouts,
+and frames over 500 megapixels (rawler panics allocating them; `inspect`
+contains the panic). Unsupported files show no thumbnail yet (#282).
 
 ## Develop paths
 

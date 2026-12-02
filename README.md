@@ -47,9 +47,15 @@ extension). Each camera has a support tier:
   as before the tiers), and the Info
   panel says **Camera not validated**.
 - **Unsupported**: the Library lists the file and the photo says why it
-  cannot be developed, such as Sigma X3F (Foveon), Nikon Coolscan film
-  scans saved as NEF, demosaiced (LinearRaw) DNGs such as Apple ProRAW and
-  scanner DNGs, Canon sRAW and mRAW, and High Efficiency NEFs.
+  cannot be developed, such as Sigma X3F (Foveon, #280), Nikon Coolscan
+  film scans saved as NEF, demosaiced (LinearRaw) DNGs such as Apple
+  ProRAW and scanner DNGs (#279), Canon sRAW and mRAW, and High Efficiency
+  NEFs.
+
+Canon CRW files have no EXIF that rawler reads; their capture time and
+orientation come from the CRW's own (CIFF) records, so portrait frames
+stand upright and sort by date. Exposure settings (ISO, aperture, shutter)
+are not read from CRWs yet (#281).
 
 These cameras are validated:
 

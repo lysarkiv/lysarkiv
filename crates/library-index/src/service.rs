@@ -67,7 +67,9 @@ use crate::thumbnail::ThumbnailStore;
 /// - 2: the in-camera aspect (#87).
 /// - 3: the full read-only details (#191): EXIF, the Fujifilm recipe,
 ///   embedded IPTC/XMP and an existing `.xmp` sidecar.
-pub const EXTRACTOR_VERSION: u32 = 3;
+/// - 4: a Canon CRW's capture time and orientation, from its CIFF heap
+///   (#275).
+pub const EXTRACTOR_VERSION: u32 = 4;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;

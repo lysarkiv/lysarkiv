@@ -869,6 +869,13 @@ fn an_unvalidated_camera_opens_and_develops() {
         ("Canon", "EOS 10D")
     );
     assert_eq!(inspection.capture.support_tier(), SupportTier::Opens);
+    // rawler exposes no CRW EXIF; the loader reads the CIFF TimeStamp and
+    // ImageInfo rotation.
+    assert_eq!(
+        inspection.capture.capture_time.as_deref(),
+        Some("2008:12:06 14:33:42")
+    );
+    assert_eq!(inspection.capture.orientation, ExifOrientation::Normal);
     // rawler exposes no CRW preview; the loader reads the CIFF JpgFromRaw.
     assert_eq!(
         inspection
@@ -880,6 +887,7 @@ fn an_unvalidated_camera_opens_and_develops() {
     let camera = RawDecoder.decode(&path).expect("decodes");
     assert_eq!(camera.support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().support_tier(), SupportTier::Opens);
+    assert_eq!(camera.metadata().orientation, ExifOrientation::Normal);
     assert_eq!(
         *camera.metadata().embedded_lens,
         raw_loader::EmbeddedLensData::default()

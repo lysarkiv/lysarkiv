@@ -3262,7 +3262,8 @@ const TIER_FIXTURES: [(&str, &str); 3] = [
 /// The support tiers (#275), in a folder of their own (`tiers/photos`,
 /// links to [`TIER_FIXTURES`]): the Canon EOS 10D's CRW, a camera rawler
 /// decodes that has no pinned fixture, is indexed, and Info's Camera & Lens section says "Camera
-/// not validated" (`03-tiers-opens-info.png`); it opens and renders in
+/// not validated" (`03-tiers-opens-info.png`), with the capture time read
+/// from its CIFF heap (rawler reads no EXIF from a CRW); it opens and renders in
 /// Develop like any other photo, with no banner
 /// (`03-tiers-opens-develop.png`). The validated bodies have no such line:
 /// the Canon EOS 5D Mark II's CR2 (`03-tiers-validated-cr2-info.png`), which
@@ -3312,14 +3313,14 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    let support = |inspect: &Value| -> Option<String> {
+    let info_row = |inspect: &Value, section: &str, label: &str| -> Option<String> {
         inspect["info"]["sections"]
             .as_array()?
             .iter()
-            .find(|section| section["title"] == "Camera & Lens")?["rows"]
+            .find(|found| found["title"] == section)?["rows"]
             .as_array()?
             .iter()
-            .find(|row| row["label"] == "Support")?["value"]
+            .find(|row| row["label"] == label)?["value"]
             .as_str()
             .map(str::to_owned)
     };
@@ -3339,12 +3340,20 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             .find(|(name, _)| *name == file)
             .map(|(_, tier)| *tier)
             .ok_or_else(|| format!("tiers: {file} is not a tier fixture"))?;
-        let note = support(&inspect);
-        eprintln!("tiers: {file}: {tier}, Info says {note:?}");
+        let note = info_row(&inspect, "Camera & Lens", "Support");
+        let captured = info_row(&inspect, "Capture", "Captured");
+        eprintln!("tiers: {file}: {tier}, Info says {note:?}, captured {captured:?}");
         let expected = (tier == "opens").then(|| "Camera not validated".to_owned());
         check(
             note == expected,
             &format!("Info says {expected:?} of {file}, at the {tier} tier: {note:?}"),
+        )?;
+        // rawler reads no EXIF from a CRW; the capture time is the CIFF
+        // TimeStamp's.
+        check(
+            captured.is_some()
+                && (!file.ends_with(".crw") || captured.as_deref() == Some("2008-12-06 14:33:42")),
+            &format!("Info gives {file}'s capture time: {captured:?}"),
         )?;
         let shots = if tier == "opens" {
             "03-tiers-opens"
