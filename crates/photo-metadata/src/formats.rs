@@ -78,7 +78,7 @@ pub const RAW_FORMATS: [RawFormat; 31] = [
     RawFormat::new("3fr", "Hasselblad 3FR", Opens),
     RawFormat::new("ari", "ARRIRAW", Opens),
     RawFormat::new("arw", "Sony ARW", Opens),
-    RawFormat::new("cr2", "Canon CR2", Opens),
+    RawFormat::new("cr2", "Canon CR2", Validated),
     RawFormat::new("cr3", "Canon CR3", Opens),
     RawFormat::new("crm", "Canon Cinema RAW Light", Opens),
     RawFormat::new("crw", "Canon CRW", Opens),

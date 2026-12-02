@@ -1,0 +1,218 @@
+{
+  "source": "DNGLab RawDB, https://rawdb.dnglab.org (CC0 1.0 files only)",
+  "files": [
+    {
+      "maker": "Canon",
+      "model": "EOS 5D Mark II",
+      "path": "raw_modes/Canon EOS 5D Mark II_ISO_100_RAW.CR2",
+      "size": 29077314,
+      "sha256": "81c5ee6da45c4e22584c5344807ac32e2c9ba82ad274486ba64745ef8dd4f69c",
+      "license": "CC0 1.0",
+      "expect": "validated"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 5D Mark II",
+      "path": "raw_modes/Canon EOS 5D Mark II_ISO_800_RAW.CR2",
+      "size": 27110065,
+      "sha256": "12b3ad6aed9fbcd19ba3bfffcd0769aa5a041d610205eee840bf4b2c420dffae",
+      "license": "CC0 1.0",
+      "expect": "validated"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 5D Mark II",
+      "path": "raw_modes/Canon EOS 5D Mark II_ISO_800_mRAW.CR2",
+      "size": 15445115,
+      "sha256": "acadf73d760b1f311f18f473b859e262ef3ba1513b3360f02675c38dcadba80b",
+      "license": "CC0 1.0",
+      "expect": "unsupported",
+      "reason": "sRAW and mRAW"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 5D Mark II",
+      "path": "raw_modes/Canon EOS 5D Mark II_ISO_800_sRAW.CR2",
+      "size": 11425647,
+      "sha256": "e8a31e7dfa7d5739f26da1049b1bbe78982d25004e0e857209f32d2e308c4a0c",
+      "license": "CC0 1.0",
+      "expect": "unsupported",
+      "reason": "sRAW and mRAW"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 5D",
+      "path": "raw_modes/Canon EOS 5D_ISO_400.CR2",
+      "size": 12841893,
+      "sha256": "b30089172973388d03e192a14a63f750e22914dfc01db5713b6b3bce3c9baeee",
+      "license": "CC0 1.0",
+      "expect": "validated"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS-1D Mark II N",
+      "path": "raw_modes/Canon EOS-1D Mark II N_ISO_100.CR2",
+      "size": 10529524,
+      "sha256": "8bf6591f64b0657bc6133cbd0ee1418ef8e6dd3dd595827f8e9910c0f235843c",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS-1D Mark III",
+      "path": "raw_modes/Canon EOS-1D Mark III_ISO_1000_RAW.CR2",
+      "size": 14312777,
+      "sha256": "860b5c9791548db8081823e3852c436a439e648ea863b0def05e99aac6e9e726",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 10D",
+      "path": "raw_modes/EOS 10D.CRW",
+      "size": 7787330,
+      "sha256": "b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 10D",
+      "path": "raw_modes/Canon EOS 10D_ISO_100_DecoderTableNum2.CRW",
+      "size": 10822040,
+      "sha256": "e879c94afdc64dabc88b01ce2d02628aa225259303ec71dd61f7fb0322bfea2d",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 20D",
+      "path": "raw_modes/Canon EOS 20D_ISO_800.CR2",
+      "size": 7489116,
+      "sha256": "db78660d48589130d99e0bc621424851eb0f84df052634fb5bc89c7a02fe7033",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 30D",
+      "path": "raw_modes/Canon EOS 30D_ISO_100.CR2",
+      "size": 9254110,
+      "sha256": "fb216f8df8d7abca4eb9d9f8dc594c1d2b69d0a6369fb8b4107743343c37144f",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 5D Mark III",
+      "path": "raw_modes/Canon EOS 5D Mark III_RAW_ISO_200.CR2",
+      "size": 25965009,
+      "sha256": "ec069b178b9383d80c72f8cdc1b79bd54ca451e7c20793b109d8ad73bef6bdf6",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 5D Mark III",
+      "path": "raw_modes/Canon EOS 5D Mark III_sRAW1_ISO_200.CR2",
+      "size": 15573918,
+      "sha256": "bca87871cd91523e0ff4450a51a1a677de9241c3110b213b99198b9ed3751f66",
+      "license": "CC0 1.0",
+      "expect": "unsupported",
+      "reason": "sRAW and mRAW"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 6D",
+      "path": "raw_modes/Canon EOS 6D_ISO_100_RAW.CR2",
+      "size": 23207438,
+      "sha256": "360842779d08fe4805b4a2fe4979f06fdc6da982c85c3acb181f25bcf4c9f536",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "PowerShot S100",
+      "path": "raw_modes/Canon PowerShot S100_ISO_80_RAW.CR2",
+      "size": 13473038,
+      "sha256": "5d1bb0597da59bc920442c55dbd7f70d090a9aa01b5642607bcdde523ae892c6",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Canon",
+      "model": "PowerShot G9",
+      "path": "raw_modes/Canon PowerShot G9_ISO_80_RAW.CR2",
+      "size": 12586055,
+      "sha256": "ad27a4d751984cd709380e3be274a4a5243d36ca89c5fc711736ba8a9f5c932f",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Fujifilm",
+      "model": "X-Pro1",
+      "path": "raw_modes/X-Pro1_ISO_200.RAF",
+      "size": 26146816,
+      "sha256": "0b1046c299d9eb222a8f003bd047f2a34f507da0d1704ac32cefbc82f799d121",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Fujifilm",
+      "model": "XF10",
+      "path": "raw_modes/XF10_ISO_200.RAF",
+      "size": 42982912,
+      "sha256": "0486676fdbbdc7f3f4c63cd45aa76581cbc1316f4c9baef8781bced0fbc137db",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Fujifilm",
+      "model": "GFX 50S",
+      "path": "compressed/GFX 50S_ISO_100_Bitdepth_14_48 MiB.RAF",
+      "size": 50106976,
+      "sha256": "a7124d13910e0241a6b035154bc1fcdb7be4439371d043b1e1950a0251feb51e",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Nikon",
+      "model": "D200",
+      "path": "raw_modes/NIKON D200_ISO_200_12bits_Uncompressed.NEF",
+      "size": 16106536,
+      "sha256": "d468895b0b30a60d05a7f6468d69f2f15830dd49b2d82698b34245072a22e747",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
+      "maker": "Apple",
+      "model": "iPhone 12 Pro",
+      "path": "raw_modes/iPhone_12_pro.dng",
+      "size": 29195592,
+      "sha256": "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2",
+      "license": "CC0 1.0",
+      "expect": "unsupported",
+      "reason": "LinearRaw"
+    },
+    {
+      "maker": "Apple",
+      "model": "iPhone 15 Pro",
+      "path": "raw_modes/Apple_iPhone15_pro_jpegxl_linear_no_opcodes.dng",
+      "size": 7923431,
+      "sha256": "c9c27aaa6c762750ed0ddfcb816c991447464c73a750901158c7a9ced6e53f9e",
+      "license": "CC0 1.0",
+      "expect": "unsupported",
+      "reason": "LinearRaw"
+    },
+    {
+      "maker": "Apple",
+      "model": "iPhone 16 Pro Max",
+      "path": "raw_modes/Apple_iPhone16_pro_max_ljpeg_by_procam.dng",
+      "size": 10218436,
+      "sha256": "5a65e5bf3d68e336e1ea98a2ee0828c7e9c0805d03f8c6aea7c8f9c070e79b03",
+      "license": "CC0 1.0",
+      "expect": "unsupported",
+      "reason": "LinearRaw"
+    }
+  ]
+}

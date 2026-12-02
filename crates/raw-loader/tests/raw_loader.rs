@@ -37,7 +37,7 @@ struct Fixture {
     developed_range_bits: [u32; 3],
 }
 
-const FIXTURES: [Fixture; 5] = [
+const FIXTURES: [Fixture; 7] = [
     Fixture {
         file_name: "pentax-k10d-iso100.pef",
         size: 9_561_139,
@@ -144,6 +144,47 @@ const FIXTURES: [Fixture; 5] = [
         developed_minimum_bits: [0xbe3e_8e29, 0x39a8_0518, 0xbdc7_5f78],
         developed_maximum_bits: [0x4017_b1d3, 0x401d_0901, 0x4007_229b],
         developed_range_bits: [0x4023_9ab6, 0x401d_03c1, 0x400d_5d97],
+    },
+    Fixture {
+        file_name: "canon-eos-5d-mark-ii-iso800.cr2",
+        size: 27_110_065,
+        sha256: "12b3ad6aed9fbcd19ba3bfffcd0769aa5a041d610205eee840bf4b2c420dffae",
+        make: "Canon",
+        model: "EOS 5D Mark II",
+        decoded_dimensions: (5792, 3804),
+        // The CR2's sensor crop, the image area of the camera's JPEG.
+        developed_dimensions: (5616, 3744),
+        developed_origin: (168, 56),
+        in_camera_aspect: None,
+        dynamic_range: None,
+        photometric: "Cfa(CFAConfig { cfa: CFA { GBRG }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
+        black_level: "RepeatDim: 2:2, cpp: 1, [1024.0, 1024.0, 1023.0, 1023.0]",
+        white_level: "WhiteLevel([15312])",
+        white_balance: [1.96875, 1.0, 2.2802734],
+        developed_checksum: 0x2b1c_fc6b_f8af_3da4,
+        developed_minimum_bits: [0xbe74_ddc4, 0xbcae_cf0c, 0xbde9_32ac],
+        developed_maximum_bits: [0x4046_2fc8, 0x401e_0164, 0x3f69_98a3],
+        developed_range_bits: [0x4055_7da4, 0x401f_5f02, 0x3f83_5f7c],
+    },
+    Fixture {
+        file_name: "canon-eos-5d-iso400.cr2",
+        size: 12_841_893,
+        sha256: "b30089172973388d03e192a14a63f750e22914dfc01db5713b6b3bce3c9baeee",
+        make: "Canon",
+        model: "EOS 5D",
+        decoded_dimensions: (4476, 2954),
+        developed_dimensions: (4368, 2912),
+        developed_origin: (100, 39),
+        in_camera_aspect: None,
+        dynamic_range: None,
+        photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
+        black_level: "RepeatDim: 2:2, cpp: 1, [128.0, 128.0, 128.0, 128.0]",
+        white_level: "WhiteLevel([3692])",
+        white_balance: [2.1074219, 1.0, 1.3496094],
+        developed_checksum: 0xd2f8_fce7_0f54_71cf,
+        developed_minimum_bits: [0xbd6e_1eb2, 0xbb17_68a7, 0xbcbc_21b8],
+        developed_maximum_bits: [0x3f85_98aa, 0x3f8b_ee93, 0x3f8a_fe8d],
+        developed_range_bits: [0x3f8d_09a0, 0x3f8c_3a47, 0x3f8d_ef14],
     },
 ];
 

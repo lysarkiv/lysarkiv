@@ -7,6 +7,7 @@ mod control_demo;
 mod format_drift;
 mod help;
 mod icon;
+mod raw_corpus;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -71,7 +72,20 @@ Commands:
       (formats read by content, the problem banner) and the Help menu
       (#175, #255); --only nef runs only the Nikon Z 50 NEF step (#274);
       --only tiers runs only the support tiers step (#275): an Opens-tier
-      camera's Info note and develop.
+      camera's Info note and develop, and a Validated CR2's.
+  raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
+      Check every camera in the RAW corpus (#275): the CC0 files listed in
+      xtask/raw-corpus.json, downloaded from the DNGLab RawDB by SHA-256
+      into ~/Library/Caches/pwl-raw-corpus (or --cache DIR, or
+      $PWL_RAW_CORPUS_CACHE), never into the repository. Each file is
+      inspected (metadata and embedded preview), decoded and binned (a
+      coarse scene-linear develop), and its tier (validated, opens or
+      unsupported with the reason) is compared with the one the manifest
+      expects. --also LIST adds local files (one path per line; only read,
+      no expectation), --only keeps the corpus files whose maker, model or
+      path contains TEXT, --offline uses the cache alone. Prints a line per
+      file and writes a JSON summary to target/raw-corpus/summary.json (or
+      --out FILE). Runs from a release build.
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
       e.g. `cargo xtask control target/control-demo ui.inspect` or
@@ -120,6 +134,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some("bundle-mac") => bundle::run(bundle::Options::parse(arguments)?),
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
         Some("control") => control_demo::request(arguments),
+        Some("raw-corpus") => raw_corpus::run(arguments),
         Some("style-lab") => style_lab(arguments),
         Some("help-html") => {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))

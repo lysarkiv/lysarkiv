@@ -1,6 +1,6 @@
 # RAW fixture provenance
 
-These six files are exact samples published by the DNGLab RawDB under CC0
+These eight files are exact samples published by the DNGLab RawDB under CC0
 1.0. The public set records are committed beside the fixtures, and RawDB's
 [sample contribution policy](https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md)
 requires submitters to own their images and license every sample set under CC0.
@@ -15,6 +15,8 @@ specific authorship claim.
 | `nikon-z-50-iso250-12bit-lossless.nef` | [`Nikon/Z 50`](https://rawdb.dnglab.org/api/sets/Nikon/Z%2050): `raw_modes/NIKON Z 50_Large_ISO_250_12bits_Lossless.NEF` | 26,472,394 | `b25081cf9adcd51fec020b6d227ff094bc0327cbd26d76bad7e1dee3fb4c034a` |
 | `nikon-z-50-iso250-14bit-lossless.nef` | [`Nikon/Z 50`](https://rawdb.dnglab.org/api/sets/Nikon/Z%2050): `raw_modes/NIKON Z 50_Large_ISO_250_14bits_Lossless.NEF` | 31,261,568 | `5e93735923229117abee2779d81f114f180f361e8ae553c9dd9bdaaedb0d9e02` |
 | `canon-eos-10d.crw` | [`Canon/EOS 10D`](https://rawdb.dnglab.org/api/sets/Canon/EOS%2010D): `raw_modes/EOS 10D.CRW` | 7,787,330 | `b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02` |
+| `canon-eos-5d-mark-ii-iso800.cr2` | [`Canon/EOS 5D Mark II`](https://rawdb.dnglab.org/api/sets/Canon/EOS%205D%20Mark%20II): `raw_modes/Canon EOS 5D Mark II_ISO_800_RAW.CR2` | 27,110,065 | `12b3ad6aed9fbcd19ba3bfffcd0769aa5a041d610205eee840bf4b2c420dffae` |
+| `canon-eos-5d-iso400.cr2` | [`Canon/EOS 5D`](https://rawdb.dnglab.org/api/sets/Canon/EOS%205D): `raw_modes/Canon EOS 5D_ISO_400.CR2` | 12,841,893 | `b30089172973388d03e192a14a63f750e22914dfc01db5713b6b3bce3c9baeee` |
 
 Download endpoints:
 
@@ -24,11 +26,14 @@ Download endpoints:
 - <https://rawdb.dnglab.org/api/download/Nikon/Z%2050/raw_modes/NIKON%20Z%2050_Large_ISO_250_12bits_Lossless.NEF>
 - <https://rawdb.dnglab.org/api/download/Nikon/Z%2050/raw_modes/NIKON%20Z%2050_Large_ISO_250_14bits_Lossless.NEF>
 - <https://rawdb.dnglab.org/api/download/Canon/EOS%2010D/raw_modes/EOS%2010D.CRW>
+- <https://rawdb.dnglab.org/api/download/Canon/EOS%205D%20Mark%20II/raw_modes/Canon%20EOS%205D%20Mark%20II_ISO_800_RAW.CR2>
+- <https://rawdb.dnglab.org/api/download/Canon/EOS%205D/raw_modes/Canon%20EOS%205D_ISO_400.CR2>
 
 The Pentax and Fujifilm files were acquired on 2026-08-18, the Nikon Z 50
-files on 2026-12-01 (#274), and the Canon EOS 10D file on 2026-12-01 (#275).
-The Z 50's set record is `nikon-z-50-rawdb-set.json` and the 10D's
-`canon-eos-10d-rawdb-set.json`. Verify the committed bytes from
+files on 2026-12-01 (#274), and the Canon files (EOS 10D, EOS 5D Mark II,
+EOS 5D) on 2026-12-01 and 2026-12-02 (#275). The Z 50's set record is
+`nikon-z-50-rawdb-set.json`, and each Canon body's is
+`canon-<body>-rawdb-set.json`. Verify the committed bytes from
 this directory with:
 
 ```sh
@@ -36,19 +41,24 @@ shasum -a 256 -c SHA256SUMS
 ```
 
 The fixtures exercise the durable loader with Pentax Bayer PEF, Fujifilm
-X-Trans RAF, Fujifilm Bayer RAF and Nikon Bayer NEF (the Z 50's two bit
+X-Trans RAF, Fujifilm Bayer RAF, Nikon Bayer NEF (the Z 50's two bit
 depths, both lossless, shot on the NIKKOR Z DX 16-50mm kit lens at 20 mm,
-whose in-file distortion polynomial the loader applies) inputs. They do not establish broad camera
-compatibility or production RAW quality.
+whose in-file distortion polynomial the loader applies) and Canon Bayer CR2
+(the EOS 5D Mark II's 14-bit and the EOS 5D's 12-bit lossless JPEG) inputs.
+They do not establish broad camera compatibility or production RAW quality.
 
-The first five are the validated bodies (`raw_loader::VALIDATED_BODIES`,
-#275). The Canon EOS 10D CRW (ISO 200, 3088x2056 developed) is the one
-fixture of the **Opens** tier: a camera rawler decodes as a Bayer mosaic that
-develops fully with rawler's colour matrix and no in-file lens corrections
-(Canon's are not read; of the makers whose are, only Fujifilm's apply to
-bodies that are not validated), and that the Info panel marks "Camera not validated". Its develop is pinned too
-(FNV-1a `df1fa24b00b09dbb`, process 4) so a change to the generic path is
-seen, but that does not make the body validated.
+All but the CRW are fixtures of the validated bodies
+(`raw_loader::VALIDATED_BODIES`, #275). The Canon CR2 frames are the
+sensor crop the file records, the camera JPEG's image area (5D Mark II 168,56
+5616x3744; 5D 100,39 4368x2912); Canon's in-file lens data is not read.
+
+The Canon EOS 10D CRW (ISO 200, 3088x2056 developed) is the one fixture of the
+**Opens** tier: a camera rawler decodes as a Bayer mosaic that develops fully
+with rawler's colour matrix and no in-file lens corrections (Canon's are not
+read; of the makers whose are, only Fujifilm's apply to bodies that are not
+validated), and that the Info panel marks "Camera not validated". Its develop
+is pinned too (FNV-1a `df1fa24b00b09dbb`, process 4) so a change to the
+generic path is seen, but that does not make the body validated.
 
 The isolated `spikes/raw-region/` experiment also uses the first three sources for
 LibRaw 0.22.2 metadata/full-half discovery, exact cropbox core/seam evidence,
@@ -62,7 +72,8 @@ the source bytes. The X-Pro2 frame is the 6000x4000 RAF crop
 2 (nearest-shell X-Trans) checksum, `38dbfa6d9d98c5be`, stays pinned by
 `earlier_processes_keep_their_development`; Bayer output is the same under
 processes 2 and 3. The Z 50 frames are the maker note's CropArea (16,8
-5568x3712), the camera JPEG's image area:
+5568x3712), the camera JPEG's image area. The Canon references,
+like the others in this table, are process 4:
 
 | Fixture | Developed dimensions | FNV-1a RGB-f32 checksum | Per-channel minimum | Per-channel maximum |
 |---|---:|---:|---|---|
@@ -71,6 +82,8 @@ processes 2 and 3. The Z 50 frames are the maker note's CropArea (16,8
 | Fujifilm GFX 50R | 8256x6192 | `1b76efc6e88a8d1b` | `[-0.24397561, -0.07089579, -0.114919856]` | `[2.0662582, 1.9839982, 2.2406652]` |
 | Nikon Z 50, 12-bit | 5568x3712 | `8f04d0917f842801` | `[-0.08700316, -0.053651363, -0.030907221]` | `[2.273182, 2.4644115, 2.3053136]` |
 | Nikon Z 50, 14-bit | 5568x3712 | `3ec5fa87ae43457d` | `[-0.18608917, 0.00032047252, -0.09735006]` | `[2.3702285, 2.4536746, 2.1114872]` |
+| Canon EOS 5D Mark II | 5616x3744 | `2b1cfc6bf8af3da4` | `[-0.23912722, -0.021338962, -0.11386618]` | `[3.0966663, 2.4688349, 0.9124853]` |
+| Canon EOS 5D | 4368x2912 | `d2f8fce70f5471cf` | `[-0.058134742, -0.002310315, -0.022965297]` | `[1.0437214, 1.0932182, 1.0858933]` |
 
 Tests pin the exact IEEE-754 bit patterns for these minima, maxima, their
 per-channel ranges, the checksums, and repeat development. These are developed
