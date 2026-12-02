@@ -78,6 +78,8 @@ use crate::metadata::AspectRatio;
 const MAKE: u16 = 0x010f;
 const MODEL: u16 = 0x0110;
 const SUB_IFDS: u16 = 0x014a;
+const PHOTOMETRIC: u16 = 0x0106;
+const PHOTOMETRIC_RGB: u16 = 2;
 const EXIF_IFD: u16 = 0x8769;
 const MAKER_NOTE: u16 = 0x927c;
 const NEF_INFO: u16 = 0xc7d5;
@@ -113,8 +115,12 @@ struct ValidatedBody {
     image_area: (u16, u16),
 }
 
-/// The bodies whose recorded distortion is applied. A matching record on
-/// another body opens, uncorrected, until its files are checked.
+/// The bodies whose recorded distortion is applied, with the image area
+/// their record was checked at. A matching record on another body opens,
+/// uncorrected, until its files are checked. They are the Nikon bodies of
+/// [`crate::VALIDATED_BODIES`] (a test keeps the two lists equal), and
+/// [`crate::Maker::embedded_lens_data`] gives no lens data to a Nikon body
+/// that is not validated.
 const VALIDATED_BODIES: [ValidatedBody; 1] = [ValidatedBody {
     model: "NIKON Z 50",
     image_area: (5568, 3712),
@@ -181,6 +187,26 @@ pub(crate) fn unsupported_compression(file: &[u8]) -> Option<String> {
         14 => Some("High Efficiency* NEF (TicoRAW) compression is not supported".into()),
         _ => None,
     }
+}
+
+/// Why a Nikon Scan `.nef` is refused: it is a film scanner's RGB image
+/// (a COOLSCAN, #275), not a camera raw. Recognised by the scanner's
+/// model name, or by an RGB IFD0 with no raw `SubIFDs`. `None` for other
+/// files.
+pub(crate) fn film_scan(file: &[u8]) -> Option<String> {
+    let ifd0 = nikon_ifd0(file)?;
+    let model = ifd0.entry(MODEL).and_then(|entry| entry.text());
+    let named = model
+        .as_deref()
+        .is_some_and(|model| model.to_ascii_uppercase().contains("COOLSCAN"));
+    let rgb_without_raw = ifd0.entry(SUB_IFDS).is_none()
+        && ifd0.entry(PHOTOMETRIC).and_then(|entry| entry.uint16()) == Some(PHOTOMETRIC_RGB);
+    (named || rgb_without_raw).then(|| {
+        format!(
+            "{} is a film scan from Nikon Scan, not a camera raw",
+            model.unwrap_or_else(|| "this NEF".to_owned())
+        )
+    })
 }
 
 /// The lens corrections a NEF records that this crate applies: Nikon's
@@ -465,6 +491,20 @@ mod tests {
     }
 
     #[test]
+    fn the_corrected_bodies_are_the_validated_nikon_bodies() {
+        let corrected: Vec<&str> = VALIDATED_BODIES
+            .iter()
+            .map(|body| body.model.trim_start_matches("NIKON "))
+            .collect();
+        let validated: Vec<&str> = crate::VALIDATED_BODIES
+            .iter()
+            .filter(|body| crate::Maker::from_make(body.make) == crate::Maker::Nikon)
+            .map(|body| body.model)
+            .collect();
+        assert_eq!(corrected, validated);
+    }
+
+    #[test]
     fn crop_areas_report_their_aspect() {
         let aspect = |crop: [u16; 4]| aspect_ratio(&nef(true, |w| Nef { crop, ..z50(w) }));
         assert_eq!(aspect([944, 8, 3712, 3712]), AspectRatio::new(1, 1));
@@ -486,12 +526,35 @@ mod tests {
     }
 
     #[test]
+    fn film_scans_are_named_and_camera_nefs_are_not() {
+        assert_eq!(film_scan(&nef(true, z50)), None);
+        let coolscan = nef(false, |w| Nef {
+            model: "Nikon COOLSCAN V ED",
+            ..z50(w)
+        });
+        assert_eq!(
+            film_scan(&coolscan).as_deref(),
+            Some("Nikon COOLSCAN V ED is a film scan from Nikon Scan, not a camera raw")
+        );
+        let writer = Writer {
+            little_endian: true,
+        };
+        let rgb = writer.tiff(vec![
+            writer.field_ascii(MAKE, "Nikon"),
+            writer.field_ascii(MODEL, "Nikon SUPER SCAN"),
+            writer.field_u16(PHOTOMETRIC, &[PHOTOMETRIC_RGB]),
+        ]);
+        assert!(film_scan(&rgb).is_some());
+    }
+
+    #[test]
     fn foreign_and_truncated_input_reads_as_nothing() {
         let good = nef(true, z50);
         for cut in 0..good.len() {
             let _ = embedded_lens_data(&good[..cut]);
             let _ = aspect_ratio(&good[..cut]);
             let _ = unsupported_compression(&good[..cut]);
+            let _ = film_scan(&good[..cut]);
         }
         let mut pentax = good.clone();
         let make = pentax

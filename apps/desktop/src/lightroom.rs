@@ -883,10 +883,9 @@ fn problem(report: Option<&Report>) -> Option<String> {
     let report = report?;
     (report.matched() == 0).then(|| {
         if report.importable == 0 {
-            "The catalog has no NEF, PEF or RAF photos to import.".to_owned()
+            "The catalog has no RAW photos to import.".to_owned()
         } else {
-            "None of its NEF, PEF or RAF photos was found. Choose the folders they moved to."
-                .to_owned()
+            "None of its RAW photos was found. Choose the folders they moved to.".to_owned()
         }
     })
 }
@@ -925,9 +924,9 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
             ),
         ),
         count(
-            "NEF, PEF and RAF",
+            "RAW photos",
             report.importable,
-            "the formats this app opens",
+            "in the formats this app opens",
         ),
     ];
     if report.unsupported_total() > 0 {

@@ -671,7 +671,7 @@ impl Plan {
                 continue;
             }
             let extension = image.extension.to_lowercase();
-            if !library_index::SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
+            if raw_loader::formats::raw_format(&extension).is_none() {
                 *unsupported.entry(extension).or_insert(0) += 1;
                 continue;
             }

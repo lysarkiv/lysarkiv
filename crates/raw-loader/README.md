@@ -1,8 +1,48 @@
 # raw-loader
 
-The only durable crate that owns `rawler` types. It decodes the reviewed NEF,
-PEF and RAF formats and develops them at as-shot or a custom white balance into
-`image_domain::WorkingLinearRgb`. No `rawler` type is part of its public API.
+The only durable crate that owns `rawler` types. It decodes every camera RAW
+format rawler reads (the registry in `photo_metadata::formats`, re-exported
+as `raw_loader::formats`) and develops colour filter array mosaics at as-shot
+or a custom white balance into `image_domain::WorkingLinearRgb`. No `rawler`
+type is part of its public API.
+
+## Formats, makers and support tiers (#275)
+
+`formats::RAW_FORMATS` is the one list of RAW extensions: rawler's
+`supported_extensions()` plus Sony's `srf` and `sr2`, each with the maker
+family and its `SupportTier`. Every other crate (the Library walk, the
+Lightroom import, smart collections, the CLI and desktop help) asks it; a
+unit test checks it covers rawler's list, and an xtask test
+(`xtask/src/format_drift.rs`, part of `cargo test --workspace`) fails on a
+new hard-coded list of three or more extensions (silenced with a
+`format-list: ok` comment).
+
+`Maker` (`maker.rs`) is chosen from the file itself (the RAF magic, Sigma's
+`FOVb`, Canon's CIFF heap, or the TIFF `Make`), never from the extension,
+and is the one place maker-specific readers are dispatched from: the
+Fujifilm FujiIFD (aspect, lens profile, dynamic range, film simulation), the
+Nikon MakerNote (distortion, Picture Control, High Efficiency and film-scan
+refusals), Canon's CRW embedded JPEG (`crw.rs`; rawler exposes no CRW
+preview) and Sigma's X3F refusal. `Other` makes use rawler alone.
+In-file lens data reaches a body only when it is Validated, or its maker
+`trusts_lens_data_for_all_bodies()`: Fujifilm, whose FujiIFD profiles were
+applied to every RAF before the tiers and still are. Nikon's distortion is
+applied to the validated Z 50 alone; `nef.rs`'s list of corrected bodies (with
+the image area each record was checked at) is kept equal to the Nikon
+entries of `VALIDATED_BODIES` by a test.
+
+`support.rs` holds the tiers. **Validated** bodies (`VALIDATED_BODIES`) each
+have a pinned CC0 fixture and develop checksum in `tests/raw_loader.rs`, and a
+test fails if a body's fixture is missing from `fixtures/raw/SHA256SUMS`.
+**Opens** is any other file that decodes to a 2×2 Bayer or 6×6 X-Trans
+mosaic; `CaptureMetadata::support_tier()` and `CameraRaw::support_tier()`
+report it, and the desktop Info panel shows "Camera not validated".
+**Unsupported** files are refused with `UnsupportedCamera` and a reason:
+Sigma X3F (Foveon, before rawler's unimplemented decoder can panic), Nikon
+Coolscan film scans saved as NEF (RGB in IFD0 and no raw SubIFD), High
+Efficiency NEFs, demosaiced LinearRaw files (Apple ProRAW, scanner DNGs,
+Canon sRAW and mRAW), other non-CFA layouts, and frames over 500 megapixels
+(rawler panics allocating them; `inspect` contains the panic).
 
 ## Develop paths
 

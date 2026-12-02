@@ -14,10 +14,10 @@ use image_domain::Dimensions;
 use photo_metadata::PhotoDetails;
 
 use crate::decoder::{
-    RawDecodeError, RawDecoder, classify_rawler_error, in_camera_aspect, supported_extension,
-    unsupported_mode,
+    RawDecodeError, RawDecoder, classify_rawler_error, supported_extension, unsupported_mode,
 };
 use crate::dynamic_range::AsShotDynamicRange;
+use crate::maker::Maker;
 use crate::metadata::{AspectRatio, ExifOrientation};
 
 /// What [`RawDecoder::inspect`] extracts in addition to capture metadata.
@@ -144,7 +144,8 @@ fn inspect_source(
     path: &Path,
     options: InspectOptions,
 ) -> Result<RawInspection, RawDecodeError> {
-    unsupported_mode(source.buf())?;
+    let maker = Maker::of_file(source.buf());
+    unsupported_mode(maker, source.buf())?;
     let decoder =
         rawler::get_decoder(source).map_err(|source| classify_rawler_error(source, path))?;
     let params = RawDecodeParams::default();
@@ -152,14 +153,21 @@ fn inspect_source(
         .raw_metadata(source, &params)
         .map_err(|source| classify_rawler_error(source, path))?;
     // A dummy decode parses the container geometry without reading samples.
-    // A mode the decoder refuses (an unknown NEF compression) is refused
-    // here too; other failures only cost the dimensions.
+    // A mode the decoder refuses (an unknown NEF compression) or the
+    // developer cannot read (#275) is refused here too; other failures only
+    // cost the dimensions.
     let dummy = match contain_panic(path, || decoder.raw_image(source, &params, true)) {
         Ok(Err(error)) => match classify_rawler_error(error, path) {
             error @ RawDecodeError::UnsupportedCamera { .. } => return Err(error),
             _ => None,
         },
-        Ok(Ok(raw)) => Some(raw),
+        Ok(Ok(raw)) => {
+            if let Some(message) = crate::support::develop_input_refusal(&raw) {
+                return Err(RawDecodeError::UnsupportedCamera { message });
+            }
+            Some(raw)
+        }
+        Err(error @ RawDecodeError::UnsupportedCamera { .. }) => return Err(error),
         Err(_) => None,
     };
     let dimensions = dummy.and_then(|raw| {
@@ -170,13 +178,14 @@ fn inspect_source(
         .ok()
     });
     let mut capture = capture_metadata(metadata, dimensions);
-    capture.in_camera_aspect = in_camera_aspect(source.buf());
-    capture.dynamic_range = crate::raf::as_shot_dynamic_range(source.buf());
+    capture.in_camera_aspect = maker.in_camera_aspect(source.buf());
+    capture.dynamic_range = maker.as_shot_dynamic_range(source.buf());
     capture.details = Box::new(crate::details::read_metadata(source.buf()));
     let preview = if options.embedded_preview {
         contain_panic(path, || embedded_preview(decoder.as_ref(), source, &params))
             .ok()
             .flatten()
+            .or_else(|| maker_preview(maker, source.buf()))
     } else {
         None
     };
@@ -197,6 +206,20 @@ fn embedded_preview(
     .into_iter()
     .find_map(|extract| extract(decoder, source, params).ok().flatten())?;
     let rgb = image.into_rgb8();
+    let dimensions = Dimensions::new(rgb.width(), rgb.height()).ok()?;
+    Some(EmbeddedPreview {
+        dimensions,
+        rgb: rgb.into_raw(),
+    })
+}
+
+/// The embedded JPEG this crate reads where `rawler` exposes no preview
+/// (a Canon CRW's, #275).
+fn maker_preview(maker: Maker, file: &[u8]) -> Option<EmbeddedPreview> {
+    let jpeg = maker.embedded_jpeg(file)?;
+    let rgb = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .ok()?
+        .into_rgb8();
     let dimensions = Dimensions::new(rgb.width(), rgb.height()).ok()?;
     Some(EmbeddedPreview {
         dimensions,
@@ -269,17 +292,25 @@ fn nonempty(value: String) -> Option<String> {
 }
 
 /// Runs rawler's `work`, turning a panic in its parser (a truncated file
-/// can exhaust a bit pump) into [`RawDecodeError::Malformed`].
+/// can exhaust a bit pump) into [`RawDecodeError::Malformed`], or into
+/// [`RawDecodeError::UnsupportedCamera`] when `rawler` refuses an image of
+/// more than 500 megapixels (a large scanner DNG, #275).
 pub(crate) fn contain_panic<T>(path: &Path, work: impl FnOnce() -> T) -> Result<T, RawDecodeError> {
-    catch_unwind(AssertUnwindSafe(work)).map_err(|panic| RawDecodeError::Malformed {
-        path: path.to_path_buf(),
-        message: format!(
-            "RAW parser panicked: {}",
-            panic
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("unknown cause")
-        ),
+    catch_unwind(AssertUnwindSafe(work)).map_err(|panic| {
+        let cause = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown cause");
+        if cause.contains(">500MP") {
+            RawDecodeError::UnsupportedCamera {
+                message: "images of more than 500 million samples, or 50,000 samples a side, are not supported".to_owned(),
+            }
+        } else {
+            RawDecodeError::Malformed {
+                path: path.to_path_buf(),
+                message: format!("RAW parser panicked: {cause}"),
+            }
+        }
     })
 }

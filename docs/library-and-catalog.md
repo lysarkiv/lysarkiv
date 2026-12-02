@@ -510,8 +510,8 @@ run and makes the import one Library undo step.
   (so offline photos the Library already knows match too), then on disk.
   Each root folder can be remapped to a replacement folder the user
   chooses (a moved drive or folder); the plan is matched again and the
-  remapping is recorded in the import log. Only NEF, PEF and RAF are imported;
-  other formats are counted by extension. Virtual copies are counted and
+  remapping is recorded in the import log. Only the RAW formats the app opens
+  are imported; other formats are counted by extension. Virtual copies are counted and
   skipped. Matched originals the catalog has not seen get a pending
   `photos` row with no file identity, so the next scan of their folder
   indexes them and keeps the id, culling and edits.
@@ -591,8 +591,8 @@ threads ([`IndexService`](../crates/library-index/src/service.rs)):
    folder opened before shows its cached thumbnails without touching an
    original.
 2. A coordinator walks the folder depth-first in path order (hidden entries
-   and symbolic links skipped; NEF, PEF and RAF only, the formats Develop can
-   open) and registers files in batches of 16 growing to 256.
+   and symbolic links skipped; RAW formats only, from the one registry in
+   `raw_loader::formats`) and registers files in batches of 16 growing to 256.
 3. New and changed files go to a bounded worker pool (cores − 1, at most 6).
    Visible photos can be prioritized. A worker fingerprints the file, reads
    capture metadata and the embedded preview through `raw-loader`'s

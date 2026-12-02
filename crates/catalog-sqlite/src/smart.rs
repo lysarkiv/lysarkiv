@@ -33,12 +33,6 @@ use crate::{CatalogError, PhotoId};
 /// The rules format this build writes and reads.
 pub const RULES_VERSION: u64 = 1;
 
-/// Raw formats: what Lightroom's "Raw" file type means here.
-const RAW_FORMATS: [&str; 24] = [
-    "raf", "pef", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2",
-    "rwl", "srw", "3fr", "iiq", "x3f", "erf", "mos", "mrw", "dcr", "kdc", "raw",
-];
-
 /// Every photo, with what smart rules read: the photo, its folder and
 /// volume, its metadata and its descriptive edits.
 pub(crate) const SMART_FROM: &str = "photos p
@@ -883,8 +877,9 @@ impl<'a> Compiler<'a> {
                 let sql = if format == "raw" {
                     format!(
                         "p.format IN ({})",
-                        RAW_FORMATS
-                            .iter()
+                        // Lightroom's "Raw" file type: every format the app
+                        // accepts (#275).
+                        photo_metadata::formats::raw_extensions()
                             .map(|format| format!("'{format}'"))
                             .collect::<Vec<_>>()
                             .join(", ")

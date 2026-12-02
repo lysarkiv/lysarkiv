@@ -1,6 +1,7 @@
 //! The only durable crate that owns `rawler` types.
 //!
-//! `raw-loader` decodes supported NEF, PEF and RAF files and develops them at
+//! `raw-loader` decodes the RAW formats in [`formats::RAW_FORMATS`] that
+//! `rawler` reads as a colour filter array mosaic, and develops them at
 //! as-shot white balance into [`image_domain::WorkingLinearRgb`]. Every public
 //! type here is project-owned; `rawler`'s own types never cross this crate's
 //! boundary.
@@ -19,12 +20,18 @@
 //!     (Bayer k = 2/4 with a bilinear-registered kernel, X-Trans k = 3/6) with
 //!     a per-channel [`ClipMask`], for fit and overview zoom levels.
 //!
+//! How far each camera is supported is its [`SupportTier`]: validated
+//! bodies ([`VALIDATED_BODIES`]), others that open, and files refused with a
+//! reason ([`camera_tier`], #275). What the crate reads beyond `rawler` is
+//! dispatched by [`Maker`].
+//!
 //! [`CameraRaw::cfa_mosaic`] and [`CameraRaw::as_shot_calibration`] remain as
 //! read-only views for experiments. The crate README records the region and
 //! binning contracts, their test gates and measurements.
 
 mod binning;
 mod chromatic;
+mod crw;
 mod decoder;
 mod details;
 mod developer;
@@ -32,12 +39,14 @@ mod dynamic_range;
 mod highlights;
 mod inspect;
 mod lens;
+mod maker;
 mod metadata;
 mod mosaic;
 mod nef;
 mod options;
 mod raf;
 mod region;
+mod support;
 mod white_balance;
 mod xtrans;
 
@@ -61,13 +70,18 @@ pub use lens::{
     DistortionCorrection, DistortionPolynomial, EmbeddedLensData, RadialProfile,
     VignettingCorrection,
 };
+pub use maker::Maker;
 pub use metadata::{AspectRatio, CameraMetadata, ExifOrientation};
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
 pub use options::DevelopOptions;
+/// The RAW formats the app accepts, and the support tiers (#275).
+pub use photo_metadata::formats;
+pub use photo_metadata::formats::{RAW_FORMATS, RawFormat, SupportTier};
 pub use raf::set_development_dynamic_range;
 pub use region::{
     BAYER_DEMOSAIC_MARGIN, CfaLayout, MosaicSource, PixelRect, XTRANS_DEMOSAIC_MARGIN,
 };
+pub use support::{VALIDATED_BODIES, ValidatedBody, camera_tier};
 pub use white_balance::{
     AUTO_TEMPERATURE_K, AUTO_TINT_LIMIT, AUTO_WHITE_BALANCE_NORM, CameraPatch, CameraWhiteBalance,
     MIN_RELATIVE_RESPONSE,

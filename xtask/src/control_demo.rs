@@ -187,6 +187,11 @@
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG, with the
 //!    title, keywords and city from step 1 embedded as XMP and IPTC (#191);
+//!    `03-tiers-opens-info.png` and `03-tiers-opens-develop.png`: the
+//!    support tiers (#275), in a folder of their own: the Canon EOS 10D's
+//!    CRW, a camera that opens but is not validated, says "Camera not
+//!    validated" in Info and develops fully with no banner, and the
+//!    validated K10D says nothing (`--only tiers` runs this alone);
 //!    `03-process-old.png` and `03-process-updated.png`: the fixtures' last
 //!    photo, seeded in the catalog with an edit under process 2, opens
 //!    with Sharpening greyed out and an Update button on its heading,
@@ -287,6 +292,19 @@ use serde_json::{Value, json};
 
 const PACKAGE: &str = "photo-workflow-desktop";
 const FIXTURES: &str = "fixtures/raw";
+/// The fixtures the demo's steps were written around, the validated bodies
+/// of #274, which a default run opens through links in a folder of its
+/// own. Fixtures added since (the Opens-tier Canon EOS 10D CRW, #275) have
+/// their own step and folder ([`support_tiers`]), so the indices, counts,
+/// sizes and first and last photos the other steps rely on stay as they
+/// were.
+const DEMO_FIXTURES: [&str; 5] = [
+    "fujifilm-gfx-50r-iso100-compressed.raf",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "nikon-z-50-iso250-12bit-lossless.nef",
+    "nikon-z-50-iso250-14bit-lossless.nef",
+    "pentax-k10d-iso100.pef",
+];
 /// How long the app gets to open the channel.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long each settle may take; a debug build on a busy machine is slow.
@@ -317,11 +335,12 @@ pub struct Options {
     no_build: bool,
     /// Leave the app running at the end instead of quitting it.
     keep_open: bool,
-    /// The folder to open instead of the RAW fixtures. Only read: the
+    /// The folder to open instead of the RAW fixtures ([`DEMO_FIXTURES`],
+    /// linked into the demo's directory). Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
     /// Run only this step (`offline`, `relink`, `lightroom-offline`,
-    /// `presets-help` or `nef`), in one launch.
+    /// `presets-help`, `nef` or `tiers`), in one launch.
     only: Option<String>,
 }
 
@@ -337,7 +356,12 @@ impl Options {
                     let step = arguments.next().ok_or("--only needs a step")?;
                     if !matches!(
                         step.as_str(),
-                        "offline" | "relink" | "lightroom-offline" | "presets-help" | "nef"
+                        "offline"
+                            | "relink"
+                            | "lightroom-offline"
+                            | "presets-help"
+                            | "nef"
+                            | "tiers"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -414,7 +438,11 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     write_synthetic_profiles(&profile_dir)?;
     let folder = match &options.folder {
         Some(folder) => folder.canonicalize()?,
-        None => root.join(FIXTURES),
+        None => link_fixtures(
+            &root.join(FIXTURES),
+            &DEMO_FIXTURES,
+            &dir.join("fixtures").join("raw"),
+        )?,
     };
     // The fixtures' last photo was edited under process 2 (#140).
     let outdated = if options.folder.is_none() {
@@ -879,6 +907,8 @@ fn demo(
 
     // The Nikon Z 50's NEFs (#274).
     nikon_nef(&mut client, &dir.join("nef"), folder)?;
+    // The support tiers (#275), in a folder of their own.
+    support_tiers(&mut client, &dir.join("tiers"), folder)?;
 
     if let Some(name) = outdated {
         update_process(&mut client, photos, name)?;
@@ -1871,16 +1901,7 @@ fn survey_folder(client: &mut Client, folder: &Path, dir: &Path) -> Result<(), B
     let mut sources: Vec<PathBuf> = fs::read_dir(folder)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()?;
-    sources.retain(|path| {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                [
-                    "raf", "pef", "dng", "nef", "cr2", "cr3", "arw", "orf", "rw2",
-                ]
-                .contains(&extension.to_ascii_lowercase().as_str())
-            })
-    });
+    sources.retain(|path| raw_loader::formats::is_raw_path(path));
     sources.sort();
     check(!sources.is_empty(), "the folder has RAW files to survey")?;
     let survey_dir = dir.join("survey");
@@ -3207,6 +3228,165 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
             client.execute("library.select", json!({ "index": 0 }))?;
         }
     }
+    if was_develop {
+        client.execute("library.open", json!({}))?;
+    }
+    Ok(())
+}
+
+/// `names` in `fixtures`, hard-linked (or copied) into `folder`, which is
+/// returned canonical. Only read, like the fixtures.
+fn link_fixtures(
+    fixtures: &Path,
+    names: &[&str],
+    folder: &Path,
+) -> Result<PathBuf, Box<dyn Error>> {
+    fs::create_dir_all(folder)?;
+    for name in names {
+        let (source, target) = (fixtures.join(name), folder.join(name));
+        if fs::hard_link(&source, &target).is_err() {
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(folder.canonicalize()?)
+}
+
+/// The fixtures [`support_tiers`] opens (#275): a camera at each tier that
+/// develops, by the tier it is at.
+const TIER_FIXTURES: [(&str, &str); 2] = [
+    ("canon-eos-10d.crw", "opens"),
+    ("pentax-k10d-iso100.pef", "validated"),
+];
+
+/// The support tiers (#275), in a folder of their own (`tiers/photos`,
+/// links to [`TIER_FIXTURES`]): the Canon EOS 10D's CRW, a camera rawler
+/// decodes that has no pinned fixture, is indexed, and Info's Camera & Lens section says "Camera
+/// not validated" (`03-tiers-opens-info.png`); it opens and renders in
+/// Develop like any other photo, with no banner
+/// (`03-tiers-opens-develop.png`). The validated K10D has no such line.
+/// The folder the demo had open is opened again, with the photo and view it
+/// found, for the steps after this one.
+fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let names: Vec<&str> = TIER_FIXTURES.iter().map(|(name, _)| *name).collect();
+    let photos = link_fixtures(&root.join(FIXTURES), &names, &dir.join("photos"))?;
+    // The steps after this one expect the photo and view it found.
+    let before = client.call("ui.inspect", json!({}))?;
+    let was_develop = before["mode"] == "develop";
+    let was_file = before["library"]["current"]["file"]
+        .as_str()
+        .or_else(|| {
+            before["file"]
+                .as_str()
+                .and_then(|file| Path::new(file).file_name()?.to_str())
+        })
+        .map(str::to_owned);
+    let path_text = |path: &Path| -> Result<String, Box<dyn Error>> {
+        Ok(path.to_str().ok_or("not UTF-8")?.to_owned())
+    };
+    let open = |client: &mut Client, path: &Path, count: Option<usize>| {
+        if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+            client.execute("view.grid", json!({}))?;
+        }
+        client.execute("library.open_folder", json!({ "path": path_text(path)? }))?;
+        let started = Instant::now();
+        loop {
+            let library = client.call("ui.inspect", json!({}))?["library"].clone();
+            let idle = library["scans"].as_array().is_some_and(Vec::is_empty);
+            if idle && count.is_none_or(|count| library["photos"] == count as u64) {
+                eprintln!(
+                    "tiers: {} open, {} photos, first thumbnail after {} ms",
+                    path.display(),
+                    library["photos"],
+                    library["first_thumbnail_ms"]
+                );
+                return Ok::<(), Box<dyn Error>>(());
+            }
+            if started.elapsed() > Duration::from_millis(SETTLE_TIMEOUT_MS) {
+                return Err(format!("timed out opening {}", path.display()).into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let support = |inspect: &Value| -> Option<String> {
+        inspect["info"]["sections"]
+            .as_array()?
+            .iter()
+            .find(|section| section["title"] == "Camera & Lens")?["rows"]
+            .as_array()?
+            .iter()
+            .find(|row| row["label"] == "Support")?["value"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    open(client, &photos, Some(TIER_FIXTURES.len()))?;
+    client.execute("view.info", json!({ "shown": true }))?;
+    for index in 0..TIER_FIXTURES.len() {
+        client.execute("library.select", json!({ "index": index }))?;
+        let inspect =
+            client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]
+                .clone();
+        let file = inspect["library"]["current"]["file"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let tier = TIER_FIXTURES
+            .iter()
+            .find(|(name, _)| *name == file)
+            .map(|(_, tier)| *tier)
+            .ok_or_else(|| format!("tiers: {file} is not a tier fixture"))?;
+        let note = support(&inspect);
+        eprintln!("tiers: {file}: {tier}, Info says {note:?}");
+        let expected = (tier == "opens").then(|| "Camera not validated".to_owned());
+        check(
+            note == expected,
+            &format!("Info says {expected:?} of {file}, at the {tier} tier: {note:?}"),
+        )?;
+        if tier != "opens" {
+            continue;
+        }
+        client.screenshot("03-tiers-opens-info")?;
+        client.check_labelled("the Info panel of an Opens-tier camera")?;
+        client.execute("library.open", json!({}))?;
+        let shot = client.screenshot("03-tiers-opens-develop")?;
+        let develop = &shot["inspect"];
+        eprintln!(
+            "tiers: {file} in Develop: render {}, controls {}",
+            develop["render"]["status"], develop["controls_enabled"]
+        );
+        check(
+            develop["mode"] == "develop"
+                && develop["file"]
+                    .as_str()
+                    .is_some_and(|open| open.ends_with(&file))
+                && develop["controls_enabled"] == true
+                && develop["render"]["error"].is_null()
+                && develop["render"]["reason"].is_null(),
+            &format!("{file} develops fully, with no banner"),
+        )?;
+        client.execute("view.grid", json!({}))?;
+    }
+    client.execute("view.info", json!({ "shown": false }))?;
+    open(client, folder, None)?;
+    let photos = client.call("ui.inspect", json!({}))?["library"]["photos"]
+        .as_u64()
+        .unwrap_or(0);
+    let mut found = false;
+    for index in 0..photos {
+        client.execute("library.select", json!({ "index": index }))?;
+        let inspect = client.call("ui.inspect", json!({}))?;
+        if was_file
+            .as_deref()
+            .is_none_or(|file| inspect["library"]["current"]["file"] == file)
+        {
+            found = true;
+            break;
+        }
+    }
+    check(
+        found,
+        &format!("the Library lists {was_file:?} again after the tiers"),
+    )?;
     if was_develop {
         client.execute("library.open", json!({}))?;
     }
@@ -6416,13 +6596,7 @@ fn seed_outdated(folder: &Path, catalog: &Path) -> Result<String, Box<dyn Error>
     let mut photos: Vec<PathBuf> = fs::read_dir(folder)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()?;
-    photos.retain(|path| {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                ["raf", "pef", "nef"].contains(&extension.to_lowercase().as_str())
-            })
-    });
+    photos.retain(|path| raw_loader::formats::is_raw_path(path));
     photos.sort();
     let path = photos.last().ok_or("the fixtures have no photo")?;
     let mut document = EditDocument::new(
@@ -7385,16 +7559,7 @@ fn folders(
     let mut originals: Vec<PathBuf> = fs::read_dir(folder)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    matches!(
-                        extension.to_ascii_lowercase().as_str(),
-                        "raf" | "pef" | "nef"
-                    )
-                })
-        })
+        .filter(|path| raw_loader::formats::is_raw_path(path))
         .collect();
     originals.sort();
     let trip = dir.join("folders").join("Trip");
@@ -7976,16 +8141,7 @@ fn relink(
     let mut originals: Vec<(u64, PathBuf)> = fs::read_dir(folder)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    matches!(
-                        extension.to_ascii_lowercase().as_str(),
-                        "raf" | "pef" | "nef"
-                    )
-                })
-        })
+        .filter(|path| raw_loader::formats::is_raw_path(path))
         .filter_map(|path| Some((fs::metadata(&path).ok()?.len(), path)))
         .collect();
     originals.sort();
@@ -8152,7 +8308,8 @@ fn relink(
     Ok(())
 }
 
-/// `--only offline`, `relink`, `presets-help` or `nef`: that step alone.
+/// `--only offline`, `relink`, `presets-help`, `nef` or `tiers`: that step
+/// alone.
 fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -8163,6 +8320,8 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
         relink(&mut client, photos, folder, dir)?;
     } else if step == "nef" {
         nikon_nef(&mut client, &dir.join("nef"), folder)?;
+    } else if step == "tiers" {
+        support_tiers(&mut client, &dir.join("tiers"), folder)?;
     } else if step == "presets-help" {
         // The preset imports and the Help menu (#175, #255), without
         // Develop's renders and exports.
@@ -8518,16 +8677,7 @@ fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<()
         let mut originals: Vec<PathBuf> = fs::read_dir(folder)?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "raf" | "pef" | "nef"
-                        )
-                    })
-            })
+            .filter(|path| raw_loader::formats::is_raw_path(path))
             .collect();
         originals.sort();
         originals.truncate(3);
@@ -9261,6 +9411,10 @@ mod tests {
         assert_eq!(
             parse(&["--only", "nef"]).map(|options| options.only),
             Ok(Some("nef".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--only", "tiers"]).map(|options| options.only),
+            Ok(Some("tiers".to_owned()))
         );
         assert!(parse(&["--only", "develop"]).is_err());
         assert_eq!(

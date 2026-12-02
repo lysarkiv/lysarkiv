@@ -6273,9 +6273,11 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The fixtures folder of every format (#274): the Library indexes all
-/// five photos, the Z 50's two NEFs among them, each with its camera and
-/// lens and a thumbnail; D opens the 14-bit NEF in Develop.
+/// The fixtures folder of every format (#274, #275): the Library indexes
+/// all six photos, the Z 50's two NEFs among them, each with its camera and
+/// lens and a thumbnail; the Canon EOS 10D CRW, an Opens-tier camera, says
+/// "Camera not validated" in Info and the validated bodies say nothing; D
+/// opens the 14-bit NEF in Develop.
 #[test]
 fn the_library_indexes_every_fixture_format_nefs_included() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
@@ -6293,11 +6295,36 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
-    wait_for_grid(&mut ui, &library, 5);
+    wait_for_grid(&mut ui, &library, 6);
     let photos: Vec<catalog_sqlite::LibraryPhoto> =
         library.borrow().photos().into_iter().cloned().collect();
     let formats: Vec<&str> = photos.iter().map(|photo| photo.format.as_str()).collect();
-    assert_eq!(formats, ["raf", "raf", "nef", "nef", "pef"]);
+    // The fixtures the grid shows, in order (format-list: ok).
+    assert_eq!(formats, ["crw", "raf", "raf", "nef", "nef", "pef"]);
+    let support = |index: usize| {
+        library
+            .borrow_mut()
+            .select_ids(std::slice::from_ref(&photos[index].id), &photos[index].id);
+        library.borrow_mut().drain();
+        let info = library.borrow().info_report().expect("info");
+        info["sections"][0]["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["label"] == "Support")
+            .map(|row| row["value"].clone())
+    };
+    for (index, photo) in photos.iter().enumerate() {
+        let expected = (photo.format == "crw").then(|| serde_json::json!("Camera not validated"));
+        assert_eq!(support(index), expected, "{}", photo.file_name);
+        assert_eq!(
+            photo.index_state,
+            catalog_sqlite::IndexState::Indexed,
+            "{}",
+            photo.file_name
+        );
+        assert!(photo.thumbnail.is_some(), "{}", photo.file_name);
+    }
     for photo in photos.iter().filter(|photo| photo.format == "nef") {
         assert_eq!(
             photo.index_state,
@@ -12266,10 +12293,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         let mut edits = EditCatalog::open(&catalog).expect("catalog");
         for entry in std::fs::read_dir(&fixtures).expect("fixtures") {
             let path = entry.expect("entry").path();
-            if matches!(
-                path.extension().and_then(|extension| extension.to_str()),
-                Some("raf" | "pef" | "nef")
-            ) {
+            if raw_loader::formats::is_raw_path(&path) {
                 let photo = edits.photo_for_source(&path).expect("photo");
                 edits.save(&photo, &document).expect("save");
             }
@@ -13557,12 +13581,7 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
         let seen = sidecars.borrow();
         assert!(!seen.is_empty());
         let (path, last) = seen.last().expect("a change");
-        assert!(
-            path.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|ext| ext == "raf" || ext == "pef" || ext == "nef")
-        );
+        assert!(path.is_file() && raw_loader::formats::is_raw_path(path));
         assert!(last.keywords.iter().any(|keyword| keyword == "Denmark"));
     }
 

@@ -8,6 +8,8 @@
 //! catalog and the desktop's Info panel, plus the English labels
 //! ([`labels`]) the panel shows.
 //!
+//! [`formats`] is the one list of RAW formats the app accepts (#275).
+//!
 //! Values are kept as recorded (EXIF and maker-note codes, raw units), so a
 //! later label fix never needs a re-extraction.
 //!
@@ -19,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 mod edits;
 mod export;
+pub mod formats;
 pub mod labels;
 
 pub use edits::{

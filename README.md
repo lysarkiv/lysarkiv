@@ -32,15 +32,30 @@ read: edits, ratings and flags live in a local SQLite catalog.
 
 ## Supported cameras and files
 
-Photo Workflow Lab opens **Fujifilm RAF**, **Nikon NEF** and **Pentax PEF**
-RAW files, decoded with [rawler](https://github.com/dnglab/dnglab). These
-cameras are tested:
+Photo Workflow Lab opens the camera RAW files that
+[rawler](https://github.com/dnglab/dnglab) decodes: Canon CR2, CR3 and CRW,
+Nikon NEF, Fujifilm RAF, Pentax PEF, Sony ARW, Olympus ORF, Panasonic RW2,
+DNG and others (the desktop app's and `pwl render`'s `--help` list every
+extension). Each camera has a support tier:
+
+- **Validated**: the camera has a pinned reference file and develop in the
+  test suite, and gets the lens corrections its maker records in the file.
+- **Opens**: any other camera whose file decodes to a colour filter array
+  mosaic (Bayer or X-Trans). It develops fully, without in-file lens
+  corrections except Fujifilm's (every RAF's embedded profile is applied,
+  as before the tiers), and the Info
+  panel says **Camera not validated**.
+- **Unsupported**: the Library lists the file and the photo says why it
+  cannot be developed, such as Sigma X3F (Foveon), Nikon Coolscan film
+  scans saved as NEF, demosaiced (LinearRaw) DNGs such as Apple ProRAW and
+  scanner DNGs, Canon sRAW and mRAW, and High Efficiency NEFs.
+
+These cameras are validated:
 
 | Camera | File | Sensor |
 |---|---|---|
 | Fujifilm GFX 50R | RAF | Bayer, medium format |
 | Fujifilm X-Pro2 | RAF | X-Trans |
-| Fujifilm XF10 | RAF | Bayer |
 | Nikon Z 50 | NEF (12- and 14-bit lossless) | Bayer, DX |
 | Pentax K10D | PEF | Bayer |
 
@@ -48,10 +63,8 @@ For Fujifilm files, the lens's embedded distortion and vignetting profile
 and the as-shot dynamic range setting (DR 200 % and 400 %) are applied. For
 the Nikon Z 50, the distortion correction the camera records in the NEF is
 applied (its kit lens relies on it); other Nikon bodies open without it
-until each is validated, and High Efficiency NEFs are not supported.
-Other RAF, NEF and PEF cameras that rawler reads usually work, but are
-untested. JPEG, PNG, TIFF, DNG and other RAW formats are not supported yet;
-the Library skips them. Export writes sRGB JPEGs.
+until each is validated. JPEG, PNG, TIFF and HEIC are not supported yet; the
+Library skips them. Export writes sRGB JPEGs.
 
 ## Build and run
 

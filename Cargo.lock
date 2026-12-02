@@ -4473,6 +4473,7 @@ dependencies = [
 name = "raw-loader"
 version = "0.1.0"
 dependencies = [
+ "image",
  "image-domain",
  "photo-metadata",
  "rawler",

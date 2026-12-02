@@ -6504,8 +6504,8 @@ settles in about 5 s, and an exposure change settles in about 0.3 s. Each
 offscreen frame at 2240x1520 takes about 150 ms.
 
 `cargo xtask control-demo [--folder PATH] [--keep-open]` walks through v0.1
-as a person would. It launches the debug app on `fixtures/raw` (or `PATH`,
-which is only read) with a fresh catalog and channel directory under
+as a person would. It launches the debug app on links to the five
+validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fresh catalog and channel directory under
 `target/control-demo`, sizes the window to 1440x900 (a 13" MacBook), then:
 1. waits for the Library and saves `01-library.png`; shows the Info panel
    (`01-info.png`), then opens Edit Metadata (`info.edit`), gives the first
@@ -6602,6 +6602,12 @@ which is only read) with a fresh catalog and channel directory under
    (`12-reference-missing.png`, `not_rendered`) and back (from the cache),
    turns it off, and checks the `.lrcat` and every file of its previews
    are byte-identical (#185).
+9. after the Nikon NEF step, opens a folder of links to the Canon EOS 10D
+   CRW (Opens tier) and the K10D PEF (Validated): the CRW is indexed, Info's Camera & Lens says
+   **Support: Camera not validated** (`03-tiers-opens-info.png`) and the
+   K10D has no such row, and the CRW develops with its controls enabled
+   and no banner (`03-tiers-opens-develop.png`); then it reopens the demo
+   folder (#275). `--only tiers` runs this step alone.
 
 Each step checks `ui.inspect`: the Library's status, culling of the
 active photo, the filter and shown count, mode, the

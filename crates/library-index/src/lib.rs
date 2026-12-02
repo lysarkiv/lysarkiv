@@ -28,8 +28,7 @@ pub use developed::{
     render_developed_at, shows_develop_edits,
 };
 pub use discover::{
-    Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, SUPPORTED_EXTENSIONS, file_identity,
-    fingerprint, is_supported,
+    Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, file_identity, fingerprint, is_supported,
 };
 pub use listing::{Entry, EntryKind, Method as ListingMethod, list, list_with_read_dir};
 pub use monitor::{

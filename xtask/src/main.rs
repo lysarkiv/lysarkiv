@@ -4,6 +4,7 @@ mod alignment;
 mod bench;
 mod bundle;
 mod control_demo;
+mod format_drift;
 mod help;
 mod icon;
 
@@ -51,10 +52,12 @@ Commands:
       records the motion variants as mp4 (with ffmpeg), into
       target/style-lab. --run opens the lab as a live window on the app's
       renderer instead (1-8 pages, T theme, S saves a snapshot).
-  control-demo [--no-build] [--keep-open] [--folder PATH] [--only offline|relink|lightroom-offline|presets-help]
+  control-demo [--no-build] [--keep-open] [--folder PATH]
+        [--only offline|relink|lightroom-offline|presets-help|nef|tiers]
       Launch the debug desktop app with its control channel (#30) in
       target/control-demo and walk through v0.1 as a person would: open the
-      folder (fixtures/raw by default; only read), cull, filter the grid,
+      folder (links to the validated fixtures in fixtures/raw by default;
+      only read), cull, filter the grid,
       open a photo in Develop, raise exposure and contrast, click the zoom
       bar by widget id, export a JPEG. Each step saves an in-process screenshot (01-library.png
       … 05-exported.png) and checks `ui.inspect`. Works whether or not macOS
@@ -66,7 +69,9 @@ Commands:
       volume that is not connected (#227 step 5), adopted when a disk image
       of that name mounts; --only presets-help runs only the preset imports
       (formats read by content, the problem banner) and the Help menu
-      (#175, #255).
+      (#175, #255); --only nef runs only the Nikon Z 50 NEF step (#274);
+      --only tiers runs only the support tiers step (#275): an Opens-tier
+      camera's Info note and develop.
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
       e.g. `cargo xtask control target/control-demo ui.inspect` or
