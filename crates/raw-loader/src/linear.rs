@@ -10,6 +10,11 @@
 //! the whole frame and binned levels all read the same samples, so they
 //! agree bit for bit.
 //!
+//! Samples are 16-bit integers, or 32-bit floats (#285, an HDR merge):
+//! a float frame's white is 1.0 and its values above it are scene
+//! highlights, so none of its samples counts as clipped; a sample that is
+//! not finite reads as zero.
+//!
 //! Only DNGs are read this way; a LinearRaw frame from another container
 //! (Canon sRAW and mRAW, Nikon sNEF) stays unsupported
 //! ([`crate::support`]).
@@ -21,11 +26,27 @@ use crate::decoder::CameraRaw;
 use crate::developer::{DevelopError, WorkingCalibration};
 use crate::mosaic::SensorRect;
 
-/// A borrowed view of a decoded LinearRaw frame of one or three integer
-/// samples per pixel.
+/// A decoded LinearRaw frame's samples.
+#[derive(Clone, Copy, Debug)]
+enum Samples<'a> {
+    Integer(&'a [u16]),
+    Float(&'a [f32]),
+}
+
+impl Samples<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Integer(samples) => samples.len(),
+            Self::Float(samples) => samples.len(),
+        }
+    }
+}
+
+/// A borrowed view of a decoded LinearRaw frame of one or three integer or
+/// float samples per pixel.
 #[derive(Clone, Debug)]
 pub(crate) struct LinearImage<'a> {
-    samples: &'a [u16],
+    samples: Samples<'a>,
     width: usize,
     channels: usize,
     /// Black level per cell of the black level's repeat pattern and channel:
@@ -49,10 +70,18 @@ impl<'a> LinearImage<'a> {
         if self.channels == 1 { 0 } else { channel }
     }
 
-    /// The raw sample of `channel` at `(x, y)`.
+    /// The raw sample of `channel` at `(x, y)`; a float that is not finite
+    /// reads as zero.
     #[inline]
-    pub(crate) fn sample(&self, x: usize, y: usize, channel: usize) -> u16 {
-        self.samples[(y * self.width + x) * self.channels + self.source_channel(channel)]
+    pub(crate) fn sample(&self, x: usize, y: usize, channel: usize) -> f32 {
+        let index = (y * self.width + x) * self.channels + self.source_channel(channel);
+        match self.samples {
+            Samples::Integer(samples) => f32::from(samples[index]),
+            Samples::Float(samples) => {
+                let value = samples[index];
+                if value.is_finite() { value } else { 0.0 }
+            }
+        }
     }
 
     #[inline]
@@ -68,7 +97,7 @@ impl<'a> LinearImage<'a> {
     pub(crate) fn scaled(&self, x: usize, y: usize) -> [f32; 3] {
         std::array::from_fn(|channel| {
             let black = self.black(x, y, channel);
-            let value = f32::from(self.sample(x, y, channel)) - black;
+            let value = self.sample(x, y, channel) - black;
             let value = if value.is_sign_negative() { 0.0 } else { value };
             value / (self.white[self.source_channel(channel)] - black)
         })
@@ -77,21 +106,27 @@ impl<'a> LinearImage<'a> {
     /// Per developed channel, the lowest raw sample that counts as clipped:
     /// [`CLIP_FRACTION`] of the black-to-white range, as binning tests a
     /// mosaic's samples. Taken at the black level of the frame's first
-    /// cell.
-    pub(crate) fn clip_thresholds(&self) -> [u16; 3] {
+    /// cell. Infinite for a float frame, which does not clip.
+    pub(crate) fn clip_thresholds(&self) -> [f32; 3] {
         std::array::from_fn(|channel| {
+            if matches!(self.samples, Samples::Float(_)) {
+                return f32::INFINITY;
+            }
             let black = self.black(0, 0, channel);
             let white = self.white[self.source_channel(channel)];
-            (black + CLIP_FRACTION * (white - black))
-                .ceil()
-                .clamp(0.0, f32::from(u16::MAX)) as u16
+            f32::from(
+                (black + CLIP_FRACTION * (white - black))
+                    .ceil()
+                    .clamp(0.0, f32::from(u16::MAX)) as u16,
+            )
         })
     }
 }
 
 impl CameraRaw {
     /// Whether this frame is a LinearRaw frame the developer reads (one or
-    /// three channels of integer samples), rather than a CFA mosaic.
+    /// three channels of integer or float samples), rather than a CFA
+    /// mosaic.
     pub(crate) fn is_linear(&self) -> bool {
         matches!(
             self.raw.photometric,
@@ -109,10 +144,9 @@ impl CameraRaw {
         if channels != 1 && channels != 3 {
             return Err(DevelopError::UnsupportedComponents);
         }
-        let RawImageData::Integer(samples) = &self.raw.data else {
-            return Err(DevelopError::Development(
-                "LinearRaw frame is not integer sample data".into(),
-            ));
+        let samples = match &self.raw.data {
+            RawImageData::Integer(samples) => Samples::Integer(samples),
+            RawImageData::Float(samples) => Samples::Float(samples),
         };
         let (width, height) = (self.raw.width, self.raw.height);
         if Some(samples.len())

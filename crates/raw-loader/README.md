@@ -45,23 +45,25 @@ opens and gets no maker-note lens corrections. No body is validated on a
 DNG (a test holds that), which lets the catalog's make, model and format
 give a photo's tier without the photometric.
 **Opens** is any other file that decodes to a 2×2 Bayer or 6×6 X-Trans
-mosaic, or a LinearRaw DNG of one or three integer channels (#279);
+mosaic, or a LinearRaw DNG of one or three integer (#279) or float (#285)
+channels;
 `CaptureMetadata::support_tier(path)` and `CameraRaw::support_tier()` report
 it, and the desktop Info panel shows "Camera not validated".
 **Unsupported** files are refused with `UnsupportedCamera` and a reason:
 Sigma X3F (Foveon, before rawler's unimplemented decoder can panic), Nikon
 Coolscan film scans saved as NEF (RGB in IFD0 and no raw SubIFD), High
 Efficiency NEFs, LinearRaw frames from a camera container (Canon sRAW and
-mRAW), floating-point LinearRaw DNGs (HDR merges, #285), other non-CFA
-layouts, and frames over 500 megapixels (rawler panics allocating them;
-`inspect` contains the panic; #285).
+mRAW), other non-CFA layouts, and frames over rawler's limits (500 million
+samples, or 50,000 a side; rawler panics allocating them, and the panic is
+contained) other than the LinearRaw DNGs `large.rs` reads reduced (#285).
 `RawDecoder::unsupported_preview` reads the picture of a file `inspect`
 refuses (#282), so the Library can show it: a maker's JPEG (a CRW's, or the
 largest JPEG section of an X3F, `x3f.rs`), then rawler's full, preview or
 thumbnail image, then the largest uncompressed 8-bit RGB strip image in
 IFD0 or its SubIFDs (a film scan, `rgb_tiff.rs`, up to 200 M samples), with
 panics contained. `samples::film_scan_nef` builds a synthetic film scan for
-tests and the control demo.
+tests and the control demo, and `samples::LinearRawDng` a LinearRaw DNG of
+integer or float samples.
 
 ### LinearRaw DNGs (#279)
 
@@ -87,6 +89,42 @@ in every process through `BaselineExposure::from_ev`: a negative one as a
 plain gain, a positive one with the dynamic range baseline's highlight
 roll-off. The CC0 iPhone 16 Pro Max fixture pins the develop
 (`0xa4ae403e4d378c5f`, process 4) and region/bin agreement.
+
+### Floating-point and very large LinearRaw DNGs (#285)
+
+A LinearRaw frame of 32-bit float samples (an HDR merge; rawler decodes
+uncompressed and Deflate-predicted ones) develops like an integer one:
+`linear.rs` reads `f32` samples beside `u16` ones. Its white is 1.0 and its
+black 0 (the DNG SDK's), whatever rawler derives from the bits; values past
+white are highlights, never clipped (binning's clip threshold is infinite)
+nor reconstructed (the calibration's highlight mode is `Unclipped`, so
+they develop linearly and keep their hue), and a sample that is not finite
+reads as black. A float frame of an
+integer frame's samples ÷ 65,535 develops as the integer one does.
+
+rawler 0.7 refuses (by panicking) to allocate a frame of more than 500
+million samples or 50,000 samples a row or column, and maps the whole
+file, so an Epson V700 scan of 13920×14095 RGB (588 million samples,
+1.2 GB) could not open. `large.rs` reads such a LinearRaw DNG reduced. A
+`.dng`'s header and IFDs are read first; when its raw frame is over the
+limits (whatever the file's length: a 21165×7055 8-bit RGB scan is under
+500 MB but 63,495 samples a row), rawler reads
+everything but the samples from a proxy, a buffer of the file's length
+holding every byte except the raw strips (left zero, untouched pages), with
+the raw IFD's size patched to 1×1 and its crop tags hidden. The frame is
+then read from the file in 4 MiB runs of rows, each output sample the mean
+of a k×k block (fewer at the right and bottom edges; rounded for
+integers), and the active area and default crop are scaled to it. k is the
+smallest from 2 that fits rawler's limits and 400 MB of decoded samples
+(`u16`, or `f32` for float). Catalog dimensions (inspect) and develop
+dimensions are both the reduced ones, and `CameraMetadata::decode_reduction`
+holds k. Only uncompressed, chunky strips of 8- or 16-bit integer or 32-bit
+float samples, one or three a pixel, with one black level per channel and
+no linearization table are read this way (what film scanners write); any
+other frame over the limits stays unsupported, with the reason. On the
+V700 scan, k = 2 (6960×7048): inspect takes 0.28 s and 40 MB, a full-size
+render 3.7 s and 0.94 GB peak, a 2048 px one 1.4 s and 0.54 GB, against
+1.2 GB and a panic before.
 
 ### Apple's local tone mapping and the embedded profile (process 14, #284)
 

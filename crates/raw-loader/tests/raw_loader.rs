@@ -937,6 +937,134 @@ fn an_unvalidated_camera_opens_and_develops() {
     );
 }
 
+/// A floating-point LinearRaw DNG, as an HDR merge saves it (#285), opens
+/// and develops at the Opens tier: white is 1.0, so a float frame of an
+/// integer frame's samples over 65,535 develops as that frame does; values
+/// past white are highlights, never clipped or reconstructed, so they
+/// develop linearly; and a sample that is not finite reads as black.
+#[test]
+fn a_floating_point_linear_raw_dng_develops_unclipped() {
+    use raw_loader::samples::{LinearRawDng, LinearSamples};
+
+    let directory = std::env::temp_dir().join(format!("raw-loader-float-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("temp dir");
+    let write = |dng: &LinearRawDng, name: &str| {
+        let path = directory.join(format!("{name}.dng"));
+        fs::write(&path, dng.to_bytes()).expect("writes");
+        path
+    };
+    // Below the highlight roll-off, where an integer frame is reconstructed
+    // and a float one is not.
+    let mut integer = LinearRawDng::gradient(48, 32, 3, false);
+    let LinearSamples::U16(samples) = &mut integer.samples else {
+        unreachable!("integer samples")
+    };
+    for sample in samples.iter_mut() {
+        *sample = (f32::from(*sample) * 0.85) as u16;
+    }
+    let samples = samples.clone();
+    let mut float = integer.clone();
+    float.samples = LinearSamples::F32(samples.iter().map(|&v| f32::from(v) / 65535.0).collect());
+    let mut bright = integer.clone();
+    bright.samples = LinearSamples::F32(
+        samples
+            .iter()
+            .map(|&v| f32::from(v) / 65535.0 * 4.0)
+            .collect(),
+    );
+    let mut broken = float.clone();
+    if let LinearSamples::F32(samples) = &mut broken.samples {
+        samples[0] = f32::NAN;
+        samples[4] = f32::INFINITY;
+        samples[8] = f32::NEG_INFINITY;
+    }
+
+    let develop = |path: &Path| {
+        let camera = RawDecoder.decode(path).expect("decodes");
+        assert_eq!(camera.support_tier(), SupportTier::Opens);
+        assert!(camera.metadata().is_linear_raw());
+        assert_eq!(camera.metadata().decode_reduction, None);
+        let developed = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::LATEST)
+            .expect("develops");
+        assert!(
+            developed
+                .pixels()
+                .iter()
+                .all(|pixel| pixel.iter().all(|value| value.is_finite()))
+        );
+        let float = matches!(camera.metadata().bits_per_sample, 32);
+        let source = MosaicSource::for_process(camera, ProcessVersion::LATEST).expect("source");
+        assert_eq!(
+            source.mosaic_bytes(),
+            48 * 32 * 3 * if float { 4 } else { 2 }
+        );
+        let clipped = source
+            .bin(2)
+            .expect("bins")
+            .clip_mask()
+            .iter()
+            .filter(|mask| mask.any())
+            .count();
+        (developed, clipped)
+    };
+    let integer_path = write(&integer, "integer");
+    let float_path = write(&float, "float");
+    let inspection = RawDecoder
+        .inspect(
+            &float_path,
+            InspectOptions {
+                embedded_preview: false,
+            },
+        )
+        .expect("inspects");
+    assert_eq!(
+        inspection.capture.support_tier(&float_path),
+        SupportTier::Opens
+    );
+    assert_eq!(
+        inspection.capture.dimensions,
+        Some(Dimensions::new(48, 32).expect("dimensions"))
+    );
+    let (from_integer, _) = develop(&integer_path);
+    let (from_float, float_clipped) = develop(&float_path);
+    let mut low_white = integer.clone();
+    low_white.white_level = Some(40_000);
+    let (_, integer_clipped) = develop(&write(&low_white, "low-white"));
+    for (a, b) in from_integer.pixels().iter().zip(from_float.pixels()) {
+        for channel in 0..3 {
+            assert!((a[channel] - b[channel]).abs() < 1e-5, "{a:?} vs {b:?}");
+        }
+    }
+    assert!(integer_clipped > 0, "an integer frame past its white clips");
+    assert_eq!(float_clipped, 0, "a float frame does not clip");
+
+    let (from_bright, bright_clipped) = develop(&write(&bright, "bright"));
+    assert_eq!(bright_clipped, 0, "values past white are not clipped");
+    // Linear past white: no highlight is reconstructed, so every colour
+    // keeps its hue at four times the level.
+    for (bright, plain) in from_bright.pixels().iter().zip(from_float.pixels()) {
+        for channel in 0..3 {
+            assert!(
+                (bright[channel] - 4.0 * plain[channel]).abs()
+                    <= 1e-5 * bright[channel].abs().max(1.0),
+                "{bright:?} vs 4 × {plain:?}"
+            );
+        }
+    }
+    assert!(
+        from_bright
+            .pixels()
+            .iter()
+            .any(|pixel| pixel.iter().all(|&value| value > 1.5)),
+        "past white develops past white"
+    );
+
+    let (from_broken, _) = develop(&write(&broken, "broken"));
+    assert_eq!(from_broken.pixels()[3..], from_float.pixels()[3..]);
+    let _ = fs::remove_dir_all(&directory);
+}
+
 /// A LinearRaw DNG opens and develops at the Opens tier (#279): Apple
 /// ProRAW from an iPhone 16 Pro Max, RawDB CC0 like the reviewed fixtures.
 /// Its pixels are their own three samples through the file's colour matrix,

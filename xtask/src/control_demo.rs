@@ -3269,6 +3269,10 @@ const TIER_FIXTURES: [(&str, &str); 4] = [
 /// The synthetic film scan [`support_tiers`] adds (#282).
 const FILM_SCAN: &str = "nikon-scan-roll1.nef";
 
+/// The synthetic floating-point LinearRaw DNG [`support_tiers`] adds
+/// (#285), as an HDR merge saves one: values up to 4× white.
+const HDR_MERGE: &str = "synthetic-hdr-merge.dng";
+
 /// The film scan, unsupported, in the grid with its picture and the
 /// UNSUPPORTED badge (`03-tiers-unsupported-grid.png`), then read-only in
 /// Develop with the reason (`03-tiers-unsupported-develop.png`) and in the
@@ -3325,7 +3329,9 @@ fn unsupported_scan(client: &mut Client) -> Result<(), Box<dyn Error>> {
 /// K10D's PEF. An iPhone 16 Pro Max ProRAW DNG, demosaiced (LinearRaw), is
 /// at the Opens tier too (`03-tiers-proraw-info.png`) and develops with its
 /// own `BaselineExposure` applied, −1.26 EV (`03-tiers-proraw-develop.png`,
-/// #279).
+/// #279). A synthetic floating-point DNG, an HDR merge, opens there too
+/// and develops (`03-tiers-hdr-develop.png`), its highlights past white
+/// unclipped at −2 EV (`03-tiers-hdr-develop-minus-2ev.png`, #285).
 /// The folder the demo had open is opened again, with the photo and view it
 /// found, for the steps after this one.
 fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
@@ -3336,6 +3342,10 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
     fs::write(
         photos.join(FILM_SCAN),
         raw_loader::samples::film_scan_nef("Nikon", "Nikon SUPER COOLSCAN 5000 ED", 1500, 1000),
+    )?;
+    fs::write(
+        photos.join(HDR_MERGE),
+        raw_loader::samples::LinearRawDng::gradient(1200, 800, 3, true).to_bytes(),
     )?;
     // The steps after this one expect the photo and view it found.
     let before = client.call("ui.inspect", json!({}))?;
@@ -3386,9 +3396,9 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             .as_str()
             .map(str::to_owned)
     };
-    open(client, &photos, Some(TIER_FIXTURES.len() + 1))?;
+    open(client, &photos, Some(TIER_FIXTURES.len() + 2))?;
     client.execute("view.info", json!({ "shown": true }))?;
-    for index in 0..=TIER_FIXTURES.len() {
+    for index in 0..TIER_FIXTURES.len() + 2 {
         client.execute("library.select", json!({ "index": index }))?;
         let inspect =
             client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]
@@ -3399,6 +3409,44 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
             .to_owned();
         if file == FILM_SCAN {
             unsupported_scan(client)?;
+            continue;
+        }
+        if file == HDR_MERGE {
+            let note = info_row(&inspect, "Camera & Lens", "Support");
+            eprintln!("tiers: {file}: Info says {note:?}");
+            check(
+                note.as_deref() == Some("Camera not validated"),
+                &format!("Info puts the float DNG {file} at the Opens tier: {note:?}"),
+            )?;
+            client.execute("library.open", json!({}))?;
+            let shot = client.screenshot("03-tiers-hdr-develop")?;
+            let develop = &shot["inspect"];
+            eprintln!(
+                "tiers: {file} in Develop: render {}, controls {}",
+                develop["render"]["status"], develop["controls_enabled"]
+            );
+            check(
+                develop["mode"] == "develop"
+                    && develop["file"]
+                        .as_str()
+                        .is_some_and(|open| open.ends_with(&file))
+                    && develop["controls_enabled"] == true
+                    && develop["render"]["error"].is_null()
+                    && develop["render"]["reason"].is_null(),
+                &format!("the floating-point DNG {file} develops fully"),
+            )?;
+            // Its samples run to 4× white, unclipped: −2 EV brings them
+            // back.
+            client.execute("develop.set", json!({ "light.exposure": -2.0 }))?;
+            let shot = client.screenshot("03-tiers-hdr-develop-minus-2ev")?;
+            let develop = &shot["inspect"];
+            check(
+                develop["controls"]["light.exposure"].as_f64() == Some(-2.0)
+                    && develop["render"]["error"].is_null(),
+                &format!("{file} renders at −2 EV"),
+            )?;
+            client.execute("develop.set", json!({ "light.exposure": 0.0 }))?;
+            client.execute("view.grid", json!({}))?;
             continue;
         }
         let tier = TIER_FIXTURES

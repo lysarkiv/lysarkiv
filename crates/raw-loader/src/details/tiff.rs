@@ -20,7 +20,7 @@ pub(crate) const SLONG: u16 = 9;
 pub(crate) const SRATIONAL: u16 = 10;
 pub(crate) const IFD: u16 = 13;
 
-fn type_size(field_type: u16) -> Option<usize> {
+pub(crate) fn type_size(field_type: u16) -> Option<usize> {
     Some(match field_type {
         BYTE | ASCII | SBYTE | UNDEFINED => 1,
         SHORT | SSHORT => 2,

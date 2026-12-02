@@ -374,11 +374,17 @@ impl WorkingCalibration {
     /// The calibration of a LinearRaw frame (#279): an RGB frame's colour
     /// matrix and as-shot white balance as for a Bayer mosaic. A monochrome
     /// frame, or an RGB one without a colour matrix (some scanner DNGs), is
-    /// taken as working RGB already: grey stays grey, exactly.
+    /// taken as working RGB already: grey stays grey, exactly. A float
+    /// frame's values past white are scene highlights, not clipped ones, so
+    /// none is reconstructed (#285).
     pub(crate) fn for_linear(
         camera: &CameraRaw,
         highlights: HighlightMode,
     ) -> Result<Self, DevelopError> {
+        let highlights = match camera.raw.data {
+            rawler::rawimage::RawImageData::Integer(_) => highlights,
+            rawler::rawimage::RawImageData::Float(_) => HighlightMode::Unclipped,
+        };
         if camera.raw.cpp == 3
             && let Some(matrix) = camera
                 .raw
