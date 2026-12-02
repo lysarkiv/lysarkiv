@@ -104,7 +104,9 @@ pub fn needs_refresh(path: &Path, version: u32) -> bool {
 ///
 /// - 1: LinearRaw DNGs: Apple ProRAW and film scanners (#279).
 /// - 2: the embedded preview of a file that stays unsupported (#282).
-pub const SUPPORT_VERSION: u32 = 2;
+/// - 3: floating-point LinearRaw DNGs, and LinearRaw DNGs over 500
+///   million samples read reduced (#285).
+pub const SUPPORT_VERSION: u32 = 3;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;

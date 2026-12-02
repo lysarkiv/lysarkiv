@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rawler::RawImage;
 use rawler::decoders::RawDecodeParams;
-use rawler::rawimage::RawPhotometricInterpretation;
-use rawler::rawsource::RawSource;
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation, WhiteLevel};
 
 use image_domain::{Dimensions, DomainError};
 
@@ -99,10 +98,7 @@ impl RawDecoder {
         supported_extension(path)?;
         checkpoint()?;
 
-        let source = RawSource::new(path).map_err(|source| RawDecodeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let crate::large::Opened { source, large } = crate::large::open(path)?;
         let length = source.buf().len();
         if length < 8 {
             return Err(RawDecodeError::Malformed {
@@ -122,7 +118,15 @@ impl RawDecoder {
         if let Some(message) = crate::support::develop_input_refusal(&raw, source.buf()) {
             return Err(RawDecodeError::UnsupportedCamera { message });
         }
+        if let Some(large) = &large {
+            large.read_into(&mut raw, cancel)?;
+        }
         let linear = matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw);
+        // A float frame's white is 1.0 (the DNG SDK's), whatever `rawler`
+        // derives from its bits (#285).
+        if linear && matches!(raw.data, RawImageData::Float(_)) {
+            raw.whitelevel = WhiteLevel(vec![1; raw.cpp]);
+        }
         // A JPEG XL frame decodes tone-mapped (#290): its gain map and
         // embedded tone curve would apply on top of a tone map.
         let dng_rendering = linear && !crate::dng::jpeg_xl_compressed(source.buf());
@@ -191,6 +195,7 @@ impl RawDecoder {
             } else {
                 None
             },
+            decode_reduction: large.as_ref().map(|large| large.factor() as u32),
             fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),
         };

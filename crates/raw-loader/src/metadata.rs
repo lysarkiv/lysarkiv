@@ -60,6 +60,11 @@ pub struct CameraMetadata {
     /// baseline exposure includes it). `None` for every other file. Process
     /// 14 renders with it while no camera profile is chosen.
     pub embedded_profile: Option<ProfileRef>,
+    /// The divisor of each side when the stored frame is too large to read
+    /// whole (#285): a LinearRaw DNG over `rawler`'s 500 million samples is
+    /// read with each sample the mean of a block of this size, and
+    /// [`Self::dimensions`] is the reduced size. `None` when read whole.
+    pub decode_reduction: Option<u32>,
     /// The photo's identity from its own content (#265): a hash of the
     /// camera, the mosaic's size and samples spread over the decoded mosaic,
     /// before any correction. The same file, or a copy of it, gets the same

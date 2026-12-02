@@ -49,13 +49,15 @@ extension). Each camera has a support tier:
   lens corrections except Fujifilm's (every RAF's embedded profile is
   applied, as before the tiers), and the Info
   panel says **Camera not validated**. A LinearRaw DNG develops with its
-  colour matrix and its `BaselineExposure`, but not yet Apple's
-  ProfileGainTableMap or tone curve (#284), so ProRAW looks flatter than
-  the iPhone's rendering; a monochrome scan develops in grey.
+  colour matrix and its `BaselineExposure`, and from process 14 with
+  Apple's ProfileGainTableMap and the DNG's embedded profile and tone
+  curve (#284); a monochrome scan develops in grey. Floating-point (HDR
+  merge) DNGs open too, and a LinearRaw DNG over 500 megapixels, such as a
+  large film scan, opens at an integer fraction of its size (#285).
 - **Unsupported**: the Library lists the file and the photo says why it
   cannot be developed, such as Sigma X3F (Foveon, #280), Nikon Coolscan
-  film scans saved as NEF, Canon sRAW and mRAW, floating-point (HDR merge)
-  DNGs and frames over 500 megapixels (#285), and High Efficiency NEFs.
+  film scans saved as NEF, Canon sRAW and mRAW, other frames over 500
+  megapixels, and High Efficiency NEFs.
   When the file carries a picture (an embedded JPEG, an X3F's preview, or
   a film scan's RGB image) the grid shows it marked **UNSUPPORTED**, and
   the Loupe and Develop show it read-only; it cannot be edited or exported

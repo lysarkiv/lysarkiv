@@ -42,6 +42,7 @@ mod dynamic_range;
 mod gain_map;
 mod highlights;
 mod inspect;
+mod large;
 mod lens;
 mod linear;
 mod maker;

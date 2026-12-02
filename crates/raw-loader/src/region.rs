@@ -489,13 +489,14 @@ impl MosaicSource {
         self.camera
     }
 
-    /// Bytes held by the retained `u16` mosaic (or LinearRaw frame), the
-    /// source's dominant cost.
+    /// Bytes held by the retained `u16` mosaic (or LinearRaw frame, `f32`
+    /// for a float one), the source's dominant cost.
     pub fn mosaic_bytes(&self) -> usize {
-        self.camera.raw.width
-            * self.camera.raw.height
-            * self.camera.raw.cpp.max(1)
-            * std::mem::size_of::<u16>()
+        let sample = match self.camera.raw.data {
+            rawler::rawimage::RawImageData::Integer(_) => std::mem::size_of::<u16>(),
+            rawler::rawimage::RawImageData::Float(_) => std::mem::size_of::<f32>(),
+        };
+        self.camera.raw.width * self.camera.raw.height * self.camera.raw.cpp.max(1) * sample
     }
 
     pub(crate) fn mosaic(&self) -> Result<CfaMosaic<'_>, DevelopError> {

@@ -26,7 +26,7 @@
 use std::path::Path;
 
 use rawler::RawImage;
-use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
+use rawler::rawimage::RawPhotometricInterpretation;
 
 use crate::decoder::CameraRaw;
 use crate::formats::SupportTier;
@@ -218,7 +218,8 @@ impl CameraRaw {
 /// Why a decoded frame cannot be developed, for the banner; `None` when it
 /// is an RGB colour filter array mosaic the developer reads (one sample per
 /// pixel, a 2×2 Bayer or 6×6 X-Trans pattern), or a LinearRaw DNG of one or
-/// three integer channels (#279: Apple ProRAW, film scans). Checked at
+/// three integer channels (#279: Apple ProRAW, film scans) or float ones
+/// (#285: HDR merges). Checked at
 /// decode and inspection, so such a file is unsupported in the Library, not
 /// a failure in Develop. `file` is the whole file, to tell a DNG from
 /// another container.
@@ -233,13 +234,7 @@ pub(crate) fn develop_input_refusal(raw: &RawImage, file: &[u8]) -> Option<Strin
             "{}-component LinearRaw DNGs are not supported",
             raw.cpp
         )),
-        RawPhotometricInterpretation::LinearRaw => match raw.data {
-            RawImageData::Integer(_) => None,
-            RawImageData::Float(_) => Some(
-                "floating-point LinearRaw DNGs (such as HDR merges) are not supported yet"
-                    .to_owned(),
-            ),
-        },
+        RawPhotometricInterpretation::LinearRaw => None,
         RawPhotometricInterpretation::BlackIsZero => Some(
             "monochrome raws (a sensor without a colour filter array) are not supported".to_owned(),
         ),

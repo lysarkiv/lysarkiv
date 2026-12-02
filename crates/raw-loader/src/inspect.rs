@@ -159,10 +159,7 @@ impl RawDecoder {
     ) -> Result<RawInspection, RawDecodeError> {
         let path = path.as_ref();
         supported_extension(path)?;
-        let source = RawSource::new(path).map_err(|source| RawDecodeError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let crate::large::Opened { source, large } = crate::large::open(path)?;
         let length = source.buf().len();
         if length < 8 {
             return Err(RawDecodeError::Malformed {
@@ -170,7 +167,8 @@ impl RawDecoder {
                 message: format!("file is only {length} bytes"),
             });
         }
-        contain_panic(path, || inspect_source(&source, path, options))?
+        let reduced = large.as_ref().map(crate::large::Large::reduced_size);
+        contain_panic(path, || inspect_source(&source, path, options, reduced))?
     }
 
     /// The embedded preview of a file [`RawDecoder::inspect`] refuses
@@ -230,10 +228,14 @@ impl RawDecoder {
     }
 }
 
+/// `reduced` is the size a frame too large to read whole is read at
+/// (#285); the source is then [`crate::large`]'s proxy, whose frame
+/// `rawler` sees as 1×1.
 fn inspect_source(
     source: &RawSource,
     path: &Path,
     options: InspectOptions,
+    reduced: Option<(usize, usize)>,
 ) -> Result<RawInspection, RawDecodeError> {
     let maker = Maker::of_file(source.buf());
     unsupported_mode(maker, source.buf())?;
@@ -265,11 +267,8 @@ fn inspect_source(
         .as_ref()
         .is_some_and(|raw| matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw));
     let dimensions = dummy.and_then(|raw| {
-        Dimensions::new(
-            u32::try_from(raw.width).ok()?,
-            u32::try_from(raw.height).ok()?,
-        )
-        .ok()
+        let (width, height) = reduced.unwrap_or((raw.width, raw.height));
+        Dimensions::new(u32::try_from(width).ok()?, u32::try_from(height).ok()?).ok()
     });
     let exif_orientation = metadata.exif.orientation.is_some();
     let mut capture = capture_metadata(metadata, dimensions);
