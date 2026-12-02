@@ -493,6 +493,19 @@ fn check(path: &Path, develop: bool) -> Value {
                 "reason",
                 json!(refusal(&error).unwrap_or(error.to_string())),
             );
+            if tier == "unsupported" {
+                // What the Library shows instead (#282).
+                let started = Instant::now();
+                let preview = decoder.unsupported_preview(path);
+                result.insert(
+                    "preview",
+                    json!(preview.map(|(preview, _)| {
+                        let size = preview.dimensions();
+                        [size.width(), size.height()]
+                    })),
+                );
+                result.insert("preview_ms", json!(milliseconds(started)));
+            }
             return json!(result);
         }
     };
@@ -725,7 +738,12 @@ fn line(name: &str, result: &Value, problems: &[String]) -> String {
     };
     let status = if problems.is_empty() { "ok" } else { "FAIL" };
     let detail = match result["tier"].as_str() {
-        Some("unsupported" | "error") => result["reason"].as_str().unwrap_or_default().to_owned(),
+        Some("unsupported") => format!(
+            "{}; preview {}",
+            result["reason"].as_str().unwrap_or_default(),
+            size(&result["preview"])
+        ),
+        Some("error") => result["reason"].as_str().unwrap_or_default().to_owned(),
         _ => format!(
             "{} {}, preview {}, bin {} {}, inspect {} ms, decode {} ms, bin {} ms{}",
             result["make"].as_str().unwrap_or_default(),

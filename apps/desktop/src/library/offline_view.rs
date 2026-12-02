@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
-    Availability, CollectionId, LibraryPhoto, OfflineMark, PhotoId, PreviewPolicy,
+    Availability, CollectionId, IndexState, LibraryPhoto, OfflineMark, PhotoId, PreviewPolicy,
     ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
 };
 use library_index::{OfflineStatus, PassActivity, PolicyCost, VolumePreviewStatus};
@@ -127,6 +127,17 @@ impl OfflineShows {
             Self::Thumbnail => "Thumbnail only · original offline",
             Self::Nothing => "No preview · original offline",
         }
+    }
+}
+
+/// What an unsupported photo shows in the Loupe, Compare and Develop
+/// (#282): its embedded preview, kept as its thumbnail when the index read
+/// one, and the chip over it.
+fn unsupported_view(photo: &LibraryPhoto) -> (&'static str, &'static str) {
+    if photo.thumbnail.is_some() {
+        ("preview", "Not supported · embedded preview")
+    } else {
+        ("none", "Not supported · no preview")
     }
 }
 
@@ -246,6 +257,13 @@ impl LibraryController {
         (photo.availability == Availability::Offline).then(|| self.volume_name(photo.volume))
     }
 
+    /// Why the photo open in Develop or the Loupe cannot be exported, when
+    /// the decoder does not support it (#282).
+    pub fn develop_unsupported(&self) -> Option<String> {
+        let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id))?;
+        Self::unsupported_reason(photo)
+    }
+
     /// Whether `photo`'s volume is a network or external one.
     fn on_offline_capable(&self, photo: &LibraryPhoto) -> bool {
         self.volume_status(photo.volume)
@@ -357,17 +375,30 @@ impl LibraryController {
         let state = app.global::<OfflineViewState>();
         let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id));
         let shows = photo.and_then(|photo| self.offline_shows(photo));
-        state.set_active(shows.is_some());
-        state.set_kind(shows.map_or("", OfflineShows::kind).into());
-        state.set_chip(shows.map_or("", OfflineShows::chip).into());
+        let unsupported = photo.filter(|photo| photo.index_state == IndexState::Unsupported);
+        let (kind, chip) = match (unsupported, shows) {
+            (Some(photo), _) => unsupported_view(photo),
+            (None, Some(shows)) => (shows.kind(), shows.chip()),
+            (None, None) => ("", ""),
+        };
+        state.set_active(unsupported.is_some() || shows.is_some());
+        state.set_kind(kind.into());
+        state.set_chip(chip.into());
         let volume = photo.and_then(|photo| self.volume_status(photo.volume));
-        let (notice, connectable) = match (shows, volume) {
-            (Some(_), Some(status)) => notice(&status.volume),
-            (Some(_), None) => (
+        let (notice, connectable) = match (unsupported, shows, volume) {
+            (Some(photo), _, _) => (
+                format!(
+                    "{}. It can be viewed, but not developed or exported.",
+                    Self::unsupported_reason(photo).unwrap_or_default()
+                ),
+                false,
+            ),
+            (None, Some(_), Some(status)) => notice(&status.volume),
+            (None, Some(_), None) => (
                 "The original is offline. Connect its volume to edit.".to_owned(),
                 false,
             ),
-            (None, _) => (String::new(), false),
+            (None, None, _) => (String::new(), false),
         };
         state.set_notice(notice.into());
         state.set_connectable(connectable);
@@ -382,8 +413,13 @@ impl LibraryController {
             .compare_photo
             .as_ref()
             .and_then(|id| self.photo(id))
-            .and_then(|photo| self.offline_shows(photo));
-        state.set_candidate_chip(candidate.map_or("", OfflineShows::chip).into());
+            .and_then(|photo| {
+                if photo.index_state == IndexState::Unsupported {
+                    return Some(unsupported_view(photo).1);
+                }
+                self.offline_shows(photo).map(OfflineShows::chip)
+            });
+        state.set_candidate_chip(candidate.unwrap_or("").into());
 
         let now = photo.map(|photo| {
             (

@@ -402,6 +402,14 @@ Missing photos cannot be opened or exported; the Loupe and Develop step
 past them. Offline photos open read-only from what is kept of them (see
 below) and cannot be exported.
 
+An **unsupported** file (see
+[Supported cameras and files](../README.md#supported-cameras-and-files))
+shows the picture it carries, if any, marked **UNSUPPORTED** in the grid.
+It opens read-only in the Loupe and Develop like an offline photo, with
+the chip **Not supported · embedded preview** (or **Not supported · no
+preview**); Develop's notice says why it cannot be developed. Culling,
+ratings, labels, keywords and metadata still work; Export leaves it out.
+
 **Offline previews**
 
 Photos on an external disk or a share stay visible while it is away:
@@ -812,7 +820,7 @@ screen; a **DRAFT** badge shows until the view has settled at full
 quality.
 
 - **Left** and **Right** step to the previous and next photo of the grid,
-  skipping missing and unsupported ones, each with its own
+  skipping missing ones, each with its own
   settings and history. The embedded preview shows at once, then the developed photo;
   the neighbours are decoded ahead, so stepping is quick.
 - The filmstrip below follows the grid's filter; click a thumbnail to open

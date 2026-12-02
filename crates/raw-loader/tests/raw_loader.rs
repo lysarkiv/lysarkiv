@@ -1188,6 +1188,31 @@ fn foveon_and_film_scan_files_are_unsupported() {
     );
 }
 
+/// A film scan the decoder refuses still shows its picture in the Library
+/// (#282): [`RawDecoder::unsupported_preview`] reads the scan's RGB image.
+#[test]
+fn a_refused_film_scan_still_has_a_preview() {
+    let scan = raw_loader::samples::film_scan_nef("Nikon", "Nikon SUPER COOLSCAN 5000 ED", 12, 8);
+    assert_refused("ROLL2_3.nef", &scan, "is a film scan");
+    let path = temp_path("refused-preview", "ROLL2_3.nef");
+    fs::write(&path, &scan).expect("write");
+    let read = RawDecoder.unsupported_preview(&path);
+    let missing = RawDecoder.unsupported_preview(path.with_extension("missing.nef"));
+    fs::write(&path, b"not a raw file").expect("overwrite");
+    let garbage = RawDecoder.unsupported_preview(&path);
+    fs::remove_file(&path).expect("cleanup");
+    let (preview, orientation) = read.expect("a preview");
+    assert_eq!(preview.dimensions(), Dimensions::new(12, 8).unwrap());
+    assert_eq!(&preview.rgb8()[..3], &[0, 0, 0]);
+    assert_eq!(
+        &preview.rgb8()[preview.rgb8().len() - 3..],
+        &[255, 255, 255]
+    );
+    assert_eq!(orientation, ExifOrientation::Normal);
+    assert!(missing.is_none());
+    assert!(garbage.is_none());
+}
+
 #[test]
 fn unsupported_extension_is_rejected_before_reading_content() {
     let path = temp_path("unsupported", "not-raw.txt");

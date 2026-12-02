@@ -306,7 +306,13 @@ pub enum IndexOutcome {
         /// `None` when the file has no usable embedded preview.
         thumbnail: Option<CacheEntry>,
     },
-    Unsupported(String),
+    /// The file cannot be developed, with the reason, and the thumbnail of
+    /// its embedded preview, if it has one (#282); without one, the photo
+    /// keeps the thumbnail it had.
+    Unsupported {
+        message: String,
+        thumbnail: Option<CacheEntry>,
+    },
     Failed(String),
 }
 
@@ -838,7 +844,7 @@ impl Library {
         for result in results {
             let (state, message) = match &result.outcome {
                 IndexOutcome::Indexed { .. } => (IndexState::Indexed, None),
-                IndexOutcome::Unsupported(message) => {
+                IndexOutcome::Unsupported { message, .. } => {
                     (IndexState::Unsupported, Some(message.as_str()))
                 }
                 IndexOutcome::Failed(message) => (IndexState::Failed, Some(message.as_str())),
@@ -893,17 +899,19 @@ impl Library {
                     metadata,
                     details.as_deref(),
                 )?;
-                match thumbnail {
-                    Some(entry) => upsert_cache_entry(&transaction, &result.id, entry, now)?,
-                    None => {
-                        transaction.execute(
-                            "DELETE FROM preview_cache WHERE photo_id = ?1 AND kind = 'thumbnail'",
-                            [result.id.as_str()],
-                        )?;
-                    }
-                }
+                record_thumbnail(&transaction, &result.id, thumbnail.as_ref(), now)?;
                 indexed += 1;
             } else {
+                // An unsupported file's embedded preview replaces its
+                // thumbnail; without one, a thumbnail it has (Lightroom's)
+                // stays.
+                if let IndexOutcome::Unsupported {
+                    thumbnail: Some(entry),
+                    ..
+                } = &result.outcome
+                {
+                    upsert_cache_entry(&transaction, &result.id, entry, now)?;
+                }
                 failed += 1;
             }
             applied.push(result.id.clone());
@@ -1655,6 +1663,25 @@ fn upsert_metadata(
         ],
     )?;
     Ok(())
+}
+
+/// Records `photo`'s thumbnail, or that it has none.
+fn record_thumbnail(
+    transaction: &Transaction<'_>,
+    photo: &PhotoId,
+    thumbnail: Option<&CacheEntry>,
+    now: i64,
+) -> Result<(), CatalogError> {
+    match thumbnail {
+        Some(entry) => upsert_cache_entry(transaction, photo, entry, now),
+        None => {
+            transaction.execute(
+                "DELETE FROM preview_cache WHERE photo_id = ?1 AND kind = 'thumbnail'",
+                [photo.as_str()],
+            )?;
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn upsert_cache_entry(

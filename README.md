@@ -56,6 +56,10 @@ extension). Each camera has a support tier:
   cannot be developed, such as Sigma X3F (Foveon, #280), Nikon Coolscan
   film scans saved as NEF, Canon sRAW and mRAW, floating-point (HDR merge)
   DNGs and frames over 500 megapixels (#285), and High Efficiency NEFs.
+  When the file carries a picture (an embedded JPEG, an X3F's preview, or
+  a film scan's RGB image) the grid shows it marked **UNSUPPORTED**, and
+  the Loupe and Develop show it read-only; it cannot be edited or exported
+  (#282).
 
 Canon CRW files have no EXIF that rawler reads; their capture time,
 orientation and exposure (ISO, aperture, shutter speed and focal length)

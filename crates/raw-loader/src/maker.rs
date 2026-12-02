@@ -130,11 +130,13 @@ impl Maker {
     }
 
     /// The embedded JPEG preview this crate reads where `rawler` exposes
-    /// none: a Canon CRW's `JpgFromRaw`.
+    /// none: a Canon CRW's `JpgFromRaw`, or a Sigma X3F's JPEG image
+    /// section (#282).
     pub(crate) fn embedded_jpeg(self, file: &[u8]) -> Option<&[u8]> {
         match self {
             Self::Canon => crate::crw::embedded_jpeg(file),
-            Self::Fujifilm | Self::Nikon | Self::Sigma | Self::Other => None,
+            Self::Sigma => crate::x3f::embedded_jpeg(file),
+            Self::Fujifilm | Self::Nikon | Self::Other => None,
         }
     }
 

@@ -200,6 +200,24 @@ component Tile inherits Rectangle {
                 font-weight: Metrics.weight-strong;
             }
         }
+        // An unsupported file's embedded preview shows, marked (#282).
+        if root.tile.state == TileState.unsupported && root.tile.has-image: Rectangle {
+            x: Metrics.space-xs;
+            y: Metrics.space-xs;
+            width: unsupported-label.preferred-width + 2 * Metrics.space-xs;
+            height: Metrics.offline-chip-height;
+            border-radius: Metrics.radius-sm;
+            background: Palette.badge-scrim;
+            accessible-role: text;
+            accessible-label: "Unsupported: preview only";
+            accessible-id: "grid." + root.tile.index + ".unsupported_badge";
+            unsupported-label := Text {
+                text: "UNSUPPORTED";
+                color: Palette.danger;
+                font-size: Metrics.font-sm;
+                font-weight: Metrics.weight-strong;
+            }
+        }
         if root.tile.state == TileState.offline && root.tile.offline-badge != "": Rectangle {
             x: Metrics.space-xs + Metrics.offline-chip-width + Metrics.badge-spacing;
             y: Metrics.space-xs;
