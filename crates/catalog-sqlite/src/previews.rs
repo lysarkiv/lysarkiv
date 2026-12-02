@@ -418,7 +418,7 @@ impl Library {
         Ok(())
     }
 
-    fn library_setting(&self, key: &str) -> Result<Option<String>, CatalogError> {
+    pub(crate) fn library_setting(&self, key: &str) -> Result<Option<String>, CatalogError> {
         Ok(self
             .connection
             .prepare_cached("SELECT value FROM library_settings WHERE key = ?1")?
@@ -426,7 +426,11 @@ impl Library {
             .optional()?)
     }
 
-    fn set_library_setting(&mut self, key: &str, value: &str) -> Result<(), CatalogError> {
+    pub(crate) fn set_library_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+    ) -> Result<(), CatalogError> {
         self.connection.execute(
             "INSERT INTO library_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

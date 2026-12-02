@@ -6603,13 +6603,16 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    turns it off, and checks the `.lrcat` and every file of its previews
    are byte-identical (#185).
 9. after the Nikon NEF step, opens a folder of links to the Canon EOS 10D
-   CRW (Opens tier), the Canon EOS 5D Mark II CR2 and the K10D PEF
+   CRW and an iPhone ProRAW DNG (Opens tier), the Canon EOS 5D Mark II CR2 and the K10D PEF
    (Validated): the CRW is indexed, Info's Capture gives the capture time
    read from its CIFF heap (`2008-12-06 14:33:42`), Camera & Lens says
    **Support: Camera not validated** (`03-tiers-opens-info.png`) and the
    CR2 (`03-tiers-validated-cr2-info.png`) and K10D have no such row, and
    the CRW and CR2 develop with their controls enabled and no banner
    (`03-tiers-opens-develop.png`, `03-tiers-validated-cr2-develop.png`);
+   an iPhone 16 Pro Max ProRAW DNG (LinearRaw, #279) is at the Opens tier
+   too and develops with its own BaselineExposure, −1.26 EV
+   (`03-tiers-proraw-info.png`, `03-tiers-proraw-develop.png`);
    then it reopens the demo folder (#275). `--only tiers` runs this step
    alone.
 

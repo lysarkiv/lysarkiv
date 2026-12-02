@@ -29,7 +29,8 @@ The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
 RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer), the Nikon Z 50's 12-
 and 14-bit lossless NEFs (Bayer), and the Canon EOS 5D Mark II's and EOS 5D's
 CR2s (Bayer); see [their provenance](../fixtures/raw/README.md). The Canon
-EOS 10D's CRW is an Opens-tier fixture.
+EOS 10D's CRW and the Apple iPhone 16 Pro Max's ProRAW DNG (LinearRaw,
+#279) are Opens-tier fixtures.
 
 `cargo xtask raw-corpus` checks a wider set of CC0 files from the DNGLab
 RawDB, listed with their sha256 in `xtask/raw-corpus.json`, without

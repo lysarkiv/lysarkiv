@@ -89,7 +89,7 @@ pub struct DiagnosticsSnapshot {
 pub enum PreviewEvent {
     SourceReady {
         image_id: ImageId,
-        metadata: CameraMetadata,
+        metadata: Box<CameraMetadata>,
         dimensions: Dimensions,
         #[cfg(feature = "diagnostics")]
         diagnostics: SourceDiagnostics,
@@ -514,7 +514,7 @@ fn run_worker(
     events
         .send(PreviewEvent::SourceReady {
             image_id,
-            metadata,
+            metadata: Box::new(metadata),
             dimensions,
             #[cfg(feature = "diagnostics")]
             diagnostics: source_diagnostics,

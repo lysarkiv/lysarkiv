@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rawler::RawImage;
 use rawler::decoders::RawDecodeParams;
+use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
 
 use image_domain::{Dimensions, DomainError};
@@ -51,7 +52,7 @@ impl CameraRaw {
         let Some(aspect) = self.metadata.in_camera_aspect else {
             return Ok(None);
         };
-        let developed = self.cfa_mosaic()?.developed_rect();
+        let developed = self.developed_sensor_rect()?;
         let frame = Dimensions::new(
             u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
@@ -112,12 +113,20 @@ impl RawDecoder {
         let decoder = contain_panic(path, || rawler::get_decoder(&source))?
             .map_err(|source| classify_rawler_error(source, path))?;
         checkpoint()?;
-        let raw = contain_panic(path, || {
+        let mut raw = contain_panic(path, || {
             decoder.raw_image(&source, &RawDecodeParams::default(), false)
         })?
         .map_err(|source| classify_rawler_error(source, path))?;
-        if let Some(message) = crate::support::develop_input_refusal(&raw) {
+        if let Some(message) = crate::support::develop_input_refusal(&raw, source.buf()) {
             return Err(RawDecodeError::UnsupportedCamera { message });
+        }
+        let linear = matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw);
+        if linear && raw.cpp == 3 {
+            crate::dng::fold_analog_balance(
+                source.buf(),
+                raw.color_matrix.values_mut(),
+                &mut raw.wb_coeffs,
+            );
         }
         checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
@@ -157,9 +166,14 @@ impl RawDecoder {
             in_camera_aspect: maker.in_camera_aspect(source.buf()),
             embedded_lens: Box::new(maker.embedded_lens_data(
                 source.buf(),
-                crate::support::camera_tier(&raw.clean_make, &raw.clean_model),
+                crate::support::file_tier(&raw.clean_make, &raw.clean_model, path, linear),
             )),
             dynamic_range: maker.as_shot_dynamic_range(source.buf()),
+            baseline_exposure: if linear {
+                crate::dng::baseline_exposure(source.buf())
+            } else {
+                None
+            },
             fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),
         };

@@ -330,9 +330,15 @@ impl MosaicSource {
     /// sample at or above the highlight roll-off and near-black periods.
     /// Neutralise it with [`CameraWhiteBalance::neutralising`]; `None` when
     /// no period qualifies.
+    ///
+    /// A LinearRaw frame (#279) has every colour at every pixel, so its
+    /// "periods" are single pixels.
     pub fn auto_white_balance_rgb(&self) -> Result<Option<[f32; 3]>, DevelopError> {
         const MAX_PERIODS_PER_AXIS: usize = 256;
         const DARK: f32 = 0.002;
+        if self.layout() == crate::CfaLayout::Linear {
+            return self.linear_auto_white_balance_rgb(MAX_PERIODS_PER_AXIS, DARK);
+        }
         let mosaic = self.mosaic()?;
         let developed = self.developed_sensor_rect();
         let (pattern_width, pattern_height) = mosaic.pattern_size();
@@ -377,6 +383,40 @@ impl MosaicSource {
         }
         Ok(Some(std::array::from_fn(|c| {
             (sums[c] / periods as f64).powf(1.0 / AUTO_WHITE_BALANCE_NORM) as f32
+        })))
+    }
+
+    /// [`Self::auto_white_balance_rgb`] for a LinearRaw frame.
+    fn linear_auto_white_balance_rgb(
+        &self,
+        max_per_axis: usize,
+        dark: f32,
+    ) -> Result<Option<[f32; 3]>, DevelopError> {
+        let image = self.camera().linear_image()?;
+        let developed = self.developed_sensor_rect();
+        let step_x = developed.width.div_ceil(max_per_axis).max(1);
+        let step_y = developed.height.div_ceil(max_per_axis).max(1);
+        let mut sums = [0.0_f64; 3];
+        let mut pixels = 0_u64;
+        for y in (developed.y..developed.y + developed.height).step_by(step_y) {
+            for x in (developed.x..developed.x + developed.width).step_by(step_x) {
+                let value = image.scaled(x, y);
+                if value.iter().any(|&v| v >= HIGHLIGHT_ROLLOFF_START)
+                    || value.iter().all(|&v| v < dark)
+                {
+                    continue;
+                }
+                for c in 0..3 {
+                    sums[c] += f64::from(value[c]).powf(AUTO_WHITE_BALANCE_NORM);
+                }
+                pixels += 1;
+            }
+        }
+        if pixels == 0 {
+            return Ok(None);
+        }
+        Ok(Some(std::array::from_fn(|c| {
+            (sums[c] / pixels as f64).powf(1.0 / AUTO_WHITE_BALANCE_NORM) as f32
         })))
     }
 }

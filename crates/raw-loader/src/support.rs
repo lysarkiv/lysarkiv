@@ -1,10 +1,14 @@
 //! How far each camera is supported (#275).
 //!
 //! - **Validated**: the body is in [`VALIDATED_BODIES`], with a pinned CC0
-//!   fixture and reference develop in `fixtures/raw`. It gets the in-file
-//!   lens corrections its maker's reader applies.
+//!   fixture and reference develop in `fixtures/raw`, and the file is in the
+//!   format of that fixture and is not LinearRaw. It gets the in-file lens
+//!   corrections its maker's reader applies. The same body's DNG (a
+//!   conversion, or a demosaiced LinearRaw one) holds other data and opens.
 //! - **Opens**: any other file that decodes to an RGB colour filter array
-//!   mosaic (2×2 Bayer or 6×6 X-Trans). It develops fully with the
+//!   mosaic (2×2 Bayer or 6×6 X-Trans), or a LinearRaw DNG of one or three
+//!   integer channels (#279, [`crate::CfaLayout::Linear`]). It develops
+//!   fully with the
 //!   decoder's colour matrix or a DCP, and no in-file corrections, except
 //!   Fujifilm's FujiIFD lens profiles, which were applied to every RAF
 //!   before the tiers existed and still are
@@ -15,8 +19,10 @@
 //!
 //! The formats themselves are listed in [`crate::formats`].
 
+use std::path::Path;
+
 use rawler::RawImage;
-use rawler::rawimage::RawPhotometricInterpretation;
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 
 use crate::decoder::CameraRaw;
 use crate::formats::SupportTier;
@@ -70,33 +76,76 @@ pub const VALIDATED_BODIES: [ValidatedBody; 6] = [
     },
 ];
 
-/// The tier of a camera that decodes: [`SupportTier::Validated`] for a
-/// body in [`VALIDATED_BODIES`] (make and model compared
-/// case-insensitively), else [`SupportTier::Opens`].
-pub fn camera_tier(make: &str, model: &str) -> SupportTier {
+impl ValidatedBody {
+    /// Whether this body was validated on files of `format` (an extension,
+    /// any case): the format of one of its fixtures.
+    pub fn validates(&self, format: &str) -> bool {
+        self.fixtures.iter().any(|fixture| {
+            fixture
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(format.trim()))
+        })
+    }
+}
+
+/// The tier of a camera that decodes, in a file of `format` (its
+/// extension, any case): [`SupportTier::Validated`] for a body in
+/// [`VALIDATED_BODIES`] (make and model compared case-insensitively)
+/// validated on that format, else [`SupportTier::Opens`].
+///
+/// A LinearRaw file is never validated ([`file_tier`]). This needs no
+/// photometric: LinearRaw opens only as a DNG, and no body is validated on
+/// a DNG (a test holds that), so the catalog's make, model and format give a
+/// photo's tier.
+pub fn camera_tier(make: &str, model: &str, format: &str) -> SupportTier {
     let (make, model) = (make.trim(), model.trim());
-    if VALIDATED_BODIES
-        .iter()
-        .any(|body| body.make.eq_ignore_ascii_case(make) && body.model.eq_ignore_ascii_case(model))
-    {
+    if VALIDATED_BODIES.iter().any(|body| {
+        body.make.eq_ignore_ascii_case(make)
+            && body.model.eq_ignore_ascii_case(model)
+            && body.validates(format)
+    }) {
         SupportTier::Validated
     } else {
         SupportTier::Opens
     }
 }
 
+/// The tier of the file at `path`: [`camera_tier`] for its extension,
+/// capped at [`SupportTier::Opens`] when it is LinearRaw (#279), whose
+/// demosaiced samples no validated develop covers.
+pub(crate) fn file_tier(make: &str, model: &str, path: &Path, linear: bool) -> SupportTier {
+    if linear {
+        return SupportTier::Opens;
+    }
+    let format = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    camera_tier(make, model, format)
+}
+
 impl CameraMetadata {
-    /// This decoded camera's tier: validated or opens.
+    /// This decoded file's tier: validated or opens ([`file_tier`]).
     pub fn support_tier(&self) -> SupportTier {
-        camera_tier(&self.make, &self.model)
+        file_tier(&self.make, &self.model, &self.source, self.is_linear_raw())
+    }
+
+    /// Whether the frame is demosaiced (LinearRaw) rather than a mosaic.
+    pub fn is_linear_raw(&self) -> bool {
+        self.photometric == LINEAR_RAW
     }
 }
 
+/// [`CameraMetadata::photometric`] of a LinearRaw frame.
+pub(crate) const LINEAR_RAW: &str = "LinearRaw";
+
 impl CaptureMetadata {
-    /// This inspected camera's tier: validated or opens. A file that cannot
-    /// be developed fails its inspection instead.
-    pub fn support_tier(&self) -> SupportTier {
-        camera_tier(&self.make, &self.model)
+    /// This inspected file's tier: validated or opens, as
+    /// [`CameraMetadata::support_tier`] gives it for `path`, the file
+    /// inspected. A file that cannot be developed fails its inspection
+    /// instead.
+    pub fn support_tier(&self, path: &Path) -> SupportTier {
+        file_tier(&self.make, &self.model, path, self.linear_raw)
     }
 }
 
@@ -109,19 +158,29 @@ impl CameraRaw {
 
 /// Why a decoded frame cannot be developed, for the banner; `None` when it
 /// is an RGB colour filter array mosaic the developer reads (one sample per
-/// pixel, a 2×2 Bayer or 6×6 X-Trans pattern). Checked at decode and
-/// inspection, so such a file is unsupported in the Library, not a failure
-/// in Develop.
-pub(crate) fn develop_input_refusal(raw: &RawImage) -> Option<String> {
+/// pixel, a 2×2 Bayer or 6×6 X-Trans pattern), or a LinearRaw DNG of one or
+/// three integer channels (#279: Apple ProRAW, film scans). Checked at
+/// decode and inspection, so such a file is unsupported in the Library, not
+/// a failure in Develop. `file` is the whole file, to tell a DNG from
+/// another container.
+pub(crate) fn develop_input_refusal(raw: &RawImage, file: &[u8]) -> Option<String> {
     match &raw.photometric {
-        RawPhotometricInterpretation::LinearRaw if raw.cpp == 1 => Some(
-            "single-channel LinearRaw DNGs (monochrome scans) are not supported yet".to_owned(),
-        ),
-        RawPhotometricInterpretation::LinearRaw => Some(
-            "demosaiced (LinearRaw) RGB raws, such as Apple ProRAW and scanner DNGs or \
-             Canon sRAW and mRAW, are not supported yet"
+        RawPhotometricInterpretation::LinearRaw if !crate::dng::is_dng(file) => Some(
+            "demosaiced (LinearRaw) raws from a camera container, such as Canon sRAW and \
+             mRAW, are not supported"
                 .to_owned(),
         ),
+        RawPhotometricInterpretation::LinearRaw if !matches!(raw.cpp, 1 | 3) => Some(format!(
+            "{}-component LinearRaw DNGs are not supported",
+            raw.cpp
+        )),
+        RawPhotometricInterpretation::LinearRaw => match raw.data {
+            RawImageData::Integer(_) => None,
+            RawImageData::Float(_) => Some(
+                "floating-point LinearRaw DNGs (such as HDR merges) are not supported yet"
+                    .to_owned(),
+            ),
+        },
         RawPhotometricInterpretation::BlackIsZero => Some(
             "monochrome raws (a sensor without a colour filter array) are not supported".to_owned(),
         ),
@@ -211,17 +270,52 @@ mod tests {
 
     #[test]
     fn only_listed_bodies_are_validated() {
-        assert_eq!(camera_tier("Nikon", "Z 50"), SupportTier::Validated);
-        assert_eq!(camera_tier(" fujifilm ", "x-pro2"), SupportTier::Validated);
-        assert_eq!(camera_tier("Fujifilm", "X-Pro1"), SupportTier::Opens);
-        assert_eq!(camera_tier("Nikon", "Z 5"), SupportTier::Opens);
+        use SupportTier::{Opens, Validated};
+        // Each row's format is the file's own; this is no list of formats.
+        let cases = [
+            ("Nikon", "Z 50", "nef", Validated),           // format-list: ok
+            (" fujifilm ", "x-pro2", "RAF", Validated),    // format-list: ok
+            ("Fujifilm", "X-Pro1", "raf", Opens),          // format-list: ok
+            ("Nikon", "Z 5", "nef", Opens),                // format-list: ok
+            ("Canon", "EOS 5D Mark II", "cr2", Validated), // format-list: ok
+            ("Canon", "EOS 5D", "cr2", Validated),         // format-list: ok
+            ("Canon", "EOS 5D Mark III", "cr2", Opens),    // format-list: ok
+            ("Canon", "EOS-1D Mark II", "cr2", Opens),     // format-list: ok
+            ("", "", "dng", Opens),                        // format-list: ok
+        ];
+        for (make, model, format, tier) in cases {
+            assert_eq!(
+                camera_tier(make, model, format),
+                tier,
+                "{make} {model} {format}"
+            );
+        }
+    }
+
+    /// A validated body's file in another format, or a LinearRaw one,
+    /// opens: a Z 50 or 5D Mark II DNG (a conversion, or sRAW to DNG).
+    #[test]
+    fn a_validated_body_is_validated_only_on_its_own_format() {
+        assert_eq!(camera_tier("Nikon", "Z 50", "dng"), SupportTier::Opens);
         assert_eq!(
-            camera_tier("Canon", "EOS 5D Mark II"),
+            camera_tier("Canon", "EOS 5D Mark II", "dng"),
+            SupportTier::Opens
+        );
+        assert_eq!(camera_tier("Pentax", "K10D", "dng"), SupportTier::Opens);
+        assert_eq!(camera_tier("Nikon", "Z 50", ""), SupportTier::Opens);
+        let nef = Path::new("/photos/DSC_0001.NEF");
+        assert_eq!(
+            file_tier("Nikon", "Z 50", nef, false),
             SupportTier::Validated
         );
-        assert_eq!(camera_tier("Canon", "EOS 5D"), SupportTier::Validated);
-        assert_eq!(camera_tier("Canon", "EOS 5D Mark III"), SupportTier::Opens);
-        assert_eq!(camera_tier("Canon", "EOS-1D Mark II"), SupportTier::Opens);
-        assert_eq!(camera_tier("", ""), SupportTier::Opens);
+        assert_eq!(file_tier("Nikon", "Z 50", nef, true), SupportTier::Opens);
+        assert_eq!(
+            file_tier("Nikon", "Z 50", Path::new("/photos/DSC_0001.dng"), false),
+            SupportTier::Opens
+        );
+        // Which lets the catalog, which keeps no photometric, give the tier.
+        for body in VALIDATED_BODIES {
+            assert!(!body.validates("dng"), "{body:?}");
+        }
     }
 }

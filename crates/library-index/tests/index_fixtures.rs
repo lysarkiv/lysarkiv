@@ -461,11 +461,16 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_absent_folders(
         "not read yet"
     );
 
-    // Remounted: the photos with old metadata are re-read; nothing else is.
+    // Remounted: the photos with old metadata are re-read, and so is the
+    // file an older decoder refused; nothing else is.
     fs::rename(&moved, &root).expect("remount");
     let back = run_scan(&mut service, &root);
     assert_eq!(back.outcome, ScanOutcome::Completed, "{:?}", back.message);
-    assert_eq!(back.progress.queued, FIXTURES.len() as u64);
+    let refused = culled
+        .iter()
+        .filter(|photo| photo.index_state == IndexState::Unsupported)
+        .count();
+    assert_eq!(back.progress.queued, (FIXTURES.len() + refused) as u64);
     for before in &culled {
         let snapshot = back
             .snapshot
@@ -580,6 +585,72 @@ fn a_re_read_that_turns_a_photo_discards_its_offline_preview() {
         Some(keys[1].clone())
     );
     assert!(store.preview_path(&keys[1]).is_file(), "file kept");
+}
+
+/// A photo an older decoder refused is read again once the decoder's
+/// support grows (#279), and only once.
+#[test]
+fn an_unsupported_photo_is_retried_once_when_support_grows() {
+    const PRORAW: &str = "apple-iphone-16-pro-max-proraw.dng";
+    let workspace = Workspace::new("support");
+    let root = workspace.root();
+    fs::create_dir_all(&root).expect("root");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::copy(fixtures.join(PRORAW), root.join(PRORAW)).expect("copy fixture");
+    let config = workspace.config();
+    let catalog = config.catalog_path.clone();
+    let mut service = IndexService::new(config);
+    let first = run_scan(&mut service, &root);
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+    let photo = by_name(&first, PRORAW).clone();
+    assert_eq!(photo.index_state, IndexState::Indexed);
+
+    let refuse = |indexed_unix_ms: i64| {
+        let connection = rusqlite::Connection::open(&catalog).expect("raw");
+        connection
+            .execute(
+                "UPDATE photos SET index_state = 'unsupported',
+                     index_message = 'LinearRaw is not supported', indexed_unix_ms = ?2
+                 WHERE id = ?1",
+                rusqlite::params![photo.id.as_str(), indexed_unix_ms],
+            )
+            .expect("unsupported");
+        connection
+            .execute(
+                "DELETE FROM photo_metadata WHERE photo_id = ?1",
+                [photo.id.as_str()],
+            )
+            .expect("no metadata");
+        connection
+    };
+
+    // As a catalog an older app left: refused, and no support version yet.
+    refuse(1)
+        .execute(
+            "DELETE FROM library_settings WHERE key = 'index.support_version'",
+            [],
+        )
+        .expect("older app");
+    let retried = run_scan(&mut service, &root);
+    assert_eq!(retried.outcome, ScanOutcome::Completed);
+    assert_eq!(retried.progress.queued, 1);
+    let after = &retried.photos[&photo.id];
+    assert_eq!(after.index_state, IndexState::Indexed);
+    assert_eq!(after.metadata.as_ref().unwrap().width, Some(4032));
+
+    // Refused again after this version's epoch: not read again.
+    let epoch = Library::open(&catalog)
+        .expect("library")
+        .support_epoch(library_index::SUPPORT_VERSION)
+        .expect("epoch");
+    drop(refuse(epoch + 1));
+    let settled = run_scan(&mut service, &root);
+    assert_eq!(settled.outcome, ScanOutcome::Completed);
+    assert_eq!(settled.progress.queued, 0);
+    assert_eq!(
+        settled.photos[&photo.id].index_state,
+        IndexState::Unsupported
+    );
 }
 
 /// An existing `.xmp` sidecar is read into the details and never changed;

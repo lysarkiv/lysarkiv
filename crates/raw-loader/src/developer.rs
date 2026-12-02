@@ -6,7 +6,7 @@ use rawler::cfa::CFA;
 use rawler::imgop::Rect;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
-use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
+use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65, XYZ_TO_SRGB_D65};
 use rawler::rawimage::RawPhotometricInterpretation;
 
 use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
@@ -14,6 +14,7 @@ use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
 use crate::chromatic::ChromaticCorrection;
 use crate::decoder::CameraRaw;
 use crate::highlights::HighlightMode;
+use crate::linear::develop_linear;
 use crate::options::DevelopOptions;
 use crate::region::PixelRect;
 use crate::xtrans::{XTransDemosaic, develop_residual};
@@ -110,9 +111,7 @@ impl RawDeveloper {
         let vignetting = options
             .vignetting
             .gain(&camera.metadata().embedded_lens, dimensions);
-        let baseline = options
-            .dynamic_range
-            .baseline(camera.metadata().dynamic_range.as_ref());
+        let baseline = options.dynamic_range.baseline_for(camera.metadata());
         if vignetting.is_none() && baseline.is_none() {
             return Ok(developed);
         }
@@ -137,7 +136,11 @@ fn chromatic_corrected(
     camera: &CameraRaw,
     options: DevelopOptions,
 ) -> Result<Option<CameraRaw>, DevelopError> {
-    if camera.chromatic_corrected || options.chromatic == ChromaticCorrection::Off {
+    // A LinearRaw frame is demosaiced already: there is no mosaic to shift.
+    if camera.chromatic_corrected
+        || options.chromatic == ChromaticCorrection::Off
+        || camera.is_linear()
+    {
         return Ok(None);
     }
     let developed = camera.cfa_mosaic()?.developed_rect();
@@ -163,6 +166,18 @@ fn develop_uncorrected(
     multipliers: Option<[f32; 3]>,
 ) -> Result<WorkingLinearRgb, DevelopError> {
     let highlights = options.highlights;
+    if camera.is_linear() {
+        let image = camera.linear_image()?;
+        let developed = image.developed_rect();
+        let dimensions = Dimensions::new(
+            u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+            u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+        )?;
+        let calibration =
+            WorkingCalibration::for_linear(camera, highlights)?.with_multipliers(multipliers);
+        let pixels = develop_linear(&image, developed, &calibration);
+        return WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain);
+    }
     if is_xtrans(camera) {
         let calibration =
             WorkingCalibration::for_xtrans(camera, highlights)?.with_multipliers(multipliers);
@@ -337,6 +352,49 @@ impl WorkingCalibration {
                 DevelopError::Development("X-Trans D65 color matrix is missing".into())
             })?;
         Self::new(matrix, camera.raw.wb_coeffs, highlights, "X-Trans D65")
+    }
+
+    /// The calibration of a LinearRaw frame (#279): an RGB frame's colour
+    /// matrix and as-shot white balance as for a Bayer mosaic. A monochrome
+    /// frame, or an RGB one without a colour matrix (some scanner DNGs), is
+    /// taken as working RGB already: grey stays grey, exactly.
+    pub(crate) fn for_linear(
+        camera: &CameraRaw,
+        highlights: HighlightMode,
+    ) -> Result<Self, DevelopError> {
+        if camera.raw.cpp == 3
+            && let Some(matrix) = camera
+                .raw
+                .color_matrix
+                .get(&Illuminant::D65)
+                .or_else(|| camera.raw.color_matrix.values().next())
+        {
+            return Self::new(matrix, camera.raw.wb_coeffs, highlights, "LinearRaw");
+        }
+        let white_balance = if camera.raw.cpp == 3 && !camera.raw.wb_coeffs[0].is_nan() {
+            camera.raw.wb_coeffs
+        } else {
+            [1.0; 4]
+        };
+        Ok(Self::working(white_balance, highlights))
+    }
+
+    /// Camera RGB that is working RGB: the identity matrix, with the colour
+    /// matrix of working RGB itself for white balance models.
+    fn working(white_balance: [f32; 4], highlights: HighlightMode) -> Self {
+        let mut xyz_to_camera = [[0.0; 3]; 4];
+        xyz_to_camera[..3].copy_from_slice(&XYZ_TO_SRGB_D65);
+        let mut camera_to_rgb = [[0.0; 4]; 3];
+        for (row, values) in camera_to_rgb.iter_mut().enumerate() {
+            values[row] = 1.0;
+        }
+        Self {
+            camera_to_rgb,
+            white_balance,
+            highlights,
+            xyz_to_camera,
+            as_shot: white_balance,
+        }
     }
 
     fn new(

@@ -191,7 +191,10 @@
 //!    support tiers (#275), in a folder of their own: the Canon EOS 10D's
 //!    CRW, a camera that opens but is not validated, says "Camera not
 //!    validated" in Info and develops fully with no banner, and the
-//!    validated K10D says nothing (`--only tiers` runs this alone);
+//!    validated K10D says nothing; an iPhone 16 Pro Max ProRAW DNG
+//!    (LinearRaw, #279) is at the Opens tier too and develops with its own
+//!    BaselineExposure (`03-tiers-proraw-*.png`; `--only tiers` runs this
+//!    alone);
 //!    `03-process-old.png` and `03-process-updated.png`: the fixtures' last
 //!    photo, seeded in the catalog with an edit under process 2, opens
 //!    with Sharpening greyed out and an Update button on its heading,
@@ -3252,8 +3255,9 @@ fn link_fixtures(
 }
 
 /// The fixtures [`support_tiers`] opens (#275): a camera at each tier that
-/// develops, by the tier it is at.
-const TIER_FIXTURES: [(&str, &str); 3] = [
+/// develops, by the tier it is at, and an Apple ProRAW LinearRaw DNG (#279).
+const TIER_FIXTURES: [(&str, &str); 4] = [
+    ("apple-iphone-16-pro-max-proraw.dng", "opens"),
     ("canon-eos-10d.crw", "opens"),
     ("canon-eos-5d-mark-ii-iso800.cr2", "validated"),
     ("pentax-k10d-iso100.pef", "validated"),
@@ -3268,7 +3272,10 @@ const TIER_FIXTURES: [(&str, &str); 3] = [
 /// (`03-tiers-opens-develop.png`). The validated bodies have no such line:
 /// the Canon EOS 5D Mark II's CR2 (`03-tiers-validated-cr2-info.png`), which
 /// develops the same way (`03-tiers-validated-cr2-develop.png`), and the
-/// K10D's PEF.
+/// K10D's PEF. An iPhone 16 Pro Max ProRAW DNG, demosaiced (LinearRaw), is
+/// at the Opens tier too (`03-tiers-proraw-info.png`) and develops with its
+/// own `BaselineExposure` applied, −1.26 EV (`03-tiers-proraw-develop.png`,
+/// #279).
 /// The folder the demo had open is opened again, with the photo and view it
 /// found, for the steps after this one.
 fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
@@ -3352,10 +3359,13 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
         // TimeStamp's.
         check(
             captured.is_some()
+                // The tier fixtures' own checks (format-list: ok).
                 && (!file.ends_with(".crw") || captured.as_deref() == Some("2008-12-06 14:33:42")),
             &format!("Info gives {file}'s capture time: {captured:?}"),
         )?;
-        let shots = if tier == "opens" {
+        let shots = if file.ends_with(".dng") {
+            "03-tiers-proraw"
+        } else if tier == "opens" {
             "03-tiers-opens"
         } else if file.ends_with(".cr2") {
             "03-tiers-validated-cr2"
@@ -3381,6 +3391,14 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
                 && develop["render"]["reason"].is_null(),
             &format!("{file} develops fully, with no banner"),
         )?;
+        if file.ends_with(".dng") {
+            let applied = develop["dynamic_range"]["applied_ev"].as_f64();
+            eprintln!("tiers: {file}: DNG baseline exposure {applied:?} EV");
+            check(
+                applied.is_some_and(|ev| (ev + 1.258).abs() < 0.001),
+                &format!("{file} develops with its BaselineExposure: {applied:?}"),
+            )?;
+        }
         client.execute("view.grid", json!({}))?;
     }
     client.execute("view.info", json!({ "shown": false }))?;

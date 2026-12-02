@@ -6,7 +6,8 @@
 //! nearest-shell X-Trans demosaic). Under the latest process the reviewed
 //! RAFs include their embedded vignetting and lateral chromatic aberration
 //! (#167) corrections, and a copy of the X-Pro2 RAF recording DR 200 % its
-//! baseline exposure (#174):
+//! baseline exposure (#174); an Apple ProRAW LinearRaw DNG (#279) is
+//! checked the same way:
 //!
 //! - every pixel of the frame, developed region by region, must be
 //!   bit-identical to the reference (0 differing values);
@@ -111,6 +112,27 @@ fn nikon_z_50_14_bit_region_and_binning_contract() {
     );
 }
 
+/// An Apple ProRAW DNG (#279): demosaiced LinearRaw, read with no margin,
+/// with its own `BaselineExposure` applied.
+#[test]
+fn apple_proraw_region_and_binning_contract() {
+    let file_name = "apple-iphone-16-pro-max-proraw.dng";
+    let camera = RawDecoder
+        .decode(fixture(file_name))
+        .expect("ProRAW decodes");
+    let source = check_camera(
+        file_name,
+        camera,
+        ProcessVersion::LATEST,
+        CfaLayout::Linear,
+        (4032, 3024),
+    );
+    assert_eq!(
+        source.baseline_exposure().map(|baseline| baseline.ev()),
+        Some(-1.258_367_7)
+    );
+}
+
 fn check_fixture(
     file_name: &str,
     process: ProcessVersion,
@@ -143,6 +165,7 @@ fn check_camera(
         (CfaLayout::XTrans, XTransDemosaic::ResidualInterpolation) => {
             XTRANS_RESIDUAL_DEMOSAIC_MARGIN
         }
+        (CfaLayout::Linear, _) => 0,
     };
     assert_eq!(
         source.xtrans_demosaic(),
@@ -161,7 +184,8 @@ fn check_camera(
     // process 7.
     assert_eq!(
         source.lens_distortion().is_some(),
-        process >= ProcessVersion::V7 && !file_name.ends_with(".pef"),
+        process >= ProcessVersion::V7
+            && (file_name.ends_with(".raf") || file_name.ends_with(".nef")), // format-list: ok
         "{file_name} {process} distortion"
     );
     // The RAFs embed a lateral chromatic aberration profile, corrected on
@@ -446,6 +470,14 @@ impl DraftGate {
                 pooled_p99: 0.015,
                 display_p99: 6.0,
                 chroma_p99: 0.02,
+            },
+            // A LinearRaw block is the mean of its own pixels' samples: it
+            // differs from the reduced reference only where calibration is
+            // not linear (highlight handling).
+            CfaLayout::Linear => Self {
+                pooled_p99: 0.001,
+                display_p99: 0.5,
+                chroma_p99: 0.001,
             },
         }
     }

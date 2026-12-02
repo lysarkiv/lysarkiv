@@ -43,6 +43,10 @@ pub struct CameraMetadata {
     /// `None` for PEF and for RAF files without readable maker notes.
     /// Process 8 applies its baseline exposure.
     pub dynamic_range: Option<AsShotDynamicRange>,
+    /// A LinearRaw DNG's `BaselineExposure` plus `BaselineExposureOffset`,
+    /// in EV (#279); `None` for every other file. Applied in every process
+    /// (see [`crate::BaselineExposure::from_ev`]).
+    pub baseline_exposure: Option<f32>,
     /// The photo's identity from its own content (#265): a hash of the
     /// camera, the mosaic's size and samples spread over the decoded mosaic,
     /// before any correction. The same file, or a copy of it, gets the same

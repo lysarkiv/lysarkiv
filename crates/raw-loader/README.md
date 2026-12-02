@@ -34,17 +34,50 @@ entries of `VALIDATED_BODIES` by a test.
 
 `support.rs` holds the tiers. **Validated** bodies (`VALIDATED_BODIES`) each
 have a pinned CC0 fixture and develop checksum in `tests/raw_loader.rs`, and a
-test fails if a body's fixture is missing from `fixtures/raw/SHA256SUMS`.
+test fails if a body's fixture is missing from `fixtures/raw/SHA256SUMS`. A
+body is validated only in its fixtures' format and never for a LinearRaw
+frame (`camera_tier(make, model, format)`), so a Z 50 or 5D Mark II DNG
+opens and gets no maker-note lens corrections. No body is validated on a
+DNG (a test holds that), which lets the catalog's make, model and format
+give a photo's tier without the photometric.
 **Opens** is any other file that decodes to a 2×2 Bayer or 6×6 X-Trans
-mosaic; `CaptureMetadata::support_tier()` and `CameraRaw::support_tier()`
-report it, and the desktop Info panel shows "Camera not validated".
+mosaic, or a LinearRaw DNG of one or three integer channels (#279);
+`CaptureMetadata::support_tier(path)` and `CameraRaw::support_tier()` report
+it, and the desktop Info panel shows "Camera not validated".
 **Unsupported** files are refused with `UnsupportedCamera` and a reason:
 Sigma X3F (Foveon, before rawler's unimplemented decoder can panic), Nikon
 Coolscan film scans saved as NEF (RGB in IFD0 and no raw SubIFD), High
-Efficiency NEFs, demosaiced LinearRaw files (Apple ProRAW, scanner DNGs,
-Canon sRAW and mRAW; an RGB develop input is #279), other non-CFA layouts,
-and frames over 500 megapixels (rawler panics allocating them; `inspect`
-contains the panic). Unsupported files show no thumbnail yet (#282).
+Efficiency NEFs, LinearRaw frames from a camera container (Canon sRAW and
+mRAW), floating-point LinearRaw DNGs (HDR merges, #285), other non-CFA
+layouts, and frames over 500 megapixels (rawler panics allocating them;
+`inspect` contains the panic; #285). Unsupported files show no thumbnail
+yet (#282).
+
+### LinearRaw DNGs (#279)
+
+Apple ProRAW and film scanner DNGs are demosaiced already: `linear.rs`
+reads them as `CfaLayout::Linear`, one or three `u16` samples per pixel.
+A developed pixel is its own samples, scaled like a mosaic sample (black
+subtracted, divided by `white − black`) and calibrated: an RGB frame with
+its D65 (else first) colour matrix and as-shot white balance, like a Bayer
+mosaic, with the DNG's `AnalogBalance` folded into the matrix
+(`AB · CM`, which rawler 0.7 leaves out; `CameraCalibration` is not read).
+The develop's row-normalised matrix is unchanged by it, but the white
+balance model's temperature and tint are: Apple stores AsShotNeutral
+`1 1 1` after an AnalogBalance, which otherwise reads as about 2700 K and
+tint −220. A monochrome frame, or an RGB one without a matrix, is working
+RGB already (identity), so a monochrome scan stays exactly grey. There is no
+demosaic margin and no chromatic aberration correction; regions, the whole
+frame and binned levels (a per-channel box mean at k = 2 and 4, phase
+`(0, 0)`) read the same samples. Auto white balance samples single pixels.
+
+The DNG's `BaselineExposure` plus `BaselineExposureOffset` (`dng.rs`,
+`CameraMetadata::baseline_exposure`, read for LinearRaw DNGs only) applies
+in every process through `BaselineExposure::from_ev`: a negative one as a
+plain gain, a positive one with the dynamic range baseline's highlight
+roll-off. Apple's ProfileGainTableMap and the DNG's own tone curve are not
+read yet (#284). The CC0 iPhone 16 Pro Max fixture pins the develop
+(`0xa4ae403e4d378c5f`, process 4) and region/bin agreement.
 
 ## Develop paths
 

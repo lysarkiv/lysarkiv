@@ -35,8 +35,20 @@
 //! unclipped level, `2^stops`, lands at [`BASELINE_ROLLOFF_WHITE`]. Like the
 //! vignetting gain it reads only the pixel itself, so regions, the whole
 //! frame and binned levels stay consistent bit for bit.
+//!
+//! A LinearRaw DNG (Apple ProRAW, #279) records its own `BaselineExposure`
+//! in EV, often fractional: Apple's are between about −1.3 and +3. It is
+//! applied by [`BaselineExposure::from_ev`] in every process, as part of
+//! reading the file (no such file opened before #279, so no earlier look
+//! changes). A negative one is a plain gain, as nothing reaches the clip.
+//! A positive one protected highlights like a DR setting and gets the same
+//! roll-off, with the brightest level landing at [`BASELINE_ROLLOFF_WHITE`]
+//! from one stop up; below one stop the landing point rises linearly
+//! towards 1, so a tiny baseline compresses next to nothing.
 
 use image_domain::ProcessVersion;
+
+use crate::metadata::CameraMetadata;
 
 /// Scene-linear level, after the baseline gain, where the highlight
 /// roll-off starts: about one stop above mid grey, above the mid-tones the
@@ -156,14 +168,25 @@ impl DynamicRangeCompensation {
             Self::AsShot => BaselineExposure::new(dynamic_range?.baseline_stops()?),
         }
     }
+
+    /// The baseline a develop of a file with `metadata` applies: a
+    /// LinearRaw DNG's own `BaselineExposure` in every process (#279),
+    /// else [`Self::baseline`] for its dynamic range setting.
+    pub fn baseline_for(self, metadata: &CameraMetadata) -> Option<BaselineExposure> {
+        match metadata.baseline_exposure {
+            Some(ev) => BaselineExposure::from_ev(ev),
+            None => self.baseline(metadata.dynamic_range.as_ref()),
+        }
+    }
 }
 
-/// A baseline exposure of one or two stops with its highlight roll-off; see
-/// the module documentation.
+/// A baseline exposure with its highlight roll-off: one or two stops for a
+/// dynamic range setting, or a DNG's own; see the module documentation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BaselineExposure {
-    stops: u8,
+    ev: f32,
     gain: f32,
+    /// Infinite for a baseline without a roll-off (a negative DNG one).
     knee: f32,
     softness: f32,
     inverse_softness: f32,
@@ -183,7 +206,7 @@ impl BaselineExposure {
             f64::from(BASELINE_ROLLOFF_WHITE),
         );
         Some(Self {
-            stops,
+            ev: f32::from(stops),
             gain: f32::from(1_u8 << stops),
             knee: BASELINE_ROLLOFF_KNEE,
             softness: softness as f32,
@@ -191,14 +214,43 @@ impl BaselineExposure {
         })
     }
 
-    /// Whole stops of exposure added.
+    /// A DNG's `BaselineExposure` of `ev` stops (#279). `None` when it is
+    /// within a thousandth of a stop of zero, or not finite or beyond ±8
+    /// stops, which no camera records.
+    pub fn from_ev(ev: f32) -> Option<Self> {
+        if !ev.is_finite() || ev.abs() < 1e-3 || ev.abs() > 8.0 {
+            return None;
+        }
+        let gain = f64::from(ev).exp2();
+        if ev < 0.0 {
+            return Some(Self {
+                ev,
+                gain: gain as f32,
+                knee: f32::INFINITY,
+                softness: 1.0,
+                inverse_softness: 1.0,
+            });
+        }
+        let target = 1.0 - (1.0 - f64::from(BASELINE_ROLLOFF_WHITE)) * f64::from(ev.min(1.0));
+        let softness = rolloff_softness(f64::from(BASELINE_ROLLOFF_KNEE), gain, target);
+        Some(Self {
+            ev,
+            gain: gain as f32,
+            knee: BASELINE_ROLLOFF_KNEE,
+            softness: softness as f32,
+            inverse_softness: (1.0 / softness) as f32,
+        })
+    }
+
+    /// Whole stops of exposure added: a dynamic range baseline's 1 or 2. A
+    /// DNG baseline's is its EV truncated, 0 when negative.
     pub fn stops(self) -> u8 {
-        self.stops
+        self.ev as u8
     }
 
     /// The exposure added, in EV.
     pub fn ev(self) -> f32 {
-        f32::from(self.stops)
+        self.ev
     }
 
     /// The roll-off on one scene-linear level after the gain.
@@ -343,6 +395,54 @@ mod tests {
             let bright = baseline.apply_pixel([1.0, 0.5, 0.25]);
             assert!((bright[1] / bright[0] - 0.5).abs() < 1e-6);
             assert!((bright[2] / bright[0] - 0.25).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_dng_baseline_is_its_own_ev() {
+        for ev in [0.0, 0.0009, -0.0009, 8.5, -9.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(BaselineExposure::from_ev(ev), None, "{ev}");
+        }
+        // A whole stop rolls off exactly as the dynamic range baseline does.
+        for stops in [1_u8, 2] {
+            let dng = BaselineExposure::from_ev(f32::from(stops)).expect("baseline");
+            let setting = BaselineExposure::new(stops).expect("baseline");
+            assert_eq!(dng.stops(), stops);
+            assert_eq!(dng.ev(), f32::from(stops));
+            assert_eq!(dng.gain, setting.gain);
+            assert!((dng.softness - setting.softness).abs() <= 1e-6 * setting.softness);
+        }
+        // Negative: a plain gain at every level.
+        let negative = BaselineExposure::from_ev(-1.258).expect("baseline");
+        assert_eq!(negative.stops(), 0);
+        let gain = 2.0_f32.powf(-1.258);
+        for level in [0.01, 0.5, 1.0, 4.0] {
+            let pixel = negative.apply_pixel([level, level * 0.5, level * 0.25]);
+            assert!((pixel[0] - level * gain).abs() < 1e-6 * level, "{level}");
+            assert_eq!(pixel[1] / pixel[0], 0.5);
+        }
+        // Fractional and large positive ones: plain below the knee, the
+        // brightest level at a target that eases from 1 to the setting's.
+        for (ev, target) in [
+            (0.013, 1.0 - 0.1 * 0.013),
+            (0.5, 0.95),
+            (3.017, BASELINE_ROLLOFF_WHITE),
+        ] {
+            let baseline = BaselineExposure::from_ev(ev).expect("baseline");
+            let gain = 2.0_f32.powf(ev);
+            let mid = [0.04, 0.02, 0.01];
+            let lifted = baseline.apply_pixel(mid);
+            for c in 0..3 {
+                assert!((lifted[c] - mid[c] * gain).abs() < 1e-6, "{ev}");
+            }
+            let white = baseline.rolloff(gain);
+            assert!((white - target).abs() < 1e-4, "{ev}: {white} vs {target}");
+            let mut previous = baseline.rolloff(BASELINE_ROLLOFF_KNEE);
+            for step in 1..=200 {
+                let y = baseline.rolloff(BASELINE_ROLLOFF_KNEE + step as f32 * 0.05);
+                assert!(y > previous, "{ev}");
+                previous = y;
+            }
         }
     }
 }

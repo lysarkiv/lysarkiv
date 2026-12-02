@@ -8,8 +8,9 @@
 //!    thumbnails before any original is touched.
 //! 2. A coordinator walks the folder in path order, registering files in
 //!    small, growing batches. New and changed files, and indexed photos whose
-//!    metadata an older [`EXTRACTOR_VERSION`] wrote, are queued for a bounded
-//!    worker pool; other files whose identity is unchanged and whose cached
+//!    metadata an older [`EXTRACTOR_VERSION`] wrote, and unsupported photos
+//!    indexed before the decoder's [`SUPPORT_VERSION`], are queued for a
+//!    bounded worker pool; other files whose identity is unchanged and whose cached
 //!    thumbnail exists cost one `stat`.
 //! 3. Workers read capture metadata and the embedded preview through
 //!    `raw-loader`, write an oriented thumbnail to the cache, and send the
@@ -70,6 +71,12 @@ use crate::thumbnail::ThumbnailStore;
 /// - 4: a Canon CRW's capture time and orientation, from its CIFF heap
 ///   (#275).
 pub const EXTRACTOR_VERSION: u32 = 4;
+/// Bumped when the decoder opens files it refused before. Unsupported
+/// photos indexed before the catalog first saw this version are read again
+/// once, when a scan next finds them online.
+///
+/// - 1: LinearRaw DNGs: Apple ProRAW and film scanners (#279).
+pub const SUPPORT_VERSION: u32 = 1;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;
@@ -1301,6 +1308,7 @@ impl ScanContext {
         results: &Receiver<WorkResult>,
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>, Vec<PathBuf>), CatalogError> {
+        let support_epoch = library.support_epoch(SUPPORT_VERSION)?;
         let mut discovery = Discovery::new(folder);
         let mut batch = FIRST_BATCH;
         let mut outstanding = 0_u64;
@@ -1325,7 +1333,11 @@ impl ScanContext {
                     && entry
                         .extractor_version
                         .is_some_and(|version| version < EXTRACTOR_VERSION);
-                if (entry.needs_index || missing_thumbnail || refresh)
+                let retry = entry.photo.index_state == IndexState::Unsupported
+                    && entry
+                        .indexed_unix_ms
+                        .is_none_or(|indexed| indexed < support_epoch);
+                if (entry.needs_index || missing_thumbnail || refresh || retry)
                     && let Some(identity) = entry.photo.identity.clone()
                 {
                     self.queue.push(Job {

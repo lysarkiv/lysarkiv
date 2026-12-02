@@ -15,6 +15,9 @@
 //!   per-colour mean.
 //! - **X-Trans kernel.** A per-colour mean of the block's samples. The k = 3
 //!   and k = 6 grids are centroid-symmetric.
+//! - **LinearRaw kernel (#279).** A frame that is demosaiced already has
+//!   every colour at every pixel, so a block is the per-channel mean of its
+//!   pixels, on the grid at phase `(0, 0)` with k = 2 and 4.
 //! - **Highlights.** Means go through the calibration's highlight mode, like
 //!   any developed pixel. A per-channel [`ClipMask`] records which colours had
 //!   a contributing sample at or above [`CLIP_FRACTION`] of the black-to-white
@@ -35,6 +38,7 @@
 use image_domain::{Dimensions, WorkingLinearRgb};
 
 use crate::developer::{DevelopError, WorkingCalibration};
+use crate::linear::LinearImage;
 use crate::mosaic::{CfaMosaic, SensorRect};
 use crate::region::{CfaLayout, MosaicSource, PixelRect};
 
@@ -162,10 +166,13 @@ impl MosaicSource {
         if !self.layout().bin_factors().contains(&factor) {
             return Err(unsupported);
         }
-        let mosaic = self.mosaic()?;
         let developed = self.developed_sensor_rect();
         let k = factor as usize;
-        let (phase_x, phase_y) = plan_phase(&mosaic, developed, k).ok_or(unsupported)?;
+        let (phase_x, phase_y) = if self.layout() == CfaLayout::Linear {
+            (0, 0)
+        } else {
+            plan_phase(&self.mosaic()?, developed, k).ok_or(unsupported)?
+        };
         let width = (developed.width - phase_x.min(developed.width)) / k;
         let height = (developed.height - phase_y.min(developed.height)) / k;
         if width == 0 || height == 0 {
@@ -210,7 +217,7 @@ impl MosaicSource {
         calibration: WorkingCalibration,
     ) -> Result<BinnedLevel, DevelopError> {
         let grid = self.bin_grid(factor)?;
-        let binner = Binner::new(self, grid, calibration)?;
+        let binner = BlockBinner::new(self, grid, calibration)?;
         let (width, height) = (grid.width as usize, grid.height as usize);
         let mut pixels = vec![[0.0_f32; 3]; width * height];
         let mut clip = vec![ClipMask::default(); width * height];
@@ -287,7 +294,7 @@ impl MosaicSource {
                 frame: grid.dimensions(),
             });
         }
-        let binner = Binner::new(self, grid, calibration)?;
+        let binner = BlockBinner::new(self, grid, calibration)?;
         let count = blocks.width as usize * blocks.height as usize;
         let mut pixels = vec![[0.0_f32; 3]; count];
         let mut clip = vec![ClipMask::default(); count];
@@ -407,6 +414,7 @@ impl<'a> Binner<'a> {
                 taps.push(match source.layout() {
                     CfaLayout::Bayer => bilinear_taps(&mosaic, block, k),
                     CfaLayout::XTrans => box_taps(&mosaic, block, k),
+                    CfaLayout::Linear => return Err(DevelopError::UnsupportedComponents),
                 });
             }
         }
@@ -468,6 +476,99 @@ impl<'a> Binner<'a> {
                 let mut pixel = calibration.apply(camera);
                 if let Some(vignetting) = vignetting {
                     // The gain at the block centre, in developed-frame pixels.
+                    let gain = vignetting.at(
+                        f64::from(self.grid.origin_x) + (block_x * k) as f64 + half_block,
+                        f64::from(self.grid.origin_y) + (block_y * k) as f64 + half_block,
+                    );
+                    pixel = pixel.map(|channel| channel * gain);
+                }
+                if let Some(baseline) = baseline {
+                    pixel = baseline.apply_pixel(pixel);
+                }
+                pixels[index] = pixel;
+                clip[index] = ClipMask(flags);
+                index += 1;
+            }
+        }
+    }
+}
+
+/// The binner for a source's layout.
+enum BlockBinner<'a> {
+    Cfa(Binner<'a>),
+    Linear(LinearBinner<'a>),
+}
+
+impl<'a> BlockBinner<'a> {
+    fn new(
+        source: &'a MosaicSource,
+        grid: BinGrid,
+        calibration: WorkingCalibration,
+    ) -> Result<Self, DevelopError> {
+        Ok(if source.layout() == CfaLayout::Linear {
+            Self::Linear(LinearBinner {
+                source,
+                image: source.camera().linear_image()?,
+                grid,
+                calibration,
+            })
+        } else {
+            Self::Cfa(Binner::new(source, grid, calibration)?)
+        })
+    }
+
+    fn bin_into(&self, blocks: PixelRect, pixels: &mut [[f32; 3]], clip: &mut [ClipMask]) {
+        match self {
+            Self::Cfa(binner) => binner.bin_into(blocks, pixels, clip),
+            Self::Linear(binner) => binner.bin_into(blocks, pixels, clip),
+        }
+    }
+}
+
+/// Bins a LinearRaw frame: the per-channel mean of each block's pixels.
+struct LinearBinner<'a> {
+    source: &'a MosaicSource,
+    image: LinearImage<'a>,
+    grid: BinGrid,
+    calibration: WorkingCalibration,
+}
+
+impl LinearBinner<'_> {
+    /// As [`Binner::bin_into`]. A channel's clip flag is set when one of the
+    /// block's samples feeding it reaches [`CLIP_FRACTION`] of its range; a
+    /// monochrome sample feeds all three.
+    fn bin_into(&self, blocks: PixelRect, pixels: &mut [[f32; 3]], clip: &mut [ClipMask]) {
+        let k = self.grid.factor as usize;
+        let developed = self.source.developed_sensor_rect();
+        let origin = (
+            developed.x + self.grid.origin_x as usize,
+            developed.y + self.grid.origin_y as usize,
+        );
+        let threshold = self.image.clip_thresholds();
+        let area = (k * k) as f32;
+        let vignetting = self.source.vignetting();
+        let baseline = self.source.baseline();
+        let half_block = k as f64 / 2.0;
+        let mut index = 0;
+        for block_y in blocks.y as usize..(blocks.y + blocks.height) as usize {
+            let y0 = origin.1 + block_y * k;
+            for block_x in blocks.x as usize..(blocks.x + blocks.width) as usize {
+                let x0 = origin.0 + block_x * k;
+                let mut sums = [0.0_f32; 3];
+                let mut flags = 0_u8;
+                for y in y0..y0 + k {
+                    for x in x0..x0 + k {
+                        let scaled = self.image.scaled(x, y);
+                        for channel in 0..3 {
+                            sums[channel] += scaled[channel];
+                            if self.image.sample(x, y, channel) >= threshold[channel] {
+                                flags |= 1 << channel;
+                            }
+                        }
+                    }
+                }
+                let mut pixel = self.calibration.apply(sums.map(|sum| sum / area));
+                if let Some(vignetting) = vignetting {
                     let gain = vignetting.at(
                         f64::from(self.grid.origin_x) + (block_x * k) as f64 + half_block,
                         f64::from(self.grid.origin_y) + (block_y * k) as f64 + half_block,

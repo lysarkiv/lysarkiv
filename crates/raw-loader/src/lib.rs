@@ -1,7 +1,8 @@
 //! The only durable crate that owns `rawler` types.
 //!
 //! `raw-loader` decodes the RAW formats in [`formats::RAW_FORMATS`] that
-//! `rawler` reads as a colour filter array mosaic, and develops them at
+//! `rawler` reads as a colour filter array mosaic, or as a demosaiced
+//! LinearRaw DNG (#279: Apple ProRAW, film scans), and develops them at
 //! as-shot white balance into [`image_domain::WorkingLinearRgb`]. Every public
 //! type here is project-owned; `rawler`'s own types never cross this crate's
 //! boundary.
@@ -17,8 +18,9 @@
 //!     bit-identical to the same crop of the whole-frame develop, from the
 //!     rectangle plus a declared demosaic margin ([`CfaLayout::demosaic_margin`]);
 //!   - [`MosaicSource::bin`] and [`MosaicSource::bin_region`]: binned levels
-//!     (Bayer k = 2/4 with a bilinear-registered kernel, X-Trans k = 3/6) with
-//!     a per-channel [`ClipMask`], for fit and overview zoom levels.
+//!     (Bayer k = 2/4 with a bilinear-registered kernel, X-Trans k = 3/6,
+//!     LinearRaw k = 2/4 box means) with a per-channel [`ClipMask`], for fit
+//!     and overview zoom levels.
 //!
 //! How far each camera is supported is its [`SupportTier`]: validated
 //! bodies ([`VALIDATED_BODIES`]), others that open, and files refused with a
@@ -35,10 +37,12 @@ mod crw;
 mod decoder;
 mod details;
 mod developer;
+mod dng;
 mod dynamic_range;
 mod highlights;
 mod inspect;
 mod lens;
+mod linear;
 mod maker;
 mod metadata;
 mod mosaic;

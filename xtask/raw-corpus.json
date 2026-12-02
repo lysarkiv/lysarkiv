@@ -191,8 +191,7 @@
       "size": 29195592,
       "sha256": "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2",
       "license": "CC0 1.0",
-      "expect": "unsupported",
-      "reason": "LinearRaw"
+      "expect": "opens"
     },
     {
       "maker": "Apple",
@@ -201,8 +200,7 @@
       "size": 7923431,
       "sha256": "c9c27aaa6c762750ed0ddfcb816c991447464c73a750901158c7a9ced6e53f9e",
       "license": "CC0 1.0",
-      "expect": "unsupported",
-      "reason": "LinearRaw"
+      "expect": "opens"
     },
     {
       "maker": "Apple",
@@ -211,8 +209,8 @@
       "size": 10218436,
       "sha256": "5a65e5bf3d68e336e1ea98a2ee0828c7e9c0805d03f8c6aea7c8f9c070e79b03",
       "license": "CC0 1.0",
-      "expect": "unsupported",
-      "reason": "LinearRaw"
+      "expect": "opens",
+      "preview": false
     }
   ]
 }
