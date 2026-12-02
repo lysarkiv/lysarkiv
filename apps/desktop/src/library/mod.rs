@@ -2185,6 +2185,13 @@ impl LibraryController {
         self.looks.thumbnail(photo)
     }
 
+    /// What `photo`'s tile shows, for `ui.inspect`: its look ("embedded",
+    /// "developed" or "pending", `None` without one) and whether that image
+    /// is on screen (#291).
+    pub fn tile_look(&self, photo: &LibraryPhoto) -> (Option<&'static str>, bool) {
+        (self.looks.kind(photo), self.looks.has_current_image(photo))
+    }
+
     /// Developed thumbnails rendered (not read from the cache) so far.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn developed_count(&self) -> usize {
@@ -3363,9 +3370,12 @@ fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileS
         IndexState::Failed => (TileState::Failed, "Could not read this file"),
         IndexState::Pending => (TileState::Pending, "Indexing…"),
         IndexState::Indexed if has_image => (TileState::Ready, ""),
-        IndexState::Indexed if unreadable || photo.thumbnail.is_none() => {
-            (TileState::Ready, "No preview")
+        IndexState::Indexed if unreadable => (TileState::Ready, "No preview"),
+        // No embedded preview: its developed look is on its way (#291).
+        IndexState::Indexed if photo.thumbnail.is_none() && photo.fingerprint.is_some() => {
+            (TileState::Ready, "Developing…")
         }
+        IndexState::Indexed if photo.thumbnail.is_none() => (TileState::Ready, "No preview"),
         IndexState::Indexed => (TileState::Ready, ""),
     }
 }

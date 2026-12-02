@@ -14,7 +14,9 @@ use catalog_sqlite::{
     Availability, CollectionId, IndexState, LibraryPhoto, OfflineMark, PhotoId, PreviewPolicy,
     ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
 };
-use library_index::{OfflineStatus, PassActivity, PolicyCost, VolumePreviewStatus};
+use library_index::{
+    OfflineStatus, PassActivity, PolicyCost, VolumePreviewStatus, photo_develops_without_preview,
+};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -284,6 +286,12 @@ impl LibraryController {
                 OfflineShows::Lightroom
             }
             None if photo.thumbnail.is_some() => OfflineShows::Thumbnail,
+            // Its developed thumbnail, when one was made (#291).
+            None if photo_develops_without_preview(photo)
+                && self.looks.has_current_image(photo) =>
+            {
+                OfflineShows::Thumbnail
+            }
             None => OfflineShows::Nothing,
         })
     }

@@ -37,7 +37,7 @@ use develop_settings::{DevelopSettings, RenderKey};
 use image_domain::Geometry;
 use library_index::{
     DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, developed_key_at,
-    photo_camera, render_developed_at, shows_develop_edits,
+    developed_look, photo_camera, photo_develops_without_preview, render_developed_at,
 };
 use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, StandinStore, load_standin_from};
 use render_core::{RenderControl, RenderError};
@@ -1065,13 +1065,14 @@ impl LibraryController {
     /// How `id` looks now and where it is read from.
     fn survey_source(&self, photo: &LibraryPhoto) -> Source {
         let settings = self.looks.settings(&photo.id);
-        match (settings, &photo.fingerprint) {
-            (Some(settings), Some(fingerprint)) if shows_develop_edits(settings) => {
-                Source::Developed {
-                    settings: settings.clone(),
-                    fingerprint: fingerprint.clone(),
-                }
-            }
+        let developed = developed_look(settings, photo_develops_without_preview(photo));
+        match (developed, &photo.fingerprint) {
+            // A photo with no embedded preview is developed even unedited
+            // (#291).
+            (Some(developed), Some(fingerprint)) => Source::Developed {
+                settings: developed,
+                fingerprint: fingerprint.clone(),
+            },
             _ => {
                 let settings = settings.cloned().unwrap_or_default();
                 Source::Embedded {

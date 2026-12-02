@@ -6297,7 +6297,9 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
-    wait_for_grid(&mut ui, &library, 8);
+    // Every tile shows a picture: the ProRAW DNG, which has no embedded
+    // preview, its developed look (#291).
+    wait_for_grid(&mut ui, &library, 9);
     let photos: Vec<catalog_sqlite::LibraryPhoto> =
         library.borrow().photos().into_iter().cloned().collect();
     let formats: Vec<&str> = photos.iter().map(|photo| photo.format.as_str()).collect();
@@ -6337,6 +6339,13 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
             "{}",
             photo.file_name
         );
+        let (look, shown) = library.borrow().tile_look(photo);
+        let expected = if embeds_preview {
+            "embedded"
+        } else {
+            "developed"
+        };
+        assert_eq!((look, shown), (Some(expected), true), "{}", photo.file_name);
     }
     for photo in photos.iter().filter(|photo| photo.format == "nef") {
         assert_eq!(

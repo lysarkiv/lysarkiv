@@ -1,6 +1,8 @@
 //! What each tile shows (#87, #108): a photo's *look* is its embedded
 //! thumbnail framed by its geometry, or, once its develop settings change
-//! more than the framing, its developed thumbnail.
+//! more than the framing, its developed thumbnail. A photo that has no
+//! embedded thumbnail but can be developed shows its developed thumbnail
+//! even unedited (#291).
 //!
 //! [`Looks`] keeps the decoded images (an LRU shared by the grid, the
 //! filmstrip and Develop's stand-ins), each photo's committed settings, and
@@ -18,7 +20,9 @@ use std::time::Instant;
 
 use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId};
 use develop_settings::{DevelopSettings, RenderKey};
-use library_index::{developed_entry, developed_key, photo_camera, shows_develop_edits};
+use library_index::{
+    developed_entry, developed_key, developed_look, photo_camera, photo_develops_without_preview,
+};
 use raw_loader::MosaicSource;
 
 use super::developed::{DevelopedRenderer, RenderJob};
@@ -122,10 +126,11 @@ impl Looks {
     }
 
     fn look(&self, photo: &LibraryPhoto) -> Option<Look> {
-        let settings = self.settings.get(&photo.id);
-        if let (Some(settings), Some(fingerprint)) = (settings, &photo.fingerprint)
-            && shows_develop_edits(settings)
-        {
+        let settings = developed_look(
+            self.settings.get(&photo.id),
+            photo_develops_without_preview(photo),
+        );
+        if let (Some(settings), Some(fingerprint)) = (settings, &photo.fingerprint) {
             let camera = photo_camera(photo.metadata.as_ref());
             let Some(render_key) = settings.settled_render_key_for(camera.as_deref()) else {
                 return Some(Look::Pending {
@@ -135,7 +140,7 @@ impl Looks {
             let key = developed_key(&photo.id, fingerprint, &render_key);
             return Some(Look::Developed {
                 entry: developed_entry(&key, fingerprint, &render_key),
-                settings: Box::new(settings.clone()),
+                settings: Box::new(settings),
                 render_key,
                 camera,
             });
@@ -157,6 +162,21 @@ impl Looks {
     /// The key of the image `photo` should show now.
     pub fn current_key(&self, photo: &LibraryPhoto) -> Option<String> {
         self.look(photo).map(|look| look.key())
+    }
+
+    /// The kind of `photo`'s look: "embedded", "developed" or "pending".
+    pub fn kind(&self, photo: &LibraryPhoto) -> Option<&'static str> {
+        self.look(photo).map(|look| match look {
+            Look::Embedded { .. } => "embedded",
+            Look::Developed { .. } => "developed",
+            Look::Pending { .. } => "pending",
+        })
+    }
+
+    /// Whether the image `photo` should show now is decoded (or rendered).
+    pub fn has_current_image(&self, photo: &LibraryPhoto) -> bool {
+        self.current_key(photo)
+            .is_some_and(|key| self.images.contains(&key))
     }
 
     /// Whether `photo`'s developed thumbnail waits to be rendered: it shows
@@ -419,6 +439,80 @@ mod tests {
     use catalog_sqlite::IndexState;
 
     use super::*;
+
+    fn settled(looks: &Looks, photo: &LibraryPhoto) -> Option<Look> {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match looks.look(photo) {
+                Some(Look::Pending { .. }) => {}
+                other => return other,
+            }
+            assert!(Instant::now() < deadline, "never settled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A photo the indexer read but whose file has no embedded preview
+    /// shows its developed look even unedited (#291): the defaults, keyed
+    /// like an edit's (so a new process version renders it again). A photo
+    /// with a thumbnail keeps it, and an unsupported or pending one is never
+    /// developed.
+    #[test]
+    fn a_photo_without_an_embedded_preview_is_developed_unedited() {
+        let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
+        photo.fingerprint = Some("fp".into());
+        let looks = Looks::new(8);
+        let Some(look @ Look::Developed { .. }) = settled(&looks, &photo) else {
+            panic!("{:?}", looks.look(&photo));
+        };
+        assert_eq!(looks.kind(&photo), Some("developed"));
+        let Look::Developed {
+            settings,
+            render_key,
+            camera,
+            ..
+        } = &look
+        else {
+            unreachable!()
+        };
+        assert_eq!(**settings, DevelopSettings::default());
+        let expected = DevelopSettings::default().resolved_render_key_for(camera.as_deref());
+        assert_eq!(*render_key, expected);
+        assert_eq!(
+            look.key(),
+            image_key(
+                &developed_entry(&developed_key(&photo.id, "fp", &expected), "fp", &expected),
+                None
+            )
+        );
+
+        // Framing alone is rendered too: there is no preview to frame.
+        let mut looks = Looks::new(8);
+        let mut framed = DevelopSettings::default();
+        framed.adjustments.geometry.quarter_turns = 1;
+        looks.set_settings(&photo.id, framed);
+        let turned = settled(&looks, &photo).expect("a look");
+        assert!(matches!(turned, Look::Developed { .. }));
+        assert_ne!(turned.key(), look.key());
+
+        let mut with_thumbnail = photo.clone();
+        with_thumbnail.thumbnail = Some(developed_entry("t", "fp", &expected));
+        with_thumbnail.thumbnail.as_mut().unwrap().origin = catalog_sqlite::PreviewOrigin::Embedded;
+        assert_eq!(Looks::new(8).kind(&with_thumbnail), Some("embedded"));
+
+        for state in [
+            IndexState::Unsupported,
+            IndexState::Pending,
+            IndexState::Failed,
+        ] {
+            let mut other = photo.clone();
+            other.index_state = state;
+            assert_eq!(Looks::new(8).kind(&other), None, "{state:?}");
+        }
+        let mut opened = photo.clone();
+        opened.fingerprint = None;
+        assert_eq!(Looks::new(8).kind(&opened), None, "not seen by a scan");
+    }
 
     /// A tile's key (#254) waits for the photo's camera profile to settle,
     /// then names the file its own camera resolves to, and so does the job

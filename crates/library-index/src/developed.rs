@@ -6,7 +6,11 @@
 //!   other than geometry differs from the defaults. Unedited photos, photos
 //!   reset to the defaults and geometry-only edits keep the embedded-preview
 //!   thumbnail (framed by the decode workers, #87), which costs nothing to
-//!   make and is byte for byte what it was.
+//!   make and is byte for byte what it was. A photo the indexer read
+//!   ([`IndexState::Indexed`]: Validated or Opens) but whose file has no
+//!   embedded preview it could use has no such thumbnail, so it shows its
+//!   developed look even unedited ([`develops_without_preview`], #291):
+//!   the defaults, rendered the same way, never at index time.
 //! - **How.** [`render_developed`] is a real render through render-core at
 //!   [`THUMBNAIL_LONG_EDGE`] from the coarsest binned level that still has a
 //!   block per output pixel ([`SourceScale::Binned`]). Every stage runs as
@@ -24,7 +28,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use catalog_sqlite::{CacheEntry, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin, Storage};
+use catalog_sqlite::{
+    CacheEntry, IndexState, LibraryPhoto, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
+    Storage,
+};
 use develop_settings::{Adjustments, DevelopSettings, Geometry, RenderKey};
 use image::RgbImage;
 use image::codecs::jpeg::JpegEncoder;
@@ -55,6 +62,42 @@ pub fn shows_develop_edits(settings: &DevelopSettings) -> bool {
         ..settings.adjustments.clone()
     };
     adjustments != Adjustments::default()
+}
+
+/// Whether a photo shows its developed look even with no develop edits
+/// (#291): it was indexed, so it can be developed (Validated or Opens), but
+/// it has no thumbnail, because its file has no embedded preview the
+/// indexer could use (for example Apple's ProRAW DNGs and film scanners'
+/// LinearRaw DNGs). Unsupported files only ever show their embedded
+/// preview (#282); a photo with a thumbnail (embedded or Lightroom's) is
+/// never developed for want of one.
+pub fn develops_without_preview(indexed: bool, thumbnail: Option<&CacheEntry>) -> bool {
+    indexed && thumbnail.is_none()
+}
+
+/// [`develops_without_preview`] of a library photo.
+pub fn photo_develops_without_preview(photo: &LibraryPhoto) -> bool {
+    develops_without_preview(
+        photo.index_state == IndexState::Indexed,
+        photo.thumbnail.as_ref(),
+    )
+}
+
+/// The settings a photo's look is developed with, or `None` when it shows
+/// its embedded preview: its committed `settings` when they change its look
+/// ([`shows_develop_edits`]), else the defaults (or its geometry-only
+/// settings) when it has no preview ([`develops_without_preview`]).
+pub fn developed_look(
+    settings: Option<&DevelopSettings>,
+    without_preview: bool,
+) -> Option<DevelopSettings> {
+    match settings {
+        Some(settings) if without_preview || shows_develop_edits(settings) => {
+            Some(settings.clone())
+        }
+        None if without_preview => Some(DevelopSettings::default()),
+        _ => None,
+    }
 }
 
 /// The camera of a photo with `metadata` as camera profiles name it

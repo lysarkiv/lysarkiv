@@ -194,7 +194,9 @@
 //!    validated K10D says nothing; an iPhone 16 Pro Max ProRAW DNG
 //!    (LinearRaw, #279) is at the Opens tier too and develops with its own
 //!    BaselineExposure, and from process 14 its ProfileGainTableMap and
-//!    embedded profile (#284; `03-tiers-proraw-*.png`); a film scan saved as NEF,
+//!    embedded profile (#284; `03-tiers-proraw-*.png`), and with no
+//!    embedded preview its grid tile shows its developed look (#291); a
+//!    film scan saved as NEF,
 //!    unsupported, shows its picture marked UNSUPPORTED in the grid and
 //!    read-only in Develop and the Loupe (`03-tiers-unsupported-*.png`,
 //!    #282; `--only tiers` runs this alone);
@@ -3257,6 +3259,35 @@ fn link_fixtures(
     Ok(folder.canonicalize()?)
 }
 
+/// The ProRAW's grid tile (#291): the file has no embedded preview, so its
+/// tile shows its developed look, rendered in the background, instead of
+/// "No preview" (`03-tiers-proraw-grid.png`).
+fn developed_tile(client: &mut Client, file: &str) -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    loop {
+        let current = client.call("ui.inspect", json!({}))?["library"]["current"].clone();
+        if current["file"] == file && current["tile"]["shown"] == true {
+            eprintln!(
+                "tiers: {file}: thumbnail {}, tile {} after {} ms",
+                current["thumbnail"],
+                current["tile"],
+                started.elapsed().as_millis()
+            );
+            check(
+                current["thumbnail"].is_null() && current["tile"]["look"] == "developed",
+                &format!("{file} has no embedded preview and its tile shows its developed look"),
+            )?;
+            break;
+        }
+        if started.elapsed() > Duration::from_millis(SETTLE_TIMEOUT_MS) {
+            return Err(format!("{file}'s tile never showed a picture: {current}").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    client.screenshot("03-tiers-proraw-grid")?;
+    Ok(())
+}
+
 /// The fixtures [`support_tiers`] opens (#275): a camera at each tier that
 /// develops, by the tier it is at, and an Apple ProRAW LinearRaw DNG (#279).
 const TIER_FIXTURES: [(&str, &str); 4] = [
@@ -3329,7 +3360,8 @@ fn unsupported_scan(client: &mut Client) -> Result<(), Box<dyn Error>> {
 /// K10D's PEF. An iPhone 16 Pro Max ProRAW DNG, demosaiced (LinearRaw), is
 /// at the Opens tier too (`03-tiers-proraw-info.png`) and develops with its
 /// own `BaselineExposure` applied, −1.26 EV (`03-tiers-proraw-develop.png`,
-/// #279). A synthetic floating-point DNG, an HDR merge, opens there too
+/// #279). It has no embedded preview, so its grid tile shows its developed
+/// look (`03-tiers-proraw-grid.png`, #291). A synthetic floating-point DNG, an HDR merge, opens there too
 /// and develops (`03-tiers-hdr-develop.png`), its highlights past white
 /// unclipped at −2 EV (`03-tiers-hdr-develop-minus-2ev.png`, #285).
 /// The folder the demo had open is opened again, with the photo and view it
@@ -3479,6 +3511,9 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
         } else {
             continue;
         };
+        if file.ends_with(".dng") {
+            developed_tile(client, &file)?;
+        }
         client.screenshot(&format!("{shots}-info"))?;
         client.check_labelled(&format!("the Info panel of a camera at the {tier} tier"))?;
         client.execute("library.open", json!({}))?;

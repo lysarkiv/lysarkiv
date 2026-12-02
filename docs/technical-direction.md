@@ -6188,6 +6188,23 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
   framed by the decode workers (#87), which costs nothing to make and is
   byte for byte what it was. An offline photo, or one whose render fails,
   falls back to the framed embedded thumbnail.
+- **No embedded preview (#291).** A photo the indexer read (Validated or
+  Opens) whose file has no embedded preview it could use, such as Apple's
+  ProRAW DNGs and the film scanners' LinearRaw DNGs, has no embedded
+  thumbnail, so `library_index::develops_without_preview` makes it
+  *developed* even unedited: `developed_look` gives its committed settings
+  (geometry alone included, as there is no preview to frame) or the
+  defaults. Nothing changes at index time: the tile asks for it when shown,
+  like an edited photo's, through the two render threads below, and it is
+  keyed by the render key, so a new process version (or camera profile)
+  renders it again. Its offline preview (`WantedPreview`) is developed the
+  same way, the pass moves its developed thumbnail to the durable store
+  with the others and keeps it, and offline without a preview it stands in
+  as the thumbnail (`OfflinePreviews::offline_thumbnail`). The tile says
+  *Developing…* until it is rendered and *No preview* only when the render
+  fails. Unsupported files only ever show an embedded preview (#282), and
+  a photo with a thumbnail, embedded or Lightroom's, is never developed for
+  want of one.
 - **Exact, not approximated.** A developed thumbnail is a real render
   through render-core: `library_index::render_developed` asks for a
   512 px long edge (`THUMBNAIL_LONG_EDGE`) with
@@ -6716,9 +6733,11 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    (`03-tiers-opens-develop.png`, `03-tiers-validated-cr2-develop.png`);
    an iPhone 16 Pro Max ProRAW DNG (LinearRaw, #279) is at the Opens tier
    too and develops with its own BaselineExposure, −1.26 EV
-   (`03-tiers-proraw-info.png`, `03-tiers-proraw-develop.png`), and so
-   does a synthetic floating-point DNG, as an HDR merge saves one
-   (`03-tiers-hdr-develop.png`), its values past white unclipped at −2 EV
+   (`03-tiers-proraw-info.png`, `03-tiers-proraw-develop.png`), and,
+   having no embedded preview, its grid tile shows its developed look
+   rather than *No preview* (`03-tiers-proraw-grid.png`, #291); a
+   synthetic floating-point DNG, as an HDR merge saves one, opens at
+   the Opens tier too and develops (`03-tiers-hdr-develop.png`), its values past white unclipped at −2 EV
    (`03-tiers-hdr-develop-minus-2ev.png`, #285);
    then it reopens the demo folder (#275). `--only tiers` runs this step
    alone.
