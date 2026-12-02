@@ -555,6 +555,10 @@ fn make((store, standins): Stores<'_>, job: &Job, cancel: &AtomicBool) -> Outcom
     }
 }
 
+/// Survey's tiles are what the user is looking at, so their renders from
+/// the file take their turn as tiles on screen do (#291 review), not as
+/// background work.
+const SURVEY_RENDER_PRIORITY: RenderPriority = RenderPriority::Interactive;
 /// Renders `settings` at `job`'s size through #108's path, read from and
 /// written to the developed thumbnail cache when the file has a
 /// fingerprint.
@@ -590,7 +594,7 @@ fn render(
         source,
         settings,
         job.bucket,
-        RenderPriority::Background,
+        SURVEY_RENDER_PRIORITY,
         &control,
     ) {
         Ok(image) => image,
@@ -1325,6 +1329,16 @@ impl LibraryController {
 
 #[cfg(test)]
 mod tests {
+    /// Survey decodes as many files at once as the grid does, and never
+    /// waits behind the offline previews' pass.
+    #[test]
+    fn survey_renders_take_their_turn_as_tiles_on_screen() {
+        assert_eq!(
+            super::SURVEY_RENDER_PRIORITY,
+            library_index::RenderPriority::Interactive
+        );
+    }
+
     use super::*;
 
     /// A decode that cannot be interrupted (#234): dropping the loader

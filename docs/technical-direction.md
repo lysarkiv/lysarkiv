@@ -6227,10 +6227,11 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
     RAW, up to about a gigabyte for a very large scan's reduced read
     (#285). At most `FILE_RENDERS` (2) such renders run at once across the
     grid's renderer, Survey's tiles and the offline pass; a render from an
-    already decoded source does not count. Survey and the offline pass are
-    background work (`RenderPriority::Background`): they hold at most one
-    of the two, and wait while a grid or filmstrip tile waits, so they
-    never starve the tiles on screen. One stuck on a network volume that
+    already decoded source does not count. The offline pass is background
+    work (`RenderPriority::Background`): it holds at most one of the two,
+    and waits while a grid, filmstrip or Survey tile waits, so it never
+    starves the tiles on screen; Survey's tiles are on screen
+    (`RenderPriority::Interactive`). One stuck on a network volume that
     stopped answering still holds its permit until it gives up (#234). A job for the photo open in
     Develop or the Loupe waits (up to 5 s) for the mosaic Develop is
     decoding and renders from it, rather than decoding the file again.

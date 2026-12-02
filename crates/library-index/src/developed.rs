@@ -189,10 +189,11 @@ pub enum DevelopedSource<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderPriority {
     /// A tile the user is looking at: the grid's and the filmstrip's
-    /// thumbnails. Served before any background render that waits.
+    /// thumbnails, and Survey's tiles. Served before any background render
+    /// that waits.
     Interactive,
-    /// Work the user is not waiting on: the offline previews' pass and
-    /// Survey's tiles. Holds at most [`BACKGROUND_FILE_RENDERS`] at once.
+    /// Work the user is not waiting on: the offline previews' pass. Holds
+    /// at most [`BACKGROUND_FILE_RENDERS`] at once.
     Background,
 }
 
@@ -1013,43 +1014,57 @@ mod tests {
         let offline = renders.acquire(Background, None).unwrap();
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let survey = scope.spawn(|| renders.acquire(Background, Some(&cancel)).is_ok());
+            let waiting = scope.spawn(|| renders.acquire(Background, Some(&cancel)).is_ok());
             std::thread::sleep(Duration::from_millis(100));
-            assert!(!survey.is_finished(), "at most one background render");
+            assert!(!waiting.is_finished(), "at most one background render");
             let tile = renders
                 .acquire(Interactive, None)
                 .expect("the other is free");
             cancel.store(true, Ordering::Relaxed);
-            assert!(!survey.join().unwrap());
+            assert!(!waiting.join().unwrap());
             drop(tile);
         });
         drop(offline);
 
         // Both permits busy, a tile and a background render waiting: the
-        // tile is served first, the background one only after it.
+        // tile is served first, the background one only after it. Each step
+        // waits for the state it needs rather than for time to pass.
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "never {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
         let first = renders.acquire(Interactive, None).unwrap();
         let second = renders.acquire(Interactive, None).unwrap();
         let order = Mutex::new(Vec::new());
+        let release = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let order = &order;
-            let renders = &renders;
+            let (order, renders, release) = (&order, &renders, &release);
             scope.spawn(move || {
                 let permit = renders.acquire(Background, None).unwrap();
                 order.lock().unwrap().push("background");
                 drop(permit);
             });
-            std::thread::sleep(Duration::from_millis(50));
             scope.spawn(move || {
                 let permit = renders.acquire(Interactive, None).unwrap();
                 order.lock().unwrap().push("tile");
-                std::thread::sleep(Duration::from_millis(100));
+                while !release.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 drop(permit);
             });
-            std::thread::sleep(Duration::from_millis(50));
+            until("waiting", &|| renders.lock().waiting == 1);
             drop(first);
-            std::thread::sleep(Duration::from_millis(50));
+            until("served", &|| !order.lock().unwrap().is_empty());
             assert_eq!(*order.lock().unwrap(), ["tile"], "the tile goes first");
+            // The background render waits for a permit, not for time.
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(*order.lock().unwrap(), ["tile"], "both permits held");
             drop(second);
+            until("served", &|| order.lock().unwrap().len() == 2);
+            release.store(true, Ordering::Relaxed);
         });
         assert_eq!(*order.lock().unwrap(), ["tile", "background"]);
         assert_eq!(renders.lock().running, 0);
