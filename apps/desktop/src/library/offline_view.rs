@@ -287,26 +287,40 @@ impl LibraryController {
             }
             None if photo.thumbnail.is_some() => OfflineShows::Thumbnail,
             // Its developed thumbnail, when one was made (#291).
-            None if photo_develops_without_preview(photo)
-                && self.looks.has_current_image(photo) =>
-            {
+            None if photo_develops_without_preview(photo) && self.stores_developed(photo) => {
                 OfflineShows::Thumbnail
             }
             None => OfflineShows::Nothing,
         })
     }
 
+    /// Whether the store has a developed thumbnail `photo` can show: the
+    /// one for its settings now, else the last one made for it, as the
+    /// grid and the Loupe's stand-in find it (#291 review).
+    fn stores_developed(&self, photo: &LibraryPhoto) -> bool {
+        let Some(index) = self.index.as_ref() else {
+            return false;
+        };
+        index
+            .thumbnails()
+            .stored_developed(&photo.id, self.looks.developed_entry(photo).as_ref())
+            .is_some()
+    }
+
     /// The grid tile's badge: ◌ while away with only a thumbnail, ↻ while
-    /// settings applied away are not in its preview or thumbnail yet.
+    /// settings applied away are not in its preview or thumbnail yet. An
+    /// unedited photo developed for want of an embedded preview (#291) has
+    /// no edits pending: ◌.
     pub(super) fn offline_badge(&self, photo: &LibraryPhoto) -> &'static str {
         if photo.availability != Availability::Offline {
             return "";
         }
+        let edits_pending = self.looks.waiting(photo) && self.looks.has_develop_edits(&photo.id);
         match self.stored_preview(&photo.id) {
             Some(true) => "↻",
-            Some(false) if self.looks.waiting(photo) => "↻",
+            Some(false) if edits_pending => "↻",
             Some(false) => "",
-            None if self.looks.waiting(photo) => "↻",
+            None if edits_pending => "↻",
             None => "◌",
         }
     }

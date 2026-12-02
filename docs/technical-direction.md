@@ -6205,6 +6205,26 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
   fails. Unsupported files only ever show an embedded preview (#282), and
   a photo with a thumbnail, embedded or Lightroom's, is never developed for
   want of one.
+  - *Its last look.* With no embedded thumbnail to fall back on, a change
+    of key (its settings, synced or edited away, a new process version or
+    camera profile) would leave it blank while its volume is away. So the
+    renderer records the key of each such photo's developed thumbnail it
+    makes or reads (`ThumbnailStore::remember_developed`, a small file
+    beside the thumbnails, in the durable store when there is one, as the
+    render threads have no catalog connection). When the current key's file
+    is missing, the decode worker sends the last one back with the miss and
+    the tile shows it meanwhile; the Loupe's stand-in and Info's
+    *Thumbnail only* use the same lookup (`ThumbnailStore::stored_developed`);
+    and the pass's step 1 keeps the old durable file while the volume is
+    away and the new one is not made, deleting it once it is. The offline
+    badge stays ◌ for such a photo unless it has develop edits (↻).
+  - *Memory.* A developed thumbnail rendered from the file holds a decoded
+    RAW, up to about a gigabyte for a very large scan's reduced read
+    (#285). At most `FILE_RENDERS` (2) such renders run at once across the
+    grid's renderer, Survey's tiles and the offline pass; a render from an
+    already decoded source does not count. A job for the photo open in
+    Develop or the Loupe waits (up to 5 s) for the mosaic Develop is
+    decoding and renders from it, rather than decoding the file again.
 - **Exact, not approximated.** A developed thumbnail is a real render
   through render-core: `library_index::render_developed` asks for a
   512 px long edge (`THUMBNAIL_LONG_EDGE`) with

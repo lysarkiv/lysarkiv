@@ -1332,6 +1332,9 @@ impl LibraryController {
         settings: DevelopSettings,
         mosaic: Option<Arc<raw_loader::MosaicSource>>,
     ) {
+        if let (Some(mosaic), Some(renderer)) = (&mosaic, &self.renderer) {
+            renderer.develop_decoded(photo, mosaic);
+        }
         if !self.looks.set_settings(photo, settings) {
             return;
         }
@@ -2029,9 +2032,27 @@ impl LibraryController {
             }
             self.shown_large(id.as_ref());
         }
+        if let Some(renderer) = &self.renderer {
+            renderer.set_develop_photo(id.clone());
+        }
         self.develop_photo = id;
         self.reveal_in_strip();
         self.update_ui();
+    }
+
+    /// Develop decoded the photo at `path`, the one open in it: its
+    /// developed thumbnail renders from `mosaic` rather than decoding the
+    /// file a second time (#291 review).
+    pub fn develop_decoded(&mut self, path: &Path, mosaic: &Arc<raw_loader::MosaicSource>) {
+        let (Some(renderer), Some(photo)) = (
+            &self.renderer,
+            self.develop_photo.as_ref().and_then(|id| self.photo(id)),
+        ) else {
+            return;
+        };
+        if photo.path == path {
+            renderer.develop_decoded(&photo.id, mosaic);
+        }
     }
 
     fn reveal_in_strip(&mut self) {

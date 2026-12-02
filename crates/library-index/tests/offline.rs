@@ -616,3 +616,83 @@ fn a_photo_without_an_embedded_preview_is_developed_offline_too() {
     assert_eq!(entry.origin, PreviewOrigin::Developed);
     assert_eq!((pixels.width, pixels.height), image.dimensions());
 }
+
+/// The look of a photo with no embedded preview changes while its share is
+/// away (here its settings, as a sync or a process update would): the new
+/// developed thumbnail cannot be made, so its last one stays in the durable
+/// store and stands in (#291 review), until the new one is made.
+#[test]
+fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
+    let setup = Setup::with_fixtures("unpreviewed-away", &["apple-iphone-16-pro-max-proraw.dng"]);
+    let photo = &setup.photos[0];
+    let fingerprint = photo.fingerprint.clone().expect("fingerprint");
+    let camera = library_index::photo_camera(photo.metadata.as_ref());
+    let develop = |settings: &DevelopSettings| {
+        let render_key = settings.resolved_render_key_for(camera.as_deref());
+        let key = library_index::developed_key(&photo.id, &fingerprint, &render_key);
+        let image = library_index::render_developed(
+            library_index::DevelopedSource::File(&photo.path),
+            settings,
+            &render_core::RenderControl::default(),
+        )
+        .expect("develops");
+        // What the grid's renderer does.
+        setup.store.write_developed(&key, &image).unwrap();
+        let entry = library_index::developed_entry(&key, &fingerprint, &render_key);
+        setup.store.remember_developed(&photo.id, &entry).unwrap();
+        (key, image)
+    };
+    let (old, image) = develop(&DevelopSettings::default());
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::Viewed);
+    settle(&previews);
+    let durable = |key: &str| setup.store.developed_path_in(Storage::Durable, key);
+    assert!(durable(&old).is_file(), "moved to the durable store");
+
+    setup.unplug();
+    let mut edited = DevelopSettings::default();
+    edited.adjustments.light.exposure_ev = 0.5;
+    EditCatalog::open(&setup.catalog())
+        .unwrap()
+        .save(
+            &photo.id,
+            &EditDocument::new(edited.clone(), EditHistory::new(50)),
+        )
+        .unwrap();
+    settle(&previews);
+    assert!(
+        durable(&old).is_file(),
+        "kept while the new one is not made"
+    );
+    let (_, entry, pixels) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the last developed thumbnail stands in");
+    assert_eq!(entry.origin, PreviewOrigin::Developed);
+    assert_eq!(entry.cache_key, old);
+    assert_eq!((pixels.width, pixels.height), image.dimensions());
+
+    // Its replacement made (the share back for a moment): the old one goes.
+    let away = setup.base.join("away");
+    let photo_away = away.join("2024").join(&photo.file_name);
+    let new = {
+        let render_key = edited.resolved_render_key_for(camera.as_deref());
+        let key = library_index::developed_key(&photo.id, &fingerprint, &render_key);
+        let image = library_index::render_developed(
+            library_index::DevelopedSource::File(&photo_away),
+            &edited,
+            &render_core::RenderControl::default(),
+        )
+        .expect("develops");
+        setup.store.write_developed(&key, &image).unwrap();
+        let entry = library_index::developed_entry(&key, &fingerprint, &render_key);
+        setup.store.remember_developed(&photo.id, &entry).unwrap();
+        key
+    };
+    settle(&previews);
+    assert!(durable(&new).is_file());
+    assert!(!durable(&old).is_file(), "replaced");
+    let (_, entry, _) = previews
+        .offline_thumbnail(&photo.path)
+        .expect("the new one stands in");
+    assert_eq!(entry.cache_key, new);
+}

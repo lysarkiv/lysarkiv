@@ -66,6 +66,8 @@ thumbnails developed with each photo's settings, cropped and rotated like
 the developed photo. A file with no embedded preview that the app can
 develop, such as an iPhone ProRAW DNG or a film scanner's DNG, shows
 **Developing…** and then a thumbnail developed with the default settings.
+While its drive or share is away it keeps the last thumbnail it showed,
+even if its settings change meanwhile.
 A RAF shot at an in-camera aspect such as 1:1 shows that crop until it is
 changed. The header shows the source and the photo
 count.

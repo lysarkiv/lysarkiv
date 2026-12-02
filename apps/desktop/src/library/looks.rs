@@ -22,6 +22,7 @@ use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId};
 use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
     developed_entry, developed_key, developed_look, photo_camera, photo_develops_without_preview,
+    shows_develop_edits,
 };
 use raw_loader::MosaicSource;
 
@@ -173,6 +174,21 @@ impl Looks {
         })
     }
 
+    /// The developed thumbnail `photo` should show now, when its look is
+    /// developed and its camera profile settled.
+    pub fn developed_entry(&self, photo: &LibraryPhoto) -> Option<CacheEntry> {
+        match self.look(photo)? {
+            Look::Developed { entry, .. } => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// Whether `photo`'s committed settings change its look
+    /// ([`shows_develop_edits`]).
+    pub fn has_develop_edits(&self, photo: &PhotoId) -> bool {
+        self.settings.get(photo).is_some_and(shows_develop_edits)
+    }
+
     /// Whether the image `photo` should show now is decoded (or rendered).
     pub fn has_current_image(&self, photo: &LibraryPhoto) -> bool {
         self.current_key(photo)
@@ -220,7 +236,11 @@ impl Looks {
                         renderer.request(render_job(photo, &look, &key, None));
                     }
                 } else if let Some(loader) = sources.loader {
-                    loader.request(photo.id.clone(), entry.clone(), None);
+                    if photo_develops_without_preview(photo) {
+                        loader.request_with_fallback(photo.id.clone(), entry.clone());
+                    } else {
+                        loader.request(photo.id.clone(), entry.clone(), None);
+                    }
                 }
             }
             Look::Developed { .. } => {}
@@ -278,6 +298,9 @@ impl Looks {
             }
             Err(_) if decoded.missing && decoded.key.starts_with(DEVELOPED_PREFIX) => {
                 self.render_missing(photo, &decoded.key, renderer);
+                if let (Some(photo), Some((key, pixels))) = (photo, decoded.fallback) {
+                    self.show_meanwhile(photo, key, slint::Image::from_rgba8(pixels));
+                }
                 true
             }
             Err(error) => {
@@ -344,6 +367,22 @@ impl Looks {
                 true
             }
         }
+    }
+
+    /// Shows `image`, `photo`'s last developed thumbnail, until its current
+    /// one is made, unless it shows something already: a photo with no
+    /// embedded preview whose look changed (its settings, process or
+    /// camera profile) has nothing else, and while its original is away
+    /// the current one cannot be made (#291 review).
+    fn show_meanwhile(&mut self, photo: &LibraryPhoto, key: String, image: slint::Image) {
+        let showing = self
+            .shown
+            .get(&photo.id)
+            .is_some_and(|shown| self.images.contains(shown));
+        if !showing {
+            self.shown.insert(photo.id.clone(), key.clone());
+        }
+        self.images.insert(key, image);
     }
 
     fn insert(&mut self, photo: Option<&LibraryPhoto>, key: String, image: slint::Image) {
@@ -431,6 +470,7 @@ fn render_job(
         not_before: eager_after.unwrap_or_else(Instant::now),
         eager: eager_after.is_some(),
         mosaic: None,
+        remember: photo_develops_without_preview(photo),
     }
 }
 
@@ -512,6 +552,40 @@ mod tests {
         let mut opened = photo.clone();
         opened.fingerprint = None;
         assert_eq!(Looks::new(8).kind(&opened), None, "not seen by a scan");
+    }
+
+    /// The look of a photo with no embedded preview changed while its
+    /// original is away (#291 review): its new developed thumbnail cannot
+    /// be made, so the last one, which the decode workers send back with
+    /// the miss, shows meanwhile; it has no edits pending, so no ↻.
+    #[test]
+    fn a_photo_without_an_embedded_preview_shows_its_last_look_while_away() {
+        let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
+        photo.fingerprint = Some("fp".into());
+        photo.availability = Availability::Offline;
+        let mut looks = Looks::new(8);
+        let key = settled(&looks, &photo).expect("a look").key();
+        let sources = Sources {
+            loader: None,
+            renderer: None,
+        };
+        let mut wanted = HashSet::new();
+        assert!(looks.fetch(&photo, &sources, &mut wanted).0.is_none());
+        let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(4, 3);
+        let decoded = Decoded {
+            photo: photo.id.clone(),
+            key: key.clone(),
+            pixels: Err("missing".into()),
+            missing: true,
+            fallback: Some((format!("{DEVELOPED_PREFIX}old"), pixels)),
+        };
+        assert!(looks.decoded(Some(&photo), decoded, None));
+        let (image, unreadable) = looks.fetch(&photo, &sources, &mut wanted);
+        assert!(!unreadable);
+        assert_eq!(image.expect("the last look").size().width, 4);
+        assert!(looks.waiting(&photo), "the current look is not made");
+        assert!(!looks.has_develop_edits(&photo.id), "but nothing is edited");
+        assert!(looks.thumbnail(&photo).is_some(), "Develop's stand-in");
     }
 
     /// A tile's key (#254) waits for the photo's camera profile to settle,

@@ -598,7 +598,9 @@ impl OfflinePreviews {
     /// read and it has no offline preview: what the Loupe shows as
     /// "Thumbnail only", with the entry it was read from. A photo with no
     /// embedded preview shows its developed thumbnail, when one was made
-    /// (#291). Reads the catalog, like [`Self::stored_view`].
+    /// (#291): the one for its settings now, else the last one made for it
+    /// ([`ThumbnailStore::stored_developed`]). Reads the catalog, like
+    /// [`Self::stored_view`].
     pub fn offline_thumbnail(
         &self,
         path: &Path,
@@ -632,7 +634,12 @@ impl OfflinePreviews {
                     let camera = photo_camera(photo.metadata.as_ref());
                     let render_key = settings.resolved_render_key_for(camera.as_deref());
                     let key = developed_key(&photo.id, fingerprint, &render_key);
-                    developed_entry(&key, fingerprint, &render_key)
+                    // Its settings, process or profile may have changed
+                    // while away: then the last one made stands in.
+                    self.store.stored_developed(
+                        &photo.id,
+                        Some(&developed_entry(&key, fingerprint, &render_key)),
+                    )?
                 }
                 None => return None,
             };
@@ -1180,7 +1187,9 @@ impl Pass {
 
     /// Step 1: thumbnails of offline-capable volumes go where
     /// [`ThumbnailKeeping`] says; durable developed thumbnails no photo
-    /// uses any more are deleted.
+    /// uses any more are deleted. The last developed thumbnail of a photo
+    /// with no embedded preview stays while its volume is away and its
+    /// current one is not made yet, and goes once that one is.
     fn move_thumbnails(
         &mut self,
         plans: &[Plan],
@@ -1249,16 +1258,29 @@ impl Pass {
                     settings.resolved_render_key_for(candidate_camera(candidate).as_deref());
                 let key = developed_key(&candidate.id, fingerprint, &render_key);
                 let store = &self.config.store;
+                let mut keys = vec![key];
+                // A photo with no embedded preview, away, whose new look
+                // is not made yet keeps its last one (#291 review): it is
+                // all it can show until its volume is back.
+                if plan.volume.state != VolumeState::Online
+                    && candidate_without_preview(candidate)
+                    && !store.contains_developed(&keys[0])
+                    && let Some(last) = store.last_developed(&candidate.id)
+                {
+                    keys.push(last.cache_key);
+                }
                 let (from, to) = match target {
                     Storage::Durable => (Storage::Cache, Storage::Durable),
                     Storage::Cache => (Storage::Durable, Storage::Cache),
                 };
-                if store.developed_path_in(from, &key).is_file()
-                    && store.move_developed(&key, from, to).is_ok()
-                {
-                    self.totals.moved_thumbnails += 1;
+                for key in keys {
+                    if store.developed_path_in(from, &key).is_file()
+                        && store.move_developed(&key, from, to).is_ok()
+                    {
+                        self.totals.moved_thumbnails += 1;
+                    }
+                    current.insert(key);
                 }
-                current.insert(key);
             }
         }
         if let Ok(stored) = self.config.store.developed_keys_in(Storage::Durable) {

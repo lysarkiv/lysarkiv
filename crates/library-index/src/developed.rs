@@ -21,12 +21,19 @@
 //!   adjustment) and [`DEVELOPED_THUMBNAIL_VERSION`]. The catalog does not
 //!   index them: a changed setting is a new key, a missing file is rendered
 //!   again, and [`ThumbnailStore::trim_developed`] keeps the directory within
-//!   a byte budget, oldest first. Reading a file marks it recently used.
+//!   a byte budget, oldest first. A photo with no embedded preview has its
+//!   last developed thumbnail's key recorded beside them
+//!   ([`ThumbnailStore::remember_developed`]), so it has something to show
+//!   while its new look cannot be made (#291 review).
+//! - **How many.** At most [`FILE_RENDERS`] renders decode their RAW at
+//!   once, wherever they run. Reading a file marks it recently used.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 use catalog_sqlite::{
     CacheEntry, IndexState, LibraryPhoto, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
@@ -185,7 +192,8 @@ pub fn render_developed(
 }
 
 /// [`render_developed`] at `long_edge` pixels, from the coarsest binned
-/// level that still has a block per output pixel.
+/// level that still has a block per output pixel. A render from the file
+/// waits for one of [`FILE_RENDERS`] first.
 pub fn render_developed_at(
     source: DevelopedSource<'_>,
     settings: &DevelopSettings,
@@ -198,6 +206,7 @@ pub fn render_developed_at(
     };
     let rendered = match source {
         DevelopedSource::File(path) => {
+            let _permit = FileRenders::acquire(control.cancel)?;
             render_core::render_scaled_with(path, &request, SourceScale::Binned, control)?
         }
         DevelopedSource::Decoded(source) => {
@@ -206,6 +215,63 @@ pub fn render_developed_at(
     };
     let (width, height) = (rendered.dimensions.width(), rendered.dimensions.height());
     Ok(RgbImage::from_raw(width, height, rendered.rgb).expect("a render fills its dimensions"))
+}
+
+/// How many developed renders may decode their RAW at once, across the
+/// grid's renderer, Survey's tiles and the offline previews' pass: each
+/// holds a decoded RAW (a very large scan's reduced read takes up to about
+/// a gigabyte, #285) while it renders. Renders from an already decoded
+/// source (the photo open in Develop) do not count.
+pub const FILE_RENDERS: usize = 2;
+
+/// The permits of [`FILE_RENDERS`].
+struct FileRenders {
+    running: Mutex<usize>,
+    freed: Condvar,
+}
+
+static FILE_RENDER_PERMITS: FileRenders = FileRenders {
+    running: Mutex::new(0),
+    freed: Condvar::new(),
+};
+
+/// Held while a render decodes and renders its RAW.
+struct FileRenderPermit;
+
+impl FileRenders {
+    /// Waits for a permit, checking `cancel` meanwhile.
+    fn acquire(cancel: Option<&AtomicBool>) -> Result<FileRenderPermit, RenderError> {
+        let permits = &FILE_RENDER_PERMITS;
+        let mut running = permits
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                return Err(RenderError::Cancelled);
+            }
+            if *running < FILE_RENDERS {
+                *running += 1;
+                return Ok(FileRenderPermit);
+            }
+            running = permits
+                .freed
+                .wait_timeout(running, Duration::from_millis(25))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for FileRenderPermit {
+    fn drop(&mut self) {
+        let permits = &FILE_RENDER_PERMITS;
+        *permits
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+        permits.freed.notify_one();
+    }
 }
 
 impl ThumbnailStore {
@@ -286,6 +352,76 @@ impl ThumbnailStore {
         Ok(encoded.len() as u64)
     }
 
+    /// Where the last developed thumbnail of `photo` is recorded: in the
+    /// durable store when there is one (a photo whose volume is away may
+    /// have nothing else to show), else in the cache.
+    fn last_developed_path(&self, photo: &PhotoId) -> PathBuf {
+        let name = hex(&Sha256::digest(photo.as_str().as_bytes()));
+        let shard = |range: std::ops::Range<usize>| name.get(range).unwrap_or("__").to_owned();
+        self.thumbnail_root(Storage::Durable)
+            .join("developed-last")
+            .join(shard(0..2))
+            .join(shard(2..4))
+            .join(format!("{name}.key"))
+    }
+
+    /// Records `entry`, a developed thumbnail of `photo` just made or read,
+    /// as the one it showed last, unless it is already (#291 review): what
+    /// [`Self::last_developed`] finds once its settings, its process or
+    /// its camera profile give it another key while its original is away.
+    pub fn remember_developed(&self, photo: &PhotoId, entry: &CacheEntry) -> io::Result<()> {
+        let path = self.last_developed_path(photo);
+        let record = format!(
+            "{}\n{}\n{}\n",
+            entry.cache_key,
+            entry.source_fingerprint,
+            entry.edit_revision.as_deref().unwrap_or("")
+        );
+        if fs::read_to_string(&path).is_ok_and(|stored| stored == record) {
+            return Ok(());
+        }
+        write_atomically(&path, record.as_bytes())
+    }
+
+    /// The developed thumbnail [`Self::remember_developed`] recorded for
+    /// `photo` last, when it is still stored.
+    pub fn last_developed(&self, photo: &PhotoId) -> Option<CacheEntry> {
+        let record = fs::read_to_string(self.last_developed_path(photo)).ok()?;
+        let mut lines = record.lines();
+        let key = lines.next().filter(|key| is_key(key))?;
+        let fingerprint = lines.next()?;
+        let revision = lines.next().filter(|revision| !revision.is_empty());
+        if !self.contains_developed(key) {
+            return None;
+        }
+        Some(CacheEntry {
+            kind: PreviewKind::Thumbnail,
+            storage: Storage::Cache,
+            cache_key: key.to_owned(),
+            pipeline_version: DEVELOPED_THUMBNAIL_VERSION,
+            origin: PreviewOrigin::Developed,
+            width: 0,
+            height: 0,
+            byte_size: 0,
+            source_fingerprint: fingerprint.to_owned(),
+            edit_revision: revision.map(str::to_owned),
+        })
+    }
+
+    /// The developed thumbnail `photo` can show: `current`, the one for its
+    /// settings now, when it is stored, else the last one made for it
+    /// ([`Self::last_developed`]).
+    pub fn stored_developed(
+        &self,
+        photo: &PhotoId,
+        current: Option<&CacheEntry>,
+    ) -> Option<CacheEntry> {
+        match current {
+            Some(current) if self.contains_developed(&current.cache_key) => Some(current.clone()),
+            _ => self.last_developed(photo),
+        }
+    }
+
     /// Deletes the least recently used developed thumbnails until the rest
     /// fit in `budget` bytes. Files that vanish meanwhile are ignored.
     pub fn trim_developed(&self, budget: u64) -> io::Result<Trimmed> {
@@ -319,6 +455,14 @@ impl ThumbnailStore {
 pub struct Trimmed {
     pub removed: usize,
     pub kept_bytes: u64,
+}
+
+/// Whether `key` looks like a cache key: 64 lowercase hex digits.
+fn is_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Every cached `.jpg` below `directory`: path, size and last use.
@@ -650,5 +794,75 @@ mod tests {
         assert_eq!(kept, [true, false, false, false, true, true]);
         assert_eq!(store.trim_developed(size * 3).unwrap().removed, 0);
         let _ = fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn the_last_developed_thumbnail_is_found_without_its_key() {
+        let workspace =
+            std::env::temp_dir().join(format!("pwl291-last-developed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&workspace);
+        let store =
+            ThumbnailStore::new(&workspace.join("cache")).with_durable(&workspace.join("store"));
+        let photo = PhotoId::from_catalog("photo-1");
+        let render_key = DevelopSettings::default().render_key();
+        let old = developed_entry(&developed_key(&photo, "fp", &render_key), "fp", &render_key);
+        assert_eq!(store.last_developed(&photo), None);
+        store.remember_developed(&photo, &old).unwrap();
+        assert_eq!(store.last_developed(&photo), None, "not stored");
+        store
+            .write_developed(&old.cache_key, &RgbImage::new(4, 3))
+            .unwrap();
+        assert_eq!(store.last_developed(&photo), Some(old.clone()));
+        let other = PhotoId::from_catalog("photo-2");
+        assert_eq!(store.last_developed(&other), None);
+
+        // A new look, not made yet: the last one stands in.
+        let mut edited = DevelopSettings::default();
+        edited.adjustments.light.exposure_ev = 1.0;
+        let new_key = edited.render_key();
+        let new = developed_entry(&developed_key(&photo, "fp", &new_key), "fp", &new_key);
+        assert_eq!(
+            store.stored_developed(&photo, Some(&new)),
+            Some(old.clone())
+        );
+        assert_eq!(store.stored_developed(&photo, None), Some(old.clone()));
+        store
+            .write_developed(&new.cache_key, &RgbImage::new(4, 3))
+            .unwrap();
+        assert_eq!(
+            store.stored_developed(&photo, Some(&new)),
+            Some(new.clone())
+        );
+        store.remember_developed(&photo, &new).unwrap();
+        assert_eq!(store.last_developed(&photo), Some(new));
+        assert!(
+            store
+                .thumbnail_root(Storage::Durable)
+                .join("developed-last")
+                .is_dir(),
+            "recorded in the durable store"
+        );
+        let _ = fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn at_most_two_renders_decode_a_file_at_once() {
+        let first = FileRenders::acquire(None).unwrap();
+        let second = FileRenders::acquire(None).unwrap();
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let third = scope.spawn(|| FileRenders::acquire(Some(&cancel)).is_ok());
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!third.is_finished(), "waits for a permit");
+            cancel.store(true, Ordering::Relaxed);
+            assert!(!third.join().unwrap(), "cancelled while waiting");
+        });
+        std::thread::scope(|scope| {
+            let third = scope.spawn(|| FileRenders::acquire(None).is_ok());
+            std::thread::sleep(Duration::from_millis(50));
+            drop(first);
+            assert!(third.join().unwrap(), "a freed permit is taken");
+        });
+        drop(second);
     }
 }
