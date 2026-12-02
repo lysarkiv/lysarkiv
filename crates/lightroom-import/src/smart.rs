@@ -392,6 +392,7 @@ fn map_rule(rule: &SmartRule) -> Result<CollectionRule, Unmapped> {
         },
         "fileFormat" => {
             let format = match value {
+                // format-list: ok (Lightroom's format names, not extensions)
                 "RAW" => "raw",
                 "DNG" => "dng",
                 "JPG" => "jpg",

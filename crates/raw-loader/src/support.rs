@@ -7,8 +7,9 @@
 //!   mosaic (2×2 Bayer or 6×6 X-Trans). It develops fully with the
 //!   decoder's colour matrix or a DCP, and no in-file corrections, except
 //!   Fujifilm's FujiIFD lens profiles, which were applied to every RAF
-//!   before the tiers existed and still are. The Info panel says "Camera
-//!   not validated".
+//!   before the tiers existed and still are
+//!   ([`crate::Maker::trusts_lens_data_for_all_bodies`]). The Info panel
+//!   says "Camera not validated".
 //! - **Unsupported**: the decoder or [`develop_input_refusal`] refuses it,
 //!   with a reason for the banner.
 //!
@@ -164,6 +165,7 @@ mod tests {
             .filter(|extension| !rawler.iter().any(|other| other == extension))
             .collect();
         // Sony's older containers, which rawler's ARW decoder reads.
+        // format-list: ok (the registry's additions)
         assert_eq!(extra, ["sr2", "srf"]);
     }
 

@@ -44,8 +44,9 @@ compatibility or production RAW quality.
 The first five are the validated bodies (`raw_loader::VALIDATED_BODIES`,
 #275). The Canon EOS 10D CRW (ISO 200, 3088x2056 developed) is the one
 fixture of the **Opens** tier: a camera rawler decodes as a Bayer mosaic that
-develops fully with rawler's colour matrix and no in-file corrections, and
-that the Info panel marks "Camera not validated". Its develop is pinned too
+develops fully with rawler's colour matrix and no in-file lens corrections
+(Canon's are not read; of the makers whose are, only Fujifilm's apply to
+bodies that are not validated), and that the Info panel marks "Camera not validated". Its develop is pinned too
 (FNV-1a `df1fa24b00b09dbb`, process 4) so a change to the generic path is
 seen, but that does not make the body validated.
 

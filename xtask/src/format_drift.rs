@@ -37,17 +37,24 @@ mod tests {
         }
     }
 
-    /// The registry extensions quoted bare (`"nef"`, `"CR2"`) on `line`.
+    /// The registry extensions quoted on `line`: bare (`"nef"`, `"CR2"`),
+    /// dotted (`".pef"`) or as a glob (`"*.raf"`).
     fn quoted_formats(line: &str) -> BTreeSet<String> {
         line.split('"')
             .skip(1)
             .step_by(2)
-            .map(str::to_ascii_lowercase)
+            .map(|token| {
+                let token = token.strip_prefix('*').unwrap_or(token);
+                token
+                    .strip_prefix('.')
+                    .unwrap_or(token)
+                    .to_ascii_lowercase()
+            })
             .filter(|token| raw_loader::formats::raw_format(token).is_some())
             .collect()
     }
 
-    /// Every place in `text` where `WINDOW` consecutive lines quote three or
+    /// Every place in `text` where `WINDOW` consecutive lines quote two or
     /// more different registry extensions.
     fn hand_written_lists(text: &str) -> Vec<(usize, BTreeSet<String>)> {
         let lines: Vec<&str> = text.lines().collect();
@@ -63,7 +70,7 @@ mod tests {
                 .iter()
                 .flat_map(|line| quoted_formats(line))
                 .collect();
-            if formats.len() >= 3 && !allowed {
+            if formats.len() >= 2 && !allowed {
                 found.push((index + 1, formats));
                 index += WINDOW;
             } else {
@@ -84,6 +91,15 @@ mod tests {
                 .len(),
             1
         );
+        assert_eq!(
+            hand_written_lists("matches!(extension, \"raf\" | \"nef\")").len(),
+            1
+        );
+        assert_eq!(
+            hand_written_lists("name.ends_with(\".pef\")\n    || name.ends_with(\"*.NEF\")").len(),
+            1
+        );
+        assert!(hand_written_lists("name.ends_with(\".pef\")").is_empty());
         assert!(hand_written_lists("[\"photo.raf\", \"photo.pef\", \"photo.nef\"]").is_empty());
         assert!(hand_written_lists("\"DNG\" => \"dng\",\n\"JPG\" => \"jpg\",").is_empty());
         assert!(hand_written_lists(&format!("// {ALLOW}\n[\"raf\", \"pef\", \"nef\"]")).is_empty());

@@ -17,6 +17,7 @@ use crate::details::tiff::Tiff;
 use crate::dynamic_range::AsShotDynamicRange;
 use crate::lens::EmbeddedLensData;
 use crate::metadata::AspectRatio;
+use photo_metadata::formats::SupportTier;
 
 const RAF_MAGIC: &[u8] = b"FUJIFILMCCD-RAW ";
 const X3F_MAGIC: &[u8] = b"FOVb";
@@ -83,8 +84,22 @@ impl Maker {
         }
     }
 
-    /// The in-file lens corrections this crate applies.
-    pub(crate) fn embedded_lens_data(self, file: &[u8]) -> EmbeddedLensData {
+    /// Whether this maker's in-file lens data is applied to every body it
+    /// reads, whatever its tier. Fujifilm's FujiIFD profiles were applied to
+    /// every RAF before the tiers existed (the XF10's and X-Pro1's
+    /// included), so they still are; any other maker's lens data is applied
+    /// only to [`SupportTier::Validated`] bodies.
+    pub const fn trusts_lens_data_for_all_bodies(self) -> bool {
+        matches!(self, Self::Fujifilm)
+    }
+
+    /// The in-file lens corrections this crate applies to a body at `tier`:
+    /// none unless it is validated or
+    /// [`Self::trusts_lens_data_for_all_bodies`].
+    pub(crate) fn embedded_lens_data(self, file: &[u8], tier: SupportTier) -> EmbeddedLensData {
+        if tier != SupportTier::Validated && !self.trusts_lens_data_for_all_bodies() {
+            return EmbeddedLensData::default();
+        }
         match self {
             Self::Fujifilm => crate::raf::embedded_lens_data(file),
             Self::Nikon => crate::nef::embedded_lens_data(file),
@@ -184,11 +199,22 @@ mod tests {
     }
 
     #[test]
+    fn only_fujifilm_lens_data_reaches_bodies_that_are_not_validated() {
+        assert!(Maker::Fujifilm.trusts_lens_data_for_all_bodies());
+        for maker in [Maker::Canon, Maker::Nikon, Maker::Sigma, Maker::Other] {
+            assert!(!maker.trusts_lens_data_for_all_bodies(), "{maker:?}");
+        }
+    }
+
+    #[test]
     fn another_maker_returns_nothing() {
         let file = tiff_with_make("Canon");
         let maker = Maker::of_file(&file);
         assert_eq!(maker.in_camera_aspect(&file), None);
-        assert_eq!(maker.embedded_lens_data(&file), EmbeddedLensData::default());
+        assert_eq!(
+            maker.embedded_lens_data(&file, SupportTier::Validated),
+            EmbeddedLensData::default()
+        );
         assert_eq!(maker.as_shot_dynamic_range(&file), None);
         assert_eq!(maker.unsupported_mode(&file), None);
         let details = PhotoDetails {

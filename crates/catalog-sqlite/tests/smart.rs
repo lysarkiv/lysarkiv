@@ -582,6 +582,7 @@ fn smart_collections_at_scale() {
                 "{}/{:02}/{index:06}.{}",
                 2015 + index % 10,
                 index / 1000 % 10,
+                // format-list: ok (two formats of synthetic photos)
                 if index % 10 == 0 { "pef" } else { "raf" }
             )),
             identity: FileIdentity {

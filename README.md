@@ -42,7 +42,8 @@ extension). Each camera has a support tier:
   test suite, and gets the lens corrections its maker records in the file.
 - **Opens**: any other camera whose file decodes to a colour filter array
   mosaic (Bayer or X-Trans). It develops fully, without in-file lens
-  corrections (Fujifilm RAFs keep their embedded profile), and the Info
+  corrections except Fujifilm's (every RAF's embedded profile is applied,
+  as before the tiers), and the Info
   panel says **Camera not validated**.
 - **Unsupported**: the Library lists the file and the photo says why it
   cannot be developed, such as Sigma X3F (Foveon), Nikon Coolscan film

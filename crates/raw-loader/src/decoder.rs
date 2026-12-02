@@ -153,7 +153,10 @@ impl RawDecoder {
             orientation,
             iso,
             in_camera_aspect: maker.in_camera_aspect(source.buf()),
-            embedded_lens: Box::new(maker.embedded_lens_data(source.buf())),
+            embedded_lens: Box::new(maker.embedded_lens_data(
+                source.buf(),
+                crate::support::camera_tier(&raw.clean_make, &raw.clean_model),
+            )),
             dynamic_range: maker.as_shot_dynamic_range(source.buf()),
             fingerprint: fingerprint(&raw),
             source: path.to_path_buf(),

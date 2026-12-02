@@ -24,6 +24,12 @@ Fujifilm FujiIFD (aspect, lens profile, dynamic range, film simulation), the
 Nikon MakerNote (distortion, Picture Control, High Efficiency and film-scan
 refusals), Canon's CRW embedded JPEG (`crw.rs`; rawler exposes no CRW
 preview) and Sigma's X3F refusal. `Other` makes use rawler alone.
+In-file lens data reaches a body only when it is Validated, or its maker
+`trusts_lens_data_for_all_bodies()`: Fujifilm, whose FujiIFD profiles were
+applied to every RAF before the tiers and still are. Nikon's distortion is
+applied to the validated Z 50 alone; `nef.rs`'s list of corrected bodies (with
+the image area each record was checked at) is kept equal to the Nikon
+entries of `VALIDATED_BODIES` by a test.
 
 `support.rs` holds the tiers. **Validated** bodies (`VALIDATED_BODIES`) each
 have a pinned CC0 fixture and develop checksum in `tests/raw_loader.rs`, and a

@@ -115,8 +115,12 @@ struct ValidatedBody {
     image_area: (u16, u16),
 }
 
-/// The bodies whose recorded distortion is applied. A matching record on
-/// another body opens, uncorrected, until its files are checked.
+/// The bodies whose recorded distortion is applied, with the image area
+/// their record was checked at. A matching record on another body opens,
+/// uncorrected, until its files are checked. They are the Nikon bodies of
+/// [`crate::VALIDATED_BODIES`] (a test keeps the two lists equal), and
+/// [`crate::Maker::embedded_lens_data`] gives no lens data to a Nikon body
+/// that is not validated.
 const VALIDATED_BODIES: [ValidatedBody; 1] = [ValidatedBody {
     model: "NIKON Z 50",
     image_area: (5568, 3712),
@@ -484,6 +488,20 @@ mod tests {
             ..z50(w)
         };
         assert_eq!(none(&short), None);
+    }
+
+    #[test]
+    fn the_corrected_bodies_are_the_validated_nikon_bodies() {
+        let corrected: Vec<&str> = VALIDATED_BODIES
+            .iter()
+            .map(|body| body.model.trim_start_matches("NIKON "))
+            .collect();
+        let validated: Vec<&str> = crate::VALIDATED_BODIES
+            .iter()
+            .filter(|body| crate::Maker::from_make(body.make) == crate::Maker::Nikon)
+            .map(|body| body.model)
+            .collect();
+        assert_eq!(corrected, validated);
     }
 
     #[test]
