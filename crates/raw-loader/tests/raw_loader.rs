@@ -909,6 +909,9 @@ fn an_unvalidated_camera_opens_and_develops() {
     assert_eq!(camera.support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().orientation, ExifOrientation::Normal);
+    // The CIFF ISO is for Info only: denoising by it would change existing
+    // CRW renders without a new process (#288).
+    assert_eq!(camera.metadata().iso, None);
     assert_eq!(
         *camera.metadata().embedded_lens,
         raw_loader::EmbeddedLensData::default()

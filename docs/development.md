@@ -46,7 +46,8 @@ filters by name, `--offline` uses the cache alone, and the JSON summary goes
 to `target/raw-corpus/summary.json` (`--out FILE`). Files are fetched by sha256 from
 mirrors first (`--source BASE`, repeatable, then `$PWL_RAW_CORPUS_SOURCE`,
 then the manifest's `mirrors`; each holds `{base}/{sha256}.{ext}`), then
-from RawDB, waiting out a rate limit's `Retry-After` for up to 15 minutes.
+from RawDB, waiting out a rate limit's `Retry-After` and retrying
+connection errors within 15 minutes of wall-clock time per file.
 Only CC0 files belong in the manifest; a body is promoted to Validated
 either by committing one as a fixture with a pinned develop, or by pinning
 its corpus entry's develop (#281). A cold run downloads 23 files (430 MB);

@@ -587,6 +587,42 @@ fn a_re_read_that_turns_a_photo_discards_its_offline_preview() {
     assert!(store.preview_path(&keys[1]).is_file(), "file kept");
 }
 
+/// A bump that changed only CRW metadata (#281) reads only CRWs again, not
+/// the rest of the library.
+#[test]
+fn a_crw_only_extractor_bump_reads_only_crws_again() {
+    const CRW: &str = "canon-eos-10d.crw";
+    let workspace = Workspace::new("crw-refresh");
+    let root = workspace.root();
+    fs::create_dir_all(&root).expect("root");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    for name in [
+        CRW,
+        "canon-eos-5d-iso400.cr2",
+        "nikon-z-50-iso250-12bit-lossless.nef",
+    ] {
+        fs::copy(fixtures.join(name), root.join(name)).expect("copy fixture");
+    }
+    let config = workspace.config();
+    let catalog = config.catalog_path.clone();
+    let mut service = IndexService::new(config);
+    let first = run_scan(&mut service, &root);
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+    assert_eq!(first.progress.queued, 3);
+
+    rusqlite::Connection::open(&catalog)
+        .expect("raw")
+        .execute_batch("UPDATE photo_metadata SET extractor_version = 4")
+        .expect("older extractor");
+    let back = run_scan(&mut service, &root);
+    assert_eq!(back.outcome, ScanOutcome::Completed, "{:?}", back.message);
+    assert_eq!(back.progress.queued, 1, "only the CRW");
+    assert_eq!(
+        by_name(&back, CRW).metadata.as_ref().unwrap().iso,
+        Some(200)
+    );
+}
+
 /// A photo an older decoder refused is read again once the decoder's
 /// support grows (#279), and only once.
 #[test]

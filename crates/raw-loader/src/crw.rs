@@ -92,11 +92,8 @@ pub(crate) struct Exposure {
 pub(crate) fn exposure(file: &[u8]) -> Option<Exposure> {
     let root = Heap::root(file)?;
     let shot = root.find(SHOT_INFO, 0)?;
-    let value = |index: usize| {
-        root.u16_at(shot, index * 2)
-            .map(|value| value as i16)
-            .filter(|value| *value != 0)
-    };
+    let stored = |index: usize| root.u16_at(shot, index * 2).map(|value| value as i16);
+    let value = |index: usize| stored(index).filter(|value| *value != 0);
     // `BaseISO` times `AutoISO`, ExifTool's composite ISO.
     let iso = value(2).map(|base| {
         let auto = value(1).map_or(1.0, |auto| 2_f64.powf(f64::from(auto) / 32.0));
@@ -106,8 +103,10 @@ pub(crate) fn exposure(file: &[u8]) -> Option<Exposure> {
     let f_number = value(21)
         .or_else(|| value(4))
         .map(|aperture| 2_f64.powf(canon_ev(aperture) / 2.0) as f32);
-    let exposure_time = value(22)
-        .or_else(|| value(5))
+    // A time of 0 is 1 s, as ExifTool reads it; older records end
+    // before the actual time.
+    let exposure_time = stored(22)
+        .or_else(|| stored(5))
         .map(|time| 2_f64.powf(-canon_ev(time)));
     let focal_length_mm = root.find(FOCAL_LENGTH, 0).and_then(|focal| {
         let length = root.u16_at(focal, 2).filter(|length| *length > 0)?;
@@ -359,7 +358,7 @@ mod tests {
         shot[1] = 32;
         shot[2] = 160;
         shot[4] = 0x4c;
-        shot[5] = 0x74;
+        shot[22] = 0x74;
         let shot: Vec<u8> = shot.iter().flat_map(|v| v.to_le_bytes()).collect();
         let focal: Vec<u8> = [0_u16, 2160, 0, 0]
             .iter()
@@ -378,6 +377,16 @@ mod tests {
         assert!((read.f_number.unwrap() - 2_f32.powf(7.0 / 6.0)).abs() < 1e-4);
         assert!((read.exposure_time.unwrap() - 2_f64.powf(-11.0 / 3.0)).abs() < 1e-9);
         assert_eq!(read.focal_length_mm, Some(67.5));
+
+        // A time of 0 is 1 s, not the target time; a record ending before
+        // the actual time gives the target.
+        let mut shot = [0_i16; 23];
+        shot[5] = 64;
+        let shot: Vec<u8> = shot.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let file = ciff(&[(0x300b, &heap(&[(SHOT_INFO, &shot)]))]);
+        assert_eq!(exposure(&file).unwrap().exposure_time, Some(1.0));
+        let file = ciff(&[(0x300b, &heap(&[(SHOT_INFO, &shot[..44])]))]);
+        assert_eq!(exposure(&file).unwrap().exposure_time, Some(0.25));
 
         assert_eq!(exposure(&image_props(1, 0)), None);
         assert_eq!(exposure(b"II*\0 not a CRW"), None);

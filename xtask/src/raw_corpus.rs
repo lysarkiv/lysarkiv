@@ -42,7 +42,7 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use image_domain::ProcessVersion;
 use raw_loader::{InspectOptions, MosaicSource, RawDecodeError, RawDecoder, RawDeveloper};
@@ -323,29 +323,56 @@ fn fetch(
     Err(failures.join("; ").into())
 }
 
-/// How long one file may wait on rate limits (HTTP 429 or 503 with a
-/// `Retry-After`) in all: RawDB asks for about nine minutes once a few
-/// hundred MB have been fetched.
-const RATE_LIMIT_BUDGET_SECONDS: u64 = 900;
+/// How long one file may take in all, counting waits for rate limits (HTTP
+/// 429 or 503 with a `Retry-After`) and retries after connection errors:
+/// RawDB asks for about nine minutes once a few hundred MB have been fetched.
+/// Past it the file fails and the next run resumes.
+const RETRY_BUDGET: Duration = Duration::from_secs(900);
+/// Retries after a connection error (curl's own `--retry` is not used: it
+/// also waits out a `Retry-After`, outside [`RETRY_BUDGET`]).
+const TRANSPORT_RETRIES: u32 = 3;
 
-/// Downloads `url` to `part` and checks it is `file`, waiting out a rate
-/// limit within [`RATE_LIMIT_BUDGET_SECONDS`].
+/// How long to wait before trying a failed download again, if at all:
+/// a rate limit's `Retry-After`, or a short back-off after a connection
+/// error, as long as the file stays within [`RETRY_BUDGET`] since its first
+/// attempt.
+fn retry_wait(
+    elapsed: Duration,
+    http_code: &str,
+    curl_exit: Option<i32>,
+    retry_after: Option<u64>,
+    transport_retries: u32,
+) -> Option<Duration> {
+    let http_error = http_code.starts_with('4') || http_code.starts_with('5');
+    // Could not resolve or connect, timed out or stalled, or the connection
+    // dropped mid-transfer.
+    let transient =
+        curl_exit.is_some_and(|code| matches!(code, 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56));
+    let wait = match http_code {
+        "429" | "503" => Duration::from_secs(retry_after?),
+        _ if !http_error && transient && transport_retries < TRANSPORT_RETRIES => {
+            Duration::from_secs(1 << transport_retries)
+        }
+        _ => return None,
+    };
+    (elapsed.saturating_add(wait) <= RETRY_BUDGET).then_some(wait)
+}
+
+/// Downloads `url` to `part` and checks it is `file`, waiting out rate limits
+/// and retrying connection errors within [`RETRY_BUDGET`].
 fn download(file: &CorpusFile, url: &str, part: &Path) -> Result<(), Box<dyn Error>> {
     let headers = part.with_extension("headers");
-    let mut waited = 0;
+    let started = Instant::now();
+    let mut transport_retries = 0;
     let result = loop {
+        let _ = fs::remove_file(&headers);
         let output = Command::new("curl")
             .args([
                 "--fail",
                 "--silent",
                 "--show-error",
                 "--location",
-                "--retry",
-                "3",
-                // Past this budget, or on a stalled connection, the file
-                // fails and the next run resumes.
-                "--retry-max-time",
-                "600",
+                // A stalled connection fails rather than hangs.
                 "--connect-timeout",
                 "30",
                 "--speed-limit",
@@ -365,18 +392,34 @@ fn download(file: &CorpusFile, url: &str, part: &Path) -> Result<(), Box<dyn Err
             break Ok(());
         }
         let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let wait = matches!(code.as_str(), "429" | "503")
-            .then(|| retry_after(&fs::read_to_string(&headers).unwrap_or_default()))
-            .flatten();
-        match wait {
-            Some(seconds) if waited + seconds <= RATE_LIMIT_BUDGET_SECONDS => {
-                eprintln!("raw-corpus: {url} is rate-limited (HTTP {code}); waiting {seconds} s");
-                std::thread::sleep(std::time::Duration::from_secs(seconds));
-                waited += seconds;
+        let after = retry_after(&fs::read_to_string(&headers).unwrap_or_default());
+        match retry_wait(
+            started.elapsed(),
+            &code,
+            output.status.code(),
+            after,
+            transport_retries,
+        ) {
+            Some(wait) => {
+                if matches!(code.as_str(), "429" | "503") {
+                    eprintln!(
+                        "raw-corpus: {url} is rate-limited (HTTP {code}); waiting {} s",
+                        wait.as_secs()
+                    );
+                } else {
+                    transport_retries += 1;
+                    eprintln!(
+                        "raw-corpus: {url} failed ({}); retrying in {} s",
+                        output.status,
+                        wait.as_secs()
+                    );
+                }
+                std::thread::sleep(wait);
             }
-            _ => {
+            None => {
                 break Err(format!(
-                    "downloading {url} failed: HTTP {code}, {} ({})",
+                    "downloading {url} failed after {} s: HTTP {code}, {} ({})",
+                    started.elapsed().as_secs(),
                     output.status,
                     String::from_utf8_lossy(&output.stderr).trim()
                 ));
@@ -993,6 +1036,33 @@ mod tests {
             retry_after("retry-after: Wed, 21 Oct 2015 07:28:00 GMT"),
             None
         );
+    }
+
+    #[test]
+    fn retries_stay_within_the_wall_clock_budget() {
+        let secs = Duration::from_secs;
+        // A rate limit waits out its Retry-After while the file is within
+        // budget, counting the time already spent, not just earlier waits.
+        assert_eq!(
+            retry_wait(secs(10), "429", Some(56), Some(537), 0),
+            Some(secs(537))
+        );
+        assert_eq!(retry_wait(secs(400), "429", Some(56), Some(537), 0), None);
+        assert_eq!(retry_wait(secs(0), "503", Some(22), Some(901), 0), None);
+        assert_eq!(
+            retry_wait(secs(0), "429", Some(22), Some(u64::MAX), 0),
+            None
+        );
+        assert_eq!(retry_wait(secs(0), "429", Some(22), None, 0), None);
+        // Connection errors back off a few times; HTTP errors never retry.
+        assert_eq!(retry_wait(secs(5), "000", Some(7), None, 0), Some(secs(1)));
+        assert_eq!(retry_wait(secs(5), "200", Some(56), None, 2), Some(secs(4)));
+        assert_eq!(retry_wait(secs(5), "000", Some(28), None, 3), None);
+        assert_eq!(retry_wait(secs(900), "000", Some(7), None, 0), None);
+        assert_eq!(retry_wait(secs(5), "404", Some(22), None, 0), None);
+        assert_eq!(retry_wait(secs(5), "500", Some(56), None, 0), None);
+        assert_eq!(retry_wait(secs(5), "000", Some(3), None, 0), None);
+        assert_eq!(retry_wait(secs(5), "000", None, None, 0), None);
     }
 
     #[test]
