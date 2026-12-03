@@ -51,7 +51,9 @@ extension). Each camera has a support tier:
   panel says **Camera not validated**. A LinearRaw DNG develops with its
   colour matrix and its `BaselineExposure`, and from process 14 with
   Apple's ProfileGainTableMap and the DNG's embedded profile and tone
-  curve (#284); a monochrome scan develops in grey. Floating-point (HDR
+  curve (#284), which from process 15 also apply to JPEG XL-compressed
+  ProRAW (iPhone 14 Pro and later), now decoded scene-linear rather than
+  tone-mapped (#290); a monochrome scan develops in grey. Floating-point (HDR
   merge) DNGs open too, and a LinearRaw DNG over 500 megapixels, such as a
   large film scan, opens at an integer fraction of its size (#285). A
   file with no embedded preview (ProRAW, most scanner DNGs) shows its

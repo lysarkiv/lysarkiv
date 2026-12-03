@@ -42,6 +42,7 @@ mod dynamic_range;
 mod gain_map;
 mod highlights;
 mod inspect;
+mod jxl;
 mod large;
 mod lens;
 mod linear;
@@ -76,6 +77,7 @@ pub use dynamic_range::{
 pub use gain_map::{GainTableMap, GainTableMapping};
 pub use highlights::{HIGHLIGHT_ROLLOFF_START, HighlightMode};
 pub use inspect::{CaptureMetadata, EmbeddedPreview, ExposureTime, InspectOptions, RawInspection};
+pub use jxl::JpegXlDecoding;
 pub use lens::{
     DistortionCorrection, DistortionPolynomial, EmbeddedLensData, RadialProfile,
     VignettingCorrection,

@@ -2168,6 +2168,65 @@ fn render_source_checks_the_process() {
     assert!(matches!(result, Err(RenderError::SourceProcess)));
 }
 
+/// A JPEG XL ProRAW's source is decoded for its process (#290): tone-mapped
+/// up to process 14, scene-linear from 15. A source decoded one way cannot
+/// render a request of the other, so a cached frame is never reused across
+/// them, and the scene-linear render is darker in its mid-tones.
+#[test]
+fn a_jpeg_xl_source_renders_only_its_own_decoding() {
+    let path = std::env::temp_dir().join(format!("render-core-jxl-{}.dng", std::process::id()));
+    std::fs::write(
+        &path,
+        raw_loader::samples::JpegXlLinearRawDng::tiles().to_bytes(),
+    )
+    .expect("write");
+    let camera = RawDecoder.decode(&path).expect("decodes");
+    std::fs::remove_file(&path).expect("cleanup");
+    let request = |process| RenderRequest {
+        edits: edits(process, 0.0),
+        long_edge: Some(100),
+        ..RenderRequest::default()
+    };
+    let source = |process| {
+        MosaicSource::with_options(camera.clone(), source_options(&request(process).edits))
+            .expect("opens")
+    };
+    let render = |source: &MosaicSource, process| {
+        render_source(
+            source,
+            &request(process),
+            SourceScale::Developed,
+            &RenderControl::default(),
+        )
+    };
+    let (fourteen, fifteen) = (source(ProcessVersion::V14), source(ProcessVersion::V15));
+    assert!(matches!(
+        render(&fourteen, ProcessVersion::V15),
+        Err(RenderError::SourceProcess)
+    ));
+    assert!(matches!(
+        render(&fifteen, ProcessVersion::V14),
+        Err(RenderError::SourceProcess)
+    ));
+    let mean = |rendered: &Rendered| {
+        rendered
+            .rgb
+            .iter()
+            .map(|&value| f64::from(value))
+            .sum::<f64>()
+            / rendered.rgb.len() as f64
+    };
+    let tone_mapped = render(&fourteen, ProcessVersion::V14).expect("renders");
+    let linear = render(&fifteen, ProcessVersion::V15).expect("renders");
+    assert_eq!(tone_mapped.dimensions, linear.dimensions);
+    assert!(
+        mean(&linear) + 10.0 < mean(&tone_mapped),
+        "{} against {}",
+        mean(&linear),
+        mean(&tone_mapped)
+    );
+}
+
 /// From process 12 Profile corrections also choose the source: the lateral
 /// chromatic aberration correction is applied to the mosaic (#167). A
 /// source opened with it cannot render a request with Profile corrections

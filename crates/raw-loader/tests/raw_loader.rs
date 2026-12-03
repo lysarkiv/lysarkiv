@@ -1279,6 +1279,189 @@ fn a_linear_raw_dng_opens_and_develops() {
     }
 }
 
+/// A JPEG XL compressed LinearRaw DNG (#290): process 14 and earlier
+/// develop `rawler`'s tone-mapped decode without the file's gain table map
+/// and embedded profile, as before; process 15 decodes it scene-linear and
+/// applies both. A frame decoded for one process develops for the other
+/// exactly as a fresh decode does.
+#[test]
+fn a_jpeg_xl_linear_raw_dng_develops_scene_linear_from_process_fifteen() {
+    use raw_loader::JpegXlDecoding;
+    use raw_loader::samples::{JpegXlLinearRawDng, LinearRawDng};
+
+    let mut dng = JpegXlLinearRawDng::tiles();
+    dng.extra_fields = proraw_rendering();
+    let path = temp_path("jpeg-xl", "proraw.dng");
+    fs::write(&path, dng.to_bytes()).expect("write");
+    let camera = RawDecoder.decode(&path).expect("decodes");
+    fs::remove_file(&path).expect("cleanup");
+    assert_eq!(camera.support_tier(), SupportTier::Opens);
+    assert_eq!(camera.jpeg_xl_decoding(), Some(JpegXlDecoding::ToneMapped));
+    assert!(camera.metadata().gain_table_map.is_none());
+    assert!(camera.metadata().embedded_profile.is_none());
+
+    let fourteen = MosaicSource::for_process(camera.clone(), ProcessVersion::V14).expect("source");
+    assert_eq!(
+        fourteen.camera().jpeg_xl_decoding(),
+        Some(JpegXlDecoding::ToneMapped)
+    );
+    assert!(!fourteen.applies_gain_table_map());
+    assert!(fourteen.metadata().embedded_profile.is_none());
+    let fifteen = MosaicSource::for_process(camera.clone(), ProcessVersion::V15).expect("source");
+    assert_eq!(
+        fifteen.camera().jpeg_xl_decoding(),
+        Some(JpegXlDecoding::Linear)
+    );
+    assert!(fifteen.applies_gain_table_map());
+    assert!(fifteen.metadata().embedded_profile.is_some());
+    assert!(!fifteen.develops_as(DevelopOptions::for_process(ProcessVersion::V14)));
+    assert!(!fourteen.develops_as(DevelopOptions::for_process(ProcessVersion::V15)));
+
+    let frame = PixelRect::new(0, 0, 200, 150);
+    let region_14 = fourteen.develop_region(frame).expect("develops");
+    let region_15 = fifteen.develop_region(frame).expect("develops");
+    for (process, region) in [
+        (ProcessVersion::V14, &region_14),
+        (ProcessVersion::V15, &region_15),
+    ] {
+        let whole = RawDeveloper
+            .develop_for_process(&camera, process)
+            .expect("develops");
+        assert!(whole.pixels() == region.pixels(), "{process:?}");
+    }
+    // Process 15's samples are scene-linear, about 2 EV below the tone
+    // map in the neutral mid-tones, then doubled by the map.
+    let unmapped = RawDeveloper
+        .develop_as_shot_with_options(
+            &camera,
+            DevelopOptions {
+                gain_table_map: raw_loader::GainTableMapping::Off,
+                ..DevelopOptions::for_process(ProcessVersion::V15)
+            },
+        )
+        .expect("develops");
+    let mut compared = 0;
+    for y in 0..48 {
+        for x in 0..200 {
+            let at = y * 200 + x;
+            let linear = unmapped.pixels()[at][1];
+            if !(0.005..0.1).contains(&linear) {
+                continue;
+            }
+            let mapped = region_15.pixels()[at][1] / linear;
+            assert!((1.98..2.02).contains(&mapped), "{x},{y}: {mapped}");
+            let tone_mapped = region_14.pixels()[at][1] / linear;
+            assert!((3.0..4.5).contains(&tone_mapped), "{x},{y}: {tone_mapped}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 1000, "{compared} pixels compared");
+
+    // A frame decoded for one process, reused for the other, develops as a
+    // fresh decode: the samples are decoded again, the metadata follows.
+    let reused_14 =
+        MosaicSource::for_process(fifteen.into_camera(), ProcessVersion::V14).expect("source");
+    assert!(!reused_14.applies_gain_table_map());
+    assert!(reused_14.develop_region(frame).expect("develops").pixels() == region_14.pixels());
+    let reused_15 =
+        MosaicSource::for_process(reused_14.into_camera(), ProcessVersion::V15).expect("source");
+    assert!(reused_15.develop_region(frame).expect("develops").pixels() == region_15.pixels());
+    let decoded_15 = reused_15.into_camera();
+    let whole_14 = RawDeveloper
+        .develop_for_process(&decoded_15, ProcessVersion::V14)
+        .expect("develops");
+    assert!(whole_14.pixels() == region_14.pixels());
+    assert_eq!(decoded_15.jpeg_xl_decoding(), Some(JpegXlDecoding::Linear));
+
+    // Any other file develops the same under both decodings, so a source
+    // opened for process 14 serves process 15.
+    let path = temp_path("jpeg-xl", "scan.dng");
+    fs::write(&path, LinearRawDng::gradient(16, 8, 3, false).to_bytes()).expect("write");
+    let scan = RawDecoder.decode(&path).expect("decodes");
+    fs::remove_file(&path).expect("cleanup");
+    assert_eq!(scan.jpeg_xl_decoding(), None);
+    let source = MosaicSource::for_process(scan, ProcessVersion::V14).expect("source");
+    assert!(source.develops_as(DevelopOptions::for_process(ProcessVersion::V15)));
+}
+
+/// IFD0 fields of Apple's DNG rendering for a synthetic ProRAW: a gain
+/// table map of one point whose gain is 2 at every weight, and an identity
+/// `ProfileToneCurve`, so the colour matrix is an embedded profile.
+fn proraw_rendering() -> Vec<(u16, u16, u32, Vec<u8>)> {
+    let mut map = Vec::new();
+    map.extend(1_u32.to_le_bytes());
+    map.extend(1_u32.to_le_bytes());
+    for value in [1.0_f64, 1.0, 0.0, 0.0] {
+        map.extend(value.to_le_bytes());
+    }
+    map.extend(2_u32.to_le_bytes());
+    for value in [0.0_f32, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0] {
+        map.extend(value.to_le_bytes());
+    }
+    let curve: Vec<u8> = [0.0_f32, 0.0, 1.0, 1.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    vec![(0xcd2d, 7, map.len() as u32, map), (0xc6fc, 11, 4, curve)]
+}
+
+/// A lossless (not XYB) JPEG XL frame's samples are scene-linear as
+/// `rawler` decodes them (#290): process 15 does not decode it again, yet
+/// lifts process 14's exclusion of its gain map and embedded profile, so a
+/// source of one process still cannot serve the other. A lossless frame
+/// whose header is not linear is not taken as scene-linear under any.
+#[test]
+fn a_lossless_jpeg_xl_frame_takes_the_dng_rendering_from_process_fifteen() {
+    use raw_loader::JpegXlDecoding;
+    use raw_loader::samples::JpegXlLinearRawDng;
+
+    let decode = |mut dng: JpegXlLinearRawDng, name: &str| {
+        dng.extra_fields = proraw_rendering();
+        let path = temp_path("jpeg-xl", name);
+        fs::write(&path, dng.to_bytes()).expect("write");
+        let camera = RawDecoder.decode(&path).expect("decodes");
+        fs::remove_file(&path).expect("cleanup");
+        camera
+    };
+    let camera = decode(JpegXlLinearRawDng::lossless_tiles(), "lossless.dng");
+    assert_eq!(camera.jpeg_xl_decoding(), Some(JpegXlDecoding::ToneMapped));
+    assert!(!camera.jpeg_xl_decoding_changes_samples());
+    let fourteen = MosaicSource::for_process(camera.clone(), ProcessVersion::V14).expect("source");
+    assert!(!fourteen.applies_gain_table_map());
+    assert!(fourteen.metadata().embedded_profile.is_none());
+    let fifteen = MosaicSource::for_process(camera.clone(), ProcessVersion::V15).expect("source");
+    assert!(fifteen.applies_gain_table_map());
+    assert!(fifteen.metadata().embedded_profile.is_some());
+    assert!(!fifteen.develops_as(DevelopOptions::for_process(ProcessVersion::V14)));
+    assert!(!fourteen.develops_as(DevelopOptions::for_process(ProcessVersion::V15)));
+    // Not decoded again: without the map, process 15 develops process 14's
+    // bytes exactly.
+    let unmapped = RawDeveloper
+        .develop_as_shot_with_options(
+            &camera,
+            DevelopOptions {
+                gain_table_map: raw_loader::GainTableMapping::Off,
+                ..DevelopOptions::for_process(ProcessVersion::V15)
+            },
+        )
+        .expect("develops");
+    let whole_14 = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V14)
+        .expect("develops");
+    assert!(unmapped.pixels() == whole_14.pixels());
+    let frame = PixelRect::new(0, 0, 200, 150);
+    assert!(fourteen.develop_region(frame).expect("develops").pixels() == whole_14.pixels());
+    let mapped = fifteen.develop_region(frame).expect("develops");
+    assert!(mapped.pixels() != whole_14.pixels());
+
+    let srgb = decode(JpegXlLinearRawDng::srgb_lossless(), "srgb.dng");
+    assert_eq!(srgb.jpeg_xl_decoding(), None);
+    let source = MosaicSource::for_process(srgb, ProcessVersion::V15).expect("source");
+    assert!(!source.applies_gain_table_map());
+    assert!(source.metadata().embedded_profile.is_none());
+    assert!(source.develops_as(DevelopOptions::for_process(ProcessVersion::V14)));
+}
+
 /// A little-endian TIFF whose IFD0 holds `Make`, `Model` and an RGB
 /// `PhotometricInterpretation`: the shape of a Nikon Scan NEF.
 fn rgb_tiff(make: &str, model: &str) -> Vec<u8> {

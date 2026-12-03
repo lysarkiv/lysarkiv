@@ -241,7 +241,19 @@
       "size": 7923431,
       "sha256": "c9c27aaa6c762750ed0ddfcb816c991447464c73a750901158c7a9ced6e53f9e",
       "license": "CC0 1.0",
-      "expect": "opens"
+      "expect": "opens",
+      "develop": [
+        {
+          "process": 14,
+          "dimensions": [8064, 6048],
+          "checksum": "d14f9005a34ba863"
+        },
+        {
+          "process": 15,
+          "dimensions": [8064, 6048],
+          "checksum": "515515e62a8966b3"
+        }
+      ]
     },
     {
       "maker": "Apple",

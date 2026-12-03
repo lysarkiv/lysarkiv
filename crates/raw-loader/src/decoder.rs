@@ -16,6 +16,7 @@ use crate::developer::DevelopError;
 use crate::formats::{RawFormat, extension_list, raw_format};
 use crate::gain_map::GainTableMap;
 use crate::inspect::contain_panic;
+use crate::jxl::{JpegXlDecoding, JpegXlFrame};
 use crate::maker::Maker;
 use crate::metadata::{CameraMetadata, ExifOrientation};
 use crate::region::PixelRect;
@@ -31,6 +32,14 @@ pub struct CameraRaw {
     /// Whether `raw`'s mosaic has had lateral chromatic aberration corrected
     /// (#167), so that no develop corrects it twice.
     pub(crate) chromatic_corrected: bool,
+    /// A JPEG XL compressed LinearRaw DNG's codestreams (#290), kept so
+    /// `raw` can be decoded scene-linear or tone-mapped from them.
+    jpeg_xl: Option<Arc<JpegXlFrame>>,
+    /// How `raw`'s samples are decoded from `jpeg_xl`: tone-mapped as
+    /// `rawler` decodes them, until [`Self::decode_jpeg_xl_as`] changes it;
+    /// `None` while a re-decode is unfinished (it was cancelled or failed),
+    /// when the samples are a mix of both.
+    jpeg_xl_decoding: Option<JpegXlDecoding>,
 }
 
 impl CameraRaw {
@@ -59,6 +68,59 @@ impl CameraRaw {
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
         Ok(Some(aspect.centred_crop(frame)))
+    }
+
+    /// How this frame's samples are decoded when it is a JPEG XL
+    /// compressed LinearRaw DNG (#290), `None` for every other file and
+    /// while a re-decode is unfinished. [`RawDecoder::decode`] returns
+    /// [`JpegXlDecoding::ToneMapped`] samples, as `rawler` decodes them.
+    pub fn jpeg_xl_decoding(&self) -> Option<JpegXlDecoding> {
+        self.jpeg_xl.as_ref().and(self.jpeg_xl_decoding)
+    }
+
+    /// Whether this frame develops as `decoding` defines without decoding
+    /// again: it is not a JPEG XL frame, or its samples and metadata are
+    /// already decoded so.
+    pub fn is_decoded_as(&self, decoding: JpegXlDecoding) -> bool {
+        self.jpeg_xl.is_none() || self.jpeg_xl_decoding == Some(decoding)
+    }
+
+    /// Whether the samples depend on the [`JpegXlDecoding`]: a JPEG XL
+    /// frame of XYB-encoded (lossy) codestreams. Only its gain table map
+    /// and embedded profile depend on it otherwise.
+    pub fn jpeg_xl_decoding_changes_samples(&self) -> bool {
+        self.jpeg_xl.as_ref().is_some_and(|frame| frame.redecodes())
+    }
+
+    /// Decodes a JPEG XL compressed LinearRaw DNG's samples again as
+    /// `decoding` defines, in place, and sets the metadata that depends on
+    /// it: the gain table map and embedded profile apply only to
+    /// scene-linear samples ([`JpegXlDecoding::Linear`]). Nothing changes
+    /// for any other file or when the frame is already so decoded.
+    ///
+    /// Tiles decode on every core; `cancel` is checked between them. On
+    /// [`DevelopError::Cancelled`] or any other error the samples are left
+    /// partly decoded and the next call decodes every tile again.
+    pub fn decode_jpeg_xl_as(
+        &mut self,
+        decoding: JpegXlDecoding,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), DevelopError> {
+        let Some(frame) = self.jpeg_xl.clone() else {
+            return Ok(());
+        };
+        if self.jpeg_xl_decoding == Some(decoding) {
+            return Ok(());
+        }
+        if frame.redecodes() {
+            self.jpeg_xl_decoding = None;
+            frame.decode_into(&mut self.raw, decoding, cancel)?;
+        }
+        let linear = decoding == JpegXlDecoding::Linear;
+        self.metadata.gain_table_map = frame.gain_table_map.clone().filter(|_| linear);
+        self.metadata.embedded_profile = frame.embedded_profile.filter(|_| linear);
+        self.jpeg_xl_decoding = Some(decoding);
+        Ok(())
     }
 }
 
@@ -128,9 +190,26 @@ impl RawDecoder {
         if linear && matches!(raw.data, RawImageData::Float(_)) {
             raw.whitelevel = WhiteLevel(vec![1; raw.cpp]);
         }
-        // A JPEG XL frame decodes tone-mapped (#290): its gain map and
-        // embedded tone curve would apply on top of a tone map.
-        let dng_rendering = linear && !crate::dng::jpeg_xl_compressed(source.buf());
+        // `rawler` decodes a JPEG XL frame tone-mapped, and its gain map
+        // and embedded tone curve would apply on top of the tone map: they
+        // are kept with the codestreams and apply once the frame is decoded
+        // scene-linear under process 15 (#290, `CameraRaw::decode_jpeg_xl_as`).
+        let jpeg_xl = linear && crate::dng::jpeg_xl_compressed(source.buf());
+        let dng_rendering = linear && !jpeg_xl;
+        let jpeg_xl = if jpeg_xl {
+            contain_panic(path, || {
+                JpegXlFrame::read(
+                    source.buf(),
+                    GainTableMap::read(source.buf()).map(Arc::new),
+                    (raw.cpp == 3)
+                        .then(|| crate::dng::embedded_profile(source.buf()))
+                        .flatten(),
+                )
+            })?
+            .map(Arc::new)
+        } else {
+            None
+        };
         if linear && raw.cpp == 3 {
             crate::dng::fold_analog_balance(
                 source.buf(),
@@ -205,6 +284,8 @@ impl RawDecoder {
             raw,
             metadata,
             chromatic_corrected: false,
+            jpeg_xl_decoding: jpeg_xl.as_ref().map(|_| JpegXlDecoding::ToneMapped),
+            jpeg_xl,
         })
     }
 }

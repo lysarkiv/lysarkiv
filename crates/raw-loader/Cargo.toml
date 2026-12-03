@@ -8,6 +8,8 @@ publish.workspace = true
 camera-profiles = { path = "../camera-profiles" }
 image-domain = { path = "../image-domain" }
 image.workspace = true
+jxl-color.workspace = true
+jxl-oxide.workspace = true
 photo-metadata = { path = "../photo-metadata" }
 rawler.workspace = true
 

@@ -49,6 +49,10 @@ i-slint-core = { version = "=1.17.1", default-features = false }
 # collection names, so a name typed and one read from a file compare equal.
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+# Already in the locked graph (through `rawler`, with the same features):
+# a JPEG XL LinearRaw DNG's tiles are re-decoded scene-linear (#290).
+jxl-color = "=0.11.0"
+jxl-oxide = "=0.12.6"
 moxcms = { version = "=0.8.1", default-features = false }
 libc = "=0.2.189"
 # Already in the locked graph (through `flate2`, `png` and `backtrace`);

@@ -107,6 +107,8 @@ impl RawDeveloper {
         options: DevelopOptions,
         multipliers: Option<[f32; 3]>,
     ) -> Result<WorkingLinearRgb, DevelopError> {
+        let decoded = jpeg_xl_decoded(camera, options)?;
+        let camera = decoded.as_ref().unwrap_or(camera);
         let corrected = chromatic_corrected(camera, options)?;
         let camera = corrected.as_ref().unwrap_or(camera);
         let developed = develop_uncorrected(camera, options, multipliers)?;
@@ -144,6 +146,20 @@ impl RawDeveloper {
         }
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
+}
+
+/// A copy of a JPEG XL compressed LinearRaw DNG's `camera` decoded as
+/// `options` define (#290), or `None` when `camera` is already so decoded.
+fn jpeg_xl_decoded(
+    camera: &CameraRaw,
+    options: DevelopOptions,
+) -> Result<Option<CameraRaw>, DevelopError> {
+    if camera.is_decoded_as(options.jpeg_xl) {
+        return Ok(None);
+    }
+    let mut decoded = camera.clone();
+    decoded.decode_jpeg_xl_as(options.jpeg_xl, None)?;
+    Ok(Some(decoded))
 }
 
 /// A copy of `camera` with its mosaic's lateral chromatic aberration
