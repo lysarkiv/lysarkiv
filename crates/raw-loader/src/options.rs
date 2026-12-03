@@ -6,6 +6,7 @@ use crate::chromatic::ChromaticCorrection;
 use crate::dynamic_range::DynamicRangeCompensation;
 use crate::gain_map::GainTableMapping;
 use crate::highlights::HighlightMode;
+use crate::jxl::JpegXlDecoding;
 use crate::lens::{DistortionCorrection, VignettingCorrection};
 use crate::xtrans::XTransDemosaic;
 
@@ -30,6 +31,8 @@ pub struct DevelopOptions {
     pub chromatic: ChromaticCorrection,
     /// A LinearRaw DNG's `ProfileGainTableMap` (#284).
     pub gain_table_map: GainTableMapping,
+    /// How a JPEG XL compressed LinearRaw DNG's samples decode (#290).
+    pub jpeg_xl: JpegXlDecoding,
 }
 
 impl DevelopOptions {
@@ -46,6 +49,7 @@ impl DevelopOptions {
             dynamic_range: DynamicRangeCompensation::for_process(process),
             chromatic: ChromaticCorrection::for_process(process),
             gain_table_map: GainTableMapping::for_process(process),
+            jpeg_xl: JpegXlDecoding::for_process(process),
         }
     }
 
@@ -76,6 +80,7 @@ impl DevelopOptions {
             dynamic_range: DynamicRangeCompensation::LATEST,
             chromatic: ChromaticCorrection::LATEST,
             gain_table_map: GainTableMapping::LATEST,
+            jpeg_xl: JpegXlDecoding::LATEST,
         }
     }
 }
@@ -152,6 +157,27 @@ mod tests {
                 assert_eq!(
                     DevelopOptions::for_process(process).gain_table_map,
                     GainTableMapping::Off
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn process_fifteen_changes_only_the_jpeg_xl_decoding() {
+        let fifteen = DevelopOptions::for_process(ProcessVersion::V15);
+        assert_eq!(fifteen.jpeg_xl, JpegXlDecoding::Linear);
+        assert_eq!(
+            DevelopOptions {
+                jpeg_xl: JpegXlDecoding::ToneMapped,
+                ..fifteen
+            },
+            DevelopOptions::for_process(ProcessVersion::V14)
+        );
+        for process in ProcessVersion::ALL {
+            if process < ProcessVersion::V15 {
+                assert_eq!(
+                    DevelopOptions::for_process(process).jpeg_xl,
+                    JpegXlDecoding::ToneMapped
                 );
             }
         }

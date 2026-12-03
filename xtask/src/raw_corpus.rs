@@ -16,8 +16,11 @@
 //! uploaded as they are, for example as release assets; only CC0 files may
 //! be mirrored, and the manifest admits no others.
 //!
-//! An entry may pin its process 4 develop (`develop`: dimensions and the
-//! FNV-1a RGB-f32 checksum, as `fixtures/raw` pins its fixtures). A pinned
+//! An entry may pin its whole-frame develop (`develop`: the process,
+//! dimensions and the FNV-1a RGB-f32 checksum, as `fixtures/raw` pins its
+//! fixtures), or several, one a process (`develop` as a list); process 4
+//! is what the fixtures are pinned at, and a later one pins what it
+//! changes for that file (the iPhone 15 Pro's JPEG XL decode, #290). A pinned
 //! `validated` entry is how a body in `raw_loader::VALIDATED_BODIES` is
 //! validated without a fixture in the repository (#281); a test holds every
 //! body to one or the other. `--also LIST` adds local
@@ -52,8 +55,9 @@ use sha2::{Digest, Sha256};
 const MANIFEST: &str = "raw-corpus.json";
 const CACHE_VARIABLE: &str = "PWL_RAW_CORPUS_CACHE";
 const SOURCE_VARIABLE: &str = "PWL_RAW_CORPUS_SOURCE";
-/// The process a corpus develop is pinned at, as the fixtures are.
-const PINNED_PROCESS: ProcessVersion = ProcessVersion::V4;
+/// The process an unpinned corpus file is developed at, as the fixtures
+/// are pinned.
+const DEFAULT_PROCESS: ProcessVersion = ProcessVersion::V4;
 /// Set by the debug build when it reruns itself in release.
 const RELEASE_VARIABLE: &str = "PWL_RAW_CORPUS_RELEASE";
 
@@ -113,13 +117,14 @@ struct CorpusFile {
     reason: Option<String>,
     /// Whether the file has an embedded preview the Library can show.
     preview: bool,
-    /// Its pinned process 4 develop.
-    develop: Option<DevelopPin>,
+    /// Its pinned develops, at most one a process.
+    develop: Vec<DevelopPin>,
 }
 
-/// A corpus file's develop at [`PINNED_PROCESS`].
+/// A corpus file's develop at one process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DevelopPin {
+    process: ProcessVersion,
     dimensions: [u32; 2],
     /// FNV-1a over the RGB-f32 pixels, 16 hex digits.
     checksum: String,
@@ -127,12 +132,11 @@ struct DevelopPin {
 
 impl DevelopPin {
     fn from_json(value: &Value) -> Result<Self, String> {
-        if value["process"].as_u64() != Some(u64::from(PINNED_PROCESS.number())) {
-            return Err(format!(
-                "a develop pin is not at process {}: {value}",
-                PINNED_PROCESS.number()
-            ));
-        }
+        let process = value["process"]
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .and_then(ProcessVersion::from_number)
+            .ok_or_else(|| format!("a develop pin has no known `process`: {value}"))?;
         let dimensions = value["dimensions"]
             .as_array()
             .filter(|size| size.len() == 2)
@@ -149,6 +153,7 @@ impl DevelopPin {
             .ok_or_else(|| format!("a develop pin has no 16-digit `checksum`: {value}"))?
             .to_ascii_lowercase();
         Ok(Self {
+            process,
             dimensions,
             checksum,
         })
@@ -176,8 +181,12 @@ impl CorpusFile {
             reason: value["reason"].as_str().map(str::to_owned),
             preview: value["preview"].as_bool().unwrap_or(true),
             develop: match &value["develop"] {
-                Value::Null => None,
-                pin => Some(DevelopPin::from_json(pin)?),
+                Value::Null => Vec::new(),
+                Value::Array(pins) => pins
+                    .iter()
+                    .map(DevelopPin::from_json)
+                    .collect::<Result<_, _>>()?,
+                pin => vec![DevelopPin::from_json(pin)?],
             },
         };
         if !matches!(file.expect.as_str(), "validated" | "opens" | "unsupported") {
@@ -192,8 +201,20 @@ impl CorpusFile {
         if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("{}: not a SHA-256: {}", file.path, file.sha256));
         }
-        if file.develop.is_some() && file.expect == "unsupported" {
+        if !file.develop.is_empty() && file.expect == "unsupported" {
             return Err(format!("{}: an unsupported file has no develop", file.path));
+        }
+        for (index, pin) in file.develop.iter().enumerate() {
+            if file.develop[..index]
+                .iter()
+                .any(|other| other.process == pin.process)
+            {
+                return Err(format!(
+                    "{}: two develop pins at process {}",
+                    file.path,
+                    pin.process.number()
+                ));
+            }
         }
         Ok(file)
     }
@@ -233,6 +254,15 @@ impl CorpusFile {
 
     fn name(&self) -> String {
         format!("{} {}: {}", self.maker, self.model, self.path)
+    }
+
+    /// The processes it is developed at: its pins', or [`DEFAULT_PROCESS`].
+    fn processes(&self) -> Vec<ProcessVersion> {
+        if self.develop.is_empty() {
+            vec![DEFAULT_PROCESS]
+        } else {
+            self.develop.iter().map(|pin| pin.process).collect()
+        }
     }
 }
 
@@ -466,10 +496,11 @@ fn refusal(error: &RawDecodeError) -> Option<String> {
     }
 }
 
-/// Inspects, decodes and bins `path`, and with `develop` develops it whole
-/// at [`PINNED_PROCESS`]. The tier is `validated`, `opens`, `unsupported`
-/// (refused, with the reason) or `error` (anything else).
-fn check(path: &Path, develop: bool) -> Value {
+/// Inspects, decodes and bins `path`, and develops it whole at each of
+/// `processes` (`develop`, one entry a process). The tier is `validated`,
+/// `opens`, `unsupported` (refused, with the reason) or `error` (anything
+/// else).
+fn check(path: &Path, processes: &[ProcessVersion]) -> Value {
     let mut result = BTreeMap::<&str, Value>::new();
     let decoder = RawDecoder;
     let started = Instant::now();
@@ -539,9 +570,10 @@ fn check(path: &Path, develop: bool) -> Value {
     };
     result.insert("decode_ms", json!(milliseconds(started)));
     result.insert("tier", json!(camera.support_tier().as_str()));
-    if develop {
+    let mut develops = Vec::new();
+    for &process in processes {
         let started = Instant::now();
-        match RawDeveloper.develop_for_process(&camera, PINNED_PROCESS) {
+        match RawDeveloper.develop_for_process(&camera, process) {
             Ok(image) => {
                 let mut maximum = [f32::NEG_INFINITY; 3];
                 for pixel in image.pixels() {
@@ -550,23 +582,26 @@ fn check(path: &Path, develop: bool) -> Value {
                     }
                 }
                 let size = image.dimensions();
-                result.insert(
-                    "develop",
-                    json!({
-                        "process": PINNED_PROCESS.number(),
-                        "dimensions": [size.width(), size.height()],
-                        "checksum": format!("{:016x}", image.checksum()),
-                        "maximum": maximum,
-                        "ms": milliseconds(started),
-                    }),
-                );
+                develops.push(json!({
+                    "process": process.number(),
+                    "dimensions": [size.width(), size.height()],
+                    "checksum": format!("{:016x}", image.checksum()),
+                    "maximum": maximum,
+                    "ms": milliseconds(started),
+                }));
             }
             Err(error) => {
                 result.insert("tier", json!("error"));
-                result.insert("reason", json!(format!("develop: {error}")));
+                result.insert(
+                    "reason",
+                    json!(format!("process {} develop: {error}", process.number())),
+                );
                 return json!(result);
             }
         }
+    }
+    if !develops.is_empty() {
+        result.insert("develop", json!(develops));
     }
     let started = Instant::now();
     let binned = MosaicSource::new(camera).and_then(|source| {
@@ -621,8 +656,8 @@ fn check(path: &Path, develop: bool) -> Value {
 }
 
 /// [`check`], with a panic reported as an `error` rather than ending the run.
-fn check_contained(path: &Path, develop: bool) -> Value {
-    catch_unwind(AssertUnwindSafe(|| check(path, develop))).unwrap_or_else(|panic| {
+fn check_contained(path: &Path, processes: &[ProcessVersion]) -> Value {
+    catch_unwind(AssertUnwindSafe(|| check(path, processes))).unwrap_or_else(|panic| {
         let message = panic
             .downcast_ref::<String>()
             .cloned()
@@ -659,8 +694,15 @@ fn problems(file: &CorpusFile, result: &Value) -> Vec<String> {
     if file.preview && result["preview"].is_null() {
         problems.push("no embedded preview".to_owned());
     }
-    if let Some(pin) = &file.develop {
-        let develop = &result["develop"];
+    for pin in &file.develop {
+        let develop = result["develop"]
+            .as_array()
+            .and_then(|develops| {
+                develops.iter().find(|develop| {
+                    develop["process"].as_u64() == Some(pin.process.number().into())
+                })
+            })
+            .unwrap_or(&Value::Null);
         let dimensions = develop["dimensions"]
             .as_array()
             .map(|size| size.iter().filter_map(Value::as_u64).collect::<Vec<_>>());
@@ -670,7 +712,7 @@ fn problems(file: &CorpusFile, result: &Value) -> Vec<String> {
         {
             problems.push(format!(
                 "the process {} develop is {} {}, pinned {}x{} {}",
-                PINNED_PROCESS.number(),
+                pin.process.number(),
                 dimensions.map_or_else(
                     || "-".to_owned(),
                     |size| size
@@ -754,14 +796,18 @@ fn line(name: &str, result: &Value, problems: &[String]) -> String {
             result["inspect_ms"],
             result["decode_ms"],
             result["bin_ms"],
-            result["develop"]["checksum"]
-                .as_str()
-                .map(|checksum| format!(
-                    ", develop {} {checksum} in {} ms",
-                    size(&result["develop"]["dimensions"]),
-                    result["develop"]["ms"]
+            result["develop"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|develop| format!(
+                    ", process {} develop {} {} in {} ms",
+                    develop["process"],
+                    size(&develop["dimensions"]),
+                    develop["checksum"].as_str().unwrap_or("-"),
+                    develop["ms"]
                 ))
-                .unwrap_or_default(),
+                .collect::<String>(),
         ),
     };
     let mut text = format!(
@@ -901,7 +947,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
     for file in &files {
         let (result, problems) = match fetch(file, &cache, &mirrors, options.offline) {
             Ok(Some(path)) => {
-                let result = check_contained(&path, true);
+                let result = check_contained(&path, &file.processes());
                 let problems = problems(file, &result);
                 (result, problems)
             }
@@ -935,7 +981,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
     let mut local = Vec::new();
     for path in &also {
         let (result, digest) = if path.is_file() {
-            (check_contained(path, false), sha256(path).ok())
+            (check_contained(path, &[]), sha256(path).ok())
         } else {
             (json!({ "tier": "error", "reason": "not a file" }), None)
         };
@@ -1028,7 +1074,7 @@ mod tests {
             expect: "opens".into(),
             reason: None,
             preview: true,
-            develop: None,
+            develop: Vec::new(),
         };
         assert_eq!(
             file.url(),
@@ -1117,7 +1163,7 @@ mod tests {
         for body in raw_loader::VALIDATED_BODIES {
             let pinned = files.iter().any(|file| {
                 file.expect == "validated"
-                    && file.develop.is_some()
+                    && !file.develop.is_empty()
                     && file.maker.eq_ignore_ascii_case(body.make)
                     && file.model.eq_ignore_ascii_case(body.model)
                     && body.validates(&file.extension())
@@ -1150,7 +1196,7 @@ mod tests {
             expect: "unsupported".into(),
             reason: Some("sRAW".into()),
             preview: true,
-            develop: None,
+            develop: Vec::new(),
         };
         let refused = json!({ "tier": "unsupported", "reason": "Canon sRAW and mRAW" });
         assert!(problems(&file, &refused).is_empty());
@@ -1196,13 +1242,13 @@ mod tests {
             expect: "validated".into(),
             reason: None,
             preview: true,
-            develop: Some(DevelopPin::from_json(&pin).unwrap()),
+            develop: vec![DevelopPin::from_json(&pin).unwrap()],
         };
         let result = |dimensions: [u32; 2], checksum: &str| {
             json!({
                 "tier": "validated",
                 "preview": [1, 1],
-                "develop": { "dimensions": dimensions, "checksum": checksum },
+                "develop": [{ "process": 4, "dimensions": dimensions, "checksum": checksum }],
                 "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
             })
         };
@@ -1221,13 +1267,61 @@ mod tests {
             "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
         });
         assert_eq!(problems(&file, &undeveloped).len(), 1);
+        // A develop at another process is not the pinned one.
+        let other = json!({
+            "tier": "validated",
+            "preview": [1, 1],
+            "develop": [{ "process": 15, "dimensions": [6, 4], "checksum": "00000000000000ab" }],
+            "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
+        });
+        assert_eq!(problems(&file, &other).len(), 1);
         for wrong in [
-            json!({ "process": 5, "dimensions": [6, 4], "checksum": "00000000000000ab" }),
+            json!({ "process": 99, "dimensions": [6, 4], "checksum": "00000000000000ab" }),
+            json!({ "dimensions": [6, 4], "checksum": "00000000000000ab" }),
             json!({ "process": 4, "dimensions": [6], "checksum": "00000000000000ab" }),
             json!({ "process": 4, "dimensions": [6, 4], "checksum": "ab" }),
         ] {
             assert!(DevelopPin::from_json(&wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_file_may_pin_one_develop_a_process() {
+        let entry = |develop: Value| {
+            json!({
+                "maker": "Apple",
+                "model": "iPhone 15 Pro",
+                "path": "x.dng",
+                "size": 1,
+                "sha256": "0".repeat(64),
+                "license": "CC0 1.0",
+                "expect": "opens",
+                "develop": develop
+            })
+        };
+        let pin = |process: u32| json!({ "process": process, "dimensions": [6, 4], "checksum": "00000000000000ab" });
+        let file = CorpusFile::from_json(&entry(json!([pin(14), pin(15)]))).unwrap();
+        assert_eq!(file.processes(), [ProcessVersion::V14, ProcessVersion::V15]);
+        let developed = json!({
+            "tier": "opens",
+            "preview": [1, 1],
+            "develop": [
+                { "process": 14, "dimensions": [6, 4], "checksum": "00000000000000ab" },
+                { "process": 15, "dimensions": [6, 4], "checksum": "00000000000000ac" }
+            ],
+            "bin": { "mean": [0.1, 0.1, 0.1], "non_finite": 0 }
+        });
+        let problems = problems(&file, &developed);
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].starts_with("the process 15 develop"),
+            "{problems:?}"
+        );
+        assert!(CorpusFile::from_json(&entry(json!([pin(15), pin(15)]))).is_err());
+        let single = CorpusFile::from_json(&entry(pin(4))).unwrap();
+        assert_eq!(single.processes(), [ProcessVersion::V4]);
+        let unpinned = CorpusFile::from_json(&entry(Value::Null)).unwrap();
+        assert_eq!(unpinned.processes(), [DEFAULT_PROCESS]);
     }
 
     #[test]

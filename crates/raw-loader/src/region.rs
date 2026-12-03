@@ -43,6 +43,7 @@ use crate::developer::{
 use crate::dynamic_range::{BaselineExposure, DynamicRangeCompensation};
 use crate::gain_map::{GainMapStage, GainTableMapping};
 use crate::highlights::HighlightMode;
+use crate::jxl::JpegXlDecoding;
 use crate::lens::{DistortionCorrection, VignettingCorrection, VignettingGain};
 use crate::linear::develop_linear;
 use crate::metadata::CameraMetadata;
@@ -170,6 +171,8 @@ pub struct MosaicSource {
     gain_table_mapping: GainTableMapping,
     /// The LinearRaw DNG gain table map applied (#284).
     gain_map: Option<GainMapStage>,
+    /// How a JPEG XL compressed LinearRaw DNG's samples are decoded (#290).
+    jpeg_xl: JpegXlDecoding,
     /// Whether the file has a chromatic aberration profile usable for the
     /// developed frame.
     chromatic_profile: bool,
@@ -230,7 +233,13 @@ impl MosaicSource {
 
     /// [`Self::with_options`], returning [`DevelopError::Cancelled`] once
     /// `cancel` is set (#234): it is checked before and between the batches
-    /// of the lateral chromatic aberration correction, the long loop here.
+    /// of the lateral chromatic aberration correction and the tiles of a
+    /// JPEG XL re-decode, the long loops here.
+    ///
+    /// A JPEG XL compressed LinearRaw DNG's `camera` is decoded again here
+    /// when it was decoded otherwise than `options.jpeg_xl` defines (#290),
+    /// so a frame taken from a source opened for another process never
+    /// develops with the other decoding.
     pub fn with_options_cancellable(
         mut camera: CameraRaw,
         options: DevelopOptions,
@@ -241,6 +250,7 @@ impl MosaicSource {
         }
         let highlights = options.highlights;
         if camera.is_linear() {
+            camera.decode_jpeg_xl_as(options.jpeg_xl, cancel)?;
             return Self::linear(camera, options);
         }
         let mosaic = camera.cfa_mosaic()?;
@@ -321,6 +331,7 @@ impl MosaicSource {
             chromatic_correction: options.chromatic,
             gain_table_mapping: options.gain_table_map,
             gain_map: None,
+            jpeg_xl: options.jpeg_xl,
             chromatic_profile,
             auto_white_balance: std::sync::OnceLock::new(),
         })
@@ -367,6 +378,7 @@ impl MosaicSource {
             chromatic_correction: options.chromatic,
             gain_table_mapping: options.gain_table_map,
             gain_map,
+            jpeg_xl: options.jpeg_xl,
             chromatic_profile: false,
             auto_white_balance: std::sync::OnceLock::new(),
         })
@@ -396,12 +408,15 @@ impl MosaicSource {
             dynamic_range: self.dynamic_range_compensation,
             chromatic: self.chromatic_correction,
             gain_table_map: self.gain_table_mapping,
+            jpeg_xl: self.jpeg_xl,
         }
     }
 
     /// Whether this source develops exactly as `options` define: its options
     /// equal them, except that the chromatic aberration correction may
-    /// differ for a file without a usable profile, where it changes nothing.
+    /// differ for a file without a usable profile, and the JPEG XL decoding
+    /// for a file that is not a JPEG XL LinearRaw DNG, where they change
+    /// nothing.
     /// Callers that reuse an open source for other options check this
     /// rather than [`Self::options`]. A source whose camera was corrected
     /// before it was opened develops corrected whatever its options.
@@ -410,6 +425,11 @@ impl MosaicSource {
         self.corrects_chromatic_aberration() == corrects
             && DevelopOptions {
                 chromatic: options.chromatic,
+                jpeg_xl: if self.camera.jpeg_xl_decoding().is_some() {
+                    self.jpeg_xl
+                } else {
+                    options.jpeg_xl
+                },
                 ..self.options()
             } == options
     }

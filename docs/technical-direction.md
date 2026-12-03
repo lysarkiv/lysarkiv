@@ -228,6 +228,7 @@ Processes so far:
 | 12 | Lateral chromatic aberration from the RAF's embedded Fujifilm profile (`raw_loader::ChromaticCorrection::Embedded`, #167): while the photo's Profile corrections is on, red and blue sensor samples are moved onto green's magnification by the lens's recorded per-channel radial scale, on the CFA mosaic before demosaicing (all of it on Bayer, `X_TRANS_GAIN` = 0.65 of it on X-Trans, as measured). The corrected mosaic replaces the decoded one, so every develop, region, tile and binned level reads the same samples. Profile corrections off, or a file without a usable profile (non-Fujifilm, manual lenses' zero profiles, implausible values), renders process 11's bytes exactly; linear, spatial, final pass and framing are process 11's. See [Lateral chromatic aberration](#lateral-chromatic-aberration-process-12-167) |
 | 13 | Hue-preserving highlight reconstruction (`raw_loader::HighlightMode::ReconstructHue`, #213): a channel in the highlight roll-off moves towards a floor its unclipped neighbours imply (green: the geometric mean `√(r·b)` of red and blue; red and blue: the smaller of the other two) and only on to the neutral brightest channel as the other two channels clip too, instead of straight to the brightest channel. A bright sky whose green clipped before its blue stays blue instead of turning cyan when Exposure or Highlights are lowered (DSCF1753: 177° → 212°, clear sky 212°); fully clipped pixels are still neutral, and pixels with no channel above 0.9 of the white level develop bit for bit as in process 12, whose lateral chromatic aberration correction it keeps. See [Hue-preserving highlight reconstruction](#hue-preserving-highlight-reconstruction-process-13-213) |
 | 14 | DNG rendering for LinearRaw DNGs (`ProcessVersion::applies_dng_rendering`, #284): Apple ProRAW's `ProfileGainTableMap` (local tone mapping, `raw_loader::GainTableMapping::Embedded`) scales each pixel after the lens vignetting gain, with `BaselineExposure` then a plain gain as in the DNG SDK; and, when the photo has no profile chosen, the DNG's embedded camera profile (matrices, HueSatMap, LookTable and `ProfileToneCurve` in place of the base curve) binds like a DCP. On Thomas's iPhone 13 Pro ProRAWs the render tracks Apple's embedded preview (luminance correlation 0.993–0.998 and mean within ±0.1 EV on 8 of 9; process 13: 0.915–0.988, +0.30 to +0.66 EV). Every CFA file, a JPEG XL-compressed frame (#290) and a LinearRaw DNG with neither a map nor an embedded tone curve render process 13's bytes exactly. See [DNG rendering](#dng-rendering-process-14-284) |
+| 15 | Scene-linear JPEG XL ProRAW (`raw_loader::JpegXlDecoding::Linear`, #290): a LinearRaw DNG whose tiles are JPEG XL (iPhone 14 Pro and later) is decoded a second time from its XYB samples straight to scene-linear RGB (the opsin inverse scaled by `255 / intensity_target`, then one matrix to the header's primaries), instead of rawler/jxl-oxide's Rec. 2408 tone map to 255 nits, which left mid-tones about 2 EV bright; and, the frame now being linear, process 14's gain map and embedded profile bind for it too. On the CC0 iPhone 15 Pro the render matches Core Image (luminance correlation 0.9995, +0.00 EV; process 14: 0.970, −0.06 EV) and Apple's preview as Core Image does (0.9987, −0.12 EV). Every other file renders process 14's bytes exactly, except that a lossless (non-XYB) JPEG XL frame, whose samples do not change, now takes the gain map and profile too. See [Scene-linear JPEG XL](#scene-linear-jpeg-xl-process-15-290) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -2739,10 +2740,11 @@ Apple's own preview.
   | Thomas's iPhone 13 Pro, 8 of 9 | 0.915–0.988, +0.30 to +0.66 EV | 0.993–0.998, −0.07 to +0.09 EV |
   | Thomas's iPhone 13 Pro, the 9th | 0.945, +0.22 EV | 0.980, −0.44 EV (Core Image: −0.45 EV) |
 
-- **Not covered.** JPEG XL-compressed ProRAW decodes tone-mapped in
-  rawler/jxl-oxide (#290), so neither stage binds for a JPEG XL frame
+- **Not covered.** Under process 14 a JPEG XL-compressed ProRAW is
+  decoded tone-mapped by rawler/jxl-oxide, so neither stage binds for it
   (`dng::jpeg_xl_compressed`): on the CC0 iPhone 15 Pro the map on top of
-  that tone map rendered +1.29 EV, against −0.18 EV without it. Auto
+  that tone map rendered +1.29 EV, against −0.18 EV without it. Process
+  15 decodes it scene-linear and lifts the exclusion (#290, below). Auto
   tone still measures through the base curve. While it binds, the Profile
   menu's first entry and the collapsed summary read "Embedded (<name>)";
   choosing it stores no profile, as before. PWL's own colour on a process
@@ -2750,6 +2752,62 @@ Apple's own preview.
 - **Look stability.** Process 13's develop of the CC0 fixture is pinned
   unchanged; CFA files render the same bytes under 14. Existing edits
   keep their process until **Update to Current Process**.
+
+### Scene-linear JPEG XL, process 15 (#290)
+
+ProRAW from the iPhone 14 Pro on may store its LinearRaw frame as JPEG XL
+tiles. rawler 0.7.2 decodes them with jxl-oxide 0.12 into the header's
+encoding (linear Rec. 709), and for an XYB frame whose intensity target
+is above 255 nits (Apple: 1000) jxl-color first tone maps it, Rec. 2408
+from the target to 255 nits, then gamut maps it. The samples PWL
+develops were therefore a display rendering: mid-tones about 2 EV
+bright and highlights compressed, with the gain map and profile left off
+under process 14 because they would apply on top.
+
+- **Decode** (`raw_loader::jxl`). From process 15 the tiles are decoded
+  again, asking jxl-oxide for the XYB samples, and inverted exactly as
+  jxl-color inverts them (cube-root bias, cube, inverse opsin matrix),
+  scaled by `255 / intensity_target`, then one 3×3 matrix (f64, D65)
+  from sRGB to the header's primaries. Only frames whose header says
+  linear RGB, D65, are taken this way; any other keeps rawler's decode,
+  without the map and profile, under every process. A
+  fork or patch of rawler was not needed: the tiles are re-read from the
+  raw IFD, decoded on every core, and the result replaces rawler's
+  samples. Cost on the CC0 iPhone 15 Pro: +0.49 s and about +145 MB
+  transient (a 256–2048 px render about 0.7 → 1.4 s and +130–150 MB
+  peak RSS; the Develop view's first draft 0.61 → 1.16 s, 879 → 967 MB).
+  Skipping
+  rawler's own pixel decode is a follow-up.
+- **Precision.** u16, as the file: the step is 0.29 codes rms against
+  2–7 codes of local noise in the darkest blocks. Negatives (lossy
+  out-of-gamut) clamp to 0 and values above white to white; nothing
+  wraps. The 15 Pro has neither.
+- **Caching.** The decoding is part of `DevelopOptions`, so
+  `MosaicSource::develops_as` fails across it and a tone-mapped frame
+  never serves a process 15 render or the reverse (tested). The
+  compressed tiles (about 8 MB) stay with the frame, so a reused frame
+  switches decoding in place; back to tone-mapped is rawler's bytes
+  exactly. `CameraMetadata`'s gain map and embedded profile follow the
+  decoding, so every caller that binds them from the source's metadata
+  gets them only for a linear frame.
+- **Accuracy.** At 1024 px, cube-root luminance correlation and mean
+  ratio on the CC0 iPhone 15 Pro, the only JPEG XL ProRAW available
+  (Thomas has none):
+
+  | Reference | Process 14 | Process 15 |
+  |---|---|---|
+  | Core Image (`CIRAWFilter`, local tone mapping on) | 0.970, −0.06 EV | 0.9995, +0.00 EV |
+  | Apple's embedded preview | 0.966, −0.18 EV | 0.9987, −0.12 EV |
+
+  Core Image against the preview is 0.9991, −0.12 EV.
+- **Tests.** A synthetic JPEG XL LinearRaw DNG (four cjxl tiles of a
+  known log ramp and colour bands, `crates/raw-loader/fixtures/jpeg-xl`)
+  checks the decode against the source values, the gain map and profile
+  binding under 15 only, the region against the whole frame, and reuse
+  across processes; the corpus pins the 15 Pro's develop at 14 and 15.
+- **Look stability.** Process 14's develop of the 15 Pro is pinned and
+  unchanged; existing edits keep their process until **Update to Current
+  Process**.
 
 ### Floating-point and very large LinearRaw DNGs (#285)
 

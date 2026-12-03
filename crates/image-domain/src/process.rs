@@ -111,15 +111,27 @@ pub enum ProcessVersion {
     /// (`raw_loader::GainTableMapping::Embedded`), and where it records a
     /// `ProfileToneCurve`, its embedded profile renders the photo while no
     /// camera profile is chosen, its tone curve in place of the base curve.
-    /// Every other file renders exactly as under [`Self::V13`].
+    /// Every other file, and a JPEG XL compressed frame (decoded
+    /// tone-mapped, see [`Self::V15`]), renders exactly as under
+    /// [`Self::V13`].
     V14,
+    /// [`Self::V14`] with a JPEG XL compressed LinearRaw DNG (Apple ProRAW
+    /// from the iPhone 14 Pro on) decoded scene-linear (#290): its XYB
+    /// samples are inverted to the frame's linear RGB, without the tone map
+    /// to 255 nits the JPEG XL decoder applies for display
+    /// (`raw_loader::JpegXlDecoding::Linear`), and the file's gain table map
+    /// and embedded profile then apply as [`Self::V14`] applies them to
+    /// other LinearRaw DNGs (a lossless JPEG XL frame, whose samples are
+    /// the same either way, gains only those). Every other file renders
+    /// exactly as under [`Self::V14`].
+    V15,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V14;
+    pub const LATEST: Self = Self::V15;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -134,6 +146,7 @@ impl ProcessVersion {
         Self::V12,
         Self::V13,
         Self::V14,
+        Self::V15,
     ];
 
     /// The stable persisted number for this process.
@@ -153,6 +166,7 @@ impl ProcessVersion {
             Self::V12 => 12,
             Self::V13 => 13,
             Self::V14 => 14,
+            Self::V15 => 15,
         }
     }
 
@@ -174,6 +188,7 @@ impl ProcessVersion {
             12 => Some(Self::V12),
             13 => Some(Self::V13),
             14 => Some(Self::V14),
+            15 => Some(Self::V15),
             _ => None,
         }
     }
@@ -191,7 +206,8 @@ impl ProcessVersion {
             | Self::V11
             | Self::V12
             | Self::V13
-            | Self::V14 => true,
+            | Self::V14
+            | Self::V15 => true,
         }
     }
 
@@ -201,7 +217,14 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 => true,
+            Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14
+            | Self::V15 => true,
         }
     }
 
@@ -218,7 +241,9 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 => true,
+            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 | Self::V15 => {
+                true
+            }
         }
     }
 
@@ -235,7 +260,7 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 => true,
+            Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 | Self::V15 => true,
         }
     }
 
@@ -255,7 +280,7 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 | Self::V13 | Self::V14 => true,
+            Self::V12 | Self::V13 | Self::V14 | Self::V15 => true,
         }
     }
 
@@ -277,7 +302,31 @@ impl ProcessVersion {
             | Self::V11
             | Self::V12
             | Self::V13 => false,
-            Self::V14 => true,
+            Self::V14 | Self::V15 => true,
+        }
+    }
+
+    /// Whether a JPEG XL compressed LinearRaw DNG is decoded scene-linear
+    /// (#290) rather than tone-mapped for display, and so also renders with
+    /// its gain table map and embedded profile.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn decodes_jpeg_xl_linear(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14 => false,
+            Self::V15 => true,
         }
     }
 }
@@ -298,7 +347,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(15), None);
+        assert_eq!(ProcessVersion::from_number(16), None);
     }
 
     #[test]

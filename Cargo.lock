@@ -4476,6 +4476,8 @@ dependencies = [
  "camera-profiles",
  "image",
  "image-domain",
+ "jxl-color",
+ "jxl-oxide",
  "photo-metadata",
  "rawler",
  "serde_json",

@@ -158,11 +158,61 @@ render's luminance correlates 0.98–0.998 with Apple's embedded preview,
 mean within ±0.1 EV (one file −0.44 EV, as Core Image itself renders it),
 against 0.915–0.988 and up to +0.66 EV under process 13.
 
-JPEG XL-compressed ProRAW (iPhone 14 Pro and later, some files) decodes
-tone-mapped in rawler 0.7.2 / jxl-oxide 0.12 (a Rec. 2408 map from the
-file's 1000-nit intensity target), about 1.7 EV too bright (#290), so
-neither stage binds for a JPEG XL frame (`dng::jpeg_xl_compressed`) and
-process 14 renders it as process 13 does.
+Under process 14 a JPEG XL frame (below) is left as process 13 renders
+it: neither stage binds to its tone-mapped samples.
+
+### Scene-linear JPEG XL ProRAW (process 15, #290)
+
+ProRAW from the iPhone 14 Pro on may compress its LinearRaw frame as JPEG
+XL tiles (compression 52546). rawler 0.7.2 decodes them through jxl-oxide
+0.12 into the header's linear Rec. 709 encoding, and for an XYB frame
+with an intensity target over 255 nits (Apple writes 1000) jxl-color tone
+maps it first: a Rec. 2408 map from the target down to 255 nits and a
+gamut map. That is a display rendering, not the scene: mid-tones come
+out about 2 EV too bright (×3.9 on the synthetic fixture) and highlights
+compressed.
+
+From process 15 (`DevelopOptions::jpeg_xl`, `JpegXlDecoding::Linear`)
+`jxl.rs` decodes the tiles again, scene-linear: jxl-oxide hands back the
+XYB samples, and each is inverted exactly as jxl-color does (the
+opsin bias and cube, then the inverse opsin matrix) scaled by
+`255 / intensity_target`, then taken from the XYB space's sRGB primaries to
+the header's with one 3×3 matrix (f64, cast once). No tone map, no gamut
+map. The re-decode uses every core, keeps the cancel token between tiles,
+and contains a panic; a cancelled or failed one leaves the frame to be
+decoded whole next time. The compressed tiles (about 8 MB for 12 MP)
+stay with the frame, shared by clones, so a reused frame can switch back
+(`CameraRaw::decode_jpeg_xl_as`), which runs jxl-color's transform on
+the same samples and gives rawler's bytes exactly.
+
+- Samples are quantised to the frame's u16 white level, rounded and
+  clamped: a negative (an out-of-gamut lossy sample) is 0 and nothing
+  above the white level wraps. The CC0 iPhone 15 Pro has neither (minimum
+  83 codes, maximum 0.9993 of white). The u16 step is 0.29 codes rms,
+  against 2–7 codes of local noise in its darkest green blocks, so a
+  float frame (585 MB instead of 292 MB) would buy nothing.
+- The gain map and embedded profile bind only once the frame is linear:
+  `CameraMetadata::gain_table_map` and `embedded_profile` follow the
+  decode, so a tone-mapped frame never carries them and process 15 lifts
+  process 14's JPEG XL exclusion.
+- `MosaicSource::develops_as` compares the decoding, so a frame decoded
+  for one process never serves another's develop; render-core re-opens.
+- Lossless (non-XYB) JPEG XL frames decode the same under every process;
+  from 15 they take the map and profile too. An XYB frame whose header is
+  not linear RGB with a D65 white keeps rawler's decode, without either,
+  under every process.
+- Cost, on the CC0 iPhone 15 Pro (Apple M2, 8 cores): the re-decode is
+  0.49 s on top of rawler's 0.51 s, with about +145 MB transient peak.
+  A render at 256–2048 px (the grid's, the offline pass's and an
+  export's path) goes from 0.64–0.82 s and 744–777 MB peak RSS (process
+  14) to 1.42–1.45 s and 901–921 MB; the Develop view's first draft from
+  0.61 s / 879 MB to 1.16 s / 967 MB.
+- Against Core Image's `CIRAWFilter` (local tone mapping on) at 1024 px,
+  the process 15 render correlates 0.9995 in cube-root luminance at
+  +0.00 EV; against Apple's embedded preview 0.9987 at −0.12 EV (Core
+  Image itself: 0.9991, −0.12 EV). Process 14: 0.966 at −0.18 EV
+  against the preview. The develop is pinned in the corpus at processes
+  14 and 15.
 
 ## Develop paths
 
