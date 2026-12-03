@@ -121,8 +121,9 @@ pub enum ProcessVersion {
     /// to 255 nits the JPEG XL decoder applies for display
     /// (`raw_loader::JpegXlDecoding::Linear`), and the file's gain table map
     /// and embedded profile then apply as [`Self::V14`] applies them to
-    /// other LinearRaw DNGs (a lossless JPEG XL frame, whose samples are
-    /// the same either way, gains only those). Every other file renders
+    /// other LinearRaw DNGs (a lossless JPEG XL frame with a linear header,
+    /// whose samples are the same either way, gains only those). Every
+    /// other file renders
     /// exactly as under [`Self::V14`].
     V15,
 }

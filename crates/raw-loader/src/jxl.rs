@@ -87,7 +87,8 @@ impl JpegXlDecoding {
 /// frame so it can be decoded the other way, and the DNG rendering that
 /// applies only to a scene-linear decode.
 pub(crate) struct JpegXlFrame {
-    /// Every tile's (or strip's) codestream, back to back.
+    /// Every tile's (or strip's) codestream, back to back; empty when the
+    /// frame is not XYB-encoded, as it is never decoded again.
     data: Vec<u8>,
     tiles: Vec<Tile>,
     width: usize,
@@ -122,8 +123,10 @@ struct Xyb {
 impl JpegXlFrame {
     /// The raw image of `file` when it is a JPEG XL compressed LinearRaw
     /// DNG whose decode this module handles: three samples a pixel, 8 or 16
-    /// bits, in tiles or strips, and, when XYB-encoded, a header colour
-    /// encoding of linear RGB with a D65 white. `None` otherwise.
+    /// bits, in tiles or strips, and a header colour encoding of linear RGB
+    /// with a D65 white. `None` otherwise (`rawler`'s samples are then not
+    /// known to be scene-linear, and the file's DNG rendering never
+    /// applies).
     pub(crate) fn read(
         file: &[u8],
         gain_table_map: Option<Arc<GainTableMap>>,
@@ -148,30 +151,27 @@ impl JpegXlFrame {
         if width == 0 || height == 0 {
             return None;
         }
-        let (mut data, mut tiles) = (Vec::new(), Vec::new());
-        for (x, y, at, length) in placements(ifd, width, height)? {
-            let bytes = file.get(at..at.checked_add(length)?)?;
-            tiles.push(Tile {
-                x,
-                y,
-                bytes: data.len()..data.len() + bytes.len(),
-            });
-            data.extend_from_slice(bytes);
-        }
+        let placements = placements(ifd, width, height)?;
+        let codestream = |&(_, _, at, length): &(usize, usize, usize, usize)| {
+            file.get(at..at.checked_add(length)?)
+        };
         let first = JxlImage::builder()
-            .read(&data[tiles.first()?.bytes.clone()])
+            .read(codestream(placements.first()?)?)
             .ok()?;
         let metadata = &first.image_header().metadata;
+        // Only a linear RGB header with a D65 white is scene-linear: a
+        // lossless frame's samples are in it as stored (`jxl-oxide`'s
+        // transform to it is a no-op), and an XYB frame's invert to it.
+        let ColourEncoding::Enum(encoding) = &metadata.colour_encoding else {
+            return None;
+        };
+        if encoding.colour_space != ColourSpace::Rgb
+            || encoding.white_point != WhitePoint::D65
+            || encoding.tf != TransferFunction::Linear
+        {
+            return None;
+        }
         let xyb = if metadata.xyb_encoded {
-            let ColourEncoding::Enum(encoding) = &metadata.colour_encoding else {
-                return None;
-            };
-            if encoding.colour_space != ColourSpace::Rgb
-                || encoding.white_point != WhitePoint::D65
-                || encoding.tf != TransferFunction::Linear
-            {
-                return None;
-            }
             let opsin = &metadata.opsin_inverse_matrix;
             Some(Xyb {
                 opsin_bias: opsin.opsin_bias,
@@ -188,6 +188,20 @@ impl JpegXlFrame {
         } else {
             None
         };
+        // The codestreams are kept only to decode them again: a frame that
+        // is not XYB-encoded decodes the same either way and keeps none.
+        let (mut data, mut tiles) = (Vec::new(), Vec::new());
+        if xyb.is_some() {
+            for placement in &placements {
+                let bytes = codestream(placement)?;
+                tiles.push(Tile {
+                    x: placement.0,
+                    y: placement.1,
+                    bytes: data.len()..data.len() + bytes.len(),
+                });
+                data.extend_from_slice(bytes);
+            }
+        }
         Some(Self {
             data,
             tiles,
@@ -611,6 +625,51 @@ mod tests {
             .decode_jpeg_xl_as(JpegXlDecoding::Linear, None)
             .expect("nothing to decode");
         assert!(samples(&camera) == before);
+    }
+
+    #[test]
+    fn a_lossless_frame_keeps_no_tiles_and_is_not_decoded_again() {
+        let lossy = JpegXlLinearRawDng::tiles().to_bytes();
+        let frame = JpegXlFrame::read(&lossy, None, None).expect("a JPEG XL frame");
+        assert!(frame.redecodes());
+        assert_eq!(frame.tiles.len(), 4);
+        assert_eq!(
+            frame.data.len(),
+            crate::samples::JPEG_XL_TILES
+                .iter()
+                .map(|tile| tile.len())
+                .sum::<usize>()
+        );
+
+        let lossless = JpegXlLinearRawDng::lossless_tiles().to_bytes();
+        let frame = JpegXlFrame::read(&lossless, None, None).expect("a JPEG XL frame");
+        assert!(!frame.redecodes());
+        assert!(frame.data.is_empty() && frame.tiles.is_empty());
+        let mut camera = decoded("lossless", &lossless);
+        assert_eq!(camera.jpeg_xl_decoding(), Some(JpegXlDecoding::ToneMapped));
+        assert!(!camera.jpeg_xl_decoding_changes_samples());
+        // `rawler`'s samples are the PPMs', exactly: scene-linear already.
+        let stored = samples(&camera);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let source = jpeg_xl_tile_source(x as u32, y as u32);
+                for (channel, value) in source.iter().enumerate() {
+                    let expected = (value * 65535.0).round() as u16;
+                    assert_eq!(stored[(y * WIDTH + x) * 3 + channel], expected, "{x},{y}");
+                }
+            }
+        }
+        camera
+            .decode_jpeg_xl_as(JpegXlDecoding::Linear, None)
+            .expect("nothing to decode");
+        assert_eq!(camera.jpeg_xl_decoding(), Some(JpegXlDecoding::Linear));
+        assert!(samples(&camera) == stored);
+
+        // A header that is not linear: the samples are not scene-linear, so
+        // the frame is not taken as one.
+        let srgb = JpegXlLinearRawDng::srgb_lossless().to_bytes();
+        assert!(JpegXlFrame::read(&srgb, None, None).is_none());
+        assert_eq!(decoded("srgb", &srgb).jpeg_xl_decoding(), None);
     }
 
     #[test]

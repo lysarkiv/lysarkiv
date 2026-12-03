@@ -165,7 +165,7 @@ it: neither stage binds to its tone-mapped samples.
 
 ProRAW from the iPhone 14 Pro on may compress its LinearRaw frame as JPEG
 XL tiles (compression 52546). rawler 0.7.2 decodes them through jxl-oxide
-0.12 into the header's linear Rec. 709 encoding, and for an XYB frame
+0.12 into the header's encoding (linear, Rec. 2100 primaries, D65), and for an XYB frame
 with an intensity target over 255 nits (Apple writes 1000) jxl-color tone
 maps it first: a Rec. 2408 map from the target down to 255 nits and a
 gamut map. That is a display rendering, not the scene: mid-tones come
@@ -180,7 +180,7 @@ opsin bias and cube, then the inverse opsin matrix) scaled by
 the header's with one 3×3 matrix (f64, cast once). No tone map, no gamut
 map. The re-decode uses every core, keeps the cancel token between tiles,
 and contains a panic; a cancelled or failed one leaves the frame to be
-decoded whole next time. The compressed tiles (about 8 MB for 12 MP)
+decoded whole next time. The compressed tiles (about 8 MB for 48 MP)
 stay with the frame, shared by clones, so a reused frame can switch back
 (`CameraRaw::decode_jpeg_xl_as`), which runs jxl-color's transform on
 the same samples and gives rawler's bytes exactly.
@@ -197,10 +197,13 @@ the same samples and gives rawler's bytes exactly.
   process 14's JPEG XL exclusion.
 - `MosaicSource::develops_as` compares the decoding, so a frame decoded
   for one process never serves another's develop; render-core re-opens.
-- Lossless (non-XYB) JPEG XL frames decode the same under every process;
-  from 15 they take the map and profile too. An XYB frame whose header is
-  not linear RGB with a D65 white keeps rawler's decode, without either,
-  under every process.
+- Lossless (non-XYB) JPEG XL frames decode the same under every process:
+  jxl-oxide's transform to their own header is a no-op, so with a linear
+  header `rawler`'s samples are already scene-linear. They keep no tile
+  bytes and are never decoded again, but from 15 they take the map and
+  profile too (tested on a lossless synthetic fixture). A frame whose
+  header is not linear RGB with a D65 white, lossy or lossless, keeps
+  rawler's decode, without either, under every process.
 - Cost, on the CC0 iPhone 15 Pro (Apple M2, 8 cores): the re-decode is
   0.49 s on top of rawler's 0.51 s, with about +145 MB transient peak.
   A render at 256–2048 px (the grid's, the offline pass's and an

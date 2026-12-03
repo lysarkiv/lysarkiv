@@ -319,6 +319,35 @@ impl JpegXlLinearRawDng {
         }
     }
 
+    /// [`Self::tiles`]' frame encoded losslessly ([`JPEG_XL_LOSSLESS_TILES`]):
+    /// not XYB-encoded, so its samples are the header's linear BT.2100 RGB
+    /// as stored, exactly the PPMs [`jpeg_xl_tile_ppm`] writes.
+    pub fn lossless_tiles() -> Self {
+        Self {
+            tiles: JPEG_XL_LOSSLESS_TILES
+                .iter()
+                .map(|tile| tile.to_vec())
+                .collect(),
+            ..Self::tiles()
+        }
+    }
+
+    /// A 16×16 frame in one lossless tile whose header is sRGB (non-linear
+    /// transfer), [`JPEG_XL_SRGB_LOSSLESS`]: its samples are not
+    /// scene-linear.
+    pub fn srgb_lossless() -> Self {
+        let mut dng = Self::tiles().dng;
+        dng.width = 16;
+        dng.height = 16;
+        Self {
+            dng,
+            tile_width: 16,
+            tile_height: 16,
+            tiles: vec![JPEG_XL_SRGB_LOSSLESS.to_vec()],
+            extra_fields: Vec::new(),
+        }
+    }
+
     /// The file's bytes (little-endian).
     ///
     /// # Panics
@@ -357,6 +386,20 @@ pub const JPEG_XL_TILES: [&[u8]; 4] = [
     include_bytes!("../fixtures/jpeg-xl/tile-2.jxl"),
     include_bytes!("../fixtures/jpeg-xl/tile-3.jxl"),
 ];
+
+/// The codestreams of [`JpegXlLinearRawDng::lossless_tiles`]: as
+/// [`JPEG_XL_TILES`] with `-d 0` (lossless, not XYB), the bare codestream of
+/// `cjxl`'s container.
+pub const JPEG_XL_LOSSLESS_TILES: [&[u8]; 4] = [
+    include_bytes!("../fixtures/jpeg-xl/lossless-tile-0.jxl"),
+    include_bytes!("../fixtures/jpeg-xl/lossless-tile-1.jxl"),
+    include_bytes!("../fixtures/jpeg-xl/lossless-tile-2.jxl"),
+    include_bytes!("../fixtures/jpeg-xl/lossless-tile-3.jxl"),
+];
+
+/// The codestream of [`JpegXlLinearRawDng::srgb_lossless`]: a 16×16
+/// lossless tile with an sRGB header.
+pub const JPEG_XL_SRGB_LOSSLESS: &[u8] = include_bytes!("../fixtures/jpeg-xl/srgb-lossless.jxl");
 
 /// The scene-linear RGB (1.0 at the intensity target) of pixel `(x, y)` of
 /// [`JpegXlLinearRawDng::tiles`]' frame, padding included: across, a

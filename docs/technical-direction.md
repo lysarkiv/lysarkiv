@@ -2757,7 +2757,7 @@ Apple's own preview.
 
 ProRAW from the iPhone 14 Pro on may store its LinearRaw frame as JPEG XL
 tiles. rawler 0.7.2 decodes them with jxl-oxide 0.12 into the header's
-encoding (linear Rec. 709), and for an XYB frame whose intensity target
+encoding (linear, Rec. 2100 primaries, D65), and for an XYB frame whose intensity target
 is above 255 nits (Apple: 1000) jxl-color first tone maps it, Rec. 2408
 from the target to 255 nits, then gamut maps it. The samples PWL
 develops were therefore a display rendering: mid-tones about 2 EV
@@ -2770,7 +2770,10 @@ under process 14 because they would apply on top.
   scaled by `255 / intensity_target`, then one 3×3 matrix (f64, D65)
   from sRGB to the header's primaries. Only frames whose header says
   linear RGB, D65, are taken this way; any other keeps rawler's decode,
-  without the map and profile, under every process. A
+  without the map and profile, under every process. A lossless (non-XYB)
+  frame with such a header is scene-linear as rawler decodes it
+  (jxl-oxide's transform to its own header is a no-op): it is not decoded
+  again and keeps no tile bytes, and from 15 takes the map and profile. A
   fork or patch of rawler was not needed: the tiles are re-read from the
   raw IFD, decoded on every core, and the result replaces rawler's
   samples. Cost on the CC0 iPhone 15 Pro: +0.49 s and about +145 MB
@@ -2785,7 +2788,7 @@ under process 14 because they would apply on top.
 - **Caching.** The decoding is part of `DevelopOptions`, so
   `MosaicSource::develops_as` fails across it and a tone-mapped frame
   never serves a process 15 render or the reverse (tested). The
-  compressed tiles (about 8 MB) stay with the frame, so a reused frame
+  compressed tiles (about 8 MB for 48 MP) stay with an XYB frame, so a reused frame
   switches decoding in place; back to tone-mapped is rawler's bytes
   exactly. `CameraMetadata`'s gain map and embedded profile follow the
   decoding, so every caller that binds them from the source's metadata
@@ -2801,7 +2804,8 @@ under process 14 because they would apply on top.
 
   Core Image against the preview is 0.9991, −0.12 EV.
 - **Tests.** A synthetic JPEG XL LinearRaw DNG (four cjxl tiles of a
-  known log ramp and colour bands, `crates/raw-loader/fixtures/jpeg-xl`)
+  known log ramp and colour bands, lossy and lossless, plus a lossless
+  sRGB tile, `crates/raw-loader/fixtures/jpeg-xl`)
   checks the decode against the source values, the gain map and profile
   binding under 15 only, the region against the whole frame, and reuse
   across processes; the corpus pins the 15 Pro's develop at 14 and 15.
