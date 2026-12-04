@@ -8,6 +8,7 @@ mod descriptive;
 mod exif;
 mod icc;
 mod naming;
+mod sharpen;
 mod write;
 
 use std::fmt;
@@ -32,6 +33,9 @@ pub use naming::{
     OverwritePolicy, RelativePath, TOKENS, TemplateError, sanitise,
 };
 pub use photo_metadata::{ExportKeywords, KeywordExport};
+pub use sharpen::{
+    OVERSHOOT_LEVELS, OutputSharpening, SharpenFor, SharpenLevel, SharpenParams, sharpen_rgb8,
+};
 pub use write::{Placed, TEMP_PREFIX};
 
 /// The default JPEG quality.
@@ -71,6 +75,9 @@ pub struct ExportOptions {
     /// How keywords are written (#228): with their parents, synonyms and
     /// `lr:hierarchicalSubject` paths, or only the assigned ones.
     pub keywords: KeywordExport,
+    /// Output sharpening (#300), after the final resize and before
+    /// encoding. Off leaves the render's pixels exactly as they are.
+    pub sharpening: OutputSharpening,
 }
 
 impl Default for ExportOptions {
@@ -81,6 +88,7 @@ impl Default for ExportOptions {
             metadata: true,
             strip_gps: false,
             keywords: KeywordExport::WithHierarchy,
+            sharpening: OutputSharpening::OFF,
         }
     }
 }
@@ -143,6 +151,8 @@ pub struct Exported {
     pub height: u32,
     pub bytes: usize,
     pub render: Timings,
+    /// Output sharpening (zero when off).
+    pub sharpen: Duration,
     pub encode: Duration,
     /// The photo's camera as camera profiles (#254) are matched to it
     /// (`camera_profiles::camera_model`).
@@ -242,7 +252,12 @@ pub(crate) fn export_reserving(
     control: &RenderControl<'_>,
 ) -> Result<Exported, ExportError> {
     options.validate()?;
-    let rendered = render_with(source, &options.render_request(edits), control)?;
+    let mut rendered = render_with(source, &options.render_request(edits), control)?;
+    let started = Instant::now();
+    if let Some(params) = options.sharpening.active() {
+        rendered.rgb = sharpen_rgb8(&rendered.rgb, rendered.dimensions.width(), params, control)?;
+    }
+    let sharpen = started.elapsed();
     let started = Instant::now();
     let metadata = options
         .metadata
@@ -265,6 +280,7 @@ pub(crate) fn export_reserving(
         height: rendered.dimensions.height(),
         bytes: bytes.len(),
         render: rendered.timings,
+        sharpen,
         encode,
         camera: camera_profiles::camera_model(&rendered.make, &rendered.model),
     })

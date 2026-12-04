@@ -1110,7 +1110,7 @@ impl StripSource<'_> {
 
 /// Runs `develop_strip` for every strip on `control`'s workers, stopping at
 /// the first error or a cancel.
-fn run_strips(
+pub(crate) fn run_strips(
     strips: usize,
     control: &RenderControl<'_>,
     develop_strip: impl Fn(usize) -> Result<(), RenderError> + Sync,

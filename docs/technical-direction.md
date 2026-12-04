@@ -6260,7 +6260,8 @@ The desktop app's export profiles (`apps/desktop/src/export/profiles.rs`)
 are app-wide: `Export Profiles.json` in the per-user data folder (next to
 `Presets/`; `--presets-root` moves both), a versioned JSON file
 (`{"version": 1, "profiles": [{"name", "folder", "size", "quality",
-"template", "overwrite", "metadata", "strip_gps", "keywords"}]}`, `size`
+"template", "overwrite", "metadata", "strip_gps", "keywords", "sharpen"}]}`,
+`size`
 a long edge in pixels or `"original"`)
 written atomically with sorted keys. Unknown keys and entries this version
 cannot read are kept on save; a newer version or a file that does not parse
@@ -6272,6 +6273,47 @@ older builds) and `profile=`, the profile the dialog last exported with. File �
 name, so a file edited since the menu was built never exports with
 another profile; it exports at once when the profile's folder is ready
 and opens the dialog otherwise; it never changes the remembered settings.
+
+**Output sharpening (#300).** `render_core::export::sharpen` is the
+export's output sharpening, set by `ExportOptions.sharpening`
+(`OutputSharpening { target: SharpenFor::Off | Screen, level:
+SharpenLevel::Low | Standard | High | Custom(SharpenParams) }`, default
+off). It runs in `export_reserving` after `render_with` has produced the
+final, resized, upright 8-bit sRGB frame and before metadata and JPEG
+encoding, so it is in output pixels and output-referred. It is an unsharp
+mask on Rec. 709 luma of the encoded values: a separable Gaussian of the
+variance-matched taps of `image_domain::gaussian_taps(radius)` (clamped at
+the image's edges), detail `D = Y − blur`, faded in between the threshold
+`t` and `2t` (`(|D| − t) / t`, so noise and flat sky are left alone),
+`Y + amount × D` held within the 3×3 neighbourhood's range ± 6 levels
+(`OVERSHOOT_LEVELS`) against halos, and the same luma change added to R, G
+and B, so colour is kept except for a slight desaturation where a channel
+clips at 0 or 255. It runs in 128-row bands on the export's
+strip workers (`run_strips`, honouring the cancel flag and the desktop's
+lowered priority); each band reads `max(reach, 1)` rows of the unsharpened
+frame above and below, so the pixels are the same for any band split or
+worker count. It is a post-pass rather than part of the strip stream
+because the strips are placed into the oriented frame by the photo's
+orientation, so output rows are not produced in order; the cost is one
+8-bit frame copy (12 MB at 2000 × 2000) and ~20–30 ms at a 2000 px long
+edge. Off is exactly the unsharpened export. The levels are Low 40 %,
+0.6 px, 2; Standard 70 %, 0.7 px, 2; High 110 %, 0.8 px, 2; Custom has
+Amount 0–150 %, Radius 0.3–2.0 output pixels (in tenths) and Threshold
+0–20 levels, kept as integers so options and files round-trip exactly.
+Nothing about develop changes, so there is no process version change.
+Profiles store it as `"sharpen": {"for": "screen", "level": "standard"}`,
+Custom adding `"amount"`, `"radius"` and `"threshold"`; a profile without
+it does not sharpen, and an unknown `for`, level, value or key inside
+`sharpen` makes the entry unreadable, so it is kept as it is (`VERSION` stays 1). `.export-settings`
+gains `sharpen=`, `sharpen_level=` and, for Custom, `sharpen_amount=`,
+`sharpen_radius=` and `sharpen_threshold=` (an unknown level reads as
+Standard). The dialog's line under the profile sums the chosen profile
+up, e.g. "2000 px, JPEG 90, Sharpen for Screen (Standard)"; `ui.inspect`'s
+`export` has `sharpen` and `profile_summary`, and `export.start` and the
+profile commands take `sharpen`, `sharpen_level`, `sharpen_amount`,
+`sharpen_radius` and `sharpen_threshold`. `pwl export` takes
+`--output-sharpen off|low|standard|high` and
+`--output-sharpen-amount/-radius/-threshold`.
 
 ### Developed thumbnails (#108)
 
@@ -6704,7 +6746,7 @@ macOS are not allowed them anyway.
   | Splitters | `splitter.side` (Develop panel width), `splitter.filmstrip` (filmstrip height; also in Compare) |
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
-  | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
+  | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.profile.summary`, `export.policy`, `export.sharpen`, `export.sharpen_level` (choices `export.sharpen.<n>`, `export.sharpen_level.<n>`), for Custom `slider.export.sharpen_amount`, `slider.export.sharpen_radius`, `slider.export.sharpen_threshold`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
@@ -6829,18 +6871,22 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    saves `05-exported.png`, and checks the JPEG it wrote, including the
    title, keyword and city from step 1 in its XMP and IPTC (#191); then,
    with the first two grid photos selected, saves a "Web & sharing" export
-   profile from the dialog (`export.profile.save` with `size` 2000 and the
-   template `{YYYY}/{MM}/{date}-{original}`; `04-export-profile.png`),
-   checks the example name and `Export Profiles.json` in the presets root,
-   closes the dialog and runs `export.with_profile`, which writes
+   profile from the dialog (`export.profile.save` with `size` 2000, the
+   template `{YYYY}/{MM}/{date}-{original}` and `sharpen` `screen` at
+   `sharpen_level` `standard`; `04-export-profile.png`), checks the
+   example name, the profile summary and `Export Profiles.json` in the
+   presets root, chooses Custom sharpening from its menu
+   (`04-export-sharpening-custom.png`: the three sliders, at Standard's
+   values) and back to Standard (#300), closes the dialog and runs `export.with_profile`, which writes
    `Web/YYYY/MM/YYYYMMDD-<original>.jpg` at a 2000 px long edge with no
    dialog; with `Web` removed, Export with opens the dialog with the
    profile chosen and the missing-folder note
    (`04-export-with-missing-folder.png`), and its Export creates it (#298).
-   The dialog then remembers the profile and its template, so every later
-   export through the dialog passes `template: "{original}"` unless it
-   names one, and none inherits the profile's subfolders. `--only export-profiles` runs this
-   part and the NEF step after it;
+   The dialog then remembers the profile, its template and its
+   sharpening, so every later export through the dialog passes
+   `template: "{original}"` and `sharpen: "off"` unless it names them, and
+   none inherits the profile's subfolders or output sharpening (#300).
+   `--only export-profiles` runs this part and the NEF step after it;
 6. with two or more photos, returns to the grid and compares the first
    photo with the next (`library.compare`, the Library's Compare view,
    #106): picks the candidate (`compare.switch {"side": "right"}`,

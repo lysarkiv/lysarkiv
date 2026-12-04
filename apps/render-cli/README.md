@@ -74,6 +74,15 @@ IPTC-IIM (UTF-8). Maker notes and thumbnails are never copied. Each file is writ
 and renamed into place, so a failed or cancelled export leaves nothing
 behind.
 
+Output sharpening (`--output-sharpen`) is an unsharp mask on the luminance
+of the finished 8-bit sRGB pixels, so colour is kept (except a slight
+desaturation where a channel clips at 0 or 255): a Gaussian blur
+of the given radius in output pixels, detail fainter than the threshold faded
+out (so noise and clear sky are left alone), and halos held to 6 levels past
+each pixel's 3×3 neighbours. It runs on the strip workers in bands with
+overlapping rows and gives the same pixels on any worker count; without it
+the file is exactly the unsharpened export. `--timings` adds `sharpen_ms`.
+
 | Option | Meaning |
 |---|---|
 | `-d`, `--dest FOLDER` | Destination folder, created if missing |
@@ -84,12 +93,15 @@ behind.
 | `--no-metadata` | Write no metadata: no EXIF, GPS, XMP or IPTC |
 | `--strip-gps` | Write metadata without the GPS position |
 | `--keywords K` | `hierarchy` (default): the file's keywords plus its `lr:hierarchicalSubject` paths; `leaves`: the keywords alone, no paths |
+| `--output-sharpen L` | Output sharpening for screen (#300), after the resize and before encoding: `off` (default), `low` (Amount 40 %, Radius 0.6 px, Threshold 2), `standard` (70 %, 0.7 px, 2) or `high` (110 %, 0.8 px, 2) |
+| `--output-sharpen-amount A`, `--output-sharpen-radius R`, `--output-sharpen-threshold T` | Custom output sharpening: Amount 0–150 (%), Radius 0.3–2.0 (output pixels, to 0.1) and Threshold 0–20 (levels of 255); each one not given is `--output-sharpen`'s (Standard's without it). Not with `--output-sharpen off` |
 
 `--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--grain`, `--curve`, `--curve-splits`, `--grade`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
-cancellation and the overwrite policies.
+cancellation and the overwrite policies, and that output sharpening off is
+the plain export and on is the same on any worker count.
 
 ## Presets import
 
@@ -181,6 +193,9 @@ fixture that is absent:
   and rejects `exposure=9` with status 2 and no output;
 - an explicit As Shot white balance is byte-identical to the default, and
   Tungsten renders much bluer than Shade.
+- `pwl export` writes the render's pixels, names files from template
+  tokens, sharpens with `--output-sharpen` (a Custom amount of 0 is the
+  unsharpened file) and rejects bad sharpening flags.
 
 `crates/render-core/tests/render_core.rs` pins a 1:1 render to
 `render_reference` for every process version and several exposures (from

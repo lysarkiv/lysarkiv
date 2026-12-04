@@ -14,7 +14,7 @@ use develop_settings::CropRect;
 use develop_settings::{DevelopSettings, ProcessVersion};
 use photo_workflow_render_cli::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
-    KeywordExport, OverwritePolicy, run_batch,
+    KeywordExport, OutputSharpening, OverwritePolicy, SharpenLevel, SharpenParams, run_batch,
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
@@ -210,6 +210,16 @@ export options:
       --keywords K     hierarchy (default): the file's keywords and their
                        lr:hierarchicalSubject paths; leaves: the keywords
                        without the paths
+      --output-sharpen L
+                       Sharpen for Screen after the resize: off (default),
+                       low (40%, 0.6 px, 2), standard (70%, 0.7 px, 2) or
+                       high (110%, 0.8 px, 2)
+      --output-sharpen-amount A, --output-sharpen-radius R,
+      --output-sharpen-threshold T
+                       Custom sharpening: Amount 0-150 (%), Radius 0.3-2.0
+                       (output pixels) and Threshold 0-20 (levels); each
+                       starts from --output-sharpen's level (standard when
+                       not given)
 ";
 
 const PRESETS_USAGE: &str = "\
@@ -308,6 +318,41 @@ struct Arguments {
     metadata: bool,
     strip_gps: bool,
     keywords: KeywordExport,
+    /// `--output-sharpen`'s level, `None` for off.
+    sharpen: Option<SharpenLevel>,
+    sharpen_given: bool,
+    /// `--output-sharpen-amount`, `-radius` and `-threshold`.
+    sharpen_custom: [Option<f64>; 3],
+}
+
+impl Arguments {
+    /// The export's output sharpening: the custom values over the level's.
+    fn sharpening(&self) -> Result<OutputSharpening, String> {
+        if self.sharpen_custom.iter().all(Option::is_none) {
+            return Ok(self
+                .sharpen
+                .map_or(OutputSharpening::OFF, OutputSharpening::screen));
+        }
+        if self.sharpen_given && self.sharpen.is_none() {
+            return Err(
+                "--output-sharpen off cannot take --output-sharpen-amount, -radius or -threshold"
+                    .to_owned(),
+            );
+        }
+        let base = self.sharpen.unwrap_or_default().params();
+        let [amount, radius, threshold] = self.sharpen_custom;
+        let params = SharpenParams::from_values(
+            amount.unwrap_or(f64::from(base.amount())),
+            radius.unwrap_or(base.radius()),
+            threshold.unwrap_or(f64::from(base.threshold())),
+        )
+        .ok_or_else(|| {
+            "custom output sharpening needs an amount of 0-150, a radius of 0.3-2.0 and a \
+             threshold of 0-20"
+                .to_owned()
+        })?;
+        Ok(OutputSharpening::screen(SharpenLevel::Custom(params)))
+    }
 }
 
 fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
@@ -328,6 +373,9 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
         metadata: true,
         strip_gps: false,
         keywords: KeywordExport::default(),
+        sharpen: None,
+        sharpen_given: false,
+        sharpen_custom: [None; 3],
     };
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
@@ -504,6 +552,37 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                     ))
                 })?;
             }
+            (Command::Export, "--output-sharpen") => {
+                let text = value(argument)?;
+                parsed.sharpen_given = true;
+                parsed.sharpen = match text.as_str() {
+                    "off" => None,
+                    name => Some(SharpenLevel::preset(name).ok_or_else(|| {
+                        usage(format!(
+                            "--output-sharpen needs off, low, standard or high, got '{text}'"
+                        ))
+                    })?),
+                };
+            }
+            (
+                Command::Export,
+                flag @ ("--output-sharpen-amount"
+                | "--output-sharpen-radius"
+                | "--output-sharpen-threshold"),
+            ) => {
+                let text = value(argument)?;
+                let (slot, range) = match flag {
+                    "--output-sharpen-amount" => (0, "0 to 150"),
+                    "--output-sharpen-radius" => (1, "0.3 to 2.0"),
+                    _ => (2, "0 to 20"),
+                };
+                let number = text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+                    .ok_or_else(|| usage(format!("{flag} needs {range}, got '{text}'")))?;
+                parsed.sharpen_custom[slot] = Some(number);
+            }
             (_, flag) if flag.starts_with('-') => {
                 return Err(usage(format!("unknown option '{flag}'")));
             }
@@ -516,6 +595,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
     if parsed.inputs.is_empty() {
         return Err(usage("missing INPUT".into()));
     }
+    parsed.sharpening().map_err(usage)?;
     if parsed.output.is_none() {
         return Err(usage(match command {
             Command::Render => "missing -o OUTPUT.png".into(),
@@ -712,6 +792,7 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
             metadata: parsed.metadata,
             strip_gps: parsed.strip_gps,
             keywords: parsed.keywords,
+            sharpening: parsed.sharpening().map_err(Failure::Usage)?,
         },
         folder: parsed.output.clone().unwrap_or_default(),
         template: parsed.template.clone(),
@@ -745,13 +826,15 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
         if let (true, Some(exported)) = (parsed.timings, &progress.exported) {
             let t = exported.render;
             eprintln!(
-                "{} output={}x{} bytes={} decode_ms={:.1} develop_ms={:.1} encode_ms={:.1}",
+                "{} output={}x{} bytes={} decode_ms={:.1} develop_ms={:.1} sharpen_ms={:.1} \
+                 encode_ms={:.1}",
                 progress.source.display(),
                 exported.width,
                 exported.height,
                 exported.bytes,
                 milliseconds(t.decode),
                 milliseconds(t.develop),
+                milliseconds(exported.sharpen),
                 milliseconds(exported.encode),
             );
         }

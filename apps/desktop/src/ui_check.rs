@@ -9780,6 +9780,7 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
         metadata: true,
         strip_gps: false,
         keywords: render_core::export::KeywordExport::WithHierarchy,
+        sharpening: render_core::export::OutputSharpening::OFF,
     };
     assert_eq!(export.borrow().settings(), &remembered);
     assert_eq!(
@@ -9834,6 +9835,8 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
 /// and deleting profiles, exporting two photos with the profile from the
 /// menu without the dialog (`YYYYMMDD-<stem>.jpg`, long edge 2000), and a
 /// missing or read-only folder opening the dialog with the problem shown.
+/// "Web & sharing" sharpens for Screen at Standard (#300), whose Custom
+/// sliders show only for Custom.
 #[test]
 fn export_profiles_and_export_with() {
     use crate::control::widgets;
@@ -9972,6 +9975,44 @@ fn export_profiles_and_export_with() {
     ] {
         assert!(widgets::find(&app, id).is_ok(), "{id}");
     }
+
+    // Sharpening (#300): Off, and its level waits; for Screen at
+    // Standard, Custom shows the sliders, starting from Standard's values.
+    assert_eq!(state.get_sharpen_mode(), 0);
+    assert!(widgets::find(&app, "slider.export.sharpen_amount").is_err());
+    click(&mut ui, "export.sharpen");
+    click(&mut ui, "export.sharpen.1");
+    assert_eq!(state.get_sharpen_mode(), 1);
+    assert_eq!(state.get_sharpen_level(), 1);
+    ui.snapshot("export-sharpening");
+    click(&mut ui, "export.sharpen_level");
+    click(&mut ui, "export.sharpen_level.3");
+    assert_eq!(state.get_sharpen_level(), 3);
+    for id in [
+        "slider.export.sharpen_amount",
+        "slider.export.sharpen_radius",
+        "slider.export.sharpen_threshold",
+    ] {
+        assert!(widgets::find(&app, id).is_ok(), "{id}");
+    }
+    assert_eq!(
+        (
+            state.get_sharpen_amount(),
+            state.get_sharpen_radius(),
+            state.get_sharpen_threshold()
+        ),
+        (70.0, 0.7, 2.0)
+    );
+    let problems = widgets::unlabelled(&app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    ui.snapshot("export-sharpening-custom");
+    // Back to Standard: its fixed values, and no sliders.
+    state.set_sharpen_amount(120.0);
+    state.invoke_choose_sharpen_level(1);
+    ui.render();
+    assert_eq!(state.get_sharpen_amount(), 70.0);
+    assert!(widgets::find(&app, "slider.export.sharpen_amount").is_err());
+
     click(&mut ui, "export.profile.save");
     assert_eq!(state.get_naming_profile(), 1);
     assert!(widgets::find(&app, "export.profile").is_err());
@@ -9995,9 +10036,76 @@ fn export_profiles_and_export_with() {
             size: render_core::export::ExportSize::LongEdge(2000),
             template: "{date}-{original}".to_owned(),
             strip_gps: true,
+            sharpening: render_core::export::OutputSharpening::screen(
+                render_core::export::SharpenLevel::Standard
+            ),
             ..export::ExportSettings::default()
         }
     );
+    assert_eq!(
+        state.get_profile_summary(),
+        "2000 px, JPEG 90, Sharpen for Screen (Standard)"
+    );
+
+    // Custom values from a command choose Custom, from the level before.
+    commands
+        .execute("export.profile.update", &json!({ "sharpen_amount": 90 }))
+        .expect("update");
+    assert_eq!(state.get_sharpen_level(), 3);
+    assert_eq!(
+        (
+            state.get_sharpen_amount(),
+            state.get_sharpen_radius(),
+            state.get_sharpen_threshold()
+        ),
+        (90.0, 0.7, 2.0)
+    );
+    assert_eq!(
+        state.get_profile_summary(),
+        "2000 px, JPEG 90, Sharpen for Screen (Custom 90%, 0.7 px, 2)"
+    );
+    // A Custom value with `sharpen` `off` is refused before any choice
+    // changes.
+    let fields = |state: &ExportState| {
+        (
+            state.get_size_mode(),
+            state.get_long_edge(),
+            state.get_template(),
+            state.get_metadata(),
+            state.get_strip_gps(),
+            state.get_keywords_mode(),
+            (state.get_sharpen_mode(), state.get_sharpen_level()),
+            state.get_example(),
+            state.get_profile_modified(),
+        )
+    };
+    let before = fields(&state);
+    assert!(
+        commands
+            .execute(
+                "export.start",
+                &json!({
+                    "size": "1000",
+                    "template": "{original}-small",
+                    "metadata": false,
+                    "strip_gps": false,
+                    "keywords": "leaves",
+                    "sharpen": "off",
+                    "sharpen_radius": 1.0,
+                })
+            )
+            .is_err()
+    );
+    assert_eq!(fields(&state), before, "nothing changed");
+    assert!(!export.borrow().is_running());
+    commands
+        .execute(
+            "export.profile.update",
+            &json!({ "sharpen": "screen", "sharpen_level": "standard" }),
+        )
+        .expect("update");
+    assert_eq!(state.get_sharpen_level(), 1);
+    assert_eq!(state.get_sharpen_amount(), 70.0);
 
     // Edited fields no longer match it until it is updated.
     state.set_quality(80);
@@ -10040,8 +10148,15 @@ fn export_profiles_and_export_with() {
     );
     state.set_size_mode(0);
     commands
-        .execute("export.profile.save", &json!({ "name": "Print" }))
+        .execute(
+            "export.profile.save",
+            &json!({ "name": "Print", "sharpen": "off" }),
+        )
         .expect("save");
+    assert_eq!(
+        state.get_profile_summary(),
+        "Original size, JPEG 90, No output sharpening"
+    );
     commands
         .execute("export.profile.rename", &json!({ "name": "Print shop" }))
         .expect("rename");
@@ -10057,10 +10172,15 @@ fn export_profiles_and_export_with() {
     assert_eq!(state.get_size_mode(), 1);
     assert_eq!(state.get_long_edge(), "2000");
     assert_eq!(state.get_template(), "{date}-{original}");
+    assert_eq!(
+        (state.get_sharpen_mode(), state.get_sharpen_level()),
+        (1, 1)
+    );
     commands
         .execute("export.profile.choose", &json!({ "name": "Print shop" }))
         .expect("choose");
     assert_eq!(state.get_size_mode(), 0);
+    assert_eq!(state.get_sharpen_mode(), 0);
     commands
         .execute("export.profile.delete", &json!({}))
         .expect("delete");

@@ -953,6 +953,19 @@ impl Host {
         let window = app.window();
         let size = window.size();
         let visibility = window_chrome::visibility(app);
+        // Output sharpening (#300): `off` or `screen`, the level, and the
+        // values the Custom sliders show (the level's unless Custom).
+        let sharpen_level = ["low", "standard", "high", "custom"]
+            .get(usize::try_from(export.get_sharpen_level()).unwrap_or(1))
+            .copied()
+            .unwrap_or("standard");
+        let sharpen = json!({
+            "for": if export.get_sharpen_mode() == 1 { "screen" } else { "off" },
+            "level": sharpen_level,
+            "amount": export.get_sharpen_amount(),
+            "radius": f64::from((export.get_sharpen_radius() * 10.0).round()) / 10.0,
+            "threshold": export.get_sharpen_threshold(),
+        });
         // The export dialog (#62, #298), apart to keep `json!` shallow.
         let export_state = json!({
             "dialog_open": export.get_dialog_open(),
@@ -973,6 +986,9 @@ impl Host {
                 .map(|name| name.to_string()),
             "profile_modified": export.get_profile_modified(),
             "profile_note": export.get_profile_note().as_str(),
+            // The chosen profile's size, quality and sharpening (#300).
+            "profile_summary": export.get_profile_summary().as_str(),
+            "sharpen": sharpen,
             // The Keywords choice (#228): `hierarchy` or `leaves`.
             "keywords": crate::export::keyword_choice(export.get_keywords_mode()).as_str(),
             // Photos left out, e.g. offline originals (#227 step 3).

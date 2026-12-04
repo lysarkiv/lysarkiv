@@ -214,8 +214,9 @@ the photo.
 File > Export… (Shift-Cmd-E) writes the Library selection, or the photo in
 Develop, as sRGB JPEGs with its develop settings: at the original size or a
 long edge, at a JPEG quality, named by a template such as
-{YYYY}/{MM}/{date}-{original} (a / makes a subfolder). It runs in the
-background below Develop; the strip at the bottom shows progress and
+{YYYY}/{MM}/{date}-{original} (a / makes a subfolder), and optionally
+sharpened for Screen after the resize (Low, Standard, High or Custom
+Amount, Radius and Threshold). It runs in the background below Develop; the strip at the bottom shows progress and
 cancels it. The choices are remembered. Save As… in the dialog keeps them
 as an export profile; File > Export with > <profile> exports with one at
 once.
