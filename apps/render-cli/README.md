@@ -75,7 +75,8 @@ and renamed into place, so a failed or cancelled export leaves nothing
 behind.
 
 Output sharpening (`--output-sharpen`) is an unsharp mask on the luminance
-of the finished 8-bit sRGB pixels, so colour does not shift: a Gaussian blur
+of the finished 8-bit sRGB pixels, so colour is kept (except a slight
+desaturation where a channel clips at 0 or 255): a Gaussian blur
 of the given radius in output pixels, detail fainter than the threshold faded
 out (so noise and clear sky are left alone), and halos held to 6 levels past
 each pixel's 3×3 neighbours. It runs on the strip workers in bands with

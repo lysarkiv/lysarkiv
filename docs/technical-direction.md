@@ -6287,7 +6287,8 @@ the image's edges), detail `D = Y − blur`, faded in between the threshold
 `t` and `2t` (`(|D| − t) / t`, so noise and flat sky are left alone),
 `Y + amount × D` held within the 3×3 neighbourhood's range ± 6 levels
 (`OVERSHOOT_LEVELS`) against halos, and the same luma change added to R, G
-and B, so hue does not shift. It runs in 128-row bands on the export's
+and B, so colour is kept except for a slight desaturation where a channel
+clips at 0 or 255. It runs in 128-row bands on the export's
 strip workers (`run_strips`, honouring the cancel flag and the desktop's
 lowered priority); each band reads `max(reach, 1)` rows of the unsharpened
 frame above and below, so the pixels are the same for any band split or

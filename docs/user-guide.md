@@ -1575,8 +1575,10 @@ A photo made smaller for the web or a message, such as 2000 pixels on the
 long edge, looks softer than it did at full size. Develop's **Detail ▸
 Sharpening** works on the full-size photo, so it cannot make up for that.
 **Sharpening ▸ Screen** sharpens the exported pixels after the resize,
-for viewing on a screen. It sharpens brightness only, so colours do not
-shift, and keeps the halo along an edge to a few levels.
+for viewing on a screen. It sharpens brightness only, so colours are
+kept, except for a slight loss of saturation along an edge where a
+bright, saturated colour already reaches the end of its range; it also
+keeps the halo along an edge to a few levels.
 
 | Level | Amount | Radius | Threshold |
 |---|---|---|---|
