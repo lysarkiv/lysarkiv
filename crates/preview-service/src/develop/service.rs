@@ -603,7 +603,7 @@ fn try_open_image(
 ) -> Result<(), DevelopServiceError> {
     let process = variant.process;
     let camera = RawDecoder
-        .decode(&path)
+        .decode_as(&path, variant.options().jpeg_xl, None)
         .map_err(DevelopServiceError::Decode)?;
     let source = Arc::new(
         MosaicSource::with_options(camera, variant.options())

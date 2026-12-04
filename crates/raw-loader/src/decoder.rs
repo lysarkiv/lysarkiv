@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rawler::RawImage;
 use rawler::decoders::RawDecodeParams;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation, WhiteLevel};
+use rawler::rawsource::RawSource;
 
 use image_domain::{Dimensions, DomainError};
 
@@ -114,7 +115,7 @@ impl CameraRaw {
         }
         if frame.redecodes() {
             self.jpeg_xl_decoding = None;
-            frame.decode_into(&mut self.raw, decoding, cancel)?;
+            frame.decode_into(&mut self.raw, decoding, cancel, &[])?;
         }
         let linear = decoding == JpegXlDecoding::Linear;
         self.metadata.gain_table_map = frame.gain_table_map.clone().filter(|_| linear);
@@ -149,6 +150,23 @@ impl RawDecoder {
         path: impl AsRef<Path>,
         cancel: Option<&AtomicBool>,
     ) -> Result<CameraRaw, RawDecodeError> {
+        self.decode_as(path, JpegXlDecoding::ToneMapped, cancel)
+    }
+
+    /// [`Self::decode_with`], a JPEG XL compressed LinearRaw DNG's samples
+    /// decoded as `jpeg_xl` defines (#290), for a photo whose process is
+    /// known: for [`JpegXlDecoding::Linear`] an XYB frame's codestreams are
+    /// then decoded once, scene-linear, rather than tone-mapped by `rawler`
+    /// and again (#296); `rawler` still reads everything else. Every other file
+    /// decodes as [`Self::decode_with`] decodes it, and the frame is the
+    /// same as [`Self::decode_with`]'s after
+    /// [`CameraRaw::decode_jpeg_xl_as`] `jpeg_xl`.
+    pub fn decode_as(
+        &self,
+        path: impl AsRef<Path>,
+        jpeg_xl: JpegXlDecoding,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<CameraRaw, RawDecodeError> {
         let path = path.as_ref();
         let checkpoint = || {
             if cancelled(cancel) {
@@ -160,25 +178,55 @@ impl RawDecoder {
         supported_extension(path)?;
         checkpoint()?;
 
-        let crate::large::Opened { source, large } =
-            contain_panic(path, || crate::large::open(path))??;
-        let length = source.buf().len();
+        let crate::large::Opened {
+            source: file,
+            large,
+        } = contain_panic(path, || crate::large::open(path))??;
+        let length = file.buf().len();
         if length < 8 {
             return Err(RawDecodeError::Malformed {
                 path: path.to_path_buf(),
                 message: format!("file is only {length} bytes"),
             });
         }
-        let maker = Maker::of_file(source.buf());
-        unsupported_mode(maker, source.buf())?;
-        let decoder = contain_panic(path, || rawler::get_decoder(&source))?
+        let maker = Maker::of_file(file.buf());
+        unsupported_mode(maker, file.buf())?;
+        // A JPEG XL frame's codestreams are kept so its samples can be
+        // decoded scene-linear or tone-mapped (#290); its gain map and
+        // embedded tone curve apply only to a scene-linear decode. `rawler`
+        // decodes them tone-mapped, faster than they decode here; for a
+        // scene-linear decode of an XYB frame it reads a proxy whose raw
+        // image is uncompressed zeros instead, and they are decoded once
+        // below (#296).
+        let jpeg_xl_compressed = large.is_none() && crate::dng::jpeg_xl_compressed(file.buf());
+        let frame = if jpeg_xl_compressed {
+            contain_panic(path, || {
+                JpegXlFrame::read(
+                    file.buf(),
+                    GainTableMap::read(file.buf()).map(Arc::new),
+                    crate::dng::embedded_profile(file.buf()),
+                )
+            })?
+            .map(Arc::new)
+        } else {
+            None
+        };
+        let proxy = match &frame {
+            Some(frame) if jpeg_xl == JpegXlDecoding::Linear => {
+                contain_panic(path, || frame.proxy(file.buf()))?
+                    .map(|bytes| RawSource::new_from_shared_vec(Arc::new(bytes)).with_path(path))
+            }
+            _ => None,
+        };
+        let source = proxy.as_ref().unwrap_or(&file);
+        let decoder = contain_panic(path, || rawler::get_decoder(source))?
             .map_err(|source| classify_rawler_error(source, path))?;
         checkpoint()?;
         let mut raw = contain_panic(path, || {
-            decoder.raw_image(&source, &RawDecodeParams::default(), false)
+            decoder.raw_image(source, &RawDecodeParams::default(), false)
         })?
         .map_err(|source| classify_rawler_error(source, path))?;
-        if let Some(message) = crate::support::develop_input_refusal(&raw, source.buf()) {
+        if let Some(message) = crate::support::develop_input_refusal(&raw, file.buf()) {
             return Err(RawDecodeError::UnsupportedCamera { message });
         }
         if let Some(large) = &large {
@@ -190,29 +238,37 @@ impl RawDecoder {
         if linear && matches!(raw.data, RawImageData::Float(_)) {
             raw.whitelevel = WhiteLevel(vec![1; raw.cpp]);
         }
-        // `rawler` decodes a JPEG XL frame tone-mapped, and its gain map
-        // and embedded tone curve would apply on top of the tone map: they
-        // are kept with the codestreams and apply once the frame is decoded
-        // scene-linear under process 15 (#290, `CameraRaw::decode_jpeg_xl_as`).
-        let jpeg_xl = linear && crate::dng::jpeg_xl_compressed(source.buf());
-        let dng_rendering = linear && !jpeg_xl;
-        let jpeg_xl = if jpeg_xl {
-            contain_panic(path, || {
-                JpegXlFrame::read(
-                    source.buf(),
-                    GainTableMap::read(source.buf()).map(Arc::new),
-                    (raw.cpp == 3)
-                        .then(|| crate::dng::embedded_profile(source.buf()))
-                        .flatten(),
-                )
-            })?
-            .map(Arc::new)
-        } else {
-            None
+        let dng_rendering = linear && !jpeg_xl_compressed;
+        let frame = frame.filter(|_| linear && raw.cpp == 3);
+        // The fingerprint reads tone-mapped samples, as `rawler` decodes
+        // them: from the decode itself, or computed beside a scene-linear one.
+        let mut tone_mapped = None;
+        let decoded_as = match (&frame, &proxy) {
+            (Some(frame), Some(_)) => {
+                let samples = match &raw.data {
+                    RawImageData::Integer(samples) => samples.len(),
+                    RawImageData::Float(samples) => samples.len(),
+                };
+                let at: Vec<usize> = fingerprint_indices(samples).collect();
+                tone_mapped = Some(
+                    contain_panic(path, || frame.decode_into(&mut raw, jpeg_xl, cancel, &at))?
+                        .map_err(|error| decode_failed(error, path))?,
+                );
+                Some(jpeg_xl)
+            }
+            (Some(_), None) => Some(JpegXlDecoding::ToneMapped),
+            (None, Some(_)) => {
+                return Err(RawDecodeError::Malformed {
+                    path: path.to_path_buf(),
+                    message: "the JPEG XL raw image is not the one decoded".to_owned(),
+                });
+            }
+            (None, None) => None,
         };
+        let linear_jpeg_xl = decoded_as == Some(JpegXlDecoding::Linear);
         if linear && raw.cpp == 3 {
             crate::dng::fold_analog_balance(
-                source.buf(),
+                file.buf(),
                 raw.color_matrix.values_mut(),
                 &mut raw.wb_coeffs,
             );
@@ -223,14 +279,14 @@ impl RawDecoder {
         // CRW's CIFF ISO is for Info and the catalog only: denoising by it
         // would change existing CRW renders without a new process (#288).
         let exif = decoder
-            .raw_metadata(&source, &RawDecodeParams::default())
+            .raw_metadata(source, &RawDecodeParams::default())
             .ok()
             .map(|metadata| metadata.exif);
         let orientation = exif
             .as_ref()
             .and_then(|exif| exif.orientation)
             .map(ExifOrientation::from_exif)
-            .or_else(|| maker.orientation(source.buf()))
+            .or_else(|| maker.orientation(file.buf()))
             .unwrap_or(ExifOrientation::Normal);
         let iso = exif.and_then(|exif| {
             exif.iso_speed_ratings
@@ -254,50 +310,92 @@ impl RawDecoder {
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
             iso,
-            in_camera_aspect: maker.in_camera_aspect(source.buf()),
+            in_camera_aspect: maker.in_camera_aspect(file.buf()),
             embedded_lens: Box::new(maker.embedded_lens_data(
-                source.buf(),
+                file.buf(),
                 crate::support::file_tier(&raw.clean_make, &raw.clean_model, path, linear),
             )),
-            dynamic_range: maker.as_shot_dynamic_range(source.buf()),
+            dynamic_range: maker.as_shot_dynamic_range(file.buf()),
             baseline_exposure: if linear {
-                crate::dng::baseline_exposure(source.buf())
+                crate::dng::baseline_exposure(file.buf())
             } else {
                 None
             },
             gain_table_map: if dng_rendering {
-                GainTableMap::read(source.buf()).map(Arc::new)
+                GainTableMap::read(file.buf()).map(Arc::new)
+            } else if linear_jpeg_xl {
+                frame
+                    .as_ref()
+                    .and_then(|frame| frame.gain_table_map.clone())
             } else {
                 None
             },
             embedded_profile: if dng_rendering && raw.cpp == 3 {
-                crate::dng::embedded_profile(source.buf())
+                crate::dng::embedded_profile(file.buf())
+            } else if linear_jpeg_xl {
+                frame.as_ref().and_then(|frame| frame.embedded_profile)
             } else {
                 None
             },
             decode_reduction: large.as_ref().map(|large| large.factor() as u32),
-            fingerprint: fingerprint(&raw),
+            fingerprint: fingerprint(&raw, tone_mapped.as_deref()),
             source: path.to_path_buf(),
         };
 
-        Ok(CameraRaw {
+        let mut camera = CameraRaw {
             raw,
             metadata,
             chromatic_corrected: false,
-            jpeg_xl_decoding: jpeg_xl.as_ref().map(|_| JpegXlDecoding::ToneMapped),
-            jpeg_xl,
-        })
+            jpeg_xl_decoding: decoded_as,
+            jpeg_xl: frame,
+        };
+        // A frame `rawler` decoded (not XYB, or not patched into a proxy) is
+        // decoded so, or takes the metadata of that decoding, here.
+        camera
+            .decode_jpeg_xl_as(jpeg_xl, cancel)
+            .map_err(|error| decode_failed(error, path))?;
+        Ok(camera)
+    }
+}
+
+/// A JPEG XL compressed LinearRaw DNG's proxy for `rawler`
+/// ([`JpegXlFrame::proxy`]), so that what it reads of `file` besides the
+/// samples is read without decoding them (#296); `None` for any other file.
+pub(crate) fn jpeg_xl_proxy(file: &RawSource, path: &Path) -> Option<RawSource> {
+    if !crate::dng::jpeg_xl_compressed(file.buf()) {
+        return None;
+    }
+    let frame = JpegXlFrame::read(file.buf(), None, None)?;
+    let proxy = frame.proxy(file.buf())?;
+    Some(RawSource::new_from_shared_vec(Arc::new(proxy)).with_path(path))
+}
+
+/// A [`DevelopError`] from decoding JPEG XL codestreams, as a decode error.
+fn decode_failed(error: DevelopError, path: &Path) -> RawDecodeError {
+    match error {
+        DevelopError::Cancelled => RawDecodeError::Cancelled,
+        error => RawDecodeError::Malformed {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        },
     }
 }
 
 /// Mosaic samples [`fingerprint`] reads, spread evenly over the mosaic.
 const FINGERPRINT_SAMPLES: usize = 4096;
 
+/// The indices of the samples [`fingerprint`] reads among `samples`.
+fn fingerprint_indices(samples: usize) -> impl Iterator<Item = usize> {
+    (0..samples).step_by((samples / FINGERPRINT_SAMPLES).max(1))
+}
+
 /// The photo's content identity (#265, [`CameraMetadata::fingerprint`]):
 /// FNV-1a over the camera's names, the mosaic's size and
 /// [`FINGERPRINT_SAMPLES`] samples of the decoded mosaic, read before any
-/// correction changes it.
-fn fingerprint(raw: &RawImage) -> u64 {
+/// correction changes it. A JPEG XL frame's are its samples tone-mapped, as
+/// `rawler` decodes them, whatever its decoding (`tone_mapped`, at
+/// [`fingerprint_indices`]), so it is the same in every process (#296).
+fn fingerprint(raw: &RawImage, tone_mapped: Option<&[u16]>) -> u64 {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -311,17 +409,20 @@ fn fingerprint(raw: &RawImage) -> u64 {
     feed(&[0]);
     feed(&(raw.width as u64).to_le_bytes());
     feed(&(raw.height as u64).to_le_bytes());
-    match &raw.data {
-        rawler::rawimage::RawImageData::Integer(samples) => {
-            let stride = (samples.len() / FINGERPRINT_SAMPLES).max(1);
-            for sample in samples.iter().step_by(stride) {
+    match (tone_mapped, &raw.data) {
+        (Some(samples), _) => {
+            for sample in samples {
                 feed(&sample.to_le_bytes());
             }
         }
-        rawler::rawimage::RawImageData::Float(samples) => {
-            let stride = (samples.len() / FINGERPRINT_SAMPLES).max(1);
-            for sample in samples.iter().step_by(stride) {
-                feed(&sample.to_bits().to_le_bytes());
+        (None, RawImageData::Integer(samples)) => {
+            for index in fingerprint_indices(samples.len()) {
+                feed(&samples[index].to_le_bytes());
+            }
+        }
+        (None, RawImageData::Float(samples)) => {
+            for index in fingerprint_indices(samples.len()) {
+                feed(&samples[index].to_bits().to_le_bytes());
             }
         }
     }
