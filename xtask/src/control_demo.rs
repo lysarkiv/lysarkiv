@@ -348,7 +348,7 @@ pub struct Options {
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
     /// Run only this step (`offline`, `relink`, `lightroom-offline`,
-    /// `presets-help`, `nef` or `tiers`), in one launch.
+    /// `presets-help`, `nef`, `tiers` or `export-profiles`), in one launch.
     only: Option<String>,
 }
 
@@ -370,6 +370,7 @@ impl Options {
                             | "presets-help"
                             | "nef"
                             | "tiers"
+                            | "export-profiles"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -912,6 +913,12 @@ fn demo(
     check_jpeg(&written[0])?;
     check_embedded(&written[0])?;
     eprintln!("wrote {}", written[0].display());
+    // Export profiles and path templates (#298).
+    export_profiles(
+        &mut client,
+        &dir.join("export-profiles"),
+        &dir.join("presets"),
+    )?;
 
     // The Nikon Z 50's NEFs (#274).
     nikon_nef(&mut client, &dir.join("nef"), folder)?;
@@ -3240,6 +3247,236 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
         client.execute("library.open", json!({}))?;
     }
     Ok(())
+}
+
+/// The name template [`export_profiles`] saves: Thomas's web exports.
+const WEB_TEMPLATE: &str = "{YYYY}/{MM}/{date}-{original}";
+
+/// Export profiles and path templates (#298): two photos, a "Web & sharing"
+/// profile saved from the dialog (`04-export-profile.png`), then File ▸
+/// Export with ▸ Web & sharing, which exports without the dialog into
+/// `Web/YYYY/MM/YYYYMMDD-<original>.jpg` at a long edge of 2000; with the
+/// folder gone, Export with opens the dialog with the profile chosen and a
+/// note (`04-export-with-missing-folder.png`), and its Export creates it.
+fn export_profiles(client: &mut Client, dir: &Path, presets: &Path) -> Result<(), Box<dyn Error>> {
+    let web = dir.join("Web");
+    fs::create_dir_all(&web)?;
+    let web_path = web
+        .to_str()
+        .ok_or("the export path is not UTF-8")?
+        .to_owned();
+    // The steps after this one expect the photo and view it found.
+    let before = client.call("ui.inspect", json!({}))?;
+    let was_develop = before["mode"] == "develop";
+    if before["mode"] != "library" {
+        client.execute("view.grid", json!({}))?;
+    }
+    let inspect = client.call("ui.inspect", json!({}))?;
+    let was_file = inspect["library"]["current"]["file"]
+        .as_str()
+        .map(str::to_owned);
+    let photos = inspect["library"]["photos"].as_u64().unwrap_or(0);
+    check(photos >= 2, "the grid has two photos to export")?;
+    let mut stems = Vec::new();
+    for index in 0..2 {
+        client.execute("library.select", json!({ "index": index }))?;
+        let file = client.call("ui.inspect", json!({}))?["library"]["current"]["file"]
+            .as_str()
+            .ok_or("the grid has no current photo")?
+            .to_owned();
+        let stem = Path::new(&file)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or("the photo has no name")?
+            .to_owned();
+        stems.push(stem);
+    }
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("library.select", json!({ "index": 1, "extend": true }))?;
+
+    // The dialog: a folder, the size and the template, saved as a profile.
+    client.execute("export.open", json!({}))?;
+    client.execute("export.choose_folder", json!({ "path": web_path }))?;
+    client.execute(
+        "export.profile.save",
+        json!({ "name": "Web & sharing", "size": "2000", "template": WEB_TEMPLATE }),
+    )?;
+    let shot = client.screenshot("04-export-profile")?;
+    let state = &shot["inspect"]["export"];
+    eprintln!(
+        "export profiles: {} chosen, template {}, e.g. {}",
+        state["profile"], state["template"], state["example"]
+    );
+    check(
+        state["profiles"] == json!(["Web & sharing"])
+            && state["profile"] == "Web & sharing"
+            && state["profile_modified"] == false,
+        &format!("the dialog saved and chose “Web & sharing” ({state})"),
+    )?;
+    check(
+        state["template"] == WEB_TEMPLATE && state["problem"] == "",
+        &format!("the template is accepted ({})", state["problem"]),
+    )?;
+    let example = state["example"].as_str().unwrap_or_default().to_owned();
+    check(
+        dated_path(&example, &stems[0]),
+        &format!(
+            "the example is YYYY/MM/YYYYMMDD-{}.jpg ({example})",
+            stems[0]
+        ),
+    )?;
+    client.check_labelled("the export dialog with a profile")?;
+    let saved = fs::read_to_string(presets.join("Export Profiles.json"))?;
+    check(
+        saved.contains("\"Web & sharing\"") && saved.contains(WEB_TEMPLATE),
+        "the profile is in Export Profiles.json in the presets folder",
+    )?;
+    client.call("ui.click", json!({ "id": "export.close" }))?;
+
+    // File ▸ Export with ▸ Web & sharing: no dialog.
+    let exported = |client: &mut Client, how: &str| -> Result<Vec<PathBuf>, Box<dyn Error>> {
+        let deadline = Instant::now() + Duration::from_millis(SETTLE_TIMEOUT_MS);
+        let export = loop {
+            let inspect = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+            let export = inspect["inspect"]["export"].clone();
+            if export["running"] == false && export["dialog_open"] == false {
+                break export;
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{how} did not finish: {export}").into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        eprintln!("export profiles: {how}: {}", export["status"]);
+        check(
+            export["status"]
+                .as_str()
+                .is_some_and(|status| status.contains("“Web & sharing”")),
+            &format!("{how} reports the profile ({})", export["status"]),
+        )?;
+        let mut written = Vec::new();
+        let mut folders = vec![web.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    written.push(path.strip_prefix(&web)?.to_path_buf());
+                }
+            }
+        }
+        written.sort();
+        Ok(written)
+    };
+    let check_written = |written: &[PathBuf], how: &str| -> Result<(), Box<dyn Error>> {
+        check(
+            written.len() == 2,
+            &format!("{how} wrote two files ({written:?})"),
+        )?;
+        for stem in &stems {
+            let file = written
+                .iter()
+                .find(|path| {
+                    path.to_str()
+                        .is_some_and(|path| dated_path(&path.replace('\\', "/"), stem))
+                })
+                .ok_or(format!(
+                    "{how} wrote no YYYY/MM/YYYYMMDD-{stem}.jpg ({written:?})"
+                ))?;
+            let path = web.join(file);
+            check_jpeg(&path)?;
+            let (width, height) = image::image_dimensions(&path)?;
+            check(
+                width.max(height) == 2000,
+                &format!(
+                    "{} has a long edge of 2000 ({width}x{height})",
+                    file.display()
+                ),
+            )?;
+        }
+        Ok(())
+    };
+    let commands = client.call("commands.list", json!({}))?;
+    let with = commands
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .find(|command| command["id"] == "export.with_profile")
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+    check(
+        with["menu"] == "File > Export with" && with["enabled"] == true,
+        &format!("File ▸ Export with is enabled ({with})"),
+    )?;
+    let started = Instant::now();
+    client.execute("export.with_profile", json!({ "name": "Web & sharing" }))?;
+    let written = exported(client, "Export with")?;
+    eprintln!(
+        "export profiles: Export with wrote {written:?} in {:.0} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    check_written(&written, "Export with")?;
+    check(
+        written.iter().any(|path| Path::new(&example) == path),
+        &format!("the example names the first photo's file ({example})"),
+    )?;
+
+    // The folder gone: Export with opens the dialog instead.
+    fs::remove_dir_all(&web)?;
+    client.execute("export.with_profile", json!({ "index": 0 }))?;
+    let shot = client.screenshot("04-export-with-missing-folder")?;
+    let state = &shot["inspect"]["export"];
+    eprintln!("export profiles: missing folder: {}", state["folder_note"]);
+    check(
+        state["dialog_open"] == true
+            && state["profile"] == "Web & sharing"
+            && state["problem"] == ""
+            && state["folder_note"]
+                .as_str()
+                .is_some_and(|note| note.contains("missing")),
+        &format!("Export with opens the dialog with a note for the missing folder ({state})"),
+    )?;
+    client.execute("export.start", json!({}))?;
+    let written = exported(client, "the dialog's Export")?;
+    check_written(&written, "the dialog's Export")?;
+
+    // The dialog now remembers "Web & sharing" and its template; the later
+    // steps' exports name their own (`export_with`).
+
+    if let Some(file) = was_file {
+        for index in 0..photos {
+            client.execute("library.select", json!({ "index": index }))?;
+            if client.call("ui.inspect", json!({}))?["library"]["current"]["file"] == file.as_str()
+            {
+                break;
+            }
+        }
+    }
+    if was_develop {
+        client.execute("library.open", json!({}))?;
+    }
+    Ok(())
+}
+
+/// `path` is `YYYY/MM/YYYYMMDD-<stem>.jpg`, [`WEB_TEMPLATE`]'s name for
+/// `stem`, with a date that agrees with its folders.
+fn dated_path(path: &str, stem: &str) -> bool {
+    let digits = |text: &str, count: usize| {
+        text.len() == count && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    let [year, month, name] = parts.as_slice() else {
+        return false;
+    };
+    let Some(date) = name.strip_suffix(&format!("-{stem}.jpg")) else {
+        return false;
+    };
+    digits(year, 4)
+        && digits(month, 2)
+        && digits(date, 8)
+        && date.starts_with(&format!("{year}{month}"))
 }
 
 /// `names` in `fixtures`, hard-linked (or copied) into `folder`, which is
@@ -6705,12 +6942,19 @@ fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>
     export_with(client, folder, json!({ "size": size }))
 }
 
-/// [`export_once`] with `export.start`'s parameters.
+/// [`export_once`] with `export.start`'s parameters. The template is
+/// `{original}` unless `start` names one, so the file lands directly in
+/// `folder` whatever the dialog remembers from earlier steps (#298).
 fn export_with(
     client: &mut Client,
     folder: &Path,
-    start: Value,
+    mut start: Value,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
+    if let Some(choices) = start.as_object_mut() {
+        choices
+            .entry("template")
+            .or_insert_with(|| json!("{original}"));
+    }
     fs::create_dir_all(folder)?;
     client.execute("export.open", json!({}))?;
     client.execute(
@@ -8500,8 +8744,9 @@ fn relink(
     Ok(())
 }
 
-/// `--only offline`, `relink`, `presets-help`, `nef` or `tiers`: that step
-/// alone.
+/// `--only offline`, `relink`, `presets-help`, `nef`, `tiers` or
+/// `export-profiles`: that step alone (`export-profiles` then the NEF step,
+/// whose exports follow it in the full demo).
 fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -8514,6 +8759,15 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
         nikon_nef(&mut client, &dir.join("nef"), folder)?;
     } else if step == "tiers" {
         support_tiers(&mut client, &dir.join("tiers"), folder)?;
+    } else if step == "export-profiles" {
+        export_profiles(
+            &mut client,
+            &dir.join("export-profiles"),
+            &dir.join("presets"),
+        )?;
+        // As in the full demo: the NEF step's exports follow, and must not
+        // inherit the profile's template.
+        nikon_nef(&mut client, &dir.join("nef"), folder)?;
     } else if step == "presets-help" {
         // The preset imports and the Help menu (#175, #255), without
         // Develop's renders and exports.
@@ -9607,6 +9861,10 @@ mod tests {
         assert_eq!(
             parse(&["--only", "tiers"]).map(|options| options.only),
             Ok(Some("tiers".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--only", "export-profiles"]).map(|options| options.only),
+            Ok(Some("export-profiles".to_owned()))
         );
         assert!(parse(&["--only", "develop"]).is_err());
         assert_eq!(

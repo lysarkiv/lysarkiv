@@ -187,6 +187,19 @@ export component AppWindow inherits Window {
                 shortcut: @keys(Control + Shift + E);
                 activated => { Commands.run("export.open", ""); }
             }
+            // One item per export profile (#298): exports at once, no dialog.
+            Menu {
+                title: "Export with";
+                for profile[index] in ExportState.profile-names: MenuItem {
+                    title: profile;
+                    enabled: Commands.is-enabled("export.with_profile");
+                    activated => { Commands.run("export.with_profile", "{\"index\":" + index + "}"); }
+                }
+                if ExportState.profile-names.length == 0: MenuItem {
+                    title: "Save a profile in File ▸ Export…";
+                    enabled: false;
+                }
+            }
         }
         Menu {
             title: "Edit";

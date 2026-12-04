@@ -1496,8 +1496,13 @@ photo in Develop, as JPEGs with their develop settings:
 - **Size**: the original size or a long edge in pixels.
 - **JPEG quality**; the output is sRGB, 8-bit, with an embedded sRGB
   profile.
-- **File name**: the original's name with an optional suffix (e.g.
-  `-web`).
+- **Profile**: a saved set of all these choices (see
+  [Export profiles](#export-profiles)).
+- **File name**: a template for the name without `.jpg`, with tokens in
+  braces; the line under it shows the first photo's name as an example.
+  The default, `{original}`, is the original's name. A `/` makes a
+  subfolder under the destination, created as needed. See
+  [File-name templates](#file-name-templates).
 - **If it exists**: skip the photo, add a number, or overwrite.
 - **Metadata**: **Include metadata** (on by default) embeds the camera,
   lens, exposure, capture time and GPS position, and the title, caption,
@@ -1528,9 +1533,65 @@ photo in Develop, as JPEGs with their develop settings:
   the photo's own keywords. Each IPTC keyword is cut to 64 bytes.
 
 The export runs in the background; the strip at the bottom shows progress
-and cancels it. The choices are remembered. The same render is available
-from the command line as `pwl export` (`--keywords hierarchy|leaves`; see
+and cancels it. The choices, and the profile last exported with, are
+remembered for the catalog. The same render is available from the command
+line as `pwl export` (`--name` takes the same templates and
+`--keywords hierarchy|leaves`; see
 [`apps/render-cli`](../apps/render-cli/README.md)).
+
+### File-name templates
+
+| Token | Is |
+|---|---|
+| `{original}` | The original's name without its extension (`DSCF1234`) |
+| `{date}` | The capture date, `YYYYMMDD` (`20261203`) |
+| `{YYYY}`, `{YY}`, `{MM}`, `{DD}` | The capture year, two-digit year, month and day |
+| `{hh}`, `{mm}`, `{ss}` | The capture hour, minute and second |
+| `{folder}` | The name of the original's folder |
+| `{camera}` | The camera model (`X-Pro2`) |
+| `{profile}` | The export profile's name (empty without one) |
+
+The capture time is the camera's own clock as the catalog read it from
+EXIF, with no time-zone conversion. A photo without one uses its file's
+modification time on this Mac; with neither, the date tokens read
+`unknown`. Tokens are case-sensitive; an unknown token, an unclosed `{`,
+`..`, a name starting with `/`, an empty or hidden (`.name`) folder, or
+more than 255 bytes in one part are refused, and the dialog says why.
+Token values have `/`, `\`, `:` and control characters replaced with `_`,
+so they never add folders; a part that comes out empty is named
+`unknown`.
+
+With the destination `~/Pictures/Web`, `{YYYY}/{MM}/{date}-{original}`
+writes `~/Pictures/Web/2026/12/20261203-DSCF1234.jpg`. A catalog that
+remembered a suffix such as `-web` from an earlier version reads it as
+`{original}-web`.
+
+### Export profiles
+
+A profile stores every choice in the dialog: the destination, size,
+quality, file name, what to do if it exists, metadata and keywords. In the
+dialog's **Profile** row:
+
+- **Save As…** saves the dialog's choices as a new profile; type its name
+  and click **Save Profile**. Names are unique (ignoring case), up to 64
+  characters.
+- Choosing a profile fills the dialog with it; **No profile** keeps the
+  fields as they are. Changing a field shows "Changed from …"; **Update**
+  stores the changes in the profile, or **Save As…** makes a new one.
+- **Rename…** and **Delete** rename and delete the chosen profile (its
+  choices stay in the dialog).
+
+**File ▸ Export with ▸ *profile*** exports the Library selection, or the
+photo in Develop, with that profile at once, without the dialog and
+without changing the dialog's remembered choices. If the profile's folder
+is missing or cannot be written to, the dialog opens with the profile
+chosen and says so; a missing folder is created when you click **Export**.
+
+Profiles are yours, shared by every catalog, in
+`~/Library/Application Support/Photo Workflow Lab/Export Profiles.json`,
+next to the [presets](#presets) folder. A profiles file written by a newer
+version of the app is used but never changed (the dialog says it is
+read-only), and an entry this version cannot read is kept as it is.
 
 ## Panels, layout and appearance
 
@@ -1700,7 +1761,7 @@ text.
 
 | Menu | Items |
 |---|---|
-| **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export… |
+| **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export…, Export with ▸ *profile* |
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |

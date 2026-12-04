@@ -54,7 +54,7 @@ Commands:
       target/style-lab. --run opens the lab as a live window on the app's
       renderer instead (1-8 pages, T theme, S saves a snapshot).
   control-demo [--no-build] [--keep-open] [--folder PATH]
-        [--only offline|relink|lightroom-offline|presets-help|nef|tiers]
+        [--only offline|relink|lightroom-offline|presets-help|nef|tiers|export-profiles]
       Launch the debug desktop app with its control channel (#30) in
       target/control-demo and walk through v0.1 as a person would: open the
       folder (links to the validated fixtures in fixtures/raw by default;
@@ -72,7 +72,10 @@ Commands:
       (formats read by content, the problem banner) and the Help menu
       (#175, #255); --only nef runs only the Nikon Z 50 NEF step (#274);
       --only tiers runs only the support tiers step (#275): an Opens-tier
-      camera's Info note and develop, and a Validated CR2's.
+      camera's Info note and develop, and a Validated CR2's;
+      --only export-profiles runs only the export profiles step (#298): a
+      saved profile, a {YYYY}/{MM}/{date}-{original} template and
+      File > Export with, then the NEF step, whose exports follow it.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
              [--source BASE]...
       Check every camera in the RAW corpus (#275): the CC0 files listed in

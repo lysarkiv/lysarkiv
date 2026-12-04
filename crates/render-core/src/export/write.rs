@@ -11,6 +11,55 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::ExportError;
 use super::naming::{OverwritePolicy, numbered};
 
+/// The files a batch has written, so that it never replaces its own output
+/// or skips against it. Two names can reach one file: on a case-insensitive
+/// or normalising volume (APFS, HFS+, NTFS) `Trip/P.jpg` and `trip/P.jpg` are
+/// the same file, so besides the names this keeps each file's identity
+/// (device and inode on Unix) and compares a candidate's.
+#[derive(Debug, Default)]
+pub(crate) struct Taken {
+    paths: HashSet<PathBuf>,
+    files: HashSet<FileId>,
+}
+
+impl Taken {
+    /// Records `path`, just written.
+    pub(crate) fn insert(&mut self, path: &Path) {
+        self.paths.insert(path.to_path_buf());
+        if let Some(id) = file_id(path) {
+            self.files.insert(id);
+        }
+    }
+
+    /// Whether `path` names a file this batch wrote.
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.paths.contains(path)
+            || (!self.files.is_empty() && file_id(path).is_some_and(|id| self.files.contains(&id)))
+    }
+}
+
+#[cfg(unix)]
+type FileId = (u64, u64);
+
+/// The file `path` reaches, if it exists.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path)
+        .ok()
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// The file `path` reaches, if it exists: its canonical path, which has the
+/// name as stored on disk.
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<FileId> {
+    fs::canonicalize(path).ok()
+}
+
 /// Where an export ended up.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Placed {
@@ -85,14 +134,15 @@ fn place_new(temp: &mut TempFile, candidate: &Path) -> Result<bool, ExportError>
     }
 }
 
-/// Atomically writes `bytes` as `destination` under `policy`. Names in
+/// Atomically writes `bytes` as `destination` under `policy`. Files in
 /// `taken` were written earlier in the same batch and are always numbered
-/// around, whatever the policy, so a batch never replaces its own output.
+/// around, whatever the policy and however they are named, so a batch never
+/// replaces its own output.
 pub(crate) fn place(
     bytes: &[u8],
     destination: &Path,
     policy: OverwritePolicy,
-    taken: &HashSet<PathBuf>,
+    taken: &Taken,
     cancelled: impl Fn() -> bool,
 ) -> Result<Placed, ExportError> {
     // Held until the temporary file is renamed or removed: quitting (#234)
@@ -167,7 +217,7 @@ mod tests {
     fn policies_skip_number_and_overwrite() {
         let folder = scratch("policies");
         let target = folder.join("a.jpg");
-        let none = HashSet::new();
+        let none = Taken::default();
         let never = || false;
         assert_eq!(
             place(b"one", &target, OverwritePolicy::Skip, &none, never).expect("first"),
@@ -195,9 +245,8 @@ mod tests {
     fn a_batch_never_replaces_its_own_output() {
         let folder = scratch("taken");
         let target = folder.join("a.jpg");
-        let mut taken = HashSet::new();
         for policy in [OverwritePolicy::Overwrite, OverwritePolicy::Skip] {
-            taken.clear();
+            let mut taken = Taken::default();
             let _ = fs::remove_dir_all(&folder);
             fs::create_dir_all(&folder).expect("folder");
             let Placed::Written(first) =
@@ -205,7 +254,7 @@ mod tests {
             else {
                 panic!("first export is written");
             };
-            taken.insert(first);
+            taken.insert(&first);
             assert_eq!(
                 place(b"2", &target, policy, &taken, || false).expect("second"),
                 Placed::Written(folder.join("a-2.jpg")),
@@ -213,6 +262,40 @@ mod tests {
             );
         }
         fs::remove_dir_all(folder).expect("cleanup");
+    }
+
+    /// Two names for one file (here a folder and a link to it, `Alias`;
+    /// on APFS also `Trip/` and `trip/`) are still the batch's own output:
+    /// Overwrite and Skip number around it rather than replacing or
+    /// skipping it.
+    #[cfg(unix)]
+    #[test]
+    fn a_batch_never_replaces_its_own_output_under_another_name() {
+        for policy in [OverwritePolicy::Overwrite, OverwritePolicy::Skip] {
+            let folder = scratch(&format!("alias-{policy:?}"));
+            let real = folder.join("Trip");
+            fs::create_dir_all(&real).expect("folder");
+            let alias = folder.join("Alias");
+            std::os::unix::fs::symlink(&real, &alias).expect("link");
+            let mut taken = Taken::default();
+            let first = real.join("P.jpg");
+            assert_eq!(
+                place(b"1", &first, policy, &taken, || false).expect("first"),
+                Placed::Written(first.clone())
+            );
+            taken.insert(&first);
+            let other = alias.join("P.jpg");
+            assert!(taken.contains(&other), "{policy:?}");
+            assert!(!taken.contains(&alias.join("Q.jpg")), "{policy:?}");
+            assert_eq!(
+                place(b"2", &other, policy, &taken, || false).expect("second"),
+                Placed::Written(alias.join("P-2.jpg")),
+                "{policy:?}"
+            );
+            assert_eq!(fs::read(&first).expect("read"), b"1", "{policy:?}");
+            assert_eq!(names(&real), ["P-2.jpg", "P.jpg"], "{policy:?}");
+            fs::remove_dir_all(folder).expect("cleanup");
+        }
     }
 
     #[test]
@@ -223,7 +306,7 @@ mod tests {
             b"bytes",
             &target,
             OverwritePolicy::Overwrite,
-            &HashSet::new(),
+            &Taken::default(),
             || true,
         );
         assert!(matches!(result, Err(ExportError::Cancelled)));

@@ -6235,6 +6235,44 @@ four), and reads each photo's settings from the catalog; File ▸ Export…'s
 choices are kept in `CATALOG_PATH.export-settings`. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
+**Names and paths (#298).** `render_core::export::naming` owns the file
+name: `FilenameTemplate::new` parses a template once (tokens `{original}`,
+`{date}`, `{YYYY}`, `{YY}`, `{MM}`, `{DD}`, `{hh}`, `{mm}`, `{ss}`,
+`{folder}`, `{camera}`, `{profile}`; case-sensitive) and refuses anything
+that could leave the destination: `..` or `.` parts, a leading `/`, empty
+or hidden parts, `\`, `:`, control characters, unknown tokens, unbalanced
+braces and parts over 255 bytes. `relative_path(source, &NamingFacts,
+profile)` expands it into a `RelativePath` of normal components only;
+token values go through `sanitise` (`/`, `\`, `:` and control characters
+become `_`, an empty part `unknown`), so they never add a folder. Each
+`ExportJob` carries its `NamingFacts` (the catalog's `capture_time` in
+camera-local time with no zone conversion, else the file's mtime in local
+time through `localtime_r`; the catalog's camera `model`), and
+`ExportBatch.profile` names the profile. `run_batch` creates subfolders
+under the destination as needed and applies the overwrite policy to the
+full path. A batch never replaces or skips against its own output, even
+under another name for the same file (`Trip/P.jpg` and `trip/P.jpg` on
+case-insensitive APFS): it keeps each written file's device and inode and
+numbers around a match. The CLI's `pwl export --name` takes the same
+templates.
+
+The desktop app's export profiles (`apps/desktop/src/export/profiles.rs`)
+are app-wide: `Export Profiles.json` in the per-user data folder (next to
+`Presets/`; `--presets-root` moves both), a versioned JSON file
+(`{"version": 1, "profiles": [{"name", "folder", "size", "quality",
+"template", "overwrite", "metadata", "strip_gps", "keywords"}]}`, `size`
+a long edge in pixels or `"original"`)
+written atomically with sorted keys. Unknown keys and entries this version
+cannot read are kept on save; a newer version or a file that does not parse
+is used read-only and never written. The catalog's `.export-settings` gains
+`template=` (an old `suffix=-web` reads as `{original}-web`, and a
+template that is `{original}` plus plain text also writes `suffix=` for
+older builds) and `profile=`, the profile the dialog last exported with. File ▸ Export with ▸ *profile*
+(`export.with_profile`) reads the file again and finds the profile by
+name, so a file edited since the menu was built never exports with
+another profile; it exports at once when the profile's folder is ready
+and opens the dialog otherwise; it never changes the remembered settings.
+
 ### Developed thumbnails (#108)
 
 The grid, Develop's filmstrip and the Develop and Compare stand-ins show
@@ -6666,7 +6704,7 @@ macOS are not allowed them anyway.
   | Splitters | `splitter.side` (Develop panel width), `splitter.filmstrip` (filmstrip height; also in Compare) |
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
-  | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
+  | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
@@ -6789,7 +6827,20 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
    saves `05-exported.png`, and checks the JPEG it wrote, including the
-   title, keyword and city from step 1 in its XMP and IPTC (#191);
+   title, keyword and city from step 1 in its XMP and IPTC (#191); then,
+   with the first two grid photos selected, saves a "Web & sharing" export
+   profile from the dialog (`export.profile.save` with `size` 2000 and the
+   template `{YYYY}/{MM}/{date}-{original}`; `04-export-profile.png`),
+   checks the example name and `Export Profiles.json` in the presets root,
+   closes the dialog and runs `export.with_profile`, which writes
+   `Web/YYYY/MM/YYYYMMDD-<original>.jpg` at a 2000 px long edge with no
+   dialog; with `Web` removed, Export with opens the dialog with the
+   profile chosen and the missing-folder note
+   (`04-export-with-missing-folder.png`), and its Export creates it (#298).
+   The dialog then remembers the profile and its template, so every later
+   export through the dialog passes `template: "{original}"` unless it
+   names one, and none inherits the profile's subfolders. `--only export-profiles` runs this
+   part and the NEF step after it;
 6. with two or more photos, returns to the grid and compares the first
    photo with the next (`library.compare`, the Library's Compare view,
    #106): picks the candidate (`compare.switch {"side": "right"}`,

@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use render_core::export::KeywordExport;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::{AppWindow, CompareState, ExportState, LibraryState, SettingsSync};
@@ -166,6 +166,152 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
     );
     registry.register(
         CommandSpec::new(
+            "export.with_profile",
+            "Export with Profile",
+            "Exports the grid selection or the photo in Develop at once with an export \
+             profile (File > Export with), chosen by `index` or `name`. A profile whose \
+             folder is missing or cannot be written to opens the export dialog instead, \
+             with the problem shown.",
+        )
+        .menu("File > Export with")
+        .param(ParamSpec::optional(
+            "index",
+            ParamKind::Integer {
+                min: 0,
+                max: i64::MAX,
+            },
+            "The profile's position in File > Export with, from 0.",
+        ))
+        .param(ParamSpec::optional(
+            "name",
+            ParamKind::Text,
+            "The profile's name.",
+        )),
+        when(app, |app| {
+            let library = app.global::<LibraryState>();
+            let export = app.global::<ExportState>();
+            (!library.get_active() || library.get_has_source())
+                && !comparing(app)
+                && !export.get_running()
+                && !export.get_dialog_open()
+                && export.get_profile_names().row_count() > 0
+        }),
+        on_app_with(app, |app, params| {
+            let state = app.global::<ExportState>();
+            let names = state.get_profile_names();
+            let index = match (params.integer("index"), params.text("name")) {
+                (Some(index), None) => usize::try_from(index)
+                    .ok()
+                    .filter(|&index| index < names.row_count())
+                    .ok_or_else(|| format!("there is no export profile {index}"))?,
+                (None, Some(name)) => profile_index(&names, name)
+                    .ok_or_else(|| format!("there is no export profile called “{name}”"))?,
+                _ => return Err("give the profile's `index` or its `name`".to_owned()),
+            };
+            let name = names.row_data(index).unwrap_or_default();
+            state.invoke_export_with(name);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.profile.choose",
+            "Choose Export Profile",
+            "Chooses the export dialog's profile by `name`, filling in its choices; \
+             without a name, no profile.",
+        )
+        .param(ParamSpec::optional(
+            "name",
+            ParamKind::Text,
+            "The profile's name.",
+        )),
+        dialog_open(app),
+        on_app_with(app, |app, params| {
+            let state = app.global::<ExportState>();
+            let index = match params.text("name").filter(|name| !name.is_empty()) {
+                None => 0,
+                Some(name) => {
+                    profile_index(&state.get_profile_names(), name)
+                        .ok_or_else(|| format!("there is no export profile called “{name}”"))?
+                        + 1
+                }
+            };
+            state.invoke_choose_profile(i32::try_from(index).unwrap_or(i32::MAX));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.profile.save",
+            "Save as Export Profile",
+            "Saves the export dialog's choices as a new profile called `name` and \
+             chooses it; `size`, `template`, `metadata`, `strip_gps` and `keywords` set \
+             the dialog's choices first.",
+        )
+        .param(ParamSpec::required(
+            "name",
+            ParamKind::Text,
+            "The new profile's name.",
+        ))
+        .params(choice_params()),
+        dialog_open(app),
+        on_app_with(app, |app, params| {
+            let state = app.global::<ExportState>();
+            set_choices(&state, params)?;
+            state.invoke_edited();
+            let name = params.text("name").unwrap_or_default();
+            failed(state.invoke_save_profile(name.into()))
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.profile.update",
+            "Update Export Profile",
+            "Stores the export dialog's choices in its chosen profile; `size`, \
+             `template`, `metadata`, `strip_gps` and `keywords` set them first.",
+        )
+        .params(choice_params()),
+        dialog_open(app),
+        on_app_with(app, |app, params| {
+            let state = app.global::<ExportState>();
+            set_choices(&state, params)?;
+            state.invoke_edited();
+            failed(state.invoke_update_profile())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.profile.rename",
+            "Rename Export Profile",
+            "Renames the export dialog's chosen profile to `name`.",
+        )
+        .param(ParamSpec::required(
+            "name",
+            ParamKind::Text,
+            "The new name.",
+        )),
+        dialog_open(app),
+        on_app_with(app, |app, params| {
+            let name = params.text("name").unwrap_or_default();
+            failed(
+                app.global::<ExportState>()
+                    .invoke_rename_profile(name.into()),
+            )
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.profile.delete",
+            "Delete Export Profile",
+            "Deletes the export dialog's chosen profile; its choices stay in the dialog.",
+        ),
+        dialog_open(app),
+        on_app_with(app, |app, _| {
+            failed(app.global::<ExportState>().invoke_delete_profile())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "export.choose_folder",
             "Choose Export Folder…",
             "Sets the export dialog's destination: `path`, an existing folder, or one \
@@ -193,61 +339,17 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.start",
             "Start Export",
             "Starts the export with the dialog's choices; `size` (`original` or a long \
-             edge in pixels), `metadata`, `strip_gps` and `keywords` set the dialog's \
-             choices first.",
+             edge in pixels), `template`, `metadata`, `strip_gps` and `keywords` set the \
+             dialog's choices first.",
         )
-        .param(ParamSpec::optional(
-            "size",
-            ParamKind::Text,
-            "`original`, or the long edge in pixels.",
-        ))
-        .param(ParamSpec::optional(
-            "metadata",
-            ParamKind::Bool,
-            "Embed Exif, GPS and the catalog's descriptive metadata.",
-        ))
-        .param(ParamSpec::optional(
-            "strip_gps",
-            ParamKind::Bool,
-            "Leave the GPS position out.",
-        ))
-        .param(ParamSpec::optional(
-            "keywords",
-            ParamKind::Text,
-            "`hierarchy` (keywords with their parents and synonyms, and their paths) or \
-             `leaves` (only the assigned keywords).",
-        )),
+        .params(choice_params()),
         when(app, |app| {
             let export = app.global::<ExportState>();
             export.get_dialog_open() && export.get_problem().is_empty() && !export.get_running()
         }),
         on_app_with(app, |app, params| {
             let state = app.global::<ExportState>();
-            let keywords = params
-                .text("keywords")
-                .map(|text| {
-                    KeywordExport::parse(text)
-                        .ok_or_else(|| format!("keywords `{text}` is not `hierarchy` or `leaves`"))
-                })
-                .transpose()?;
-            match params.text("size").map(str::trim) {
-                None => {}
-                Some("original") => state.set_size_mode(0),
-                Some(edge) if edge.parse::<u32>().is_ok() => {
-                    state.set_size_mode(1);
-                    state.set_long_edge(edge.into());
-                }
-                Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
-            }
-            if let Some(metadata) = params.bool("metadata") {
-                state.set_metadata(metadata);
-            }
-            if let Some(strip) = params.bool("strip_gps") {
-                state.set_strip_gps(strip);
-            }
-            if let Some(choice) = keywords {
-                state.set_keywords_mode(crate::export::keywords_mode(choice));
-            }
+            set_choices(&state, params)?;
             state.invoke_edited();
             let problem = state.get_problem();
             if !problem.is_empty() {
@@ -268,4 +370,92 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             app.global::<ExportState>().invoke_cancel_export()
         }),
     );
+}
+
+/// The export dialog's choices that `export.start` and the profile
+/// commands set first.
+fn choice_params() -> [ParamSpec; 5] {
+    [
+        ParamSpec::optional(
+            "size",
+            ParamKind::Text,
+            "`original`, or the long edge in pixels.",
+        ),
+        ParamSpec::optional(
+            "template",
+            ParamKind::Text,
+            "The file name without `.jpg`: tokens such as `{original}`, `{date}` and \
+             `{YYYY}`, and `/` for subfolders.",
+        ),
+        ParamSpec::optional(
+            "metadata",
+            ParamKind::Bool,
+            "Embed Exif, GPS and the catalog's descriptive metadata.",
+        ),
+        ParamSpec::optional("strip_gps", ParamKind::Bool, "Leave the GPS position out."),
+        ParamSpec::optional(
+            "keywords",
+            ParamKind::Text,
+            "`hierarchy` (keywords with their parents and synonyms, and their paths) or \
+             `leaves` (only the assigned keywords).",
+        ),
+    ]
+}
+
+/// Sets the export dialog's choices named in `params`.
+fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
+    let keywords = params
+        .text("keywords")
+        .map(|text| {
+            KeywordExport::parse(text)
+                .ok_or_else(|| format!("keywords `{text}` is not `hierarchy` or `leaves`"))
+        })
+        .transpose()?;
+    match params.text("size").map(str::trim) {
+        None => {}
+        Some("original") => state.set_size_mode(0),
+        Some(edge) if edge.parse::<u32>().is_ok() => {
+            state.set_size_mode(1);
+            state.set_long_edge(edge.into());
+        }
+        Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
+    }
+    if let Some(template) = params.text("template") {
+        state.set_template(template.into());
+    }
+    if let Some(metadata) = params.bool("metadata") {
+        state.set_metadata(metadata);
+    }
+    if let Some(strip) = params.bool("strip_gps") {
+        state.set_strip_gps(strip);
+    }
+    if let Some(choice) = keywords {
+        state.set_keywords_mode(crate::export::keywords_mode(choice));
+    }
+    Ok(())
+}
+
+fn dialog_open(app: &AppWindow) -> impl Fn() -> bool + 'static {
+    when(app, |app| {
+        let export = app.global::<ExportState>();
+        export.get_dialog_open() && !export.get_running()
+    })
+}
+
+/// A profile callback's result: its failure, or "".
+fn failed(failure: slint::SharedString) -> Result<(), String> {
+    if failure.is_empty() {
+        Ok(())
+    } else {
+        Err(failure.to_string())
+    }
+}
+
+/// The profile called `name` in File > Export with (exactly, else
+/// ignoring case).
+fn profile_index(names: &slint::ModelRc<slint::SharedString>, name: &str) -> Option<usize> {
+    names.iter().position(|other| other == name).or_else(|| {
+        let name = name.to_lowercase();
+        names.iter().position(|other| other.to_lowercase() == name)
+    })
 }

@@ -2643,16 +2643,19 @@ impl LibraryController {
         })
     }
 
+    /// The catalog's row for the photo open in Develop, if it is one.
+    pub fn develop_photo_row(&self) -> Option<&LibraryPhoto> {
+        self.develop_photo
+            .as_ref()
+            .and_then(|id| self.row_of.get(id))
+            .map(|&row| &self.rows[row])
+    }
+
     /// The catalog's descriptive metadata for the photo open in Develop, if
     /// it is edited there, and its keywords as an export writes them;
     /// exports embed them in place of the file's own.
     pub fn develop_export_metadata(&self) -> (Option<Descriptive>, Option<ExportKeywords>) {
-        let Some(photo) = self
-            .develop_photo
-            .as_ref()
-            .and_then(|id| self.row_of.get(id))
-            .map(|&row| &self.rows[row])
-        else {
+        let Some(photo) = self.develop_photo_row() else {
             return (None, None);
         };
         (

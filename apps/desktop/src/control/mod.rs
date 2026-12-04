@@ -953,6 +953,34 @@ impl Host {
         let window = app.window();
         let size = window.size();
         let visibility = window_chrome::visibility(app);
+        // The export dialog (#62, #298), apart to keep `json!` shallow.
+        let export_state = json!({
+            "dialog_open": export.get_dialog_open(),
+            "folder": export.get_folder().as_str(),
+            "problem": export.get_problem().as_str(),
+            // A folder Export creates (#298).
+            "folder_note": export.get_folder_note().as_str(),
+            // The file-name template and the first photo's path (#298).
+            "template": export.get_template().as_str(),
+            "example": export.get_example().as_str(),
+            // Export profiles (#298): File > Export with's names, the
+            // dialog's choice (null for none) and whether its fields
+            // still match it.
+            "profiles": export.get_profile_names().iter().map(|name| name.to_string()).collect::<Vec<_>>(),
+            "profile": usize::try_from(export.get_profile_index() - 1)
+                .ok()
+                .and_then(|index| export.get_profile_names().row_data(index))
+                .map(|name| name.to_string()),
+            "profile_modified": export.get_profile_modified(),
+            "profile_note": export.get_profile_note().as_str(),
+            // The Keywords choice (#228): `hierarchy` or `leaves`.
+            "keywords": crate::export::keyword_choice(export.get_keywords_mode()).as_str(),
+            // Photos left out, e.g. offline originals (#227 step 3).
+            "note": export.get_note().as_str(),
+            "running": export.get_running(),
+            "progress": export.get_progress(),
+            "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),
+        });
         let mut inspected = json!({
             "mode": mode,
             "file": app.get_file_label().as_str(),
@@ -1102,18 +1130,7 @@ impl Host {
                         self.editor.develop.lens(),
                     ))
                 }),
-            "export": {
-                "dialog_open": export.get_dialog_open(),
-                "folder": export.get_folder().as_str(),
-                "problem": export.get_problem().as_str(),
-                // The Keywords choice (#228): `hierarchy` or `leaves`.
-                "keywords": crate::export::keyword_choice(export.get_keywords_mode()).as_str(),
-                // Photos left out, e.g. offline originals (#227 step 3).
-                "note": export.get_note().as_str(),
-                "running": export.get_running(),
-                "progress": export.get_progress(),
-                "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),
-            },
+            "export": export_state,
             // Each pane's view: zoom, and the centre as a fraction of
             // the framed image (comparable across photos).
             "views": self.editor.develop.view_states().map(|view| view.map(inspect::view)),

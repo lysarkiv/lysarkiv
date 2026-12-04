@@ -2,16 +2,15 @@
 //! bounded number of strip workers, so a batch holds one photo's mosaic at a
 //! time.
 
-use std::collections::HashSet;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use image_domain::EditParameters;
 use photo_metadata::{Descriptive, ExportKeywords};
 
-use super::naming::{FilenameTemplate, OverwritePolicy};
-use super::write::Placed;
+use super::naming::{FilenameTemplate, MAX_PATH_BYTES, NamingFacts, OverwritePolicy, RelativePath};
+use super::write::{Placed, Taken};
 use super::{ExportError, ExportOptions, Exported, export_reserving};
 use crate::render::RenderControl;
 
@@ -29,6 +28,10 @@ pub struct ExportJob {
     /// keyword tree (#228). `None` embeds `descriptive`'s (or the file's)
     /// keywords as they are.
     pub keywords: Option<ExportKeywords>,
+    /// What the template's capture tokens read (#298): the catalog's
+    /// capture time and camera. `None` reads them from the file when the
+    /// template uses them.
+    pub naming: Option<NamingFacts>,
 }
 
 /// Photos and where and how to export them.
@@ -37,12 +40,56 @@ pub struct ExportBatch {
     pub jobs: Vec<ExportJob>,
     pub options: ExportOptions,
     pub folder: PathBuf,
+    /// Each photo's path under `folder`, subfolders included (#298).
     pub template: FilenameTemplate,
+    /// What `{profile}` reads: the export profile's name, or "".
+    pub profile: String,
     pub policy: OverwritePolicy,
     /// Strip workers per photo; `None` uses every core.
     pub workers: Option<NonZeroUsize>,
     /// See [`RenderControl::worker_start`].
     pub worker_start: Option<fn()>,
+}
+
+impl ExportBatch {
+    /// Where `job` lands under [`Self::folder`], before any collision
+    /// numbering.
+    pub fn relative_path(&self, job: &ExportJob) -> RelativePath {
+        let read;
+        let facts = match &job.naming {
+            Some(facts) => facts,
+            None if self.template.uses_capture_facts() => {
+                read = NamingFacts::read(&job.source);
+                &read
+            }
+            None => &NamingFacts::default(),
+        };
+        self.template
+            .relative_path(&job.source, facts, &self.profile)
+    }
+
+    /// `job`'s full destination path, or why it cannot be written: it
+    /// would leave the folder (which a template cannot express) or be
+    /// longer than [`MAX_PATH_BYTES`].
+    pub fn destination(&self, job: &ExportJob) -> Result<PathBuf, String> {
+        destination(&self.folder, &self.relative_path(job))
+    }
+}
+
+/// `relative` under `folder`, or why it cannot be written there.
+pub fn destination(folder: &Path, relative: &RelativePath) -> Result<PathBuf, String> {
+    if !relative.stays_inside() {
+        return Err(format!("{relative} would leave the destination folder"));
+    }
+    let path = relative.under(folder);
+    let length = path.as_os_str().len();
+    if length > MAX_PATH_BYTES {
+        return Err(format!(
+            "the path {} is {length} bytes, longer than {MAX_PATH_BYTES}",
+            path.display()
+        ));
+    }
+    Ok(path)
 }
 
 /// What happened to one photo.
@@ -104,7 +151,7 @@ pub fn run_batch(
 ) -> BatchSummary {
     let total = batch.jobs.len();
     let mut summary = BatchSummary::default();
-    let mut taken = HashSet::new();
+    let mut taken = Taken::default();
     let control = RenderControl {
         workers: batch.workers,
         cancel: Some(cancel),
@@ -126,17 +173,28 @@ pub fn run_batch(
             outcome: None,
             exported: None,
         });
-        let destination = batch.folder.join(batch.template.file_name(&job.source));
+        let destination = batch.destination(job).and_then(|destination| {
+            match destination.parent() {
+                Some(parent) if parent != batch.folder && folder_error.is_none() => {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+                }
+                _ => {}
+            }
+            Ok(destination)
+        });
         let mut details = None;
-        let outcome = if let Some(error) = &folder_error {
-            ExportOutcome::Failed(error.clone())
-        } else if batch.policy == OverwritePolicy::Skip
-            && !taken.contains(&destination)
-            && destination.exists()
-        {
-            ExportOutcome::Skipped(destination)
-        } else {
-            match export_reserving(
+        let outcome = match (&folder_error, destination) {
+            (Some(error), _) => ExportOutcome::Failed(error.clone()),
+            (None, Err(error)) => ExportOutcome::Failed(error),
+            (None, Ok(destination))
+                if batch.policy == OverwritePolicy::Skip
+                    && !taken.contains(&destination)
+                    && destination.exists() =>
+            {
+                ExportOutcome::Skipped(destination)
+            }
+            (None, Ok(destination)) => match export_reserving(
                 &job.source,
                 job.edits,
                 job.descriptive.as_ref(),
@@ -150,7 +208,7 @@ pub fn run_batch(
                 Ok(exported) => {
                     let outcome = match &exported.placed {
                         Placed::Written(path) => {
-                            taken.insert(path.clone());
+                            taken.insert(path);
                             ExportOutcome::Written(path.clone())
                         }
                         Placed::Skipped(path) => ExportOutcome::Skipped(path.clone()),
@@ -163,7 +221,7 @@ pub fn run_batch(
                     break;
                 }
                 Err(error) => ExportOutcome::Failed(error.to_string()),
-            }
+            },
         };
         on_progress(&ExportProgress {
             index,

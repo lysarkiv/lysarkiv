@@ -57,6 +57,9 @@ pub fn default_root() -> Option<PathBuf> {
 /// The presets, as last listed, and the last preset applied in Develop.
 #[derive(Debug, Default)]
 pub struct PresetController {
+    /// The per-user data folder, which also holds the export profiles
+    /// (#298).
+    root: Option<PathBuf>,
     store: Option<PresetStore>,
     folders: Vec<PresetFolder>,
     /// The photo it was applied to and the application, while its Amount
@@ -71,6 +74,7 @@ pub struct PresetController {
 impl PresetController {
     /// Uses the presets folder and LUT shelf in `root` (or none).
     pub fn set_root(&mut self, root: Option<&Path>) {
+        self.root = root.map(Path::to_path_buf);
         self.store = root.map(PresetStore::in_dir);
         // A preset's LUT previews from the shelf before it is applied
         // (and imported into the catalog).
@@ -81,6 +85,10 @@ impl PresetController {
         self.panel = panel::PanelState::default();
         self.import = None;
         self.refresh();
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     fn require(&self) -> Result<PresetStore, String> {
