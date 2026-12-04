@@ -166,11 +166,23 @@ impl ExportSettings {
         }
         let _ = writeln!(text, "quality={}", self.quality);
         let _ = writeln!(text, "template={}", self.template);
+        if let Some(suffix) = self.legacy_suffix() {
+            let _ = writeln!(text, "suffix={suffix}");
+        }
         let _ = writeln!(text, "overwrite={}", self.policy.as_str());
         let _ = writeln!(text, "metadata={}", self.metadata);
         let _ = writeln!(text, "strip_gps={}", self.strip_gps);
         let _ = writeln!(text, "keywords={}", self.keywords.as_str());
         text
+    }
+
+    /// The template as a suffix, for builds from before #298, which read
+    /// only `suffix=`: when it is `{original}` and plain text (no token or
+    /// folder), so the name survives a round trip through an older build.
+    fn legacy_suffix(&self) -> Option<&str> {
+        self.template
+            .strip_prefix(ORIGINAL_TOKEN)
+            .filter(|suffix| !suffix.contains(['{', '}', '/']))
     }
 
     /// The settings and the profile last exported with.
@@ -1348,7 +1360,27 @@ mod tests {
             "{date}-{original}"
         );
         assert!(suffix.to_text().contains("template={original}-web\n"));
-        assert!(!suffix.to_text().contains("suffix"));
+        // Builds from before #298 read only `suffix=`: a template that is a
+        // suffix also writes one, and it reads back the same either way.
+        assert!(suffix.to_text().contains("suffix=-web\n"));
+        let older: String = suffix
+            .to_text()
+            .lines()
+            .filter(|line| !line.starts_with("template="))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(ExportSettings::parse(&older), suffix);
+        assert_eq!(ExportSettings::parse(&suffix.to_text()), suffix);
+        let plain = ExportSettings::default();
+        assert!(plain.to_text().contains("suffix=\n"));
+        for template in ["{date}-{original}", "{original}/{date}", "x{original}-web"] {
+            let settings = ExportSettings {
+                template: template.to_owned(),
+                ..ExportSettings::default()
+            };
+            assert!(!settings.to_text().contains("suffix"), "{template}");
+            assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
+        }
         // Settings saved before #191 embed metadata and keep GPS, and
         // before #228 write keywords with their hierarchy.
         let older = ExportSettings::parse("quality=80\n");
