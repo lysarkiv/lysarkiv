@@ -169,7 +169,19 @@ impl RawDecoder {
             });
         }
         let reduced = large.as_ref().map(crate::large::Large::reduced_size);
-        contain_panic(path, || inspect_source(&source, path, options, reduced))?
+        // `rawler` would decode a JPEG XL frame's every tile for its
+        // geometry; it reads the frame's proxy instead (#296).
+        let proxy = if large.is_none() {
+            contain_panic(path, || crate::decoder::jpeg_xl_proxy(&source, path))
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let rawler = proxy.as_ref().unwrap_or(&source);
+        contain_panic(path, || {
+            inspect_source(&source, rawler, path, options, reduced)
+        })?
     }
 
     /// The embedded preview of a file [`RawDecoder::inspect`] refuses
@@ -231,9 +243,11 @@ impl RawDecoder {
 
 /// `reduced` is the size a frame too large to read whole is read at
 /// (#285); the source is then [`crate::large`]'s proxy, whose frame
-/// `rawler` sees as 1×1.
+/// `rawler` sees as 1×1. `rawler` reads `rawler_source`: `source`, or a
+/// JPEG XL frame's proxy whose tiles are uncompressed zeros (#296).
 fn inspect_source(
     source: &RawSource,
+    rawler_source: &RawSource,
     path: &Path,
     options: InspectOptions,
     reduced: Option<(usize, usize)>,
@@ -241,16 +255,16 @@ fn inspect_source(
     let maker = Maker::of_file(source.buf());
     unsupported_mode(maker, source.buf())?;
     let decoder =
-        rawler::get_decoder(source).map_err(|source| classify_rawler_error(source, path))?;
+        rawler::get_decoder(rawler_source).map_err(|source| classify_rawler_error(source, path))?;
     let params = RawDecodeParams::default();
     let metadata = decoder
-        .raw_metadata(source, &params)
+        .raw_metadata(rawler_source, &params)
         .map_err(|source| classify_rawler_error(source, path))?;
     // A dummy decode parses the container geometry without reading samples.
     // A mode the decoder refuses (an unknown NEF compression) or the
     // developer cannot read (#275) is refused here too; other failures only
     // cost the dimensions.
-    let dummy = match contain_panic(path, || decoder.raw_image(source, &params, true)) {
+    let dummy = match contain_panic(path, || decoder.raw_image(rawler_source, &params, true)) {
         Ok(Err(error)) => match classify_rawler_error(error, path) {
             error @ RawDecodeError::UnsupportedCamera { .. } => return Err(error),
             _ => None,
@@ -292,10 +306,12 @@ fn inspect_source(
     capture.dynamic_range = maker.as_shot_dynamic_range(source.buf());
     capture.details = Box::new(crate::details::read_metadata(source.buf()));
     let preview = if options.embedded_preview {
-        contain_panic(path, || embedded_preview(decoder.as_ref(), source, &params))
-            .ok()
-            .flatten()
-            .or_else(|| maker_preview(maker, source.buf()))
+        contain_panic(path, || {
+            embedded_preview(decoder.as_ref(), rawler_source, &params)
+        })
+        .ok()
+        .flatten()
+        .or_else(|| maker_preview(maker, source.buf()))
     } else {
         None
     };

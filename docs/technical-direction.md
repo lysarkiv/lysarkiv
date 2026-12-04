@@ -2776,11 +2776,37 @@ under process 14 because they would apply on top.
   again and keeps no tile bytes, and from 15 takes the map and profile. A
   fork or patch of rawler was not needed: the tiles are re-read from the
   raw IFD, decoded on every core, and the result replaces rawler's
-  samples. Cost on the CC0 iPhone 15 Pro: +0.49 s and about +145 MB
-  transient (a 256–2048 px render about 0.7 → 1.4 s and +130–150 MB
-  peak RSS; the Develop view's first draft 0.61 → 1.16 s, 879 → 967 MB).
-  Skipping
-  rawler's own pixel decode is a follow-up.
+  samples. This first cost +0.49 s and about +145 MB transient on the CC0
+  iPhone 15 Pro; #296 removed it (below).
+- **One decode (#296).** When the process is known
+  (`RawDecoder::decode_as`: render-core, the Develop view, the preview
+  worker), a process 15 open has rawler read a proxy of the file: the raw
+  IFD's `Compression` set to 1 and every tile pointed at one appended
+  block of zeros, so rawler reads every tag as from the file (geometry is
+  exact, unlike #285's 1×1 proxy) and allocates the frame without
+  decoding a codestream; `jxl.rs` fills it scene-linear, in bands of 64
+  rows a tile. The fingerprint, which is catalog identity and the grain
+  seed, keeps rawler's tone-mapped samples: each of its 4,096 is
+  tone-mapped beside the linear decode through jxl-color's transform on
+  its 8-aligned block of 8 pixels, which jxl-color's SIMD steps (chunks
+  of 8 and 4 from a plane's start, a scalar tail) take exactly as within
+  the tile. A tone-mapped open stays rawler's, which is faster at it
+  (0.47 s against 0.65 s here), so process 14 and earlier run main's code.
+  `inspect` reads the proxy too. Strips, non-`LONG` tables and frames
+  with a linearization table or interleave factors (which rawler applies
+  after decoding) are not proxied. Such an XYB frame is no longer taken
+  as a JPEG XL frame at all (#290's decode would have misplaced it); a
+  lossless one still is, never decoded again, and keeps process 15's gain
+  map and embedded profile. A codestream that does not fill its tile
+  exactly (only the last strip may be short) fails the decode, as
+  rawler's does, rather than leaving the proxy's zeros or writing over a
+  neighbour's rows. On the 15 Pro: a scene-linear open 1.05 →
+  0.48 s and about 690 → 585 MB peak; a 256–2048 px render 1.33–1.43 →
+  0.78–0.88 s and 876–890 → 732–772 MB; the Develop view's first draft
+  1.17–1.19 → 0.63 s and 979–984 → 880–899 MB; `inspect` 0.48 →
+  0.05 s. Every develop is the same bytes (corpus pins at 14 and 15, and
+  the corpus also decodes for each pinned process and requires the same
+  checksum and fingerprint).
 - **Precision.** u16, as the file: the step is 0.29 codes rms against
   2–7 codes of local noise in the darkest blocks. Negatives (lossy
   out-of-gamut) clamp to 0 and values above white to white; nothing

@@ -334,7 +334,7 @@ fn develop_source(
     edits: EditParameters,
     control: &RenderControl<'_>,
 ) -> Result<MosaicSource, RenderError> {
-    let camera = RawDecoder.decode_with(path, control.cancel)?;
+    let camera = RawDecoder.decode_as(path, source_options(&edits).jpeg_xl, control.cancel)?;
     if control.cancelled() {
         return Err(RenderError::Cancelled);
     }

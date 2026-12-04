@@ -15,6 +15,16 @@
 //! decode back to `rawler`'s tone-mapped samples, bit for bit, through
 //! `jxl-color`'s own transform ([`JpegXlDecoding::ToneMapped`]).
 //!
+//! For a scene-linear decode, and to inspect a file, `rawler` does not
+//! decode an XYB frame's tiles itself (#296): it reads a proxy of the file
+//! whose raw image is uncompressed zeros ([`JpegXlFrame::proxy`]), so that
+//! everything but the samples (geometry, levels, colour, EXIF, previews) is
+//! read as from the file, and the samples are then decoded here once. A
+//! tone-mapped decode is left to `rawler`, which is faster at it. The
+//! [`crate::CameraMetadata::fingerprint`] reads `rawler`'s tone-mapped
+//! samples; a scene-linear decode computes those few samples tone-mapped
+//! too, exactly ([`tone_mapped_segment`]).
+//!
 //! Samples are stored as `rawler` stores them: integers of the file's bit
 //! depth, white at its maximum, rounded to nearest. Values below zero (out
 //! of the header's gamut) are clamped to zero and values above white to
@@ -34,7 +44,7 @@ use jxl_oxide::JxlImage;
 use rawler::RawImage;
 use rawler::rawimage::RawImageData;
 
-use crate::details::tiff::{Ifd, Tiff};
+use crate::details::tiff::{Entry, Ifd, LONG, SHORT, Tiff};
 use crate::developer::DevelopError;
 use crate::gain_map::GainTableMap;
 
@@ -51,6 +61,9 @@ const TILE_WIDTH: u16 = 0x0142;
 const TILE_LENGTH: u16 = 0x0143;
 const TILE_OFFSETS: u16 = 0x0144;
 const TILE_BYTE_COUNTS: u16 = 0x0145;
+const LINEARIZATION_TABLE: u16 = 0xc618;
+const ROW_INTERLEAVE_FACTOR: u16 = 0xc71f;
+const COLUMN_INTERLEAVE_FACTOR: u16 = 0xcd43;
 const LINEAR_RAW: i64 = 34892;
 const JPEG_XL: i64 = 52546;
 
@@ -93,6 +106,11 @@ pub(crate) struct JpegXlFrame {
     tiles: Vec<Tile>,
     width: usize,
     height: usize,
+    /// The size of a tile (or a strip: the width by its rows) in the grid.
+    tile_width: usize,
+    tile_height: usize,
+    /// Tiles, not strips.
+    tiled: bool,
     /// White: the largest sample of the file's bit depth.
     white: f32,
     /// How the codestreams' XYB samples invert, `None` when they are not
@@ -111,7 +129,10 @@ struct Tile {
 /// How XYB samples invert, from the first codestream's header.
 struct Xyb {
     opsin_bias: [f32; 3],
-    intensity_target: f32,
+    /// The cube roots of `opsin_bias`.
+    cube_root_bias: [f32; 3],
+    /// Mixed LMS to 1.0 at the intensity target: 255 / intensity target.
+    scale: f32,
     /// Mixed LMS to the header's linear RGB: the opsin inverse matrix, then
     /// linear sRGB to the header's primaries.
     to_rgb: [[f32; 3]; 3],
@@ -146,12 +167,19 @@ impl JpegXlFrame {
         if bits != 8 && bits != 16 {
             return None;
         }
+        // `rawler` maps decoded samples through a linearization table and
+        // de-interleaves them after decoding, which a decode here (placing
+        // tiles as decoded) would not.
+        let mapped_after_decoding = ifd.entry(LINEARIZATION_TABLE).is_some()
+            || [ROW_INTERLEAVE_FACTOR, COLUMN_INTERLEAVE_FACTOR]
+                .into_iter()
+                .any(|tag| int(tag).is_some_and(|factor| factor != 1));
         let width = usize::try_from(int(IMAGE_WIDTH)?).ok()?;
         let height = usize::try_from(int(IMAGE_LENGTH)?).ok()?;
         if width == 0 || height == 0 {
             return None;
         }
-        let placements = placements(ifd, width, height)?;
+        let (tile_width, tile_height, placements) = placements(ifd, width, height)?;
         let codestream = |&(_, _, at, length): &(usize, usize, usize, usize)| {
             file.get(at..at.checked_add(length)?)
         };
@@ -172,10 +200,18 @@ impl JpegXlFrame {
             return None;
         }
         let xyb = if metadata.xyb_encoded {
+            // An XYB frame `rawler` maps after decoding cannot be decoded
+            // again here, so its samples stay tone-mapped and it is left to
+            // `rawler`. A lossless one is never decoded again: `rawler`'s
+            // decode is final and the frame is kept.
+            if mapped_after_decoding {
+                return None;
+            }
             let opsin = &metadata.opsin_inverse_matrix;
             Some(Xyb {
                 opsin_bias: opsin.opsin_bias,
-                intensity_target: metadata.tone_mapping.intensity_target,
+                cube_root_bias: opsin.opsin_bias.map(f32::cbrt),
+                scale: 255.0 / metadata.tone_mapping.intensity_target,
                 to_rgb: mixed_lms_to(opsin.inv_mat, &encoding.primaries),
                 tone_mapped: ColorTransform::xyb_to_enum(
                     RenderingIntent::Perceptual,
@@ -207,6 +243,9 @@ impl JpegXlFrame {
             tiles,
             width,
             height,
+            tile_width,
+            tile_height,
+            tiled: ifd.entry(TILE_OFFSETS).is_some(),
             white: ((1_u32 << bits) - 1) as f32,
             xyb,
             gain_table_map,
@@ -220,17 +259,89 @@ impl JpegXlFrame {
         self.xyb.is_some()
     }
 
-    /// Decodes every tile as `decoding` into `raw`'s samples, in place.
-    /// Tiles decode on the available cores; `cancel` is checked between
-    /// them. `raw` is unchanged when it is not this frame's size.
+    /// `file` with its raw image's codestreams replaced, for `rawler`, by
+    /// uncompressed zeros (#296): `Compression` 1, and every tile the same
+    /// block of zeros, appended to the file, of a tile's size. `rawler` then
+    /// reads every tag as in `file` and allocates the frame without decoding
+    /// a codestream, and [`Self::decode_into`] decodes them once. `None` for
+    /// a frame that is not decoded again, or when the layout cannot be
+    /// patched so (strips, tables that are not `LONG`s, or a file too large
+    /// for 32-bit offsets); `rawler` then decodes `file`.
+    pub(crate) fn proxy(&self, file: &[u8]) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        if NO_PROXY.with(std::cell::Cell::get) {
+            return None;
+        }
+        self.xyb.as_ref()?;
+        let ifd = Tiff::parse(file)
+            .and_then(|tiff| tiff.first_ifd())
+            .and_then(crate::gain_map::raw_image_ifd)?;
+        let (offsets, counts) = (ifd.entry(TILE_OFFSETS)?, ifd.entry(TILE_BYTE_COUNTS)?);
+        let compression = ifd.entry(COMPRESSION)?;
+        if offsets.field_type != LONG
+            || counts.field_type != LONG
+            || compression.field_type != SHORT
+            || offsets.count != self.tiles.len()
+            || counts.count != self.tiles.len()
+        {
+            return None;
+        }
+        let bytes_per_sample = if self.white > 255.0 { 2 } else { 1 };
+        let block = self
+            .tile_width
+            .checked_mul(self.tile_height)?
+            .checked_mul(3 * bytes_per_sample)?;
+        let zeros_at = u32::try_from(file.len()).ok()?;
+        let block_bytes = u32::try_from(block).ok()?;
+        zeros_at.checked_add(block_bytes)?;
+        // Where an entry's value lies in `file`: `Ifd::entry` resolves it to
+        // a slice of `file` itself.
+        let at = |entry: &Entry<'_>| {
+            let at = (entry.data.as_ptr() as usize).checked_sub(file.as_ptr() as usize)?;
+            (at + entry.data.len() <= file.len()).then_some(at)
+        };
+        let (offsets_at, counts_at, compression_at) =
+            (at(&offsets)?, at(&counts)?, at(&compression)?);
+        let little_endian = file.first() == Some(&b'I');
+        let long = |value: u32| {
+            if little_endian {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        let mut proxy = Vec::with_capacity(file.len() + block);
+        proxy.extend_from_slice(file);
+        proxy.resize(file.len() + block, 0);
+        for index in 0..self.tiles.len() {
+            proxy[offsets_at + index * 4..][..4].copy_from_slice(&long(zeros_at));
+            proxy[counts_at + index * 4..][..4].copy_from_slice(&long(block_bytes));
+        }
+        let none = if little_endian {
+            1_u16.to_le_bytes()
+        } else {
+            1_u16.to_be_bytes()
+        };
+        proxy[compression_at..][..2].copy_from_slice(&none);
+        Some(proxy)
+    }
+
+    /// Decodes every tile as `decoding` into `raw`'s samples, in place, and
+    /// returns the samples at `tone_mapped_at` (indices into `raw`'s
+    /// samples) as [`JpegXlDecoding::ToneMapped`] decodes them, whatever
+    /// `decoding` is: [`crate::CameraMetadata::fingerprint`]'s. Tiles decode
+    /// on the available cores; `cancel` is checked between them. `raw` is
+    /// unchanged when it is not this frame's size, and nothing is decoded
+    /// for a frame that is not XYB-encoded (its samples are `rawler`'s).
     pub(crate) fn decode_into(
         &self,
         raw: &mut RawImage,
         decoding: JpegXlDecoding,
         cancel: Option<&AtomicBool>,
-    ) -> Result<(), DevelopError> {
+        tone_mapped_at: &[usize],
+    ) -> Result<Vec<u16>, DevelopError> {
         let Some(xyb) = &self.xyb else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         if raw.width != self.width || raw.height != self.height || raw.cpp != 3 {
             return Err(DevelopError::Development(format!(
@@ -245,6 +356,27 @@ impl JpegXlFrame {
             JpegXlDecoding::Linear => None,
             JpegXlDecoding::ToneMapped => Some(&xyb.tone_mapped),
         };
+        // Each tile's samples wanted tone-mapped from a scene-linear decode:
+        // (index in `tone_mapped_at`, column and row in the tile, channel).
+        let mut wanted: Vec<Vec<(usize, usize, usize, usize)>> = vec![Vec::new(); self.tiles.len()];
+        if tone_map.is_none() {
+            let across = self.width.div_ceil(self.tile_width);
+            for (slot, &index) in tone_mapped_at.iter().enumerate() {
+                let (pixel, channel) = (index / 3, index % 3);
+                let (x, y) = (pixel % self.width, pixel / self.width);
+                if y >= self.height {
+                    return Err(DevelopError::Development(format!(
+                        "JPEG XL sample {index} is outside the frame"
+                    )));
+                }
+                let tile = (y / self.tile_height) * across + x / self.tile_width;
+                let at = self.tiles.get(tile).ok_or_else(|| {
+                    DevelopError::Development("JPEG XL tile grid is malformed".to_owned())
+                })?;
+                wanted[tile].push((slot, x - at.x, y - at.y, channel));
+            }
+        }
+        let tone_mapped = Mutex::new(vec![0_u16; tone_mapped_at.len()]);
         let out = Mutex::new(samples.as_mut_slice());
         let next = AtomicUsize::new(0);
         let failed: Mutex<Option<DevelopError>> = Mutex::new(None);
@@ -256,7 +388,8 @@ impl JpegXlFrame {
                 scope.spawn(|| {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(tile) = self.tiles.get(index) else {
+                        let (Some(tile), Some(wanted)) = (self.tiles.get(index), wanted.get(index))
+                        else {
                             break;
                         };
                         if crate::decoder::cancelled(cancel)
@@ -266,7 +399,7 @@ impl JpegXlFrame {
                         }
                         let decoded =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                self.decode_tile(tile, xyb, tone_map, &out)
+                                self.decode_tile(tile, xyb, tone_map, &out, wanted, &tone_mapped)
                             }))
                             .unwrap_or_else(|panic| {
                                 let cause = panic
@@ -287,24 +420,47 @@ impl JpegXlFrame {
                 });
             }
         });
+        drop(out);
         if crate::decoder::cancelled(cancel) {
             return Err(DevelopError::Cancelled);
         }
         match failed.into_inner() {
-            Ok(None) => Ok(()),
-            Ok(Some(error)) => Err(error),
-            Err(_) => Err(DevelopError::Development(
-                "JPEG XL decode failed".to_owned(),
-            )),
+            Ok(None) => {}
+            Ok(Some(error)) => return Err(error),
+            Err(_) => {
+                return Err(DevelopError::Development(
+                    "JPEG XL decode failed".to_owned(),
+                ));
+            }
         }
+        if tone_map.is_some() {
+            return tone_mapped_at
+                .iter()
+                .map(|&index| {
+                    samples.get(index).copied().ok_or_else(|| {
+                        DevelopError::Development(format!(
+                            "JPEG XL sample {index} is outside the frame"
+                        ))
+                    })
+                })
+                .collect();
+        }
+        tone_mapped
+            .into_inner()
+            .map_err(|_| DevelopError::Development("JPEG XL decode failed".to_owned()))
     }
 
+    /// Decodes `tile` as `tone_map` defines (scene-linear without one)
+    /// into `out`, and the `wanted` samples of a scene-linear decode
+    /// tone-mapped into `tone_mapped`.
     fn decode_tile(
         &self,
         tile: &Tile,
         xyb: &Xyb,
         tone_map: Option<&ColorTransform>,
         out: &Mutex<&mut [u16]>,
+        wanted: &[(usize, usize, usize, usize)],
+        tone_mapped: &Mutex<Vec<u16>>,
     ) -> Result<(), DevelopError> {
         let mut image = JxlImage::builder()
             .read(&self.data[tile.bytes.clone()])
@@ -316,84 +472,183 @@ impl JpegXlFrame {
         if stream.channels() != 3 {
             return Err(DevelopError::UnsupportedComponents);
         }
-        let mut xyb_samples = vec![0.0_f32; tile_width * tile_height * 3];
-        stream.write_to_buffer(&mut xyb_samples);
-        drop(render);
-
+        // A codestream fills its tile exactly, as `rawler`'s decode asserts
+        // row by row: a smaller one would leave part of the frame unwritten
+        // (black, through the proxy) and a larger one would write into its
+        // neighbours. The last strip (and only it) may stop at the frame's
+        // last row.
+        let last_strip = !self.tiled
+            && tile.y + self.tile_height >= self.height
+            && tile_height == self.height.saturating_sub(tile.y);
+        if tile_width != self.tile_width || (tile_height != self.tile_height && !last_strip) {
+            return Err(DevelopError::Development(format!(
+                "a JPEG XL codestream is {tile_width}x{tile_height}, not its tile's {}x{}",
+                self.tile_width, self.tile_height
+            )));
+        }
         let columns = tile_width.min(self.width.saturating_sub(tile.x));
         let rows = tile_height.min(self.height.saturating_sub(tile.y));
         let white = self.white;
         let quantize = |value: f32| (value * white + 0.5).clamp(0.0, white) as u16;
-        let mut samples = vec![0_u16; columns * rows * 3];
-        match tone_map {
-            None => {
-                let (intensity_target, bias) = (xyb.intensity_target, xyb.opsin_bias);
-                for row in 0..rows {
+        let place = |samples: &[u16], first: usize, count: usize| {
+            let mut out = out
+                .lock()
+                .map_err(|_| DevelopError::Development("JPEG XL decode failed".to_owned()))?;
+            let stride = self.width * 3;
+            for row in 0..count {
+                let at = (tile.y + first + row) * stride + tile.x * 3;
+                out[at..at + columns * 3]
+                    .copy_from_slice(&samples[row * columns * 3..(row + 1) * columns * 3]);
+            }
+            Ok::<_, DevelopError>(())
+        };
+
+        let Some(transform) = tone_map else {
+            // Scene-linear samples are mapped a pixel at a time, so the tile
+            // streams through in bands of rows rather than whole. Every band
+            // starts 8-aligned in the tile and all but the tile's last are a
+            // multiple of 8 pixels long, so a wanted pixel's tone-mapped
+            // segment within its band is its segment within the tile
+            // ([`tone_mapped_segment`]).
+            let band_rows = LINEAR_BAND_ROWS.min(tile_height);
+            let mut band = vec![0.0_f32; tile_width * band_rows * 3];
+            let mut samples = vec![0_u16; columns * band_rows * 3];
+            let mut values = Vec::with_capacity(wanted.len());
+            for first in (0..rows).step_by(band_rows) {
+                let count = band_rows.min(tile_height - first);
+                let band = &mut band[..tile_width * count * 3];
+                if stream.write_to_buffer(band) != band.len() {
+                    return Err(DevelopError::Development(
+                        "JPEG XL tile is smaller than its header".to_owned(),
+                    ));
+                }
+                for &(slot, column, row, channel) in wanted {
+                    if (first..first + count).contains(&row) && column < columns {
+                        let at = (row - first) * tile_width + column;
+                        let rgb = tone_mapped_segment(band, at, &xyb.tone_mapped)?;
+                        values.push((slot, quantize(rgb[channel])));
+                    }
+                }
+                let used = count.min(rows - first);
+                for row in 0..used {
                     for column in 0..columns {
                         let at = (row * tile_width + column) * 3;
-                        let rgb = xyb_to_linear(
-                            &xyb_samples[at..at + 3],
-                            bias,
-                            &xyb.to_rgb,
-                            intensity_target,
-                        );
+                        let rgb = xyb.to_linear(&band[at..at + 3]);
                         let to = (row * columns + column) * 3;
                         for (sample, value) in samples[to..to + 3].iter_mut().zip(rgb) {
                             *sample = quantize(value);
                         }
                     }
                 }
+                place(&samples, first, used)?;
             }
-            Some(transform) => {
-                let plane = tile_width * tile_height;
-                let mut planes = [vec![0.0; plane], vec![0.0; plane], vec![0.0; plane]];
-                for (index, pixel) in xyb_samples.chunks_exact(3).enumerate() {
-                    for (channel, value) in pixel.iter().enumerate() {
-                        planes[channel][index] = *value;
-                    }
-                }
-                drop(xyb_samples);
-                let [x, y, b] = &mut planes;
-                transform
-                    .run(&mut [x.as_mut_slice(), y.as_mut_slice(), b.as_mut_slice()])
-                    .map_err(failed)?;
-                for row in 0..rows {
-                    for column in 0..columns {
-                        let at = row * tile_width + column;
-                        let to = (row * columns + column) * 3;
-                        for (channel, sample) in samples[to..to + 3].iter_mut().enumerate() {
-                            *sample = quantize(planes[channel][at]);
-                        }
-                    }
+            if values.len() != wanted.len() {
+                return Err(DevelopError::Development(
+                    "JPEG XL tile is smaller than its place".to_owned(),
+                ));
+            }
+            if !values.is_empty() {
+                let mut tone_mapped = tone_mapped
+                    .lock()
+                    .map_err(|_| DevelopError::Development("JPEG XL decode failed".to_owned()))?;
+                for (slot, value) in values {
+                    tone_mapped[slot] = value;
                 }
             }
-        }
+            return Ok(());
+        };
 
-        let mut out = out
-            .lock()
-            .map_err(|_| DevelopError::Development("JPEG XL decode failed".to_owned()))?;
-        let stride = self.width * 3;
-        for row in 0..rows {
-            let at = (tile.y + row) * stride + tile.x * 3;
-            out[at..at + columns * 3]
-                .copy_from_slice(&samples[row * columns * 3..(row + 1) * columns * 3]);
+        // The tone map runs on whole planes, as `jxl-oxide` runs it.
+        let mut xyb_samples = vec![0.0_f32; tile_width * tile_height * 3];
+        stream.write_to_buffer(&mut xyb_samples);
+        drop(render);
+        let plane = tile_width * tile_height;
+        let mut planes = [vec![0.0; plane], vec![0.0; plane], vec![0.0; plane]];
+        for (index, pixel) in xyb_samples.chunks_exact(3).enumerate() {
+            for (channel, value) in pixel.iter().enumerate() {
+                planes[channel][index] = *value;
+            }
         }
-        Ok(())
+        drop(xyb_samples);
+        let [x, y, b] = &mut planes;
+        transform
+            .run(&mut [x.as_mut_slice(), y.as_mut_slice(), b.as_mut_slice()])
+            .map_err(failed)?;
+        let mut samples = vec![0_u16; columns * rows * 3];
+        for row in 0..rows {
+            for column in 0..columns {
+                let at = row * tile_width + column;
+                let to = (row * columns + column) * 3;
+                for (channel, sample) in samples[to..to + 3].iter_mut().enumerate() {
+                    *sample = quantize(planes[channel][at]);
+                }
+            }
+        }
+        place(&samples, 0, rows)
     }
+}
+
+/// The rows of a tile a scene-linear decode maps at a time: a multiple of
+/// 8, so that a band's pixels are too.
+const LINEAR_BAND_ROWS: usize = 64;
+
+/// The XYB pixel `at` of the interleaved `xyb` samples through `transform`,
+/// exactly as `transform` maps it when run on the whole of `xyb`'s planes.
+///
+/// `jxl-color`'s operations map each pixel alone, but some step through a
+/// plane in SIMD chunks of 8 and 4 samples from its start and finish its
+/// last few samples one at a time, which may round differently. So the
+/// pixel is mapped within its 8-aligned block of 8, which every such
+/// operation takes in whole chunks as it does within the plane, or, for a
+/// pixel in the plane's last partial block, within that block, which is
+/// then the tail of both.
+fn tone_mapped_segment(
+    xyb: &[f32],
+    at: usize,
+    transform: &ColorTransform,
+) -> Result<[f32; 3], DevelopError> {
+    let length = xyb.len() / 3;
+    let start = at - at % 8;
+    let whole = length - length % 8;
+    let end = if start + 8 <= whole {
+        start + 8
+    } else {
+        length
+    };
+    let mut planes: [Vec<f32>; 3] =
+        std::array::from_fn(|channel| (start..end).map(|pixel| xyb[pixel * 3 + channel]).collect());
+    let [x, y, b] = &mut planes;
+    transform
+        .run(&mut [x.as_mut_slice(), y.as_mut_slice(), b.as_mut_slice()])
+        .map_err(failed)?;
+    Ok(std::array::from_fn(|channel| planes[channel][at - start]))
+}
+
+#[cfg(test)]
+thread_local! {
+    static NO_PROXY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `work` with [`JpegXlFrame::proxy`] off on this thread, so `rawler`
+/// decodes every codestream itself, as before #296.
+#[cfg(test)]
+pub(crate) fn without_proxy<T>(work: impl FnOnce() -> T) -> T {
+    NO_PROXY.with(|cell| cell.set(true));
+    let result = work();
+    NO_PROXY.with(|cell| cell.set(false));
+    result
 }
 
 fn failed(error: impl std::fmt::Display) -> DevelopError {
     DevelopError::Development(format!("JPEG XL decode failed: {error}"))
 }
 
-/// Each tile's (or strip's) position and codestream: `(x, y, offset,
-/// length)`, row by row. `None` when the layout is malformed or does not
-/// cover the image.
-fn placements(
-    ifd: Ifd<'_>,
-    width: usize,
-    height: usize,
-) -> Option<Vec<(usize, usize, usize, usize)>> {
+/// The grid's tile (or strip) size and each tile's position and
+/// codestream, `(x, y, offset, length)`, row by row. `None` when the layout
+/// is malformed or does not cover the image.
+type Placements = (usize, usize, Vec<(usize, usize, usize, usize)>);
+
+fn placements(ifd: Ifd<'_>, width: usize, height: usize) -> Option<Placements> {
     let int = |tag| ifd.entry(tag).and_then(|entry| entry.int(0));
     let (tile_width, tile_height, offsets, counts) = if ifd.entry(TILE_OFFSETS).is_some() {
         (
@@ -420,7 +675,7 @@ fn placements(
     if offsets.count != count || counts.count != count {
         return None;
     }
-    (0..count)
+    let placements = (0..count)
         .map(|index| {
             Some((
                 (index % across) * tile_width,
@@ -429,31 +684,28 @@ fn placements(
                 usize::try_from(counts.int(index)?).ok()?,
             ))
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    Some((tile_width, tile_height, placements))
 }
 
-/// One pixel's XYB samples to the header's linear RGB, 1.0 at
-/// `intensity_target`: `jxl-color`'s `XybToMixedLms` arithmetic, then
-/// `to_rgb`.
-fn xyb_to_linear(
-    xyb: &[f32],
-    bias: [f32; 3],
-    to_rgb: &[[f32; 3]; 3],
-    intensity_target: f32,
-) -> [f32; 3] {
-    let scale = 255.0 / intensity_target;
-    let cube_root_bias = bias.map(f32::cbrt);
-    let gamma = [
-        xyb[1] + xyb[0] - cube_root_bias[0],
-        xyb[1] - xyb[0] - cube_root_bias[1],
-        xyb[2] - cube_root_bias[2],
-    ];
-    let lms: [f32; 3] = std::array::from_fn(|index| {
-        (gamma[index] * gamma[index]).mul_add(gamma[index], bias[index]) * scale
-    });
-    std::array::from_fn(|row| {
-        to_rgb[row][0] * lms[0] + to_rgb[row][1] * lms[1] + to_rgb[row][2] * lms[2]
-    })
+impl Xyb {
+    /// One pixel's XYB samples to the header's linear RGB, 1.0 at the
+    /// intensity target: `jxl-color`'s `XybToMixedLms` arithmetic, then
+    /// `to_rgb`.
+    fn to_linear(&self, xyb: &[f32]) -> [f32; 3] {
+        let (bias, cube_root_bias, to_rgb) = (self.opsin_bias, self.cube_root_bias, &self.to_rgb);
+        let gamma = [
+            xyb[1] + xyb[0] - cube_root_bias[0],
+            xyb[1] - xyb[0] - cube_root_bias[1],
+            xyb[2] - cube_root_bias[2],
+        ];
+        let lms: [f32; 3] = std::array::from_fn(|index| {
+            (gamma[index] * gamma[index]).mul_add(gamma[index], bias[index]) * self.scale
+        });
+        std::array::from_fn(|row| {
+            to_rgb[row][0] * lms[0] + to_rgb[row][1] * lms[1] + to_rgb[row][2] * lms[2]
+        })
+    }
 }
 
 /// Mixed LMS to linear RGB of `primaries` (D65): `opsin_inverse` to linear
@@ -670,6 +922,276 @@ mod tests {
         let srgb = JpegXlLinearRawDng::srgb_lossless().to_bytes();
         assert!(JpegXlFrame::read(&srgb, None, None).is_none());
         assert_eq!(decoded("srgb", &srgb).jpeg_xl_decoding(), None);
+    }
+
+    /// `raw` described in full, its maps in a fixed order.
+    fn described(raw: &RawImage) -> String {
+        fn sorted<K: std::fmt::Debug, V: std::fmt::Debug>(
+            map: &mut std::collections::HashMap<K, V>,
+        ) -> std::collections::BTreeMap<String, String> {
+            map.drain()
+                .map(|(key, value)| (format!("{key:?}"), format!("{value:?}")))
+                .collect()
+        }
+        let mut raw = raw.clone();
+        let maps = (
+            sorted(&mut raw.color_matrix),
+            sorted(&mut raw.camera.color_matrix),
+            sorted(&mut raw.camera.params),
+            sorted(&mut raw.dng_tags),
+        );
+        format!("{raw:?} {maps:?}")
+    }
+
+    fn at_path<T>(name: &str, file: &[u8], work: impl FnOnce(&std::path::Path) -> T) -> T {
+        let path =
+            std::env::temp_dir().join(format!("raw-loader-jxl-{}-{name}.dng", std::process::id()));
+        std::fs::write(&path, file).expect("write");
+        let result = work(&path);
+        std::fs::remove_file(&path).expect("cleanup");
+        result
+    }
+
+    /// Decoding through the proxy (#296) is decoding as `rawler` does and
+    /// then as the process asks, field for field and sample for sample,
+    /// the fingerprint included.
+    #[test]
+    fn decoding_through_the_proxy_is_decoding_as_rawler_does() {
+        for (name, file, proxied) in [
+            ("proxy-lossy", JpegXlLinearRawDng::tiles().to_bytes(), true),
+            (
+                "proxy-lossless",
+                JpegXlLinearRawDng::lossless_tiles().to_bytes(),
+                false,
+            ),
+        ] {
+            let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+            assert_eq!(frame.proxy(&file).is_some(), proxied, "{name}");
+            at_path(name, &file, |path| {
+                let rawler = without_proxy(|| RawDecoder.decode(path)).expect("decodes");
+                assert_eq!(rawler.jpeg_xl_decoding(), Some(JpegXlDecoding::ToneMapped));
+                for decoding in [JpegXlDecoding::ToneMapped, JpegXlDecoding::Linear] {
+                    let mut expected = rawler.clone();
+                    expected
+                        .decode_jpeg_xl_as(decoding, None)
+                        .expect("decodes again");
+                    let mut camera = RawDecoder.decode_as(path, decoding, None).expect("decodes");
+                    assert_eq!(camera.jpeg_xl_decoding(), Some(decoding), "{name}");
+                    assert!(described(&camera.raw) == described(&expected.raw), "{name}");
+                    assert_eq!(
+                        format!("{:?}", camera.metadata()),
+                        format!("{:?}", expected.metadata()),
+                        "{name} {decoding:?}"
+                    );
+                    assert_eq!(camera.metadata().fingerprint, rawler.metadata().fingerprint);
+
+                    // And back the other way, as before.
+                    let other = match decoding {
+                        JpegXlDecoding::ToneMapped => JpegXlDecoding::Linear,
+                        JpegXlDecoding::Linear => JpegXlDecoding::ToneMapped,
+                    };
+                    camera
+                        .decode_jpeg_xl_as(other, None)
+                        .expect("decodes again");
+                    expected
+                        .decode_jpeg_xl_as(other, None)
+                        .expect("decodes again");
+                    assert!(described(&camera.raw) == described(&expected.raw), "{name}");
+                    assert_eq!(
+                        format!("{:?}", camera.metadata()),
+                        format!("{:?}", expected.metadata()),
+                        "{name}"
+                    );
+                }
+                let decoded = RawDecoder.decode(path).expect("decodes");
+                assert_eq!(
+                    format!("{:?}", decoded.metadata()),
+                    format!("{:?}", rawler.metadata())
+                );
+            });
+        }
+    }
+
+    /// Inspecting through the proxy reads what inspecting the file does.
+    #[test]
+    fn inspecting_through_the_proxy_is_inspecting_the_file() {
+        let options = crate::InspectOptions {
+            embedded_preview: true,
+        };
+        let file = JpegXlLinearRawDng::tiles().to_bytes();
+        at_path("proxy-inspect", &file, |path| {
+            let source = rawler::rawsource::RawSource::new(path).expect("reads");
+            assert!(crate::decoder::jpeg_xl_proxy(&source, path).is_some());
+            let inspected = RawDecoder.inspect(path, options).expect("inspects");
+            let expected = without_proxy(|| RawDecoder.inspect(path, options)).expect("inspects");
+            assert_eq!(format!("{inspected:?}"), format!("{expected:?}"));
+            assert!(inspected.capture.linear_raw);
+            assert!(inspected.capture.dimensions.is_some());
+        });
+    }
+
+    #[test]
+    fn a_cancelled_decode_through_the_proxy_is_cancelled() {
+        let file = JpegXlLinearRawDng::tiles().to_bytes();
+        let cancel = AtomicBool::new(true);
+        at_path("proxy-cancel", &file, |path| {
+            for decoding in [JpegXlDecoding::ToneMapped, JpegXlDecoding::Linear] {
+                assert!(matches!(
+                    RawDecoder.decode_as(path, decoding, Some(&cancel)),
+                    Err(crate::RawDecodeError::Cancelled)
+                ));
+            }
+        });
+    }
+
+    /// An XYB frame whose samples `rawler` linearizes or de-interleaves
+    /// after decoding is left to `rawler`; a lossless one is kept, as it is
+    /// never decoded again (nor proxied).
+    #[test]
+    fn a_linearized_or_interleaved_xyb_frame_is_left_to_rawler() {
+        let shorts = |values: &[u16]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        for field in [
+            (LINEARIZATION_TABLE, 3, 2, shorts(&[0, 65535])),
+            (ROW_INTERLEAVE_FACTOR, 3, 1, shorts(&[2])),
+            (COLUMN_INTERLEAVE_FACTOR, 3, 1, shorts(&[2])),
+        ] {
+            let mut dng = JpegXlLinearRawDng::tiles();
+            dng.extra_fields.push(field.clone());
+            assert!(JpegXlFrame::read(&dng.to_bytes(), None, None).is_none());
+
+            let mut dng = JpegXlLinearRawDng::lossless_tiles();
+            dng.extra_fields.push(field);
+            let file = dng.to_bytes();
+            let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+            assert!(!frame.redecodes());
+            assert!(frame.proxy(&file).is_none());
+        }
+        let mut dng = JpegXlLinearRawDng::tiles();
+        dng.extra_fields
+            .push((ROW_INTERLEAVE_FACTOR, 3, 1, shorts(&[1])));
+        assert!(JpegXlFrame::read(&dng.to_bytes(), None, None).is_some());
+    }
+
+    /// A codestream that does not fill its tile exactly fails the decode,
+    /// as `rawler`'s does, rather than leaving the proxy's zeros (or
+    /// writing into a neighbour).
+    #[test]
+    fn a_codestream_of_another_size_than_its_tile_fails() {
+        // One 256×256 tile over the 200×150 frame, holding a 128×128
+        // codestream; and 100×100 tiles holding 128×128 ones.
+        let mut smaller = JpegXlLinearRawDng::tiles();
+        (smaller.tile_width, smaller.tile_height) = (256, 256);
+        smaller.tiles.truncate(1);
+        let mut larger = JpegXlLinearRawDng::tiles();
+        (larger.tile_width, larger.tile_height) = (100, 100);
+        for (name, dng) in [("smaller", smaller), ("larger", larger)] {
+            let file = dng.to_bytes();
+            let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+            assert!(frame.proxy(&file).is_some(), "{name}");
+            at_path(name, &file, |path| {
+                let error = RawDecoder
+                    .decode_as(path, JpegXlDecoding::Linear, None)
+                    .err()
+                    .unwrap_or_else(|| panic!("{name} decodes"));
+                assert!(error.to_string().contains("128x128"), "{name}: {error}");
+            });
+        }
+    }
+
+    /// Only the last strip may be shorter than a strip: a first strip
+    /// whose codestream covers the whole frame (and so the second strip's
+    /// rows) fails the decode.
+    #[test]
+    fn a_strip_codestream_over_its_neighbours_fails() {
+        let file = JpegXlLinearRawDng::overlapping_strips().to_bytes();
+        let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+        assert!(!frame.tiled);
+        assert!(frame.redecodes());
+        at_path("overlapping", &file, |path| {
+            let error = RawDecoder
+                .decode_as(path, JpegXlDecoding::Linear, None)
+                .err()
+                .expect("overlapping strips decode");
+            assert!(error.to_string().contains("128x128"), "{error}");
+        });
+    }
+
+    /// A pixel mapped within its segment ([`tone_mapped_segment`]) is
+    /// mapped exactly as within the whole plane, wherever it lies.
+    #[test]
+    fn a_pixel_tone_maps_alone_as_in_its_plane() {
+        let file = JpegXlLinearRawDng::tiles().to_bytes();
+        let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+        let transform = &frame.xyb.as_ref().expect("XYB").tone_mapped;
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1_u64 << 24) as f32
+        };
+        for length in [1, 7, 8, 13, 64, 1003, 4099] {
+            let xyb: Vec<f32> = (0..length)
+                .flat_map(|_| {
+                    let y = next() * 0.9;
+                    [(next() - 0.5) * 0.06, y, y * (0.6 + next() * 0.8)]
+                })
+                .collect();
+            let mut planes: [Vec<f32>; 3] = std::array::from_fn(|channel| {
+                xyb.iter().skip(channel).step_by(3).copied().collect()
+            });
+            let [x, y, b] = &mut planes;
+            transform
+                .run(&mut [x.as_mut_slice(), y.as_mut_slice(), b.as_mut_slice()])
+                .expect("maps");
+            for at in 0..length {
+                let alone = tone_mapped_segment(&xyb, at, transform).expect("maps");
+                for (channel, (value, plane)) in alone.iter().zip(&planes).enumerate() {
+                    assert_eq!(
+                        value.to_bits(),
+                        plane[at].to_bits(),
+                        "{length}: {at}.{channel}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// On a real file (`PWL_JPEG_XL_DNG`, e.g. the iPhone 15 Pro corpus
+    /// file): the proxy's decode is `rawler`'s, in both decodings.
+    #[test]
+    #[ignore = "needs PWL_JPEG_XL_DNG"]
+    fn a_real_file_decodes_through_the_proxy_as_rawler_does() {
+        let path = std::env::var_os("PWL_JPEG_XL_DNG").expect("PWL_JPEG_XL_DNG");
+        let rawler = without_proxy(|| RawDecoder.decode(&path)).expect("decodes");
+        for decoding in [JpegXlDecoding::ToneMapped, JpegXlDecoding::Linear] {
+            let mut expected = rawler.clone();
+            expected.decode_jpeg_xl_as(decoding, None).expect("decodes");
+            let camera = RawDecoder
+                .decode_as(&path, decoding, None)
+                .expect("decodes");
+            assert_eq!(camera.jpeg_xl_decoding(), Some(decoding));
+            assert!(
+                described(&camera.raw) == described(&expected.raw),
+                "{decoding:?}"
+            );
+            assert_eq!(
+                format!("{:?}", camera.metadata()),
+                format!("{:?}", expected.metadata()),
+                "{decoding:?}"
+            );
+        }
+        let options = crate::InspectOptions {
+            embedded_preview: true,
+        };
+        let inspected = RawDecoder.inspect(&path, options).expect("inspects");
+        let expected = without_proxy(|| RawDecoder.inspect(&path, options)).expect("inspects");
+        assert_eq!(format!("{inspected:?}"), format!("{expected:?}"));
     }
 
     #[test]

@@ -17,6 +17,10 @@ carry no licence or provenance beyond this repository.
   values exactly. `cjxl` wraps a 16-bit lossless codestream in a container
   (it adds a level 10 box); the file is the bare codestream from its
   `jxlc` box.
+- `strip-half.jxl` (`JpegXlLinearRawDng::overlapping_strips()`): a
+  128×64 codestream encoded as `tile-N.jxl`, of the top 64 rows of
+  `jpeg_xl_tile_ppm(0, 0)`. With `tile-0.jxl` it makes a hostile 128×128
+  frame of two 64-row strips whose first codestream covers both.
 - `srgb-lossless.jxl` (`JpegXlLinearRawDng::srgb_lossless()`): a 16×16
   lossless tile with an sRGB header (non-linear transfer), whose samples
   are not scene-linear. Its PPM is a 16-bit pattern,
@@ -50,4 +54,5 @@ bytes.
 | `lossless-tile-1.jxl` | 1066 | `dc2d3afece4cb271d1b552cceb732c859696d670aec0b3e4e589de350e42c476` |
 | `lossless-tile-2.jxl` | 863 | `8c53e2f2e43f4da53892fb5265e82eeb510090a72c23704672c7131f4538cfcc` |
 | `lossless-tile-3.jxl` | 1280 | `e162cd40c21c0c7f6fbc474425cdf36c9c4f7775c3e5b64667d41e0d3a8ed9fc` |
+| `strip-half.jxl` | 454 | `4db203c3fb3e7eabe3e1725442789000c3c2ee0817b93e762e02afa553eb84d3` |
 | `srgb-lossless.jxl` | 117 | `5fa7c284d3914af846edcf592963c8cf8f311ad4488173de984a5f95749029b9` |

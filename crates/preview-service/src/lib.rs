@@ -10,7 +10,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use image_domain::{Dimensions, FrameIdentity, FrameRequest, ImageId};
-use raw_loader::{CameraMetadata, DevelopError, RawDecodeError, RawDecoder, RawDeveloper};
+use raw_loader::{
+    CameraMetadata, DevelopError, JpegXlDecoding, RawDecodeError, RawDecoder, RawDeveloper,
+};
 use viewport_renderer::{RenderError, RenderedFrame, ViewportRenderer};
 #[cfg(feature = "diagnostics")]
 use viewport_renderer::{SOURCE_FORMAT_LABEL, SourceUploadStage};
@@ -445,7 +447,7 @@ fn run_worker(
     diagnostics.set_stage(WorkerStage::DecodingRaw)?;
     #[cfg(feature = "diagnostics")]
     let decode_started = Instant::now();
-    let camera = RawDecoder.decode(&path)?;
+    let camera = RawDecoder.decode_as(&path, JpegXlDecoding::LATEST, None)?;
     #[cfg(feature = "diagnostics")]
     let raw_decode = decode_started.elapsed();
     if requests.is_shutdown()? {

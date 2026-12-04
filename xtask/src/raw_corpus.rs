@@ -48,7 +48,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use image_domain::ProcessVersion;
-use raw_loader::{InspectOptions, MosaicSource, RawDecodeError, RawDecoder, RawDeveloper};
+use raw_loader::{
+    InspectOptions, JpegXlDecoding, MosaicSource, RawDecodeError, RawDecoder, RawDeveloper,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -496,6 +498,25 @@ fn refusal(error: &RawDecodeError) -> Option<String> {
     }
 }
 
+/// The checksum of `path` decoded for `process` and developed at it, which
+/// must be `camera`'s fingerprint.
+fn direct_develop(
+    path: &Path,
+    process: ProcessVersion,
+    camera: &raw_loader::CameraRaw,
+) -> Result<u64, String> {
+    let direct = RawDecoder
+        .decode_as(path, JpegXlDecoding::for_process(process), None)
+        .map_err(|error| error.to_string())?;
+    if direct.metadata().fingerprint != camera.metadata().fingerprint {
+        return Err("the fingerprint differs".to_owned());
+    }
+    RawDeveloper
+        .develop_for_process(&direct, process)
+        .map(|image| image.checksum())
+        .map_err(|error| error.to_string())
+}
+
 /// Inspects, decodes and bins `path`, and develops it whole at each of
 /// `processes` (`develop`, one entry a process). The tier is `validated`,
 /// `opens`, `unsupported` (refused, with the reason) or `error` (anything
@@ -582,13 +603,44 @@ fn check(path: &Path, processes: &[ProcessVersion]) -> Value {
                     }
                 }
                 let size = image.dimensions();
-                develops.push(json!({
+                let ms = milliseconds(started);
+                let mut develop = json!({
                     "process": process.number(),
                     "dimensions": [size.width(), size.height()],
                     "checksum": format!("{:016x}", image.checksum()),
                     "maximum": maximum,
-                    "ms": milliseconds(started),
-                }));
+                    "ms": ms,
+                });
+                // A JPEG XL frame opened for its process decodes its
+                // codestreams once (#296); it must develop the same.
+                if camera.jpeg_xl_decoding().is_some() {
+                    let started = Instant::now();
+                    match direct_develop(path, process, &camera) {
+                        Ok(checksum) if checksum == image.checksum() => {
+                            develop["decode_as_ms"] = json!(milliseconds(started));
+                        }
+                        Ok(checksum) => {
+                            result.insert("tier", json!("error"));
+                            result.insert(
+                                "reason",
+                                json!(format!(
+                                    "process {} develops {checksum:016x} decoded for it",
+                                    process.number()
+                                )),
+                            );
+                            return json!(result);
+                        }
+                        Err(error) => {
+                            result.insert("tier", json!("error"));
+                            result.insert(
+                                "reason",
+                                json!(format!("process {} decode: {error}", process.number())),
+                            );
+                            return json!(result);
+                        }
+                    }
+                }
+                develops.push(develop);
             }
             Err(error) => {
                 result.insert("tier", json!("error"));

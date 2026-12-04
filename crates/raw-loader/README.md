@@ -185,6 +185,32 @@ stay with the frame, shared by clones, so a reused frame can switch back
 (`CameraRaw::decode_jpeg_xl_as`), which runs jxl-color's transform on
 the same samples and gives rawler's bytes exactly.
 
+When the process is known (`RawDecoder::decode_as`: render-core's renders,
+the Develop view and the preview worker), a process 15 open decodes the
+tiles once (#296). `rawler` reads a proxy of the file whose raw IFD says
+`Compression` 1 with every tile pointing at one block of zeros appended to
+it (`JpegXlFrame::proxy`), so it reads geometry, levels, colour and EXIF as
+from the file and allocates the frame without decoding a codestream; `jxl.rs`
+then fills it scene-linear, streaming each tile in bands of 64 rows. The
+fingerprint (catalog identity and grain seed) still reads rawler's
+tone-mapped samples: its 4,096 are tone-mapped beside the linear decode,
+each through jxl-color's transform on its 8-aligned block of 8 pixels,
+which every SIMD step of the transform takes as it does within the whole
+tile (tested at every index of awkward lengths, and field for field and
+sample for sample against rawler's decode on the fixtures and the 15 Pro).
+A tone-mapped open (process 14 and earlier, and `decode`) is left to
+rawler, which is faster at it. `inspect` reads the proxy too, so a library
+scan no longer decodes the tiles. Only tiled frames with `LONG` tables are
+proxied; strips keep rawler's decode. An XYB frame with a linearization
+table or interleave factors, which rawler applies after decoding, is not
+taken as a JPEG XL frame at all, so its samples stay rawler's tone-mapped
+ones and its DNG rendering never applies. A lossless frame with them stays
+one: it is never decoded again nor proxied, and process 15 gives it its
+gain map and embedded profile as before. A codestream must fill its tile
+exactly (only the last strip may stop at the frame's last row), as
+rawler's decode asserts, or the decode fails; no codestream writes over
+another's rows.
+
 - Samples are quantised to the frame's u16 white level, rounded and
   clamped: a negative (an out-of-gamut lossy sample) is 0 and nothing
   above the white level wraps. The CC0 iPhone 15 Pro has neither (minimum
@@ -204,12 +230,15 @@ the same samples and gives rawler's bytes exactly.
   profile too (tested on a lossless synthetic fixture). A frame whose
   header is not linear RGB with a D65 white, lossy or lossless, keeps
   rawler's decode, without either, under every process.
-- Cost, on the CC0 iPhone 15 Pro (Apple M2, 8 cores): the re-decode is
-  0.49 s on top of rawler's 0.51 s, with about +145 MB transient peak.
-  A render at 256–2048 px (the grid's, the offline pass's and an
-  export's path) goes from 0.64–0.82 s and 744–777 MB peak RSS (process
-  14) to 1.42–1.45 s and 901–921 MB; the Develop view's first draft from
-  0.61 s / 879 MB to 1.16 s / 967 MB.
+- Cost, on the CC0 iPhone 15 Pro (Apple M2, 8 cores): a scene-linear open
+  decodes in about 0.48 s at about 585 MB peak, as rawler's tone-mapped
+  one does (0.47 s, 585 MB); before #296 it was rawler's decode plus
+  0.49 s and up to +145 MB. A render at 256–2048 px (the grid's, the
+  offline pass's and an export's path) takes 0.78–0.88 s and 732–772 MB
+  peak RSS under process 15 (process 14: 0.62–0.78 s, 728–767 MB; process
+  15 before #296: 1.33–1.43 s, 876–890 MB); the Develop view's first
+  draft 0.63 s and 880–899 MB (before #296: 1.17–1.19 s, 979–984 MB).
+  `inspect` takes 0.04–0.06 s rather than 0.48 s.
 - Against Core Image's `CIRAWFilter` (local tone mapping on) at 1024 px,
   the process 15 render correlates 0.9995 in cube-root luminance at
   +0.00 EV; against Apple's embedded preview 0.9987 at −0.12 EV (Core
