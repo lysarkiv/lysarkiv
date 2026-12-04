@@ -15,7 +15,8 @@ use photo_metadata::{Descriptive, ExportKeywords, KeywordExport, Location};
 use raw_loader::read_jpeg_metadata;
 use render_core::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
-    NamingFacts, OverwritePolicy, Placed, TEMP_PREFIX, export_jpeg, run_batch, srgb_icc_profile,
+    NamingFacts, OutputSharpening, OverwritePolicy, Placed, SharpenLevel, TEMP_PREFIX, encode_jpeg,
+    export_jpeg, run_batch, sharpen_rgb8, srgb_icc_profile,
 };
 use render_core::{EditParameters, RenderControl, RenderRequest, Rendered, render};
 
@@ -503,6 +504,86 @@ fn export_pixels_are_the_render_pixels() {
         "quality 100 differs by {difference:.2} codes on average"
     );
     std::fs::remove_dir_all(folder).ok();
+}
+
+/// Output sharpening (#300): Off writes exactly the bytes an export wrote
+/// before it existed (the render, encoded), and Screen encodes the render
+/// sharpened at the output size, the same with any number of workers.
+#[test]
+fn output_sharpening_off_is_the_plain_export_and_screen_sharpens_the_render() {
+    let Some(source) = fixture(PEF) else { return };
+    let edits = edits(0.0);
+    let options = ExportOptions {
+        metadata: false,
+        ..options(ExportSize::LongEdge(400))
+    };
+    assert_eq!(options.sharpening, OutputSharpening::OFF, "off by default");
+    let rendered = render(&source, &options.render_request(edits)).expect("renders");
+    let folder = scratch("sharpen");
+    let off = export_ok(&source, edits, &options, &folder.join("off.jpg"));
+    assert!(
+        without_icc_date(std::fs::read(&off).expect("written"))
+            == without_icc_date(encode_jpeg(&rendered, options.quality, None).expect("encodes")),
+        "Off is bit-identical to encoding the render"
+    );
+
+    let standard = ExportOptions {
+        sharpening: OutputSharpening::screen(SharpenLevel::Standard),
+        ..options
+    };
+    let sharpened = sharpen_rgb8(
+        &rendered.rgb,
+        rendered.dimensions.width(),
+        SharpenLevel::Standard.params(),
+        &RenderControl::default(),
+    )
+    .expect("sharpens");
+    assert!(sharpened != rendered.rgb);
+    let expected = encode_jpeg(
+        &Rendered {
+            rgb: sharpened,
+            ..rendered.clone()
+        },
+        options.quality,
+        None,
+    )
+    .expect("encodes");
+    let expected = without_icc_date(expected);
+    for workers in [1, 4] {
+        let exported = export_jpeg(
+            &source,
+            edits,
+            &standard,
+            &folder.join(format!("standard-{workers}.jpg")),
+            OverwritePolicy::Overwrite,
+            &RenderControl {
+                workers: NonZeroUsize::new(workers),
+                ..RenderControl::default()
+            },
+        )
+        .expect("exports");
+        let Placed::Written(path) = exported.placed else {
+            panic!("written");
+        };
+        assert!(
+            without_icc_date(std::fs::read(path).expect("written")) == expected,
+            "Screen / Standard with {workers} workers"
+        );
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// The file's bytes with its ICC profile's creation time (header bytes
+/// 24..36, written when the file is) zeroed, so two exports compare.
+fn without_icc_date(mut bytes: Vec<u8>) -> Vec<u8> {
+    const MARKER: &[u8] = b"ICC_PROFILE\0";
+    let at = bytes
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .expect("an ICC profile");
+    let date = at + MARKER.len() + 2 + 24;
+    bytes[date..date + 12].fill(0);
+    bytes
 }
 
 #[test]

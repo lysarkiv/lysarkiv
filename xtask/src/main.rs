@@ -74,7 +74,8 @@ Commands:
       --only tiers runs only the support tiers step (#275): an Opens-tier
       camera's Info note and develop, and a Validated CR2's;
       --only export-profiles runs only the export profiles step (#298): a
-      saved profile, a {YYYY}/{MM}/{date}-{original} template and
+      saved profile, a {YYYY}/{MM}/{date}-{original} template, output
+      sharpening for Screen (#300) with the Custom sliders and
       File > Export with, then the NEF step, whose exports follow it.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
              [--source BASE]...

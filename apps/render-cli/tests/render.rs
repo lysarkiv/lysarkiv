@@ -334,6 +334,81 @@ fn cli_export_writes_the_render_as_a_jpeg() {
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
 
+/// `pwl export --output-sharpen` (#300): Standard adds edge contrast to
+/// the resized photo, a Custom amount of 0 writes the unsharpened file, and
+/// bad flags are usage errors.
+#[test]
+fn cli_export_sharpens_for_screen() {
+    let Some(path) = fixture(PEF) else { return };
+    let output_dir =
+        std::env::temp_dir().join(format!("pwl-export-sharpen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&output_dir);
+    let export = |name: &str, flags: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pwl"))
+            .arg("export")
+            .arg(&path)
+            .args(["--size", "400", "--quality", "100", "--name", name])
+            .args(flags)
+            .arg("-d")
+            .arg(&output_dir)
+            .output()
+            .expect("pwl runs");
+        (output.status.code(), output_dir.join(format!("{name}.jpg")))
+    };
+    let (status, off) = export("off", &[]);
+    assert_eq!(status, Some(0));
+    let (status, standard) = export("standard", &["--output-sharpen", "standard"]);
+    assert_eq!(status, Some(0));
+    let (status, zero) = export(
+        "zero",
+        &["--output-sharpen", "high", "--output-sharpen-amount", "0"],
+    );
+    assert_eq!(status, Some(0));
+    let bytes = |path: &Path| without_icc_date(std::fs::read(path).expect("JPEG written"));
+    assert!(bytes(&zero) == bytes(&off), "amount 0 sharpens nothing");
+    // Edge energy: the mean absolute horizontal step in green.
+    let energy = |path: &Path| {
+        let image = image::open(path).expect("valid JPEG").into_rgb8();
+        assert_eq!(image.width().max(image.height()), 400);
+        let (width, height) = image.dimensions();
+        let mut sum = 0.0;
+        for y in 0..height {
+            for x in 1..width {
+                sum += f64::from(image.get_pixel(x, y)[1].abs_diff(image.get_pixel(x - 1, y)[1]));
+            }
+        }
+        sum / f64::from((width - 1) * height)
+    };
+    let (soft, sharp) = (energy(&off), energy(&standard));
+    assert!(sharp > soft * 1.05, "standard {sharp:.3} vs off {soft:.3}");
+
+    for flags in [
+        &["--output-sharpen", "ultra"][..],
+        &["--output-sharpen", "off", "--output-sharpen-amount", "50"],
+        &["--output-sharpen-radius", "3"],
+        &["--output-sharpen-threshold", "-1"],
+        &["--output-sharpen-amount", "nan"],
+    ] {
+        let (status, written) = export("rejected", flags);
+        assert_eq!(status, Some(2), "{flags:?}");
+        assert!(!written.exists(), "{flags:?}");
+    }
+    std::fs::remove_dir_all(&output_dir).expect("cleanup");
+}
+
+/// The file's bytes with its ICC profile's creation time (header bytes
+/// 24..36, written when the file is) zeroed, so two exports compare.
+fn without_icc_date(mut bytes: Vec<u8>) -> Vec<u8> {
+    const MARKER: &[u8] = b"ICC_PROFILE\0";
+    let at = bytes
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .expect("an ICC profile");
+    let date = at + MARKER.len() + 2 + 24;
+    bytes[date..date + 12].fill(0);
+    bytes
+}
+
 /// `pwl export --name` takes the template tokens (#298): subfolders by the
 /// EXIF capture date, made as needed, and a traversal is a usage error.
 #[test]

@@ -3253,7 +3253,9 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
 const WEB_TEMPLATE: &str = "{YYYY}/{MM}/{date}-{original}";
 
 /// Export profiles and path templates (#298): two photos, a "Web & sharing"
-/// profile saved from the dialog (`04-export-profile.png`), then File ▸
+/// profile saved from the dialog with output sharpening for Screen at
+/// Standard (#300; `04-export-profile.png`, then Custom's sliders in
+/// `04-export-sharpening-custom.png`), then File ▸
 /// Export with ▸ Web & sharing, which exports without the dialog into
 /// `Web/YYYY/MM/YYYYMMDD-<original>.jpg` at a long edge of 2000; with the
 /// folder gone, Export with opens the dialog with the profile chosen and a
@@ -3299,10 +3301,28 @@ fn export_profiles(client: &mut Client, dir: &Path, presets: &Path) -> Result<()
     client.execute("export.choose_folder", json!({ "path": web_path }))?;
     client.execute(
         "export.profile.save",
-        json!({ "name": "Web & sharing", "size": "2000", "template": WEB_TEMPLATE }),
+        json!({
+            "name": "Web & sharing",
+            "size": "2000",
+            "template": WEB_TEMPLATE,
+            "sharpen": "screen",
+            "sharpen_level": "standard",
+        }),
     )?;
     let shot = client.screenshot("04-export-profile")?;
     let state = &shot["inspect"]["export"];
+    check(
+        state["sharpen"]
+            == json!({
+                "for": "screen", "level": "standard",
+                "amount": 70.0, "radius": 0.7, "threshold": 2.0,
+            })
+            && state["profile_summary"] == "2000 px, JPEG 90, Sharpen for Screen (Standard)",
+        &format!(
+            "the profile sharpens for Screen at Standard ({}, {})",
+            state["sharpen"], state["profile_summary"]
+        ),
+    )?;
     eprintln!(
         "export profiles: {} chosen, template {}, e.g. {}",
         state["profile"], state["template"], state["example"]
@@ -3330,6 +3350,66 @@ fn export_profiles(client: &mut Client, dir: &Path, presets: &Path) -> Result<()
     check(
         saved.contains("\"Web & sharing\"") && saved.contains(WEB_TEMPLATE),
         "the profile is in Export Profiles.json in the presets folder",
+    )?;
+    let saved: Value = serde_json::from_str(&saved)?;
+    check(
+        saved["profiles"][0]["sharpen"] == json!({ "for": "screen", "level": "standard" }),
+        &format!(
+            "Export Profiles.json has the sharpening ({})",
+            saved["profiles"][0]["sharpen"]
+        ),
+    )?;
+
+    // Custom shows its sliders, starting from Standard's values; back to
+    // Standard, the dialog matches the profile again.
+    let level = |client: &mut Client, index: usize| -> Result<Value, Box<dyn Error>> {
+        client.call("ui.click", json!({ "id": "export.sharpen_level" }))?;
+        client.call(
+            "ui.click",
+            json!({ "id": format!("export.sharpen_level.{index}") }),
+        )?;
+        Ok(client.call("ui.inspect", json!({}))?["export"].clone())
+    };
+    let sliders = |client: &mut Client| -> Result<Vec<String>, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": "slider.export.sharpen" }))?;
+        Ok(found["widgets"]
+            .as_array()
+            .ok_or("no widgets")?
+            .iter()
+            .filter_map(|widget| widget["id"].as_str().map(str::to_owned))
+            .collect())
+    };
+    level(client, 3)?;
+    let shot = client.screenshot("04-export-sharpening-custom")?;
+    let state = &shot["inspect"]["export"];
+    check(
+        state["sharpen"]
+            == json!({
+                "for": "screen", "level": "custom",
+                "amount": 70.0, "radius": 0.7, "threshold": 2.0,
+            }),
+        &format!("Custom starts from Standard ({})", state["sharpen"]),
+    )?;
+    let shown = sliders(client)?;
+    for slider in [
+        "slider.export.sharpen_amount",
+        "slider.export.sharpen_radius",
+        "slider.export.sharpen_threshold",
+    ] {
+        check(
+            shown.iter().any(|id| id == slider),
+            &format!("Custom shows {slider}"),
+        )?;
+    }
+    client.check_labelled("the Custom sharpening sliders")?;
+    let state = level(client, 1)?;
+    check(
+        state["sharpen"]["level"] == "standard" && state["profile_modified"] == false,
+        &format!("back to Standard, as saved ({})", state["sharpen"]),
+    )?;
+    check(
+        sliders(client)?.is_empty(),
+        "the sliders show only for Custom",
     )?;
     client.call("ui.click", json!({ "id": "export.close" }))?;
 

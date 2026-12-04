@@ -1,9 +1,11 @@
 // File > Export… (#62): a small dialog for the export profile (#298), the
 // destination, size, quality, file-name template (#298), overwrite policy,
-// embedded metadata (#191) and how keywords are written (#228), and a strip
+// embedded metadata (#191), how keywords are written (#228) and output
+// sharpening (#300), and a strip
 // that shows a running export's progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
 import { Button, ButtonKind, DialogKeys } from "button.slint";
+import { DevelopSlider } from "develop-slider.slint";
 import { Dropdown } from "dropdown.slint";
 import { Field, NumberField } from "field.slint";
 import { Checkbox } from "toggles.slint";
@@ -28,6 +30,9 @@ export global ExportState {
     in property <bool> profile-modified: false;
     // A profile action's failure, or why the profiles cannot be changed.
     in property <string> profile-note: "";
+    // The chosen profile's size, quality and output sharpening, e.g.
+    // "2000 px, JPEG 90, Sharpen for Screen (Standard)".
+    in property <string> profile-summary: "";
     // Typing a profile name: 0 = no, 1 = to save a new one, 2 = to rename.
     in-out property <int> naming-profile: 0;
     in-out property <string> profile-name: "";
@@ -49,6 +54,15 @@ export global ExportState {
     // lr:hierarchicalSubject paths, per each keyword's export flags),
     // 1 = leaves only (just the assigned keywords).
     in-out property <int> keywords-mode: 0;
+    // Output sharpening (#300): 0 = off, 1 = for screen; the level, 0 =
+    // Low, 1 = Standard, 2 = High, 3 = Custom; and Custom's Amount (%),
+    // Radius (output px) and Threshold (levels), which show the chosen
+    // level's values until Custom is chosen, so Custom starts from them.
+    in-out property <int> sharpen-mode: 0;
+    in-out property <int> sharpen-level: 1;
+    in-out property <float> sharpen-amount: 70;
+    in-out property <float> sharpen-radius: 0.7;
+    in-out property <float> sharpen-threshold: 2;
     // The first photo's path in the folder, e.g.
     // "2026/12/20261203-DSCF1746.jpg".
     in property <string> example: "";
@@ -86,6 +100,8 @@ export global ExportState {
     // File > Export with > profile, by name: the file is read again first,
     // so an index into profile-names could name another profile by then.
     callback export-with(string);
+    // The Sharpening level was chosen (0 Low … 3 Custom).
+    callback choose-sharpen-level(int);
 }
 
 // The template's tokens, under the file-name field.
@@ -99,6 +115,51 @@ component FieldLabel inherits Text {
     font-weight: Metrics.weight-strong;
     vertical-alignment: center;
     width: Metrics.export-label-width;
+}
+
+// One of Custom sharpening's sliders: its name, the slider and the value.
+component SharpenSlider inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> slider-id;
+    in property <string> description;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step;
+    in property <float> value;
+    in property <string> shown;
+    callback changed(float);
+
+    height: Metrics.control-row-height;
+    spacing: Metrics.space-sm;
+    Text {
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+        width: Metrics.export-sharpen-label-width;
+    }
+    DevelopSlider {
+        horizontal-stretch: 1;
+        y: (parent.height - self.height) / 2;
+        accessible-label: root.label;
+        accessible-description: root.description;
+        accessible-id: root.slider-id;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        default-value: root.minimum;
+        value: root.value;
+        changed(value) => { root.changed(value); }
+    }
+    Text {
+        width: Metrics.export-sharpen-value-width;
+        text: root.shown;
+        font-family: Metrics.font-numeric;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
 }
 
 // The modal export dialog, drawn over the whole window.
@@ -260,11 +321,16 @@ export component ExportDialog inherits Rectangle {
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if ExportState.profile-note != "" || ExportState.profile-modified: VerticalLayout {
+                    // A failure, the fields' change from the profile, or
+                    // the profile's summary.
+                    if ExportState.profile-note != "" || ExportState.profile-modified || ExportState.profile-summary != "": VerticalLayout {
                         padding-left: Metrics.export-label-width + Metrics.space-sm;
                         Text {
                             text: ExportState.profile-note != "" ? ExportState.profile-note
-                                : "Changed from “" + ExportState.profile-labels[ExportState.profile-index] + "”: Update it, or Save As a new one.";
+                                : ExportState.profile-modified ? "Changed from “" + ExportState.profile-labels[ExportState.profile-index] + "”: Update it, or Save As a new one."
+                                : ExportState.profile-summary;
+                            accessible-role: text;
+                            accessible-id: "export.profile.summary";
                             color: ExportState.profile-note != "" ? Palette.danger : Palette.muted;
                             font-size: Metrics.font-sm;
                             wrap: word-wrap;
@@ -449,6 +515,85 @@ export component ExportDialog inherits Rectangle {
                         current-index <=> ExportState.keywords-mode;
                         index-selected(index) => { ExportState.edited(); }
                         horizontal-stretch: 1;
+                    }
+                }
+
+                // Output sharpening (#300), after the resize: what for,
+                // and how much.
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        FieldLabel { text: "SHARPENING"; }
+                        Dropdown {
+                            focusable: true;
+                            compact: false;
+                            id-prefix: "export.sharpen";
+                            labels: ["Off", "Screen"];
+                            accessible-label: "Sharpen For";
+                            accessible-description: "Sharpen the resized photo for viewing on a screen";
+                            accessible-id: "export.sharpen";
+                            current-index <=> ExportState.sharpen-mode;
+                            index-selected(index) => { ExportState.edited(); }
+                            horizontal-stretch: 1;
+                        }
+                        Dropdown {
+                            focusable: true;
+                            compact: false;
+                            id-prefix: "export.sharpen_level";
+                            labels: ["Low", "Standard", "High", "Custom"];
+                            enabled: ExportState.sharpen-mode == 1;
+                            accessible-label: "Sharpening Level";
+                            accessible-id: "export.sharpen_level";
+                            current-index <=> ExportState.sharpen-level;
+                            index-selected(index) => { ExportState.choose-sharpen-level(index); }
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    if ExportState.sharpen-mode == 1 && ExportState.sharpen-level == 3: VerticalLayout {
+                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        SharpenSlider {
+                            label: "Amount";
+                            slider-id: "slider.export.sharpen_amount";
+                            description: "How much edges gain, 0 to 150 %";
+                            minimum: 0;
+                            maximum: 150;
+                            step: 1;
+                            value: ExportState.sharpen-amount;
+                            shown: round(ExportState.sharpen-amount) + " %";
+                            changed(value) => {
+                                ExportState.sharpen-amount = round(value);
+                                ExportState.edited();
+                            }
+                        }
+                        SharpenSlider {
+                            label: "Radius";
+                            slider-id: "slider.export.sharpen_radius";
+                            description: "The width of the edges sharpened, 0.3 to 2.0 output pixels";
+                            minimum: 0.3;
+                            maximum: 2.0;
+                            step: 0.1;
+                            value: ExportState.sharpen-radius;
+                            shown: floor(round(ExportState.sharpen-radius * 10) / 10) + "." + mod(round(ExportState.sharpen-radius * 10), 10) + " px";
+                            changed(value) => {
+                                ExportState.sharpen-radius = round(value * 10) / 10;
+                                ExportState.edited();
+                            }
+                        }
+                        SharpenSlider {
+                            label: "Threshold";
+                            slider-id: "slider.export.sharpen_threshold";
+                            description: "Leave detail fainter than this many levels alone, such as noise and clear sky, 0 to 20";
+                            minimum: 0;
+                            maximum: 20;
+                            step: 1;
+                            value: ExportState.sharpen-threshold;
+                            shown: round(ExportState.sharpen-threshold);
+                            changed(value) => {
+                                ExportState.sharpen-threshold = round(value);
+                                ExportState.edited();
+                            }
+                        }
                     }
                 }
 

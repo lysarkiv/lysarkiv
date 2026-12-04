@@ -245,8 +245,8 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.profile.save",
             "Save as Export Profile",
             "Saves the export dialog's choices as a new profile called `name` and \
-             chooses it; `size`, `template`, `metadata`, `strip_gps` and `keywords` set \
-             the dialog's choices first.",
+             chooses it; `size`, `template`, `metadata`, `strip_gps`, `keywords` and the \
+             `sharpen` choices set the dialog's choices first.",
         )
         .param(ParamSpec::required(
             "name",
@@ -268,7 +268,8 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.profile.update",
             "Update Export Profile",
             "Stores the export dialog's choices in its chosen profile; `size`, \
-             `template`, `metadata`, `strip_gps` and `keywords` set them first.",
+             `template`, `metadata`, `strip_gps`, `keywords` and the `sharpen` choices \
+             set them first.",
         )
         .params(choice_params()),
         dialog_open(app),
@@ -339,8 +340,8 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.start",
             "Start Export",
             "Starts the export with the dialog's choices; `size` (`original` or a long \
-             edge in pixels), `template`, `metadata`, `strip_gps` and `keywords` set the \
-             dialog's choices first.",
+             edge in pixels), `template`, `metadata`, `strip_gps`, `keywords` and the \
+             `sharpen` choices set the dialog's choices first.",
         )
         .params(choice_params()),
         when(app, |app| {
@@ -374,7 +375,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
 
 /// The export dialog's choices that `export.start` and the profile
 /// commands set first.
-fn choice_params() -> [ParamSpec; 5] {
+fn choice_params() -> [ParamSpec; 10] {
     [
         ParamSpec::optional(
             "size",
@@ -398,6 +399,33 @@ fn choice_params() -> [ParamSpec; 5] {
             ParamKind::Text,
             "`hierarchy` (keywords with their parents and synonyms, and their paths) or \
              `leaves` (only the assigned keywords).",
+        ),
+        ParamSpec::optional(
+            "sharpen",
+            ParamKind::choice(&["off", "screen"]),
+            "Output sharpening after the resize: `off`, or `screen` for viewing on a screen.",
+        ),
+        ParamSpec::optional(
+            "sharpen_level",
+            ParamKind::choice(&["low", "standard", "high", "custom"]),
+            "How much: `low`, `standard`, `high`, or `custom`, which starts from the level \
+             chosen before it.",
+        ),
+        ParamSpec::optional(
+            "sharpen_amount",
+            ParamKind::Integer { min: 0, max: 150 },
+            "Custom sharpening's amount, in percent; chooses Custom and Screen.",
+        ),
+        ParamSpec::optional(
+            "sharpen_radius",
+            ParamKind::Number { min: 0.3, max: 2.0 },
+            "Custom sharpening's radius, in output pixels (to 0.1); chooses Custom and \
+             Screen.",
+        ),
+        ParamSpec::optional(
+            "sharpen_threshold",
+            ParamKind::Integer { min: 0, max: 20 },
+            "Custom sharpening's threshold, in levels; chooses Custom and Screen.",
         ),
     ]
 }
@@ -431,6 +459,46 @@ fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
     }
     if let Some(choice) = keywords {
         state.set_keywords_mode(crate::export::keywords_mode(choice));
+    }
+    set_sharpening(state, params)
+}
+
+/// Sets the dialog's Sharpening row: a Custom value chooses Custom, from
+/// the level chosen before it (or `sharpen_level`), and Screen.
+fn set_sharpening(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
+    let amount = params.integer("sharpen_amount");
+    let radius = params.number("sharpen_radius");
+    let threshold = params.integer("sharpen_threshold");
+    let custom = amount.is_some() || radius.is_some() || threshold.is_some();
+    let target = params.text("sharpen");
+    if custom && target == Some("off") {
+        return Err("the Custom sharpening values need `sharpen` `screen`".to_owned());
+    }
+    match target {
+        Some("off") => state.set_sharpen_mode(0),
+        Some(_) => state.set_sharpen_mode(1),
+        None if custom => state.set_sharpen_mode(1),
+        None => {}
+    }
+    if let Some(level) = params.text("sharpen_level") {
+        let index = ["low", "standard", "high", "custom"]
+            .iter()
+            .position(|name| *name == level)
+            .ok_or_else(|| format!("sharpen_level `{level}` is not a level"))?;
+        state.invoke_choose_sharpen_level(i32::try_from(index).unwrap_or(1));
+    }
+    if custom {
+        state.invoke_choose_sharpen_level(3);
+        let whole = |value: i64| f32::from(u8::try_from(value).unwrap_or(0));
+        if let Some(amount) = amount {
+            state.set_sharpen_amount(whole(amount));
+        }
+        if let Some(radius) = radius {
+            state.set_sharpen_radius(((radius * 10.0).round() / 10.0) as f32);
+        }
+        if let Some(threshold) = threshold {
+            state.set_sharpen_threshold(whole(threshold));
+        }
     }
     Ok(())
 }

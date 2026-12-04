@@ -32,8 +32,8 @@ pub mod profiles;
 use catalog_sqlite::Availability;
 use render_core::export::{
     BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportJob, ExportOptions, ExportOutcome,
-    ExportSize, FilenameTemplate, KeywordExport, NamingFacts, ORIGINAL_TOKEN, OverwritePolicy,
-    run_batch,
+    ExportSize, FilenameTemplate, KeywordExport, NamingFacts, ORIGINAL_TOKEN, OutputSharpening,
+    OverwritePolicy, SharpenFor, SharpenLevel, SharpenParams, run_batch,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -67,6 +67,8 @@ pub struct ExportSettings {
     pub strip_gps: bool,
     /// Keywords with their hierarchy, or only the assigned ones (#228).
     pub keywords: KeywordExport,
+    /// Output sharpening (#300): off, or for screen at a level.
+    pub sharpening: OutputSharpening,
 }
 
 impl Default for ExportSettings {
@@ -80,6 +82,7 @@ impl Default for ExportSettings {
             metadata: true,
             strip_gps: false,
             keywords: KeywordExport::WithHierarchy,
+            sharpening: OutputSharpening::OFF,
         }
     }
 }
@@ -94,9 +97,12 @@ impl ExportSettings {
 
     /// Reads `key=value` lines; unknown keys and bad values keep defaults.
     /// A `suffix` saved before #298 reads as `{original}` and the suffix.
+    /// An unknown `sharpen_level` reads as Standard; a custom level's
+    /// missing or bad values as Standard's.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         let (mut template, mut suffix) = (None, None);
+        let (mut level, mut custom) = (None, [None; 3]);
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key.trim() {
                 "folder" if !value.is_empty() => settings.folder = Some(PathBuf::from(value)),
@@ -144,13 +150,37 @@ impl ExportSettings {
                         settings.keywords = choice;
                     }
                 }
+                "sharpen" => {
+                    if let Some(target) = SharpenFor::parse(value) {
+                        settings.sharpening.target = target;
+                    }
+                }
+                "sharpen_level" => level = Some(value.trim().to_owned()),
+                "sharpen_amount" => custom[0] = value.trim().parse::<f64>().ok(),
+                "sharpen_radius" => custom[1] = value.trim().parse::<f64>().ok(),
+                "sharpen_threshold" => custom[2] = value.trim().parse::<f64>().ok(),
                 _ => {}
             }
         }
         if let Some(template) = template.or(suffix) {
             settings.template = template;
         }
+        settings.sharpening.level = match level.as_deref() {
+            Some("custom") => SharpenLevel::Custom(custom_params(custom)),
+            Some(name) => SharpenLevel::preset(name).unwrap_or_default(),
+            None => SharpenLevel::default(),
+        };
         settings
+    }
+
+    /// The profile summary (#300): size, quality and output sharpening,
+    /// e.g. "2000 px, JPEG 90, Sharpen for Screen (Standard)".
+    pub fn summary(&self) -> String {
+        let size = match self.size {
+            ExportSize::Original => "Original size".to_owned(),
+            ExportSize::LongEdge(edge) => format!("{edge} px"),
+        };
+        format!("{size}, JPEG {}, {}", self.quality, self.sharpening)
     }
 
     pub fn to_text(&self) -> String {
@@ -173,6 +203,14 @@ impl ExportSettings {
         let _ = writeln!(text, "metadata={}", self.metadata);
         let _ = writeln!(text, "strip_gps={}", self.strip_gps);
         let _ = writeln!(text, "keywords={}", self.keywords.as_str());
+        let sharpening = self.sharpening;
+        let _ = writeln!(text, "sharpen={}", sharpening.target.as_str());
+        let _ = writeln!(text, "sharpen_level={}", sharpening.level.as_str());
+        if let SharpenLevel::Custom(params) = sharpening.level {
+            let _ = writeln!(text, "sharpen_amount={}", params.amount());
+            let _ = writeln!(text, "sharpen_radius={:.1}", params.radius());
+            let _ = writeln!(text, "sharpen_threshold={}", params.threshold());
+        }
         text
     }
 
@@ -275,6 +313,66 @@ pub fn keyword_choice(mode: i32) -> KeywordExport {
         KeywordExport::LeavesOnly
     } else {
         KeywordExport::WithHierarchy
+    }
+}
+
+/// Shows `params` on the dialog's Custom sliders.
+fn show_sharpen_values(state: &ExportState<'_>, params: SharpenParams) {
+    state.set_sharpen_amount(f32::from(params.amount()));
+    state.set_sharpen_radius(f32::from(params.radius_tenths()) / 10.0);
+    state.set_sharpen_threshold(f32::from(params.threshold()));
+}
+
+/// The dialog's Sharpening row.
+fn dialog_sharpening(state: &ExportState<'_>) -> Result<OutputSharpening, String> {
+    let level = match state.get_sharpen_level() {
+        0 => SharpenLevel::Low,
+        2 => SharpenLevel::High,
+        3 => SharpenLevel::Custom(
+            SharpenParams::from_values(
+                f64::from(state.get_sharpen_amount()),
+                f64::from(state.get_sharpen_radius()),
+                f64::from(state.get_sharpen_threshold()),
+            )
+            .ok_or("Sharpening: the amount must be 0 to 150 %, the radius 0.3 to 2.0 px and the threshold 0 to 20.")?,
+        ),
+        _ => SharpenLevel::Standard,
+    };
+    let target = if state.get_sharpen_mode() == 1 {
+        SharpenFor::Screen
+    } else {
+        SharpenFor::Off
+    };
+    Ok(OutputSharpening { target, level })
+}
+
+/// Custom Amount, Radius and Threshold as read, each missing or bad one
+/// Standard's.
+pub(crate) fn custom_params(values: [Option<f64>; 3]) -> SharpenParams {
+    let standard = SharpenLevel::Standard.params();
+    let [amount, radius, threshold] = values;
+    let amount = amount
+        .filter(|&amount| SharpenParams::from_values(amount, standard.radius(), 0.0).is_some())
+        .unwrap_or(f64::from(standard.amount()));
+    let radius = radius
+        .filter(|&radius| SharpenParams::from_values(0.0, radius, 0.0).is_some())
+        .unwrap_or(standard.radius());
+    let threshold = threshold
+        .filter(|&threshold| {
+            SharpenParams::from_values(0.0, standard.radius(), threshold).is_some()
+        })
+        .unwrap_or(f64::from(standard.threshold()));
+    SharpenParams::from_values(amount, radius, threshold).unwrap_or(standard)
+}
+
+/// The dialog's Sharpening level choice: 0 Low, 1 Standard, 2 High,
+/// 3 Custom.
+pub fn sharpen_level_index(level: SharpenLevel) -> i32 {
+    match level {
+        SharpenLevel::Low => 0,
+        SharpenLevel::Standard => 1,
+        SharpenLevel::High => 2,
+        SharpenLevel::Custom(_) => 3,
     }
 }
 
@@ -521,6 +619,27 @@ impl ExportController {
         state.set_metadata(settings.metadata);
         state.set_strip_gps(settings.strip_gps);
         state.set_keywords_mode(keywords_mode(settings.keywords));
+        let sharpening = settings.sharpening;
+        state.set_sharpen_mode(i32::from(sharpening.target == SharpenFor::Screen));
+        state.set_sharpen_level(sharpen_level_index(sharpening.level));
+        show_sharpen_values(&state, sharpening.level.params());
+    }
+
+    /// The dialog's Sharpening level changed to `index`: a fixed level
+    /// shows its values, and Custom keeps the values shown, so it starts
+    /// from the level chosen before it.
+    pub fn choose_sharpen_level(&mut self, index: i32) {
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<ExportState>();
+            state.set_sharpen_level(index.clamp(0, 3));
+            if let Some(&level) = usize::try_from(index)
+                .ok()
+                .and_then(|index| SharpenLevel::PRESETS.get(index))
+            {
+                show_sharpen_values(&state, level.params());
+            }
+        }
+        self.edited();
     }
 
     /// The dialog's fields, or why they cannot be used; the folder is not
@@ -557,6 +676,7 @@ impl ExportController {
             metadata: state.get_metadata(),
             strip_gps: state.get_strip_gps(),
             keywords: keyword_choice(state.get_keywords_mode()),
+            sharpening: dialog_sharpening(&state)?,
         })
     }
 
@@ -600,6 +720,11 @@ impl ExportController {
             .chosen_profile()
             .is_some_and(|profile| self.dialog_settings().ok().as_ref() != Some(&profile.settings));
         state.set_profile_modified(modified);
+        let summary = self
+            .chosen_profile()
+            .map(|profile| profile.settings.summary())
+            .unwrap_or_default();
+        state.set_profile_summary(summary.into());
     }
 
     /// The folder the picker should start in.
@@ -814,6 +939,7 @@ impl ExportController {
                 metadata: settings.metadata,
                 strip_gps: settings.strip_gps,
                 keywords: settings.keywords,
+                sharpening: settings.sharpening,
             },
             folder: folder.clone(),
             template: FilenameTemplate::new(&settings.template).unwrap_or_default(),
@@ -1296,6 +1422,8 @@ pub fn install(
     let export = Rc::clone(&controller);
     state.on_edited(move || export.borrow_mut().edited());
     let export = Rc::clone(&controller);
+    state.on_choose_sharpen_level(move |index| export.borrow_mut().choose_sharpen_level(index));
+    let export = Rc::clone(&controller);
     state.on_start(move || export.borrow_mut().start());
     let export = Rc::clone(&controller);
     state.on_close_dialog(move || export.borrow_mut().close_dialog());
@@ -1349,8 +1477,49 @@ mod tests {
             metadata: false,
             strip_gps: true,
             keywords: KeywordExport::LeavesOnly,
+            sharpening: OutputSharpening::screen(SharpenLevel::Custom(
+                SharpenParams::new(80, 8, 3).expect("custom"),
+            )),
         };
-        assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
+        let text = settings.to_text();
+        for line in [
+            "sharpen=screen\n",
+            "sharpen_level=custom\n",
+            "sharpen_amount=80\n",
+            "sharpen_radius=0.8\n",
+            "sharpen_threshold=3\n",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        assert_eq!(ExportSettings::parse(&text), settings);
+        let high = ExportSettings {
+            sharpening: OutputSharpening::screen(SharpenLevel::High),
+            ..ExportSettings::default()
+        };
+        assert!(!high.to_text().contains("sharpen_amount"));
+        assert_eq!(ExportSettings::parse(&high.to_text()), high);
+        // An unknown level reads as Standard, and a custom value that is
+        // missing or out of range as Standard's.
+        let unknown = ExportSettings::parse("sharpen=screen\nsharpen_level=ultra\n");
+        assert_eq!(
+            unknown.sharpening,
+            OutputSharpening::screen(SharpenLevel::Standard)
+        );
+        let standard = SharpenLevel::Standard.params();
+        let partial = ExportSettings::parse(
+            "sharpen=screen\nsharpen_level=custom\nsharpen_amount=500\nsharpen_radius=1.24\n",
+        );
+        assert_eq!(
+            partial.sharpening.level,
+            SharpenLevel::Custom(
+                SharpenParams::new(standard.amount(), 12, standard.threshold()).expect("params")
+            )
+        );
+        assert_eq!(
+            ExportSettings::parse(&unknown.to_text()),
+            unknown,
+            "read back as written"
+        );
         // A suffix saved before #298 reads as a template; a template wins.
         let suffix = ExportSettings::parse("suffix=-web\n");
         assert_eq!(suffix.template, "{original}-web");
@@ -1385,6 +1554,7 @@ mod tests {
         // before #228 write keywords with their hierarchy.
         let older = ExportSettings::parse("quality=80\n");
         assert!(older.metadata && !older.strip_gps);
+        assert_eq!(older.sharpening, OutputSharpening::OFF, "#300");
         assert_eq!(older.keywords, KeywordExport::WithHierarchy);
         let original = ExportSettings {
             size: ExportSize::Original,
@@ -1393,12 +1563,35 @@ mod tests {
         assert_eq!(ExportSettings::parse(&original.to_text()), original);
         let bad = ExportSettings::parse(
             "size=0\nquality=101\nsuffix=a/b\noverwrite=never\nmetadata=no\nstrip_gps=1\n\
-             keywords=flat\ntemplate=../{original}\ntemplate={nope}\nx=y",
+             keywords=flat\ntemplate=../{original}\ntemplate={nope}\nsharpen=print\n\
+             sharpen_level=7\nx=y",
         );
         assert_eq!(bad, ExportSettings::default());
         assert_eq!(
             ExportSettings::path_for(Path::new("/data/catalog.sqlite3")),
             Path::new("/data/catalog.sqlite3.export-settings")
+        );
+    }
+
+    #[test]
+    fn the_summary_names_size_quality_and_sharpening() {
+        let web = ExportSettings {
+            size: ExportSize::LongEdge(2000),
+            sharpening: OutputSharpening::screen(SharpenLevel::Standard),
+            ..ExportSettings::default()
+        };
+        assert_eq!(
+            web.summary(),
+            "2000 px, JPEG 90, Sharpen for Screen (Standard)"
+        );
+        let print = ExportSettings {
+            size: ExportSize::Original,
+            quality: 100,
+            ..ExportSettings::default()
+        };
+        assert_eq!(
+            print.summary(),
+            "Original size, JPEG 100, No output sharpening"
         );
     }
 

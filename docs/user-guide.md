@@ -1531,12 +1531,15 @@ photo in Develop, as JPEGs with their develop settings:
   shortened in this order: paths from the end, then the caption, then
   keywords from the end, so synonyms go before parents and parents before
   the photo's own keywords. Each IPTC keyword is cut to 64 bytes.
+- **Sharpening**: **Off** (the default), or **Screen** with a level. See
+  [Output sharpening](#output-sharpening).
 
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The choices, and the profile last exported with, are
 remembered for the catalog. The same render is available from the command
-line as `pwl export` (`--name` takes the same templates and
-`--keywords hierarchy|leaves`; see
+line as `pwl export` (`--name` takes the same templates,
+`--keywords hierarchy|leaves` and `--output-sharpen` the same sharpening;
+see
 [`apps/render-cli`](../apps/render-cli/README.md)).
 
 ### File-name templates
@@ -1566,11 +1569,40 @@ writes `~/Pictures/Web/2026/12/20261203-DSCF1234.jpg`. A catalog that
 remembered a suffix such as `-web` from an earlier version reads it as
 `{original}-web`.
 
+### Output sharpening
+
+A photo made smaller for the web or a message, such as 2000 pixels on the
+long edge, looks softer than it did at full size. Develop's **Detail ▸
+Sharpening** works on the full-size photo, so it cannot make up for that.
+**Sharpening ▸ Screen** sharpens the exported pixels after the resize,
+for viewing on a screen. It sharpens brightness only, so colours do not
+shift, and keeps the halo along an edge to a few levels.
+
+| Level | Amount | Radius | Threshold |
+|---|---|---|---|
+| **Low** | 40 % | 0.6 px | 2 |
+| **Standard** | 70 % | 0.7 px | 2 |
+| **High** | 110 % | 0.8 px | 2 |
+| **Custom** | 0–150 % | 0.3–2.0 px | 0–20 |
+
+- **Amount** is how much contrast an edge gains.
+- **Radius** is the width of the edges sharpened, in pixels of the
+  exported photo.
+- **Threshold** leaves detail fainter than this many levels (of 255) alone,
+  such as noise and clear sky.
+
+**Custom** shows the three sliders, starting from the level chosen before
+it, so a level is a starting point. With **Off** the JPEG is exactly what
+it was without sharpening. Sharpening changes only exports, never the
+photo in Develop or its develop settings.
+
 ### Export profiles
 
 A profile stores every choice in the dialog: the destination, size,
-quality, file name, what to do if it exists, metadata and keywords. In the
-dialog's **Profile** row:
+quality, file name, what to do if it exists, metadata, keywords and
+sharpening. Under the **Profile** row, the chosen profile's size, quality
+and sharpening are summed up, such as "2000 px, JPEG 90, Sharpen for
+Screen (Standard)". In the dialog's **Profile** row:
 
 - **Save As…** saves the dialog's choices as a new profile; type its name
   and click **Save Profile**. Names are unique (ignoring case), up to 64

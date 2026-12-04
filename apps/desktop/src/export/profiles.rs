@@ -12,6 +12,10 @@
 //!       "name": "Web & sharing",
 //!       "overwrite": "number",
 //!       "quality": 90,
+//!       "sharpen": {
+//!         "for": "screen",
+//!         "level": "standard"
+//!       },
 //!       "size": 2000,
 //!       "strip_gps": true,
 //!       "template": "{date}-{original}"
@@ -22,14 +26,21 @@
 //! ```
 //!
 //! `size` is a long edge in pixels or `"original"`; a missing key takes the
-//! dialog's default, and `folder` may start with `~/`. Keys this version
+//! dialog's default, and `folder` may start with `~/`. `sharpen` is the
+//! output sharpening (#300): `for` is `"off"` or `"screen"` and `level` is
+//! `"low"`, `"standard"`, `"high"` or `"custom"`, which adds `amount`
+//! (0–150 %), `radius` (0.3–2.0 output pixels) and `threshold` (0–20
+//! levels); a profile without it does not sharpen. Keys this version
 //! does not know are kept when the file is written again, as are entries
 //! it cannot read. A file from a newer version, or one that cannot be
 //! read, is used as far as it can be but never rewritten.
 
 use std::path::{Path, PathBuf};
 
-use render_core::export::{ExportSize, FilenameTemplate, KeywordExport, OverwritePolicy};
+use render_core::export::{
+    ExportSize, FilenameTemplate, KeywordExport, OutputSharpening, OverwritePolicy, SharpenFor,
+    SharpenLevel, SharpenParams,
+};
 use serde_json::{Map, Value, json};
 
 use super::{ExportSettings, MAX_LONG_EDGE};
@@ -329,6 +340,9 @@ fn read_entry(entry: &Value) -> Result<Profile, String> {
             .and_then(KeywordExport::parse)
             .ok_or_else(|| bad("keywords"))?;
     }
+    if let Some(sharpen) = object.get("sharpen") {
+        settings.sharpening = read_sharpening(sharpen).ok_or_else(|| bad("sharpening"))?;
+    }
     Ok(Profile {
         name,
         settings,
@@ -360,7 +374,53 @@ fn write_entry(profile: &Profile) -> Map<String, Value> {
     entry.insert("metadata".to_owned(), json!(settings.metadata));
     entry.insert("strip_gps".to_owned(), json!(settings.strip_gps));
     entry.insert("keywords".to_owned(), json!(settings.keywords.as_str()));
+    let mut sharpen = match entry.remove("sharpen") {
+        Some(Value::Object(sharpen)) => sharpen,
+        _ => Map::new(),
+    };
+    write_sharpening(&mut sharpen, settings.sharpening);
+    entry.insert("sharpen".to_owned(), Value::Object(sharpen));
     entry
+}
+
+/// `{"for": "screen", "level": "custom", "amount": 80, "radius": 0.8,
+/// "threshold": 3}`; a level or value this version does not know makes it
+/// unreadable rather than sharpen differently.
+fn read_sharpening(value: &Value) -> Option<OutputSharpening> {
+    let object = value.as_object()?;
+    let target = match object.get("for") {
+        Some(target) => SharpenFor::parse(target.as_str()?)?,
+        None => SharpenFor::Off,
+    };
+    let level = match object.get("level").map(Value::as_str) {
+        None => SharpenLevel::default(),
+        Some(Some("custom")) => {
+            let value = |key: &str| object.get(key).and_then(Value::as_f64);
+            SharpenLevel::Custom(SharpenParams::from_values(
+                value("amount")?,
+                value("radius")?,
+                value("threshold")?,
+            )?)
+        }
+        Some(name) => SharpenLevel::preset(name?)?,
+    };
+    Some(OutputSharpening { target, level })
+}
+
+/// Writes `sharpening` into the entry's `sharpen` object, keeping keys this
+/// version does not know.
+fn write_sharpening(object: &mut Map<String, Value>, sharpening: OutputSharpening) {
+    object.insert("for".to_owned(), json!(sharpening.target.as_str()));
+    object.insert("level".to_owned(), json!(sharpening.level.as_str()));
+    if let SharpenLevel::Custom(params) = sharpening.level {
+        object.insert("amount".to_owned(), json!(params.amount()));
+        object.insert("radius".to_owned(), json!(params.radius()));
+        object.insert("threshold".to_owned(), json!(params.threshold()));
+    } else {
+        for key in ["amount", "radius", "threshold"] {
+            object.remove(key);
+        }
+    }
 }
 
 /// `~/Pictures/Web` in the home folder.
@@ -381,6 +441,7 @@ mod tests {
             size: ExportSize::LongEdge(2000),
             template: "{date}-{original}".to_owned(),
             strip_gps: true,
+            sharpening: OutputSharpening::screen(SharpenLevel::Standard),
             ..ExportSettings::default()
         }
     }
@@ -403,6 +464,15 @@ mod tests {
         assert!(text.contains("\"version\": 1"), "{text}");
         assert!(text.contains("\"size\": 2000"), "{text}");
         assert!(text.contains("\"size\": \"original\""), "{text}");
+        let written: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(
+            written["profiles"][0]["sharpen"],
+            json!({"for": "screen", "level": "standard"})
+        );
+        assert_eq!(
+            written["profiles"][1]["sharpen"],
+            json!({"for": "off", "level": "standard"})
+        );
         let read = Profiles::parse(&text);
         assert_eq!(read.names(), ["Web & sharing", "Print"]);
         assert_eq!(read.list()[0].settings, web());
@@ -444,7 +514,7 @@ mod tests {
             "note": "hand-edited",
             "profiles": [
                 {"name": "Web", "template": "{YYYY}/{date}-{original}", "size": 2000,
-                 "folder": "~/Pictures/Web", "sharpen": "screen"},
+                 "folder": "~/Pictures/Web", "watermark": "corner"},
                 {"name": "Broken", "quality": 101},
                 {"name": "Escapes", "template": "../{original}"},
                 {"template": "{original}"},
@@ -481,10 +551,83 @@ mod tests {
         assert_eq!(written["note"], "hand-edited");
         let entries = written["profiles"].as_array().expect("list");
         assert_eq!(entries.len(), 7, "{entries:?}");
-        assert_eq!(entries[0]["sharpen"], "screen");
+        assert_eq!(entries[0]["watermark"], "corner");
+        assert_eq!(
+            entries[0]["sharpen"],
+            json!({"for": "off", "level": "standard"}),
+            "a profile from before #300 does not sharpen"
+        );
         assert_eq!(entries[1]["name"], "Print");
         assert_eq!(entries[2]["quality"], 101);
         assert_eq!(entries[6], "nonsense");
+    }
+
+    #[test]
+    fn sharpening_round_trips_with_custom_values_and_an_unknown_level() {
+        let text = r#"{
+            "version": 1,
+            "profiles": [
+                {"name": "Custom", "sharpen": {"for": "screen", "level": "custom",
+                 "amount": 80, "radius": 0.8, "threshold": 3, "mask": "edges"}},
+                {"name": "High", "sharpen": {"for": "screen", "level": "high"}},
+                {"name": "Future", "sharpen": {"for": "screen", "level": "ultra"}},
+                {"name": "Print", "sharpen": {"for": "matte", "level": "low"}},
+                {"name": "Wild", "sharpen": {"for": "screen", "level": "custom",
+                 "amount": 400, "radius": 0.8, "threshold": 3}}
+            ]
+        }"#;
+        let mut profiles = Profiles::parse(text);
+        assert_eq!(profiles.names(), ["Custom", "High"]);
+        let custom = SharpenParams::new(80, 8, 3).expect("custom");
+        assert_eq!(
+            profiles.list()[0].settings.sharpening,
+            OutputSharpening::screen(SharpenLevel::Custom(custom))
+        );
+        assert_eq!(
+            profiles.list()[1].settings.sharpening,
+            OutputSharpening::screen(SharpenLevel::High)
+        );
+        let warnings = profiles.warnings().join("\n");
+        for name in ["Future", "Print", "Wild"] {
+            assert!(
+                warnings.contains(&format!("“{name}”: its sharpening")),
+                "{warnings}"
+            );
+        }
+
+        let written = profiles.to_text();
+        let reread = Profiles::parse(&written);
+        let settings = |profiles: &Profiles| -> Vec<ExportSettings> {
+            profiles
+                .list()
+                .iter()
+                .map(|profile| profile.settings.clone())
+                .collect()
+        };
+        assert_eq!(reread.names(), profiles.names());
+        assert_eq!(settings(&reread), settings(&profiles));
+        assert_eq!(reread.to_text(), written);
+        let json: Value = serde_json::from_str(&written).expect("JSON");
+        assert_eq!(
+            json["profiles"][0]["sharpen"],
+            json!({"for": "screen", "level": "custom", "amount": 80, "radius": 0.8,
+                   "threshold": 3, "mask": "edges"})
+        );
+        assert_eq!(
+            json["profiles"][2]["sharpen"],
+            json!({"for": "screen", "level": "ultra"}),
+            "an unknown level is kept as it was"
+        );
+
+        let mut high = profiles.list()[0].settings.clone();
+        high.sharpening = OutputSharpening::screen(SharpenLevel::High);
+        profiles.update(0, high).expect("update");
+        let json: Value = serde_json::from_str(&profiles.to_text()).expect("JSON");
+        assert_eq!(
+            json["profiles"][0]["sharpen"],
+            json!({"for": "screen", "level": "high", "mask": "edges"}),
+            "Custom's values go with it"
+        );
     }
 
     #[test]
