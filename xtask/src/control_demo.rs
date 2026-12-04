@@ -3442,6 +3442,17 @@ fn export_profiles(client: &mut Client, dir: &Path, presets: &Path) -> Result<()
     let written = exported(client, "the dialog's Export")?;
     check_written(&written, "the dialog's Export")?;
 
+    // The steps after this one export with the dialog: no profile, and
+    // the plain name they expect.
+    client.execute("export.open", json!({}))?;
+    client.execute("export.profile.choose", json!({}))?;
+    let state = client.call("ui.inspect", json!({}))?["export"].clone();
+    check(
+        state["profile"].is_null(),
+        &format!("the dialog is back to no profile ({state})"),
+    )?;
+    client.call("ui.click", json!({ "id": "export.close" }))?;
+
     if let Some(file) = was_file {
         for index in 0..photos {
             client.execute("library.select", json!({ "index": index }))?;
@@ -6939,12 +6950,19 @@ fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>
     export_with(client, folder, json!({ "size": size }))
 }
 
-/// [`export_once`] with `export.start`'s parameters.
+/// [`export_once`] with `export.start`'s parameters. The template is
+/// `{original}` unless `start` names one, so the file lands directly in
+/// `folder` whatever the dialog remembers from earlier steps (#298).
 fn export_with(
     client: &mut Client,
     folder: &Path,
-    start: Value,
+    mut start: Value,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
+    if let Some(choices) = start.as_object_mut() {
+        choices
+            .entry("template")
+            .or_insert_with(|| json!("{original}"));
+    }
     fs::create_dir_all(folder)?;
     client.execute("export.open", json!({}))?;
     client.execute(
@@ -8735,7 +8753,8 @@ fn relink(
 }
 
 /// `--only offline`, `relink`, `presets-help`, `nef`, `tiers` or
-/// `export-profiles`: that step alone.
+/// `export-profiles`: that step alone (`export-profiles` then the NEF step,
+/// whose exports follow it in the full demo).
 fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -8754,6 +8773,9 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
             &dir.join("export-profiles"),
             &dir.join("presets"),
         )?;
+        // As in the full demo: the NEF step's exports follow, and must not
+        // inherit the profile's template.
+        nikon_nef(&mut client, &dir.join("nef"), folder)?;
     } else if step == "presets-help" {
         // The preset imports and the Help menu (#175, #255), without
         // Develop's renders and exports.

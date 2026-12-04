@@ -75,7 +75,7 @@ Commands:
       camera's Info note and develop, and a Validated CR2's;
       --only export-profiles runs only the export profiles step (#298): a
       saved profile, a {YYYY}/{MM}/{date}-{original} template and
-      File > Export with.
+      File > Export with, then the NEF step, whose exports follow it.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
              [--source BASE]...
       Check every camera in the RAW corpus (#275): the CC0 files listed in
