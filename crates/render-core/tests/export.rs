@@ -775,6 +775,57 @@ fn templates_make_subfolders_and_number_within_them() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// Folders whose names differ only in case (`x/Trip` and `y/trip`) give
+/// `{folder}/{original}` names that are one file on a case-insensitive
+/// volume such as APFS: Overwrite and Skip still keep both photos, as two
+/// files (case-sensitive) or a numbered one, and never report the batch's
+/// own file as skipped (#298).
+#[test]
+fn names_differing_only_in_case_never_lose_a_photo() {
+    let Some(fixture) = fixture(PEF) else { return };
+    let work = scratch("case-names");
+    let mut sources = Vec::new();
+    for (parent, name) in [("x", "Trip"), ("y", "trip")] {
+        let folder = work.join("in").join(parent).join(name);
+        std::fs::create_dir_all(&folder).expect("source folder");
+        let source = folder.join("P.PEF");
+        if std::fs::hard_link(&fixture, &source).is_err() {
+            std::fs::copy(&fixture, &source).expect("copy");
+        }
+        sources.push(source);
+    }
+    let never = AtomicBool::new(false);
+    for policy in [OverwritePolicy::Overwrite, OverwritePolicy::Skip] {
+        let folder = work.join(format!("out-{policy:?}"));
+        std::fs::create_dir_all(&folder).expect("destination");
+        let base = batch(&fixture, 0, &folder, policy);
+        let named = ExportBatch {
+            jobs: sources
+                .iter()
+                .map(|source| ExportJob {
+                    source: source.clone(),
+                    edits: edits(0.0),
+                    descriptive: None,
+                    keywords: None,
+                    naming: None,
+                })
+                .collect(),
+            template: FilenameTemplate::new("{folder}/{original}").expect("valid"),
+            ..base
+        };
+        let summary = run_batch(&named, &never, |_| {});
+        assert_eq!(summary.written(), 2, "{policy:?}: {:?}", summary.outcomes);
+        assert_eq!(summary.skipped(), 0, "{policy:?}: {:?}", summary.outcomes);
+        let files = tree(&folder);
+        assert_eq!(files.len(), 2, "{policy:?}: {files:?}");
+        assert!(
+            files == ["Trip/P.jpg", "trip/P.jpg"] || files == ["Trip/P-2.jpg", "Trip/P.jpg"],
+            "{policy:?}: {files:?}"
+        );
+    }
+    std::fs::remove_dir_all(work).ok();
+}
+
 /// Without the catalog's facts the capture tokens read the file's EXIF;
 /// `{camera}` and `{profile}` work in folder names; and a path longer than
 /// the system allows fails that photo rather than being written elsewhere.

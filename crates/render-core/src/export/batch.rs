@@ -2,7 +2,6 @@
 //! bounded number of strip workers, so a batch holds one photo's mosaic at a
 //! time.
 
-use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +10,7 @@ use image_domain::EditParameters;
 use photo_metadata::{Descriptive, ExportKeywords};
 
 use super::naming::{FilenameTemplate, MAX_PATH_BYTES, NamingFacts, OverwritePolicy, RelativePath};
-use super::write::Placed;
+use super::write::{Placed, Taken};
 use super::{ExportError, ExportOptions, Exported, export_reserving};
 use crate::render::RenderControl;
 
@@ -152,7 +151,7 @@ pub fn run_batch(
 ) -> BatchSummary {
     let total = batch.jobs.len();
     let mut summary = BatchSummary::default();
-    let mut taken = HashSet::new();
+    let mut taken = Taken::default();
     let control = RenderControl {
         workers: batch.workers,
         cancel: Some(cancel),
@@ -209,7 +208,7 @@ pub fn run_batch(
                 Ok(exported) => {
                     let outcome = match &exported.placed {
                         Placed::Written(path) => {
-                            taken.insert(path.clone());
+                            taken.insert(path);
                             ExportOutcome::Written(path.clone())
                         }
                         Placed::Skipped(path) => ExportOutcome::Skipped(path.clone()),

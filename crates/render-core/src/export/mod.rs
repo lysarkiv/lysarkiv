@@ -238,7 +238,7 @@ pub(crate) fn export_reserving(
     options: &ExportOptions,
     destination: &Path,
     policy: OverwritePolicy,
-    taken: &std::collections::HashSet<PathBuf>,
+    taken: &write::Taken,
     control: &RenderControl<'_>,
 ) -> Result<Exported, ExportError> {
     options.validate()?;

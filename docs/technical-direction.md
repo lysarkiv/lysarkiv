@@ -6250,7 +6250,11 @@ camera-local time with no zone conversion, else the file's mtime in local
 time through `localtime_r`; the catalog's camera `model`), and
 `ExportBatch.profile` names the profile. `run_batch` creates subfolders
 under the destination as needed and applies the overwrite policy to the
-full path. The CLI's `pwl export --name` takes the same templates.
+full path. A batch never replaces or skips against its own output, even
+under another name for the same file (`Trip/P.jpg` and `trip/P.jpg` on
+case-insensitive APFS): it keeps each written file's device and inode and
+numbers around a match. The CLI's `pwl export --name` takes the same
+templates.
 
 The desktop app's export profiles (`apps/desktop/src/export/profiles.rs`)
 are app-wide: `Export Profiles.json` in the per-user data folder (next to
@@ -6261,8 +6265,7 @@ a long edge in pixels or `"original"`)
 written atomically with sorted keys. Unknown keys and entries this version
 cannot read are kept on save; a newer version or a file that does not parse
 is used read-only and never written. The catalog's `.export-settings` gains
-`template=` (an old `suffix=-web` reads as `{original}-web`) and `profile=`,
-the profile the dialog last exported with. File ▸ Export with ▸ *profile*
+`template=` (an old `suffix=-web` reads as `{original}-web`) and `profile=`, the profile the dialog last exported with. File ▸ Export with ▸ *profile*
 (`export.with_profile`) exports at once when the profile's folder is ready
 and opens the dialog otherwise; it never changes the remembered settings.
 
