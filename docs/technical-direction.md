@@ -6837,9 +6837,9 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    dialog; with `Web` removed, Export with opens the dialog with the
    profile chosen and the missing-folder note
    (`04-export-with-missing-folder.png`), and its Export creates it (#298).
-   It leaves the dialog with no profile; every later export through the
-   dialog passes `template: "{original}"` unless it names one, so none
-   inherits the profile's subfolders. `--only export-profiles` runs this
+   The dialog then remembers the profile and its template, so every later
+   export through the dialog passes `template: "{original}"` unless it
+   names one, and none inherits the profile's subfolders. `--only export-profiles` runs this
    part and the NEF step after it;
 6. with two or more photos, returns to the grid and compares the first
    photo with the next (`library.compare`, the Library's Compare view,

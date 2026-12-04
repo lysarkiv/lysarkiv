@@ -3442,16 +3442,8 @@ fn export_profiles(client: &mut Client, dir: &Path, presets: &Path) -> Result<()
     let written = exported(client, "the dialog's Export")?;
     check_written(&written, "the dialog's Export")?;
 
-    // The steps after this one export with the dialog: no profile, and
-    // the plain name they expect.
-    client.execute("export.open", json!({}))?;
-    client.execute("export.profile.choose", json!({}))?;
-    let state = client.call("ui.inspect", json!({}))?["export"].clone();
-    check(
-        state["profile"].is_null(),
-        &format!("the dialog is back to no profile ({state})"),
-    )?;
-    client.call("ui.click", json!({ "id": "export.close" }))?;
+    // The dialog now remembers "Web & sharing" and its template; the later
+    // steps' exports name their own (`export_with`).
 
     if let Some(file) = was_file {
         for index in 0..photos {
