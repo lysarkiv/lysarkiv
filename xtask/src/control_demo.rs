@@ -3522,8 +3522,9 @@ fn export_profiles(client: &mut Client, dir: &Path, presets: &Path) -> Result<()
     let written = exported(client, "the dialog's Export")?;
     check_written(&written, "the dialog's Export")?;
 
-    // The dialog now remembers "Web & sharing" and its template; the later
-    // steps' exports name their own (`export_with`).
+    // The dialog now remembers "Web & sharing", its template and its
+    // sharpening (#300); the later steps' exports name their own
+    // (`export_with`).
 
     if let Some(file) = was_file {
         for index in 0..photos {
@@ -7024,7 +7025,9 @@ fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>
 
 /// [`export_once`] with `export.start`'s parameters. The template is
 /// `{original}` unless `start` names one, so the file lands directly in
-/// `folder` whatever the dialog remembers from earlier steps (#298).
+/// `folder` whatever the dialog remembers from earlier steps (#298), and
+/// output sharpening is off unless `start` names a `sharpen` choice, so
+/// the pixels are the render's (#300).
 fn export_with(
     client: &mut Client,
     folder: &Path,
@@ -7034,6 +7037,9 @@ fn export_with(
         choices
             .entry("template")
             .or_insert_with(|| json!("{original}"));
+        if !choices.keys().any(|key| key.starts_with("sharpen")) {
+            choices.insert("sharpen".to_owned(), json!("off"));
+        }
     }
     fs::create_dir_all(folder)?;
     client.execute("export.open", json!({}))?;
@@ -8846,7 +8852,7 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
             &dir.join("presets"),
         )?;
         // As in the full demo: the NEF step's exports follow, and must not
-        // inherit the profile's template.
+        // inherit the profile's template or sharpening.
         nikon_nef(&mut client, &dir.join("nef"), folder)?;
     } else if step == "presets-help" {
         // The preset imports and the Help menu (#175, #255), without
