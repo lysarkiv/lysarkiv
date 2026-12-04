@@ -2794,8 +2794,10 @@ under process 14 because they would apply on top.
   (0.47 s against 0.65 s here), so process 14 and earlier run main's code.
   `inspect` reads the proxy too. Strips, non-`LONG` tables and frames
   with a linearization table or interleave factors (which rawler applies
-  after decoding) are not proxied; the last two are no longer taken as
-  JPEG XL frames at all. On the 15 Pro: a scene-linear open 1.05 →
+  after decoding) are not proxied. Such an XYB frame is no longer taken
+  as a JPEG XL frame at all (#290's decode would have misplaced it); a
+  lossless one still is, never decoded again, and keeps process 15's gain
+  map and embedded profile. On the 15 Pro: a scene-linear open 1.05 →
   0.48 s and about 690 → 585 MB peak; a 256–2048 px render 1.33–1.43 →
   0.78–0.88 s and 876–890 → 732–772 MB; the Develop view's first draft
   1.17–1.19 → 0.63 s and 979–984 → 880–899 MB; `inspect` 0.48 →

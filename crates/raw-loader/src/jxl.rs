@@ -166,15 +166,12 @@ impl JpegXlFrame {
             return None;
         }
         // `rawler` maps decoded samples through a linearization table and
-        // de-interleaves them after decoding; tiles here are placed as
-        // decoded, so such a frame is left to `rawler`.
-        if ifd.entry(LINEARIZATION_TABLE).is_some()
+        // de-interleaves them after decoding, which a decode here (placing
+        // tiles as decoded) would not.
+        let mapped_after_decoding = ifd.entry(LINEARIZATION_TABLE).is_some()
             || [ROW_INTERLEAVE_FACTOR, COLUMN_INTERLEAVE_FACTOR]
                 .into_iter()
-                .any(|tag| int(tag).is_some_and(|factor| factor != 1))
-        {
-            return None;
-        }
+                .any(|tag| int(tag).is_some_and(|factor| factor != 1));
         let width = usize::try_from(int(IMAGE_WIDTH)?).ok()?;
         let height = usize::try_from(int(IMAGE_LENGTH)?).ok()?;
         if width == 0 || height == 0 {
@@ -201,6 +198,13 @@ impl JpegXlFrame {
             return None;
         }
         let xyb = if metadata.xyb_encoded {
+            // An XYB frame `rawler` maps after decoding cannot be decoded
+            // again here, so its samples stay tone-mapped and it is left to
+            // `rawler`. A lossless one is never decoded again: `rawler`'s
+            // decode is final and the frame is kept.
+            if mapped_after_decoding {
+                return None;
+            }
             let opsin = &metadata.opsin_inverse_matrix;
             Some(Xyb {
                 opsin_bias: opsin.opsin_bias,
@@ -1023,10 +1027,11 @@ mod tests {
         });
     }
 
-    /// A frame whose samples `rawler` linearizes or de-interleaves after
-    /// decoding is left to `rawler`.
+    /// An XYB frame whose samples `rawler` linearizes or de-interleaves
+    /// after decoding is left to `rawler`; a lossless one is kept, as it is
+    /// never decoded again (nor proxied).
     #[test]
-    fn a_linearized_or_interleaved_frame_is_left_to_rawler() {
+    fn a_linearized_or_interleaved_xyb_frame_is_left_to_rawler() {
         let shorts = |values: &[u16]| -> Vec<u8> {
             values
                 .iter()
@@ -1039,8 +1044,15 @@ mod tests {
             (COLUMN_INTERLEAVE_FACTOR, 3, 1, shorts(&[2])),
         ] {
             let mut dng = JpegXlLinearRawDng::tiles();
-            dng.extra_fields.push(field);
+            dng.extra_fields.push(field.clone());
             assert!(JpegXlFrame::read(&dng.to_bytes(), None, None).is_none());
+
+            let mut dng = JpegXlLinearRawDng::lossless_tiles();
+            dng.extra_fields.push(field);
+            let file = dng.to_bytes();
+            let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+            assert!(!frame.redecodes());
+            assert!(frame.proxy(&file).is_none());
         }
         let mut dng = JpegXlLinearRawDng::tiles();
         dng.extra_fields

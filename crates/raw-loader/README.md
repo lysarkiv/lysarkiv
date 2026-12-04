@@ -201,9 +201,12 @@ sample for sample against rawler's decode on the fixtures and the 15 Pro).
 A tone-mapped open (process 14 and earlier, and `decode`) is left to
 rawler, which is faster at it. `inspect` reads the proxy too, so a library
 scan no longer decodes the tiles. Only tiled frames with `LONG` tables are
-proxied; strips keep rawler's decode. A frame with a linearization table
-or interleave factors, which rawler applies after decoding, is not taken as
-a JPEG XL frame at all and keeps rawler's decode under every process.
+proxied; strips keep rawler's decode. An XYB frame with a linearization
+table or interleave factors, which rawler applies after decoding, is not
+taken as a JPEG XL frame at all, so its samples stay rawler's tone-mapped
+ones and its DNG rendering never applies. A lossless frame with them stays
+one: it is never decoded again nor proxied, and process 15 gives it its
+gain map and embedded profile as before.
 
 - Samples are quantised to the frame's u16 white level, rounded and
   clamped: a negative (an out-of-gamut lossy sample) is 0 and nothing

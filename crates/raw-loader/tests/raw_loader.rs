@@ -1462,6 +1462,57 @@ fn a_lossless_jpeg_xl_frame_takes_the_dng_rendering_from_process_fifteen() {
     assert!(source.develops_as(DevelopOptions::for_process(ProcessVersion::V14)));
 }
 
+/// A lossless JPEG XL frame that `rawler` linearizes or de-interleaves
+/// after decoding (#296) is still a JPEG XL frame: it is never decoded
+/// again (nor proxied), so `rawler`'s decode is final under every process,
+/// and process 15 still lifts process 14's exclusion of its gain map and
+/// embedded profile.
+#[test]
+fn a_mapped_lossless_jpeg_xl_frame_keeps_its_dng_rendering() {
+    use raw_loader::JpegXlDecoding;
+    use raw_loader::samples::JpegXlLinearRawDng;
+
+    let shorts = |values: &[u16]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let linearized = vec![(0xc618, 3, 2, shorts(&[0, 65535]))];
+    let interleaved = vec![(0xc71f, 3, 1, shorts(&[2])), (0xcd43, 3, 1, shorts(&[2]))];
+    for (name, fields) in [("linearized", linearized), ("interleaved", interleaved)] {
+        let mut dng = JpegXlLinearRawDng::lossless_tiles();
+        dng.extra_fields = proraw_rendering();
+        dng.extra_fields.extend(fields);
+        let path = temp_path("jpeg-xl", &format!("{name}.dng"));
+        fs::write(&path, dng.to_bytes()).expect("write");
+        let camera = RawDecoder.decode(&path).expect("decodes");
+        let linear = RawDecoder
+            .decode_as(&path, JpegXlDecoding::Linear, None)
+            .expect("decodes");
+        fs::remove_file(&path).expect("cleanup");
+        assert_eq!(camera.jpeg_xl_decoding(), Some(JpegXlDecoding::ToneMapped));
+        assert!(!camera.jpeg_xl_decoding_changes_samples(), "{name}");
+        assert_eq!(linear.jpeg_xl_decoding(), Some(JpegXlDecoding::Linear));
+        let develop = |camera: &raw_loader::CameraRaw| {
+            RawDeveloper
+                .develop_for_process(camera, ProcessVersion::V14)
+                .expect("develops")
+        };
+        assert!(
+            develop(&linear).pixels() == develop(&camera).pixels(),
+            "{name}: decoded again"
+        );
+        let fourteen =
+            MosaicSource::for_process(camera.clone(), ProcessVersion::V14).expect("source");
+        assert!(!fourteen.applies_gain_table_map(), "{name}");
+        assert!(fourteen.metadata().embedded_profile.is_none(), "{name}");
+        let fifteen = MosaicSource::for_process(camera, ProcessVersion::V15).expect("source");
+        assert!(fifteen.applies_gain_table_map(), "{name}");
+        assert!(fifteen.metadata().embedded_profile.is_some(), "{name}");
+    }
+}
+
 /// A little-endian TIFF whose IFD0 holds `Make`, `Model` and an RGB
 /// `PhotometricInterpretation`: the shape of a Nikon Scan NEF.
 fn rgb_tiff(make: &str, model: &str) -> Vec<u8> {
