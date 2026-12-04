@@ -295,6 +295,9 @@ pub struct JpegXlLinearRawDng {
     pub tile_width: u32,
     pub tile_height: u32,
     pub tiles: Vec<Vec<u8>>,
+    /// Strips of `tile_height` rows (`tile_width` must be the frame's
+    /// width) rather than tiles.
+    pub strips: bool,
     /// Further IFD0 fields: tag, TIFF type, count and value bytes
     /// (little-endian), e.g. a `ProfileGainTableMap` or a
     /// `ProfileToneCurve`.
@@ -315,6 +318,7 @@ impl JpegXlLinearRawDng {
             tile_width: JPEG_XL_TILE,
             tile_height: JPEG_XL_TILE,
             tiles: JPEG_XL_TILES.iter().map(|tile| tile.to_vec()).collect(),
+            strips: false,
             extra_fields: Vec::new(),
         }
     }
@@ -344,6 +348,25 @@ impl JpegXlLinearRawDng {
             tile_width: 16,
             tile_height: 16,
             tiles: vec![JPEG_XL_SRGB_LOSSLESS.to_vec()],
+            strips: false,
+            extra_fields: Vec::new(),
+        }
+    }
+
+    /// A 128×128 frame in two strips of 64 rows: [`JPEG_XL_TILES`]' first
+    /// tile, which covers the whole frame, then [`JPEG_XL_STRIP_HALF`],
+    /// one strip's size. Hostile: the first strip's codestream would write
+    /// over the second's rows.
+    pub fn overlapping_strips() -> Self {
+        let mut dng = Self::tiles().dng;
+        dng.width = JPEG_XL_TILE;
+        dng.height = JPEG_XL_TILE;
+        Self {
+            dng,
+            tile_width: JPEG_XL_TILE,
+            tile_height: JPEG_XL_TILE / 2,
+            tiles: vec![JPEG_XL_TILES[0].to_vec(), JPEG_XL_STRIP_HALF.to_vec()],
+            strips: true,
             extra_fields: Vec::new(),
         }
     }
@@ -359,16 +382,27 @@ impl JpegXlLinearRawDng {
         assert_eq!(self.tiles.len(), count as usize, "tile count");
         let mut fields = self.dng.fields(16, 1);
         let lengths: Vec<u32> = self.tiles.iter().map(|tile| tile.len() as u32).collect();
-        fields.extend([
-            (0x0103, SHORT, 1, shorts(&[52546])),
-            (0x0142, LONG, 1, longs(&[self.tile_width])),
-            (0x0143, LONG, 1, longs(&[self.tile_height])),
-            (0x0144, LONG, count, longs(&vec![0; count as usize])),
-            (0x0145, LONG, count, longs(&lengths)),
-        ]);
+        fields.push((0x0103, SHORT, 1, shorts(&[52546])));
+        let offsets = if self.strips {
+            assert_eq!(self.tile_width, self.dng.width, "strip width");
+            fields.extend([
+                (0x0111, LONG, count, longs(&vec![0; count as usize])),
+                (0x0116, LONG, 1, longs(&[self.tile_height])),
+                (0x0117, LONG, count, longs(&lengths)),
+            ]);
+            0x0111
+        } else {
+            fields.extend([
+                (0x0142, LONG, 1, longs(&[self.tile_width])),
+                (0x0143, LONG, 1, longs(&[self.tile_height])),
+                (0x0144, LONG, count, longs(&vec![0; count as usize])),
+                (0x0145, LONG, count, longs(&lengths)),
+            ]);
+            0x0144
+        };
         fields.extend(self.extra_fields.iter().cloned());
         let chunks: Vec<&[u8]> = self.tiles.iter().map(Vec::as_slice).collect();
-        write_tiff(fields, 0x0144, &chunks)
+        write_tiff(fields, offsets, &chunks)
     }
 }
 
@@ -396,6 +430,10 @@ pub const JPEG_XL_LOSSLESS_TILES: [&[u8]; 4] = [
     include_bytes!("../fixtures/jpeg-xl/lossless-tile-2.jxl"),
     include_bytes!("../fixtures/jpeg-xl/lossless-tile-3.jxl"),
 ];
+
+/// A 128×64 codestream encoded as [`JPEG_XL_TILES`]: the top 64 rows of
+/// the first tile's PPM, for [`JpegXlLinearRawDng::overlapping_strips`].
+pub const JPEG_XL_STRIP_HALF: &[u8] = include_bytes!("../fixtures/jpeg-xl/strip-half.jxl");
 
 /// The codestream of [`JpegXlLinearRawDng::srgb_lossless`]: a 16×16
 /// lossless tile with an sRGB header.

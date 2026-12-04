@@ -475,8 +475,11 @@ impl JpegXlFrame {
         // A codestream fills its tile exactly, as `rawler`'s decode asserts
         // row by row: a smaller one would leave part of the frame unwritten
         // (black, through the proxy) and a larger one would write into its
-        // neighbours. A strip may stop at the frame's last row.
-        let last_strip = !self.tiled && tile_height == self.height.saturating_sub(tile.y);
+        // neighbours. The last strip (and only it) may stop at the frame's
+        // last row.
+        let last_strip = !self.tiled
+            && tile.y + self.tile_height >= self.height
+            && tile_height == self.height.saturating_sub(tile.y);
         if tile_width != self.tile_width || (tile_height != self.tile_height && !last_strip) {
             return Err(DevelopError::Development(format!(
                 "a JPEG XL codestream is {tile_width}x{tile_height}, not its tile's {}x{}",
@@ -1098,6 +1101,24 @@ mod tests {
                 assert!(error.to_string().contains("128x128"), "{name}: {error}");
             });
         }
+    }
+
+    /// Only the last strip may be shorter than a strip: a first strip
+    /// whose codestream covers the whole frame (and so the second strip's
+    /// rows) fails the decode.
+    #[test]
+    fn a_strip_codestream_over_its_neighbours_fails() {
+        let file = JpegXlLinearRawDng::overlapping_strips().to_bytes();
+        let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+        assert!(!frame.tiled);
+        assert!(frame.redecodes());
+        at_path("overlapping", &file, |path| {
+            let error = RawDecoder
+                .decode_as(path, JpegXlDecoding::Linear, None)
+                .err()
+                .expect("overlapping strips decode");
+            assert!(error.to_string().contains("128x128"), "{error}");
+        });
     }
 
     /// A pixel mapped within its segment ([`tone_mapped_segment`]) is

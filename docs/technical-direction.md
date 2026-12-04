@@ -2798,8 +2798,9 @@ under process 14 because they would apply on top.
   as a JPEG XL frame at all (#290's decode would have misplaced it); a
   lossless one still is, never decoded again, and keeps process 15's gain
   map and embedded profile. A codestream that does not fill its tile
-  exactly fails the decode, as rawler's does, rather than leaving the
-  proxy's zeros. On the 15 Pro: a scene-linear open 1.05 →
+  exactly (only the last strip may be short) fails the decode, as
+  rawler's does, rather than leaving the proxy's zeros or writing over a
+  neighbour's rows. On the 15 Pro: a scene-linear open 1.05 →
   0.48 s and about 690 → 585 MB peak; a 256–2048 px render 1.33–1.43 →
   0.78–0.88 s and 876–890 → 732–772 MB; the Develop view's first draft
   1.17–1.19 → 0.63 s and 979–984 → 880–899 MB; `inspect` 0.48 →
