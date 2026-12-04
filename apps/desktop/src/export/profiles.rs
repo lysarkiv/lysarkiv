@@ -30,9 +30,10 @@
 //! output sharpening (#300): `for` is `"off"` or `"screen"` and `level` is
 //! `"low"`, `"standard"`, `"high"` or `"custom"`, which adds `amount`
 //! (0–150 %), `radius` (0.3–2.0 output pixels) and `threshold` (0–20
-//! levels); a profile without it does not sharpen. Keys this version
-//! does not know are kept when the file is written again, as are entries
-//! it cannot read. A file from a newer version, or one that cannot be
+//! levels); a profile without it does not sharpen, and one with another
+//! key, level or value in it cannot be read. Keys this version does not
+//! know are kept when the file is written again, as are entries it cannot
+//! read. A file from a newer version, or one that cannot be
 //! read, is used as far as it can be but never rewritten.
 
 use std::path::{Path, PathBuf};
@@ -374,20 +375,24 @@ fn write_entry(profile: &Profile) -> Map<String, Value> {
     entry.insert("metadata".to_owned(), json!(settings.metadata));
     entry.insert("strip_gps".to_owned(), json!(settings.strip_gps));
     entry.insert("keywords".to_owned(), json!(settings.keywords.as_str()));
-    let mut sharpen = match entry.remove("sharpen") {
-        Some(Value::Object(sharpen)) => sharpen,
-        _ => Map::new(),
-    };
-    write_sharpening(&mut sharpen, settings.sharpening);
-    entry.insert("sharpen".to_owned(), Value::Object(sharpen));
+    entry.insert("sharpen".to_owned(), write_sharpening(settings.sharpening));
     entry
 }
 
+/// The `sharpen` object's keys this version knows.
+const SHARPEN_KEYS: [&str; 5] = ["for", "level", "amount", "radius", "threshold"];
+
 /// `{"for": "screen", "level": "custom", "amount": 80, "radius": 0.8,
-/// "threshold": 3}`; a level or value this version does not know makes it
-/// unreadable rather than sharpen differently.
+/// "threshold": 3}`; a key, level or value this version does not know
+/// makes it unreadable rather than sharpen differently.
 fn read_sharpening(value: &Value) -> Option<OutputSharpening> {
     let object = value.as_object()?;
+    if object
+        .keys()
+        .any(|key| !SHARPEN_KEYS.contains(&key.as_str()))
+    {
+        return None;
+    }
     let target = match object.get("for") {
         Some(target) => SharpenFor::parse(target.as_str()?)?,
         None => SharpenFor::Off,
@@ -407,20 +412,18 @@ fn read_sharpening(value: &Value) -> Option<OutputSharpening> {
     Some(OutputSharpening { target, level })
 }
 
-/// Writes `sharpening` into the entry's `sharpen` object, keeping keys this
-/// version does not know.
-fn write_sharpening(object: &mut Map<String, Value>, sharpening: OutputSharpening) {
+/// The entry's `sharpen` object. A profile read has only keys this
+/// version knows there, so it is written whole.
+fn write_sharpening(sharpening: OutputSharpening) -> Value {
+    let mut object = Map::new();
     object.insert("for".to_owned(), json!(sharpening.target.as_str()));
     object.insert("level".to_owned(), json!(sharpening.level.as_str()));
     if let SharpenLevel::Custom(params) = sharpening.level {
         object.insert("amount".to_owned(), json!(params.amount()));
         object.insert("radius".to_owned(), json!(params.radius()));
         object.insert("threshold".to_owned(), json!(params.threshold()));
-    } else {
-        for key in ["amount", "radius", "threshold"] {
-            object.remove(key);
-        }
     }
+    Value::Object(object)
 }
 
 /// `~/Pictures/Web` in the home folder.
@@ -563,17 +566,19 @@ mod tests {
     }
 
     #[test]
-    fn sharpening_round_trips_with_custom_values_and_an_unknown_level() {
+    fn sharpening_round_trips_with_custom_values_and_unknown_levels_or_keys() {
         let text = r#"{
             "version": 1,
             "profiles": [
                 {"name": "Custom", "sharpen": {"for": "screen", "level": "custom",
-                 "amount": 80, "radius": 0.8, "threshold": 3, "mask": "edges"}},
+                 "amount": 80, "radius": 0.8, "threshold": 3}},
                 {"name": "High", "sharpen": {"for": "screen", "level": "high"}},
                 {"name": "Future", "sharpen": {"for": "screen", "level": "ultra"}},
                 {"name": "Print", "sharpen": {"for": "matte", "level": "low"}},
                 {"name": "Wild", "sharpen": {"for": "screen", "level": "custom",
-                 "amount": 400, "radius": 0.8, "threshold": 3}}
+                 "amount": 400, "radius": 0.8, "threshold": 3}},
+                {"name": "Masked", "sharpen": {"for": "screen", "level": "standard",
+                 "mask": "edges"}}
             ]
         }"#;
         let mut profiles = Profiles::parse(text);
@@ -588,7 +593,7 @@ mod tests {
             OutputSharpening::screen(SharpenLevel::High)
         );
         let warnings = profiles.warnings().join("\n");
-        for name in ["Future", "Print", "Wild"] {
+        for name in ["Future", "Print", "Wild", "Masked"] {
             assert!(
                 warnings.contains(&format!("“{name}”: its sharpening")),
                 "{warnings}"
@@ -611,12 +616,18 @@ mod tests {
         assert_eq!(
             json["profiles"][0]["sharpen"],
             json!({"for": "screen", "level": "custom", "amount": 80, "radius": 0.8,
-                   "threshold": 3, "mask": "edges"})
+                   "threshold": 3})
         );
         assert_eq!(
             json["profiles"][2]["sharpen"],
             json!({"for": "screen", "level": "ultra"}),
             "an unknown level is kept as it was"
+        );
+        assert_eq!(
+            json["profiles"][5],
+            json!({"name": "Masked", "sharpen": {"for": "screen", "level": "standard",
+                   "mask": "edges"}}),
+            "an unknown key in it too: it could change the output"
         );
 
         let mut high = profiles.list()[0].settings.clone();
@@ -625,7 +636,7 @@ mod tests {
         let json: Value = serde_json::from_str(&profiles.to_text()).expect("JSON");
         assert_eq!(
             json["profiles"][0]["sharpen"],
-            json!({"for": "screen", "level": "high", "mask": "edges"}),
+            json!({"for": "screen", "level": "high"}),
             "Custom's values go with it"
         );
     }

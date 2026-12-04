@@ -6302,8 +6302,8 @@ Amount 0–150 %, Radius 0.3–2.0 output pixels (in tenths) and Threshold
 Nothing about develop changes, so there is no process version change.
 Profiles store it as `"sharpen": {"for": "screen", "level": "standard"}`,
 Custom adding `"amount"`, `"radius"` and `"threshold"`; a profile without
-it does not sharpen, and an unknown `for`, level or value makes the entry
-unreadable, so it is kept as it is (`VERSION` stays 1). `.export-settings`
+it does not sharpen, and an unknown `for`, level, value or key inside
+`sharpen` makes the entry unreadable, so it is kept as it is (`VERSION` stays 1). `.export-settings`
 gains `sharpen=`, `sharpen_level=` and, for Custom, `sharpen_amount=`,
 `sharpen_radius=` and `sharpen_threshold=` (an unknown level reads as
 Standard). The dialog's line under the profile sums the chosen profile
