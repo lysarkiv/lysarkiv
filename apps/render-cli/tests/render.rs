@@ -334,6 +334,51 @@ fn cli_export_writes_the_render_as_a_jpeg() {
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
 
+/// `pwl export --name` takes the template tokens (#298): subfolders by the
+/// EXIF capture date, made as needed, and a traversal is a usage error.
+#[test]
+fn cli_export_names_files_with_tokens() {
+    let Some(path) = fixture(PEF) else { return };
+    let output_dir =
+        std::env::temp_dir().join(format!("pwl-export-cli-tokens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&output_dir);
+    let capture = photo_workflow_render_cli::export::NamingFacts::read(&path)
+        .capture_time
+        .expect("the K10D fixture has a capture time");
+    let digits: String = capture.chars().filter(char::is_ascii_digit).collect();
+    let (year, month, date) = (&digits[..4], &digits[4..6], &digits[..8]);
+    let export = |name: &str, to: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pwl"))
+            .arg("export")
+            .arg(&path)
+            .args(["--size", "64", "--name", name, "-d"])
+            .arg(output_dir.join(to))
+            .output()
+            .expect("pwl runs")
+    };
+    let exported = export("{YYYY}/{YYYY}-{MM}/{date}-{original}", "out");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let jpeg = output_dir.join(format!(
+        "out/{year}/{year}-{month}/{date}-pentax-k10d-iso100.jpg"
+    ));
+    assert!(jpeg.is_file(), "{} is written", jpeg.display());
+    for traversal in ["../{original}", "/tmp/{original}", "{nope}"] {
+        let rejected = export(traversal, "rejected");
+        assert_eq!(rejected.status.code(), Some(2), "{traversal}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("--name"),
+            "{traversal}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+    }
+    assert!(!output_dir.join("rejected").exists());
+    std::fs::remove_dir_all(&output_dir).expect("cleanup");
+}
+
 #[test]
 fn cli_mask_darkens_the_top_and_leaves_the_bottom() {
     let Some(path) = fixture(PEF) else { return };

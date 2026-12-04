@@ -9,6 +9,12 @@
 //! through a temporary file, so a cancelled photo leaves nothing behind.
 //! The dialog's choices are remembered in a small text file next to the
 //! catalog.
+//!
+//! The file name is a template with tokens and `/` for subfolders (#298;
+//! see `render_core::export::naming`), and [`profiles`] are named sets of
+//! the dialog's choices, app-wide. File ▸ Export with ▸ *profile* exports
+//! with one at once, or opens the dialog when its folder cannot be used
+//! as it is.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -21,18 +27,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+pub mod profiles;
+
 use catalog_sqlite::Availability;
 use render_core::export::{
     BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportJob, ExportOptions, ExportOutcome,
-    ExportSize, FilenameTemplate, KeywordExport, OverwritePolicy, run_batch,
+    ExportSize, FilenameTemplate, KeywordExport, NamingFacts, ORIGINAL_TOKEN, OverwritePolicy,
+    run_batch,
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use profiles::{Profile, Profiles};
 
 use crate::library::{LibraryController, picker};
 use crate::{AppWindow, Editor, ExportState, LibraryState};
 
 /// JPEG's own limit on either dimension.
-const MAX_LONG_EDGE: u32 = 65_535;
+pub(crate) const MAX_LONG_EDGE: u32 = 65_535;
 
 /// Strip workers for one export: half the cores, at most four, so the
 /// Develop view keeps most of the machine.
@@ -47,7 +58,8 @@ pub struct ExportSettings {
     pub folder: Option<PathBuf>,
     pub size: ExportSize,
     pub quality: u8,
-    pub suffix: String,
+    /// The file name without `.jpg`, with tokens and `/` for subfolders.
+    pub template: String,
     pub policy: OverwritePolicy,
     /// Embed Exif basics and the descriptive IPTC/XMP fields (#191).
     pub metadata: bool,
@@ -63,7 +75,7 @@ impl Default for ExportSettings {
             folder: None,
             size: ExportSize::LongEdge(2048),
             quality: DEFAULT_QUALITY,
-            suffix: String::new(),
+            template: ORIGINAL_TOKEN.to_owned(),
             policy: OverwritePolicy::default(),
             metadata: true,
             strip_gps: false,
@@ -81,8 +93,10 @@ impl ExportSettings {
     }
 
     /// Reads `key=value` lines; unknown keys and bad values keep defaults.
+    /// A `suffix` saved before #298 reads as `{original}` and the suffix.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let (mut template, mut suffix) = (None, None);
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key.trim() {
                 "folder" if !value.is_empty() => settings.folder = Some(PathBuf::from(value)),
@@ -101,8 +115,14 @@ impl ExportSettings {
                         settings.quality = quality;
                     }
                 }
-                "suffix" if FilenameTemplate::with_suffix(value).is_ok() => {
-                    settings.suffix = value.to_owned();
+                "template" if FilenameTemplate::new(value).is_ok() => {
+                    template = Some(value.to_owned());
+                }
+                // A suffix never held a folder.
+                "suffix" if !value.contains('/') => {
+                    suffix = FilenameTemplate::with_suffix(value)
+                        .ok()
+                        .map(|template| template.as_str().to_owned());
                 }
                 "overwrite" => {
                     if let Some(policy) = OverwritePolicy::parse(value) {
@@ -127,6 +147,9 @@ impl ExportSettings {
                 _ => {}
             }
         }
+        if let Some(template) = template.or(suffix) {
+            settings.template = template;
+        }
         settings
     }
 
@@ -142,7 +165,7 @@ impl ExportSettings {
             }
         }
         let _ = writeln!(text, "quality={}", self.quality);
-        let _ = writeln!(text, "suffix={}", self.suffix);
+        let _ = writeln!(text, "template={}", self.template);
         let _ = writeln!(text, "overwrite={}", self.policy.as_str());
         let _ = writeln!(text, "metadata={}", self.metadata);
         let _ = writeln!(text, "strip_gps={}", self.strip_gps);
@@ -150,20 +173,80 @@ impl ExportSettings {
         text
     }
 
-    fn load(path: Option<&Path>) -> Self {
-        path.and_then(|path| std::fs::read_to_string(path).ok())
-            .map_or_else(Self::default, |text| Self::parse(&text))
+    /// The settings and the profile last exported with.
+    fn load(path: Option<&Path>) -> (Self, Option<String>) {
+        let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
+            return (Self::default(), None);
+        };
+        let profile = text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == "profile")
+            .map(|(_, name)| name.to_owned())
+            .filter(|name| !name.is_empty());
+        (Self::parse(&text), profile)
     }
 
-    fn save(&self, path: Option<&Path>) {
+    fn save(&self, profile: Option<&str>, path: Option<&Path>) {
         let Some(path) = path else { return };
-        if let Err(error) = std::fs::write(path, self.to_text()) {
+        let mut text = self.to_text();
+        if let Some(profile) = profile {
+            let _ = writeln!(text, "profile={profile}");
+        }
+        if let Err(error) = std::fs::write(path, text) {
             eprintln!(
                 "export: could not remember the settings in {}: {error}",
                 path.display()
             );
         }
     }
+}
+
+/// Whether an export can write to a destination folder.
+#[derive(Debug, PartialEq)]
+pub enum FolderCheck {
+    Ready,
+    /// It does not exist; an export creates it.
+    Missing(String),
+    /// It cannot be written to: not a folder, or no permission.
+    Unusable(String),
+}
+
+pub fn check_folder(folder: &Path) -> FolderCheck {
+    let name = folder.file_name().map_or_else(
+        || folder.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    match std::fs::metadata(folder) {
+        Ok(metadata) if !metadata.is_dir() => {
+            FolderCheck::Unusable(format!("“{name}” is not a folder: choose another."))
+        }
+        Ok(_) if !writable(folder) => FolderCheck::Unusable(format!(
+            "The folder “{name}” cannot be written to: choose another."
+        )),
+        Ok(_) => FolderCheck::Ready,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => FolderCheck::Missing(
+            format!("The folder “{name}” is missing: Export creates it, or choose another."),
+        ),
+        Err(error) => FolderCheck::Unusable(format!(
+            "The folder “{name}” cannot be used ({error}): choose another."
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn writable(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
+#[cfg(not(unix))]
+fn writable(folder: &Path) -> bool {
+    std::fs::metadata(folder).is_ok_and(|metadata| !metadata.permissions().readonly())
 }
 
 /// The dialog's Keywords choice for `choice`: 0 with hierarchy, 1 leaves
@@ -208,14 +291,29 @@ struct Running {
     first_failure: Option<String>,
     /// Photos left out because their originals are offline.
     offline: usize,
+    /// The profile it exports with, or "".
+    profile: String,
 }
 
 pub struct ExportController {
     app: slint::Weak<AppWindow>,
     settings_path: Option<PathBuf>,
     settings: ExportSettings,
+    /// The profile chosen when the dialog last exported.
+    remembered_profile: Option<String>,
+    /// The profiles file, without a data folder (tests) none.
+    profiles_path: Option<PathBuf>,
+    profiles: Profiles,
+    /// The dialog's profile.
+    chosen: Option<usize>,
+    /// The last profile action's failure, until the next one.
+    profile_error: Option<String>,
+    /// The dialog's destination.
+    folder: Option<PathBuf>,
     /// The photos the open dialog would export.
     pending: Vec<ExportJob>,
+    /// The first of them's capture time and camera, for the example.
+    example_facts: Option<NamingFacts>,
     running: Option<Running>,
     /// The open dialog's photos left out because they are offline.
     offline: usize,
@@ -228,11 +326,19 @@ pub struct ExportController {
 impl ExportController {
     pub fn new(app: &AppWindow, catalog: Option<&Path>) -> Self {
         let settings_path = catalog.map(ExportSettings::path_for);
+        let (settings, remembered_profile) = ExportSettings::load(settings_path.as_deref());
         Self {
             app: app.as_weak(),
-            settings: ExportSettings::load(settings_path.as_deref()),
+            folder: settings.folder.clone(),
+            settings,
+            remembered_profile,
             settings_path,
+            profiles_path: None,
+            profiles: Profiles::default(),
+            chosen: None,
+            profile_error: None,
             pending: Vec::new(),
+            example_facts: None,
             running: None,
             offline: 0,
             wake_pending: Arc::new(AtomicBool::new(false)),
@@ -258,8 +364,70 @@ impl ExportController {
         self.running.is_some()
     }
 
+    /// Keeps the profiles in the data folder `root` (none: no profiles).
+    pub fn set_profiles_dir(&mut self, root: Option<&Path>) {
+        self.profiles_path = root.map(Profiles::path_in);
+        self.reload_profiles();
+    }
+
+    /// Reads the profiles file again (it may have been edited by hand)
+    /// and shows its profiles in the dialog and File ▸ Export with.
+    pub fn reload_profiles(&mut self) {
+        let chosen = self.chosen_profile().map(|profile| profile.name.clone());
+        self.profiles = self
+            .profiles_path
+            .as_deref()
+            .map(Profiles::load)
+            .unwrap_or_default();
+        for warning in self.profiles.warnings() {
+            eprintln!("export profiles: {warning}");
+        }
+        self.chosen = chosen.and_then(|name| self.profiles.find(&name));
+        self.publish_profiles();
+    }
+
+    fn chosen_profile(&self) -> Option<&Profile> {
+        self.profiles.list().get(self.chosen?)
+    }
+
+    fn publish_profiles(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<ExportState>();
+        let names: Vec<SharedString> = self
+            .profiles
+            .names()
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        let labels: Vec<SharedString> = std::iter::once(SharedString::from("No profile"))
+            .chain(names.iter().cloned())
+            .collect();
+        let unchanged = state.get_profile_names().iter().eq(names.iter().cloned());
+        if !unchanged {
+            state.set_profile_names(ModelRc::new(VecModel::from(names)));
+            state.set_profile_labels(ModelRc::new(VecModel::from(labels)));
+        }
+        state.set_profiles_available(self.profiles_path.is_some());
+        state.set_profiles_read_only(self.profiles.read_only().is_some());
+        state.set_profile_index(self.chosen.map_or(0, |index| index as i32 + 1));
+        let note =
+            self.profile_error
+                .clone()
+                .or_else(|| self.profiles.read_only().map(|why| format!("{why}.")))
+                .or_else(|| {
+                    self.profiles.warnings().first().map(|first| {
+                        format!("{}: {first}; it is kept as it is.", profiles::FILE_NAME)
+                    })
+                })
+                .unwrap_or_default();
+        state.set_profile_note(note.into());
+    }
+
     /// Opens the dialog for `jobs`; `left_out` explains photos that cannot
-    /// be exported (offline, unsupported).
+    /// be exported (offline, unsupported). It starts from the remembered
+    /// choices and the profile last exported with.
     pub fn open(&mut self, jobs: Vec<ExportJob>, left_out: LeftOut) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -269,14 +437,15 @@ impl ExportController {
             return;
         }
         if jobs.is_empty() {
-            let reason = left_out
-                .reason()
-                .unwrap_or_else(|| "no photo is selected".to_owned());
-            state.set_progress_label(format!("Nothing to export: {reason}").into());
-            state.set_status_visible(true);
+            self.nothing_to_export(&left_out);
             return;
         }
         let count = jobs.len();
+        self.example_facts = jobs.first().map(|job| {
+            job.naming
+                .clone()
+                .unwrap_or_else(|| NamingFacts::read(&job.source))
+        });
         self.pending = jobs;
         self.offline = left_out.offline_count();
         state.set_title(
@@ -288,7 +457,36 @@ impl ExportController {
             .into(),
         );
         state.set_note(left_out.note().into());
-        let settings = &self.settings;
+        state.set_naming_profile(0);
+        state.set_profile_name("".into());
+        self.profile_error = None;
+        self.chosen = None;
+        self.reload_profiles();
+        self.chosen = self
+            .remembered_profile
+            .as_deref()
+            .and_then(|name| self.profiles.find(name));
+        self.publish_profiles();
+        let settings = self.settings.clone();
+        self.fill(&settings);
+        state.set_dialog_open(true);
+        self.edited();
+    }
+
+    fn nothing_to_export(&self, left_out: &LeftOut) {
+        let reason = left_out
+            .reason()
+            .unwrap_or_else(|| "no photo is selected".to_owned());
+        self.show_status(false, 0.0, format!("Nothing to export: {reason}"));
+    }
+
+    /// Shows `settings` in the dialog's fields.
+    fn fill(&mut self, settings: &ExportSettings) {
+        self.folder = settings.folder.clone();
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<ExportState>();
         state.set_folder(
             settings
                 .folder
@@ -302,7 +500,7 @@ impl ExportController {
             state.set_long_edge(edge.to_string().into());
         }
         state.set_quality(i32::from(settings.quality));
-        state.set_suffix(settings.suffix.clone().into());
+        state.set_template(settings.template.clone().into());
         state.set_policy(match settings.policy {
             OverwritePolicy::Skip => 0,
             OverwritePolicy::Number => 1,
@@ -311,12 +509,11 @@ impl ExportController {
         state.set_metadata(settings.metadata);
         state.set_strip_gps(settings.strip_gps);
         state.set_keywords_mode(keywords_mode(settings.keywords));
-        state.set_dialog_open(true);
-        self.edited();
     }
 
-    /// The dialog's current choices, or why they cannot be used.
-    fn read_dialog(&self) -> Result<ExportSettings, String> {
+    /// The dialog's fields, or why they cannot be used; the folder is not
+    /// checked.
+    fn dialog_settings(&self) -> Result<ExportSettings, String> {
         let app = self.app.upgrade().ok_or("the window is gone")?;
         let state = app.global::<ExportState>();
         let size = if state.get_size_mode() == 0 {
@@ -332,49 +529,70 @@ impl ExportController {
             ExportSize::LongEdge(edge)
         };
         let quality = u8::try_from(state.get_quality().clamp(1, 100)).unwrap_or(DEFAULT_QUALITY);
-        let suffix = state.get_suffix().to_string();
-        FilenameTemplate::with_suffix(&suffix).map_err(|error| format!("File name: {error}."))?;
+        let template = state.get_template().to_string();
+        FilenameTemplate::new(&template).map_err(|error| format!("File name: {error}."))?;
         let policy = match state.get_policy() {
             0 => OverwritePolicy::Skip,
             2 => OverwritePolicy::Overwrite,
             _ => OverwritePolicy::Number,
         };
-        let folder = self.settings.folder.clone();
-        let settings = ExportSettings {
-            folder,
+        Ok(ExportSettings {
+            folder: self.folder.clone(),
             size,
             quality,
-            suffix,
+            template,
             policy,
             metadata: state.get_metadata(),
             strip_gps: state.get_strip_gps(),
             keywords: keyword_choice(state.get_keywords_mode()),
-        };
-        if settings.folder.is_none() {
-            return Err("Choose a destination folder.".to_owned());
-        }
-        Ok(settings)
+        })
     }
 
-    /// Refreshes the example file name and the reason Export is disabled.
+    /// The dialog's current choices, or why they cannot be used.
+    fn read_dialog(&self) -> Result<ExportSettings, String> {
+        let settings = self.dialog_settings()?;
+        match settings.folder.as_deref().map(check_folder) {
+            None => Err("Choose a destination folder.".to_owned()),
+            Some(FolderCheck::Unusable(problem)) => Err(problem),
+            Some(_) => Ok(settings),
+        }
+    }
+
+    /// Refreshes the example path, the reason Export is disabled, the
+    /// folder's note and whether the fields still match the profile.
     pub fn edited(&mut self) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         let state = app.global::<ExportState>();
-        let suffix = state.get_suffix().to_string();
-        let example = match (FilenameTemplate::with_suffix(&suffix), self.pending.first()) {
-            (Ok(template), Some(job)) => template.file_name(&job.source),
+        let template = FilenameTemplate::new(state.get_template().as_str());
+        let profile = self
+            .chosen_profile()
+            .map(|profile| profile.name.as_str())
+            .unwrap_or_default();
+        let example = match (template, self.pending.first(), &self.example_facts) {
+            (Ok(template), Some(job), Some(facts)) => template
+                .relative_path(&job.source, facts, profile)
+                .to_string(),
             _ => String::new(),
         };
         state.set_example(example.into());
         let problem = self.read_dialog().err().unwrap_or_default();
         state.set_problem(problem.into());
+        let folder_note = match self.folder.as_deref().map(check_folder) {
+            Some(FolderCheck::Missing(note)) => note,
+            _ => String::new(),
+        };
+        state.set_folder_note(folder_note.into());
+        let modified = self
+            .chosen_profile()
+            .is_some_and(|profile| self.dialog_settings().ok().as_ref() != Some(&profile.settings));
+        state.set_profile_modified(modified);
     }
 
     /// The folder the picker should start in.
     pub fn folder(&self) -> Option<PathBuf> {
-        self.settings.folder.clone()
+        self.folder.clone().or_else(|| self.settings.folder.clone())
     }
 
     pub fn set_folder(&mut self, folder: PathBuf) {
@@ -382,12 +600,112 @@ impl ExportController {
             app.global::<ExportState>()
                 .set_folder(folder.display().to_string().into());
         }
-        self.settings.folder = Some(folder);
+        self.folder = Some(folder);
         self.edited();
+    }
+
+    /// Chooses the dialog's profile, `None` for none, and fills the fields
+    /// from it.
+    pub fn choose_profile(&mut self, index: Option<usize>) {
+        self.profile_error = None;
+        self.chosen = index.filter(|&index| index < self.profiles.list().len());
+        if let Some(settings) = self
+            .chosen_profile()
+            .map(|profile| profile.settings.clone())
+        {
+            self.fill(&settings);
+        }
+        self.publish_profiles();
+        self.edited();
+    }
+
+    /// Saves the dialog's choices as a new profile called `name`, and
+    /// chooses it.
+    pub fn save_profile(&mut self, name: &str) -> Result<(), String> {
+        let result = self
+            .dialog_settings()
+            .and_then(|settings| self.change_profiles(|profiles| profiles.add(name, settings)));
+        self.after_profile_change(result.map(Some))
+    }
+
+    /// Stores the dialog's choices in the chosen profile.
+    pub fn update_profile(&mut self) -> Result<(), String> {
+        let index = self.chosen.ok_or("Choose a profile to update.")?;
+        let result = self
+            .dialog_settings()
+            .and_then(|settings| self.change_profiles(|profiles| profiles.update(index, settings)));
+        self.after_profile_change(result.map(|()| Some(index)))
+    }
+
+    pub fn rename_profile(&mut self, name: &str) -> Result<(), String> {
+        let index = self.chosen.ok_or("Choose a profile to rename.")?;
+        let result = self.change_profiles(|profiles| profiles.rename(index, name));
+        self.after_profile_change(result.map(|()| Some(index)))
+    }
+
+    /// Deletes the chosen profile; the fields keep its choices.
+    pub fn delete_profile(&mut self) -> Result<(), String> {
+        let index = self.chosen.ok_or("Choose a profile to delete.")?;
+        let result = self.change_profiles(|profiles| profiles.remove(index).map(drop));
+        self.after_profile_change(result.map(|()| None))
+    }
+
+    /// Applies `change` to the profiles as they are on disk now, and
+    /// writes them.
+    fn change_profiles<T>(
+        &mut self,
+        change: impl FnOnce(&mut Profiles) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let path = self
+            .profiles_path
+            .clone()
+            .ok_or("Profiles need the app's data folder.")?;
+        let chosen = self.chosen_profile().map(|profile| profile.name.clone());
+        let mut profiles = Profiles::load(&path);
+        // The index refers to the list the dialog shows; a file edited
+        // since is refused rather than changing the wrong profile.
+        if profiles.names() != self.profiles.names() {
+            self.profiles = profiles;
+            self.chosen = chosen.and_then(|name| self.profiles.find(&name));
+            return Err(format!(
+                "{} changed on disk: try again with the profiles shown now.",
+                profiles::FILE_NAME
+            ));
+        }
+        let value = change(&mut profiles)?;
+        profiles.save(&path)?;
+        self.profiles = profiles;
+        Ok(value)
+    }
+
+    fn after_profile_change(
+        &mut self,
+        result: Result<Option<usize>, String>,
+    ) -> Result<(), String> {
+        let outcome = match result {
+            Ok(chosen) => {
+                self.chosen = chosen;
+                self.profile_error = None;
+                if let Some(app) = self.app.upgrade() {
+                    let state = app.global::<ExportState>();
+                    state.set_naming_profile(0);
+                    state.set_profile_name("".into());
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.profile_error = Some(error.clone());
+                Err(error)
+            }
+        };
+        self.publish_profiles();
+        self.edited();
+        outcome
     }
 
     pub fn close_dialog(&mut self) {
         self.pending.clear();
+        self.example_facts = None;
         if let Some(app) = self.app.upgrade() {
             app.global::<ExportState>().set_dialog_open(false);
             app.invoke_focus_current();
@@ -409,11 +727,69 @@ impl ExportController {
                 return;
             }
         };
-        settings.save(self.settings_path.as_deref());
+        let profile = self
+            .chosen_profile()
+            .map(|profile| profile.name.clone())
+            .unwrap_or_default();
+        let remembered = Some(profile.as_str()).filter(|name| !name.is_empty());
+        settings.save(remembered, self.settings_path.as_deref());
+        self.remembered_profile = remembered.map(str::to_owned);
         self.settings = settings.clone();
+        let jobs = std::mem::take(&mut self.pending);
+        let offline = std::mem::take(&mut self.offline);
+        self.example_facts = None;
+        self.run(&settings, profile, jobs, offline);
+    }
+
+    /// File ▸ Export with ▸ *profile*: exports `jobs` with profile `index`
+    /// at once, without the dialog or changing its remembered choices. A
+    /// folder that is missing or cannot be written to opens the dialog
+    /// with the profile chosen and the problem shown.
+    pub fn export_with(&mut self, index: usize, jobs: Vec<ExportJob>, left_out: LeftOut) {
+        if self.running.is_some() {
+            return;
+        }
+        self.reload_profiles();
+        let Some(profile) = self.profiles.list().get(index).cloned() else {
+            self.show_status(
+                false,
+                0.0,
+                "That export profile no longer exists".to_owned(),
+            );
+            return;
+        };
+        if jobs.is_empty() {
+            self.nothing_to_export(&left_out);
+            return;
+        }
+        let ready = profile
+            .settings
+            .folder
+            .as_deref()
+            .is_some_and(|folder| check_folder(folder) == FolderCheck::Ready);
+        if !ready {
+            self.open(jobs, left_out);
+            self.choose_profile(Some(index));
+            return;
+        }
+        self.run(
+            &profile.settings,
+            profile.name,
+            jobs,
+            left_out.offline_count(),
+        );
+    }
+
+    fn run(
+        &mut self,
+        settings: &ExportSettings,
+        profile: String,
+        jobs: Vec<ExportJob>,
+        offline: usize,
+    ) {
         let folder = settings.folder.clone().unwrap_or_default();
         let batch = ExportBatch {
-            jobs: std::mem::take(&mut self.pending),
+            jobs,
             options: ExportOptions {
                 size: settings.size,
                 quality: settings.quality,
@@ -422,7 +798,8 @@ impl ExportController {
                 keywords: settings.keywords,
             },
             folder: folder.clone(),
-            template: FilenameTemplate::with_suffix(&settings.suffix).unwrap_or_default(),
+            template: FilenameTemplate::new(&settings.template).unwrap_or_default(),
+            profile: profile.clone(),
             policy: settings.policy,
             workers: Some(self.workers),
             worker_start: self.background.then_some(lower_priority as fn()),
@@ -475,7 +852,8 @@ impl ExportController {
             finished: 0,
             folder,
             first_failure: None,
-            offline: std::mem::take(&mut self.offline),
+            offline,
+            profile,
         });
         if let Some(app) = self.app.upgrade() {
             app.global::<ExportState>().set_dialog_open(false);
@@ -600,13 +978,18 @@ fn summary_label(summary: &BatchSummary, running: &Running) -> String {
         || running.folder.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let with = if running.profile.is_empty() {
+        String::new()
+    } else {
+        format!(" with “{}”", running.profile)
+    };
     let mut label = if summary.cancelled {
         format!(
             "Export cancelled: {} written to {folder}",
             photos(summary.written())
         )
     } else {
-        format!("Exported {} to {folder}", photos(summary.written()))
+        format!("Exported {}{with} to {folder}", photos(summary.written()))
     };
     if summary.skipped() > 0 {
         let _ = write!(label, ", {} skipped (already there)", summary.skipped());
@@ -753,12 +1136,14 @@ pub fn jobs(
         if let Some(source) = editor.photo() {
             match edits.document().committed().to_edit_parameters() {
                 Ok(edits) => {
-                    let (descriptive, keywords) = library.borrow().develop_export_metadata();
+                    let library = library.borrow();
+                    let (descriptive, keywords) = library.develop_export_metadata();
                     jobs.push(ExportJob {
                         source,
                         edits,
                         descriptive,
                         keywords,
+                        naming: library.develop_photo_row().and_then(naming_facts),
                     });
                 }
                 Err(error) => left_out
@@ -794,6 +1179,7 @@ pub fn jobs(
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
                 keywords: library.export_keywords(photo),
+                naming: naming_facts(photo),
             }),
             None => left_out.other.push(format!(
                 "{}: its develop settings cannot be read",
@@ -802,6 +1188,16 @@ pub fn jobs(
         }
     }
     (jobs, left_out)
+}
+
+/// The capture time and camera model the catalog holds for `photo`, so
+/// naming needs no file read; `None` before it has been read, when the
+/// export reads the file if the template needs them.
+fn naming_facts(photo: &catalog_sqlite::LibraryPhoto) -> Option<NamingFacts> {
+    photo.metadata.as_ref().map(|metadata| NamingFacts {
+        capture_time: metadata.capture_time.clone(),
+        camera: metadata.model.clone(),
+    })
 }
 
 /// Connects [`ExportState`] to a new [`ExportController`].
@@ -814,8 +1210,26 @@ pub fn install(
         app,
         editor.catalog_path.as_deref(),
     )));
+    controller
+        .borrow_mut()
+        .set_profiles_dir(editor.presets.borrow().root());
     let state = app.global::<ExportState>();
     crate::commands::output::register_export(&editor.commands, app);
+
+    let (weak, export, with_library, with_editor) = (
+        app.as_weak(),
+        Rc::clone(&controller),
+        Rc::clone(library),
+        Rc::clone(editor),
+    );
+    state.on_export_with(move |index| {
+        let Some(app) = weak.upgrade() else { return };
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let (jobs, left_out) = jobs(&app, &with_library, &with_editor);
+        export.borrow_mut().export_with(index, jobs, left_out);
+    });
 
     let (weak, export, library, editor) = (
         app.as_weak(),
@@ -828,6 +1242,23 @@ pub fn install(
         let (jobs, left_out) = jobs(&app, &library, &editor);
         export.borrow_mut().open(jobs, left_out);
     });
+
+    let export = Rc::clone(&controller);
+    state.on_choose_profile(move |index| {
+        export
+            .borrow_mut()
+            .choose_profile(usize::try_from(index - 1).ok());
+    });
+    // Their failures also show in the dialog's profile note.
+    let failure = |result: Result<(), String>| SharedString::from(result.err().unwrap_or_default());
+    let export = Rc::clone(&controller);
+    state.on_save_profile(move |name| failure(export.borrow_mut().save_profile(&name)));
+    let export = Rc::clone(&controller);
+    state.on_update_profile(move || failure(export.borrow_mut().update_profile()));
+    let export = Rc::clone(&controller);
+    state.on_rename_profile(move |name| failure(export.borrow_mut().rename_profile(&name)));
+    let export = Rc::clone(&controller);
+    state.on_delete_profile(move || failure(export.borrow_mut().delete_profile()));
 
     let export = Rc::clone(&controller);
     state.on_choose_folder(move || {
@@ -898,13 +1329,23 @@ mod tests {
             folder: Some(PathBuf::from("/tmp/out folder")),
             size: ExportSize::LongEdge(3000),
             quality: 77,
-            suffix: "-web".to_owned(),
+            template: "{YYYY}/{date}-{original}-web".to_owned(),
             policy: OverwritePolicy::Skip,
             metadata: false,
             strip_gps: true,
             keywords: KeywordExport::LeavesOnly,
         };
         assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
+        // A suffix saved before #298 reads as a template; a template wins.
+        let suffix = ExportSettings::parse("suffix=-web\n");
+        assert_eq!(suffix.template, "{original}-web");
+        assert_eq!(ExportSettings::parse("suffix=\n").template, "{original}");
+        assert_eq!(
+            ExportSettings::parse("template={date}-{original}\nsuffix=-web\n").template,
+            "{date}-{original}"
+        );
+        assert!(suffix.to_text().contains("template={original}-web\n"));
+        assert!(!suffix.to_text().contains("suffix"));
         // Settings saved before #191 embed metadata and keep GPS, and
         // before #228 write keywords with their hierarchy.
         let older = ExportSettings::parse("quality=80\n");
@@ -917,7 +1358,7 @@ mod tests {
         assert_eq!(ExportSettings::parse(&original.to_text()), original);
         let bad = ExportSettings::parse(
             "size=0\nquality=101\nsuffix=a/b\noverwrite=never\nmetadata=no\nstrip_gps=1\n\
-             keywords=flat\nx=y",
+             keywords=flat\ntemplate=../{original}\ntemplate={nope}\nx=y",
         );
         assert_eq!(bad, ExportSettings::default());
         assert_eq!(

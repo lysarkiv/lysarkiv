@@ -4648,6 +4648,7 @@ dependencies = [
  "develop-settings",
  "image",
  "image-domain",
+ "libc",
  "moxcms",
  "photo-metadata",
  "raw-loader",

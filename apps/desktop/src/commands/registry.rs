@@ -137,6 +137,11 @@ impl CommandSpec {
         self
     }
 
+    pub fn params(mut self, params: impl IntoIterator<Item = ParamSpec>) -> Self {
+        self.params.extend(params);
+        self
+    }
+
     /// Checks `params` against the spec: an object (or null) with only
     /// known names, every required one, and values of the declared kind.
     fn validate(&self, params: &Value) -> Result<Params, String> {

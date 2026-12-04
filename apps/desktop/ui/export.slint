@@ -1,7 +1,7 @@
-// File > Export… (#62): a small dialog for the destination, size, quality,
-// file name, overwrite policy, embedded metadata (#191) and how keywords are
-// written (#228), and a strip that shows a running export's
-// progress with Cancel. Rust (src/export.rs) owns the settings, the photo
+// File > Export… (#62): a small dialog for the export profile (#298), the
+// destination, size, quality, file-name template (#298), overwrite policy,
+// embedded metadata (#191) and how keywords are written (#228), and a strip
+// that shows a running export's progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
 import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Dropdown } from "dropdown.slint";
@@ -15,14 +15,30 @@ export global ExportState {
     in property <string> title: "Export";
     // A note under the title, e.g. photos left out because they are offline.
     in property <string> note: "";
+    // Export profiles (#298): their names (File > Export with), the
+    // dialog's choices ("No profile" first) and the chosen one (0 = none).
+    in property <[string]> profile-names: [];
+    in property <[string]> profile-labels: ["No profile"];
+    in-out property <int> profile-index: 0;
+    // No profiles without the app's data folder (tests, --commands); a
+    // file from a newer version can be used but not changed.
+    in property <bool> profiles-available: false;
+    in property <bool> profiles-read-only: false;
+    // The fields no longer match the chosen profile.
+    in property <bool> profile-modified: false;
+    // A profile action's failure, or why the profiles cannot be changed.
+    in property <string> profile-note: "";
+    // Typing a profile name: 0 = no, 1 = to save a new one, 2 = to rename.
+    in-out property <int> naming-profile: 0;
+    in-out property <string> profile-name: "";
     // The destination folder, or "" before one is chosen.
     in property <string> folder: "";
     // Size: 0 = original, 1 = long edge.
     in-out property <int> size-mode: 0;
     in-out property <string> long-edge: "2048";
     in-out property <int> quality: 90;
-    // Appended to the original file name.
-    in-out property <string> suffix: "";
+    // The file name without ".jpg": tokens, and "/" for subfolders.
+    in-out property <string> template: "{original}";
     // 0 = skip, 1 = add a number, 2 = overwrite.
     in-out property <int> policy: 1;
     // Embed Exif basics, GPS and the catalog's title, caption, keywords,
@@ -33,10 +49,13 @@ export global ExportState {
     // lr:hierarchicalSubject paths, per each keyword's export flags),
     // 1 = leaves only (just the assigned keywords).
     in-out property <int> keywords-mode: 0;
-    // The first photo's output name, e.g. "DSCF1746-web.jpg".
+    // The first photo's path in the folder, e.g.
+    // "2026/12/20261203-DSCF1746.jpg".
     in property <string> example: "";
     // Why Export is disabled, or "".
     in property <string> problem: "";
+    // The folder does not exist yet (Export creates it), or "".
+    in property <string> folder-note: "";
 
     // The running (or last) export.
     in property <bool> running: false;
@@ -56,6 +75,21 @@ export global ExportState {
     callback dismiss-status();
     // Background progress arrived (posted from the export thread).
     callback wake();
+    // Profiles: choose one by its index in profile-labels (0 = none),
+    // save the fields as a new one, store them in the chosen one, rename
+    // or delete it. Each returns why it failed, or "".
+    callback choose-profile(int);
+    callback save-profile(string) -> string;
+    callback update-profile() -> string;
+    callback rename-profile(string) -> string;
+    callback delete-profile() -> string;
+    // File > Export with > profile (by its index in profile-names).
+    callback export-with(int);
+}
+
+// The template's tokens, under the file-name field.
+global ExportTokens {
+    out property <string> hint: "Tokens: {original} {date} {YYYY} {YY} {MM} {DD} {hh} {mm} {ss} {folder} {camera} {profile}. A / makes a subfolder.";
 }
 
 component FieldLabel inherits Text {
@@ -81,11 +115,15 @@ export component ExportDialog inherits Rectangle {
             if (event.text == Key.Tab || event.text == Key.Backtab) {
                 return reject;
             }
+            if (event.text == Key.Escape && ExportState.naming-profile != 0) {
+                ExportState.naming-profile = 0;
+                return accept;
+            }
             if (event.text == Key.Escape) {
                 ExportState.close-dialog();
                 return accept;
             }
-            if (event.text == Key.Return && ExportState.problem == "") {
+            if (event.text == Key.Return && ExportState.problem == "" && ExportState.naming-profile == 0) {
                 ExportState.start();
                 return accept;
             }
@@ -117,6 +155,120 @@ export component ExportDialog inherits Rectangle {
                     color: Palette.muted;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
+                }
+
+                if ExportState.profiles-available: VerticalLayout {
+                    spacing: Metrics.space-sm;
+                    HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        FieldLabel { text: "PROFILE"; }
+                        if ExportState.naming-profile == 0: Dropdown {
+                            focusable: true;
+                            compact: false;
+                            id-prefix: "export.profile";
+                            labels: ExportState.profile-labels;
+                            accessible-label: "Export Profile";
+                            accessible-id: "export.profile";
+                            current-index <=> ExportState.profile-index;
+                            index-selected(index) => { ExportState.choose-profile(index); }
+                            horizontal-stretch: 1;
+                        }
+                        if ExportState.naming-profile != 0: Field {
+                            placeholder-text: ExportState.naming-profile == 1 ? "Name of the new profile" : "New name";
+                            accessible-label: "Profile Name";
+                            accessible-id: "export.profile_name";
+                            text <=> ExportState.profile-name;
+                            init => { self.focus(); }
+                            accepted => {
+                                if (ExportState.naming-profile == 1) {
+                                    ExportState.save-profile(ExportState.profile-name);
+                                } else {
+                                    ExportState.rename-profile(ExportState.profile-name);
+                                }
+                            }
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        spacing: Metrics.space-sm;
+                        if ExportState.naming-profile == 0: Button {
+                            focusable: true;
+                            compact: false;
+                            text: "Save As…";
+                            accessible-label: "Save as Profile…";
+                            accessible-id: "export.profile.save";
+                            enabled: !ExportState.profiles-read-only;
+                            clicked => {
+                                ExportState.profile-name = "";
+                                ExportState.naming-profile = 1;
+                            }
+                        }
+                        if ExportState.naming-profile == 0: Button {
+                            focusable: true;
+                            compact: false;
+                            text: "Update";
+                            accessible-label: "Update Profile";
+                            accessible-id: "export.profile.update";
+                            enabled: ExportState.profile-index > 0 && ExportState.profile-modified && !ExportState.profiles-read-only;
+                            clicked => { ExportState.update-profile(); }
+                        }
+                        if ExportState.naming-profile == 0: Button {
+                            focusable: true;
+                            compact: false;
+                            text: "Rename…";
+                            accessible-label: "Rename Profile…";
+                            accessible-id: "export.profile.rename";
+                            enabled: ExportState.profile-index > 0 && !ExportState.profiles-read-only;
+                            clicked => {
+                                ExportState.profile-name = ExportState.profile-labels[ExportState.profile-index];
+                                ExportState.naming-profile = 2;
+                            }
+                        }
+                        if ExportState.naming-profile == 0: Button {
+                            focusable: true;
+                            compact: false;
+                            text: "Delete";
+                            accessible-label: "Delete Profile";
+                            accessible-id: "export.profile.delete";
+                            enabled: ExportState.profile-index > 0 && !ExportState.profiles-read-only;
+                            clicked => { ExportState.delete-profile(); }
+                        }
+                        if ExportState.naming-profile != 0: Button {
+                            focusable: true;
+                            compact: false;
+                            text: ExportState.naming-profile == 1 ? "Save Profile" : "Rename";
+                            kind: ButtonKind.primary;
+                            accessible-id: "export.profile.confirm";
+                            enabled: ExportState.profile-name != "";
+                            clicked => {
+                                if (ExportState.naming-profile == 1) {
+                                    ExportState.save-profile(ExportState.profile-name);
+                                } else {
+                                    ExportState.rename-profile(ExportState.profile-name);
+                                }
+                            }
+                        }
+                        if ExportState.naming-profile != 0: Button {
+                            focusable: true;
+                            compact: false;
+                            text: "Cancel";
+                            accessible-label: "Cancel Naming";
+                            accessible-id: "export.profile.cancel";
+                            clicked => { ExportState.naming-profile = 0; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if ExportState.profile-note != "" || ExportState.profile-modified: VerticalLayout {
+                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        Text {
+                            text: ExportState.profile-note != "" ? ExportState.profile-note
+                                : "Changed from “" + ExportState.profile-labels[ExportState.profile-index] + "”: Update it, or Save As a new one.";
+                            color: ExportState.profile-note != "" ? Palette.danger : Palette.muted;
+                            font-size: Metrics.font-sm;
+                            wrap: word-wrap;
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -194,29 +346,45 @@ export component ExportDialog inherits Rectangle {
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: Metrics.space-sm;
-                    FieldLabel { text: "FILE NAME"; }
-                    Text {
-                        text: "{original}";
-                        color: Palette.text;
-                        font-size: Metrics.font-body;
-                        vertical-alignment: center;
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        FieldLabel { text: "FILE NAME"; }
+                        Field {
+                            placeholder-text: "{original}";
+                            accessible-label: "File Name Template";
+                            accessible-description: ExportTokens.hint;
+                            accessible-id: "export.template";
+                            text <=> ExportState.template;
+                            edited => { ExportState.edited(); }
+                            accepted => { if (ExportState.problem == "") { ExportState.start(); } }
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: ".jpg";
+                            color: Palette.muted;
+                            font-size: Metrics.font-body;
+                            vertical-alignment: center;
+                        }
                     }
-                    Field {
-                        placeholder-text: "suffix, e.g. -web";
-                        accessible-label: "File Name Suffix";
-                        accessible-id: "export.suffix";
-                        text <=> ExportState.suffix;
-                        edited => { ExportState.edited(); }
-                        accepted => { if (ExportState.problem == "") { ExportState.start(); } }
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: ".jpg";
-                        color: Palette.muted;
-                        font-size: Metrics.font-body;
-                        vertical-alignment: center;
+                    // The live example: the first photo's path in the folder.
+                    VerticalLayout {
+                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        spacing: Metrics.space-xs;
+                        Text {
+                            text: ExportState.example == "" ? " " : "e.g. " + ExportState.example;
+                            accessible-label: "Example: " + ExportState.example;
+                            color: Palette.text;
+                            font-size: Metrics.font-body;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: ExportTokens.hint;
+                            color: Palette.muted;
+                            font-size: Metrics.font-sm;
+                            wrap: word-wrap;
+                        }
                     }
                 }
 
@@ -284,10 +452,10 @@ export component ExportDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: ExportState.problem != "" ? ExportState.problem : ("For example " + ExportState.example);
-                    color: ExportState.problem != "" ? Palette.danger : Palette.muted;
+                    text: ExportState.problem != "" ? ExportState.problem : ExportState.folder-note;
+                    color: ExportState.problem != "" ? Palette.danger : Palette.text;
                     font-size: Metrics.font-body;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
 
                 HorizontalLayout {

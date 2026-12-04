@@ -79,7 +79,7 @@ behind.
 | `-d`, `--dest FOLDER` | Destination folder, created if missing |
 | `--size N` or `original` | Fit inside `N` pixels on the long edge, or every developed pixel (default) |
 | `--quality Q` | JPEG quality 1–100 (default 90) |
-| `--name TEMPLATE` | File name without `.jpg`; `{original}` is the input's name (default `{original}`). `/`, `\`, `:`, control characters and a leading `.` are rejected |
+| `--name TEMPLATE` | File name without `.jpg`, with `/` for subfolders of the destination, made as needed (#298). Tokens: `{original}` (the input's name; the default is `{original}`), `{date}` (`YYYYMMDD`), `{YYYY}` `{YY}` `{MM}` `{DD}` `{hh}` `{mm}` `{ss}` (the EXIF capture time as the camera recorded it, no time-zone conversion; without one, the file's modification time in local time), `{folder}` (the input's folder name), `{camera}` (its model, e.g. `X-Pro2`) and `{profile}` (empty here; the app's export profiles fill it). E.g. `{YYYY}/{YYYY}-{MM}/{date}-{original}` writes `2026/2026-12/20261203-DSCF1234.jpg`. A template that is absolute or has an empty, `.`, `..` or `.`-led segment, `\`, `:`, a control character or an unknown token is rejected; in token values `/`, `\`, `:` and control characters become `_`, leading dots go and an empty value reads `unknown`, so every file stays inside the destination. Names are cut to 255 bytes and a path over 1024 bytes fails that photo. `--overwrite` applies to each file in its own subfolder |
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
 | `--no-metadata` | Write no metadata: no EXIF, GPS, XMP or IPTC |
 | `--strip-gps` | Write metadata without the GPS position |

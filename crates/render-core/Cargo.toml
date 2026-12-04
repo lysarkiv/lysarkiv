@@ -15,3 +15,8 @@ moxcms.workspace = true
 photo-metadata = { path = "../photo-metadata" }
 raw-loader = { path = "../raw-loader" }
 viewport-renderer = { path = "../viewport-renderer" }
+
+[target.'cfg(unix)'.dependencies]
+# The local time of a file's modification date, the export templates'
+# date when a photo has no capture time (#298); already in the graph.
+libc.workspace = true

@@ -196,8 +196,13 @@ render options:
 export options:
   -d, --dest FOLDER    Folder to write into (created if missing)
       --quality Q      JPEG quality 1-100 (default 90)
-      --name TEMPLATE  File name without extension; {original} is the
-                       input's name (default {original})
+      --name TEMPLATE  File name without extension, with '/' for subfolders
+                       of FOLDER (made as needed); tokens: {original} (the
+                       input's name, the default), {date} (YYYYMMDD),
+                       {YYYY} {YY} {MM} {DD} {hh} {mm} {ss} (the EXIF capture
+                       time as the camera wrote it, else the file's
+                       modification time), {folder} (the input's folder),
+                       {camera} (its model), e.g. '{YYYY}/{date}-{original}'
       --overwrite P    When the file exists: skip, number (default) or
                        overwrite
       --no-metadata    Write no metadata (EXIF, GPS, XMP or IPTC)
@@ -698,6 +703,7 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
                 edits,
                 descriptive: None,
                 keywords: None,
+                naming: None,
             })
             .collect(),
         options: ExportOptions {
@@ -709,6 +715,7 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
         },
         folder: parsed.output.clone().unwrap_or_default(),
         template: parsed.template.clone(),
+        profile: String::new(),
         policy: parsed.policy,
         workers: parsed.workers,
         worker_start: None,

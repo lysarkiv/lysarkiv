@@ -27,7 +27,10 @@ pub use batch::{BatchSummary, ExportBatch, ExportJob, ExportOutcome, ExportProgr
 pub use descriptive::embed_descriptive;
 pub use exif::{ExifExtras, exif_block};
 pub use icc::srgb_icc_profile;
-pub use naming::{FilenameTemplate, ORIGINAL_TOKEN, OverwritePolicy, TemplateError};
+pub use naming::{
+    CaptureTime, FilenameTemplate, MAX_PATH_BYTES, MAX_SEGMENT_BYTES, NamingFacts, ORIGINAL_TOKEN,
+    OverwritePolicy, RelativePath, TOKENS, TemplateError, sanitise,
+};
 pub use photo_metadata::{ExportKeywords, KeywordExport};
 pub use write::{Placed, TEMP_PREFIX};
 

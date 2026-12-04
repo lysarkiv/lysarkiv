@@ -15,7 +15,7 @@ use photo_metadata::{Descriptive, ExportKeywords, KeywordExport, Location};
 use raw_loader::read_jpeg_metadata;
 use render_core::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
-    OverwritePolicy, Placed, TEMP_PREFIX, export_jpeg, run_batch, srgb_icc_profile,
+    NamingFacts, OverwritePolicy, Placed, TEMP_PREFIX, export_jpeg, run_batch, srgb_icc_profile,
 };
 use render_core::{EditParameters, RenderControl, RenderRequest, Rendered, render};
 
@@ -251,6 +251,7 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
         edits: edits(0.0),
         descriptive,
         keywords: None,
+        naming: None,
     };
     let run = |jobs: Vec<ExportJob>, options: ExportOptions, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -258,6 +259,7 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
             options,
             folder: folder.join(to),
             template: FilenameTemplate::default(),
+            profile: String::new(),
             policy: OverwritePolicy::Number,
             workers: NonZeroUsize::new(2),
             worker_start: None,
@@ -372,6 +374,7 @@ fn keyword_choices_are_embedded_and_read_back() {
         edits: edits(0.0),
         descriptive,
         keywords,
+        naming: None,
     };
     let run = |choice: KeywordExport, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -385,6 +388,7 @@ fn keyword_choices_are_embedded_and_read_back() {
             },
             folder: folder.join(to),
             template: FilenameTemplate::default(),
+            profile: String::new(),
             policy: OverwritePolicy::Number,
             workers: NonZeroUsize::new(2),
             worker_start: None,
@@ -588,11 +592,13 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
                 edits: edits(0.0),
                 descriptive: None,
                 keywords: None,
+                naming: None,
             })
             .collect(),
         options: options(ExportSize::LongEdge(64)),
         folder: folder.to_path_buf(),
         template: FilenameTemplate::with_suffix("-web").expect("valid suffix"),
+        profile: String::new(),
         policy,
         workers: NonZeroUsize::new(2),
         worker_start: None,
@@ -687,6 +693,132 @@ fn overwrite_policies_are_honoured() {
         outcomes[..],
         [ExportOutcome::Written(_), ExportOutcome::Written(_)]
     ));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// Every file under `folder`, as `/`-separated relative paths.
+fn tree(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in std::fs::read_dir(&directory).expect("readable folder") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let relative = path.strip_prefix(folder).expect("inside");
+                found.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Templates with `/` put photos in subfolders of the destination, made
+/// as needed (#298); the overwrite policy applies to each file in its own
+/// subfolder, so two photos with the same date and name are numbered there.
+#[test]
+fn templates_make_subfolders_and_number_within_them() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("subfolders");
+    let never = AtomicBool::new(false);
+    let shot = |capture_time: &str| ExportJob {
+        source: source.clone(),
+        edits: edits(0.0),
+        descriptive: None,
+        keywords: None,
+        naming: Some(NamingFacts {
+            capture_time: Some(capture_time.to_owned()),
+            camera: Some("K10D".to_owned()),
+        }),
+    };
+    let templated = |policy: OverwritePolicy| ExportBatch {
+        jobs: vec![
+            shot("2026-12-03T00:00:00"),
+            shot("2026-12-03T23:59:59"),
+            shot("2025-01-02T12:00:00"),
+        ],
+        policy,
+        template: FilenameTemplate::new("{YYYY}/{YYYY}-{MM}/{date}-{original}").expect("valid"),
+        ..batch(&source, 0, &folder, policy)
+    };
+    let summary = run_batch(&templated(OverwritePolicy::Number), &never, |_| {});
+    assert_eq!(summary.written(), 3);
+    assert_eq!(
+        tree(&folder),
+        [
+            "2025/2025-01/20250102-pentax-k10d-iso100.jpg",
+            "2026/2026-12/20261203-pentax-k10d-iso100-2.jpg",
+            "2026/2026-12/20261203-pentax-k10d-iso100.jpg",
+        ]
+    );
+    // Skip keeps each file in its subfolder; Number numbers past them there.
+    let summary = run_batch(&templated(OverwritePolicy::Skip), &never, |_| {});
+    assert_eq!(summary.skipped(), 3, "{:?}", summary.outcomes);
+    assert_eq!(tree(&folder).len(), 3);
+    let summary = run_batch(&templated(OverwritePolicy::Number), &never, |_| {});
+    assert_eq!(summary.written(), 3);
+    let files = tree(&folder);
+    for name in [
+        "2026/2026-12/20261203-pentax-k10d-iso100-3.jpg",
+        "2026/2026-12/20261203-pentax-k10d-iso100-4.jpg",
+        "2025/2025-01/20250102-pentax-k10d-iso100-2.jpg",
+    ] {
+        assert!(files.contains(&name.to_owned()), "{name} in {files:?}");
+    }
+    assert!(!tree(&folder).iter().any(|name| {
+        name.rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with(TEMP_PREFIX))
+    }));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// Without the catalog's facts the capture tokens read the file's EXIF;
+/// `{camera}` and `{profile}` work in folder names; and a path longer than
+/// the system allows fails that photo rather than being written elsewhere.
+#[test]
+fn capture_tokens_read_the_file_and_long_paths_fail() {
+    let Some(source) = fixture(PEF) else { return };
+    let facts = NamingFacts::read(&source);
+    let capture = facts
+        .capture_time
+        .clone()
+        .expect("the K10D fixture has a capture time");
+    let camera = facts.camera.clone().expect("and a model");
+    let folder = scratch("file-facts");
+    let job = ExportJob {
+        naming: None,
+        ..batch(&source, 1, &folder, OverwritePolicy::Number).jobs[0].clone()
+    };
+    let named = ExportBatch {
+        jobs: vec![job.clone()],
+        template: FilenameTemplate::new("{profile}/{camera}/{date}").expect("valid"),
+        profile: "Web & sharing".to_owned(),
+        ..batch(&source, 0, &folder, OverwritePolicy::Number)
+    };
+    let date: String = capture
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(8)
+        .collect();
+    let expected = format!(
+        "Web & sharing/{}/{date}.jpg",
+        render_core::export::sanitise(&camera)
+    );
+    assert_eq!(named.relative_path(&job).to_string(), expected);
+    let summary = run_batch(&named, &AtomicBool::new(false), |_| {});
+    assert_eq!(summary.written(), 1);
+    assert_eq!(tree(&folder), [expected]);
+
+    let deep = (0..5).fold(folder.clone(), |path, _| path.join("d".repeat(200)));
+    let long = ExportBatch {
+        folder: deep,
+        ..named
+    };
+    let error = long.destination(&job).expect_err("too long");
+    assert!(error.contains("longer than 1024"), "{error}");
     std::fs::remove_dir_all(folder).ok();
 }
 
