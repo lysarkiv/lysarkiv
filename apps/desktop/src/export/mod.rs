@@ -741,20 +741,26 @@ impl ExportController {
         self.run(&settings, profile, jobs, offline);
     }
 
-    /// File ▸ Export with ▸ *profile*: exports `jobs` with profile `index`
-    /// at once, without the dialog or changing its remembered choices. A
-    /// folder that is missing or cannot be written to opens the dialog
-    /// with the profile chosen and the problem shown.
-    pub fn export_with(&mut self, index: usize, jobs: Vec<ExportJob>, left_out: LeftOut) {
+    /// File ▸ Export with ▸ *profile*: exports `jobs` with the profile
+    /// called `name` at once, without the dialog or changing its
+    /// remembered choices. A folder that is missing or cannot be written
+    /// to opens the dialog with the profile chosen and the problem shown.
+    pub fn export_with(&mut self, name: &str, jobs: Vec<ExportJob>, left_out: LeftOut) {
         if self.running.is_some() {
             return;
         }
+        // By name after reading the file again: one edited since the menu
+        // was built may list the profiles in another order.
         self.reload_profiles();
-        let Some(profile) = self.profiles.list().get(index).cloned() else {
+        let Some((index, profile)) = self
+            .profiles
+            .find(name)
+            .and_then(|index| Some((index, self.profiles.list().get(index)?.clone())))
+        else {
             self.show_status(
                 false,
                 0.0,
-                "That export profile no longer exists".to_owned(),
+                format!("The export profile “{name}” no longer exists"),
             );
             return;
         };
@@ -1222,13 +1228,10 @@ pub fn install(
         Rc::clone(library),
         Rc::clone(editor),
     );
-    state.on_export_with(move |index| {
+    state.on_export_with(move |name| {
         let Some(app) = weak.upgrade() else { return };
-        let Ok(index) = usize::try_from(index) else {
-            return;
-        };
         let (jobs, left_out) = jobs(&app, &with_library, &with_editor);
-        export.borrow_mut().export_with(index, jobs, left_out);
+        export.borrow_mut().export_with(&name, jobs, left_out);
     });
 
     let (weak, export, library, editor) = (

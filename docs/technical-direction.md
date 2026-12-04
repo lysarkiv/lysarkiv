@@ -6266,7 +6266,9 @@ written atomically with sorted keys. Unknown keys and entries this version
 cannot read are kept on save; a newer version or a file that does not parse
 is used read-only and never written. The catalog's `.export-settings` gains
 `template=` (an old `suffix=-web` reads as `{original}-web`) and `profile=`, the profile the dialog last exported with. File ▸ Export with ▸ *profile*
-(`export.with_profile`) exports at once when the profile's folder is ready
+(`export.with_profile`) reads the file again and finds the profile by
+name, so a file edited since the menu was built never exports with
+another profile; it exports at once when the profile's folder is ready
 and opens the dialog otherwise; it never changes the remembered settings.
 
 ### Developed thumbnails (#108)

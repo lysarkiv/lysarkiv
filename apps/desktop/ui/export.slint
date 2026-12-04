@@ -83,8 +83,9 @@ export global ExportState {
     callback update-profile() -> string;
     callback rename-profile(string) -> string;
     callback delete-profile() -> string;
-    // File > Export with > profile (by its index in profile-names).
-    callback export-with(int);
+    // File > Export with > profile, by name: the file is read again first,
+    // so an index into profile-names could name another profile by then.
+    callback export-with(string);
 }
 
 // The template's tokens, under the file-name field.

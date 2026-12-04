@@ -208,7 +208,8 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
                     .ok_or_else(|| format!("there is no export profile called “{name}”"))?,
                 _ => return Err("give the profile's `index` or its `name`".to_owned()),
             };
-            state.invoke_export_with(i32::try_from(index).unwrap_or(i32::MAX));
+            let name = names.row_data(index).unwrap_or_default();
+            state.invoke_export_with(name);
             Ok(())
         }),
     );

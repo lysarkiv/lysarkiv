@@ -10159,6 +10159,71 @@ fn export_profiles_and_export_with() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("unlock");
     }
 
+    // The file changed on disk since the menu was built: Export with goes
+    // by the name the menu shows, never by its old position, and a
+    // profile that is gone exports nothing.
+    let profiles_path = data.join(export::profiles::FILE_NAME);
+    let web_settings = export::profiles::Profiles::load(&profiles_path)
+        .list()
+        .iter()
+        .find(|profile| profile.name == "Web & sharing")
+        .expect("Web & sharing")
+        .settings
+        .clone();
+    let decoy = workspace.join("Decoy");
+    std::fs::create_dir_all(&decoy).expect("folder");
+    let mut decoy_settings = web_settings.clone();
+    decoy_settings.folder = Some(decoy.clone());
+    decoy_settings.template = "decoy-{original}".to_owned();
+    let mut edited = export::profiles::Profiles::default();
+    edited.add("Decoy", decoy_settings).expect("add");
+    edited.add("Web & sharing", web_settings).expect("add");
+    edited.save(&profiles_path).expect("save");
+    assert_eq!(
+        names(&state)[0],
+        "Web & sharing",
+        "the menu is not read again yet"
+    );
+    for file in std::fs::read_dir(&web).expect("folder").flatten() {
+        std::fs::remove_file(file.path()).expect("clean");
+    }
+    commands
+        .execute("export.with_profile", &json!({ "index": 0 }))
+        .expect("export with");
+    ui.render();
+    assert!(!state.get_dialog_open());
+    finish_export(&mut ui, &export);
+    assert_eq!(
+        state.get_progress_label(),
+        "Exported 2 photos with “Web & sharing” to Web"
+    );
+    assert_eq!(export_files(&web), expected);
+    assert!(export_files(&decoy).is_empty(), "never the decoy");
+    assert_eq!(names(&state), ["Decoy", "Web & sharing"], "read again");
+    state.invoke_dismiss_status();
+    let mut gone = export::profiles::Profiles::default();
+    gone.add(
+        "Decoy",
+        export::profiles::Profiles::load(&profiles_path).list()[0]
+            .settings
+            .clone(),
+    )
+    .expect("add");
+    gone.save(&profiles_path).expect("save");
+    commands
+        .execute("export.with_profile", &json!({ "index": 1 }))
+        .expect("export with");
+    ui.render();
+    assert!(!state.get_dialog_open());
+    assert!(!export.borrow().is_running());
+    assert_eq!(
+        state.get_progress_label(),
+        "The export profile “Web & sharing” no longer exists"
+    );
+    assert!(export_files(&decoy).is_empty(), "nothing exported");
+    assert_eq!(names(&state), ["Decoy"]);
+    state.invoke_dismiss_status();
+
     // A file from a newer version is used but not changed.
     std::fs::write(
         data.join(export::profiles::FILE_NAME),
