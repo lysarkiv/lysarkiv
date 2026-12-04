@@ -10064,14 +10064,40 @@ fn export_profiles_and_export_with() {
         state.get_profile_summary(),
         "2000 px, JPEG 90, Sharpen for Screen (Custom 90%, 0.7 px, 2)"
     );
+    // A Custom value with `sharpen` `off` is refused before any choice
+    // changes.
+    let fields = |state: &ExportState| {
+        (
+            state.get_size_mode(),
+            state.get_long_edge(),
+            state.get_template(),
+            state.get_metadata(),
+            state.get_strip_gps(),
+            state.get_keywords_mode(),
+            (state.get_sharpen_mode(), state.get_sharpen_level()),
+            state.get_example(),
+            state.get_profile_modified(),
+        )
+    };
+    let before = fields(&state);
     assert!(
         commands
             .execute(
                 "export.start",
-                &json!({ "sharpen": "off", "sharpen_radius": 1.0 })
+                &json!({
+                    "size": "1000",
+                    "template": "{original}-small",
+                    "metadata": false,
+                    "strip_gps": false,
+                    "keywords": "leaves",
+                    "sharpen": "off",
+                    "sharpen_radius": 1.0,
+                })
             )
             .is_err()
     );
+    assert_eq!(fields(&state), before, "nothing changed");
+    assert!(!export.borrow().is_running());
     commands
         .execute(
             "export.profile.update",

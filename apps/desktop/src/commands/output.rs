@@ -430,7 +430,8 @@ fn choice_params() -> [ParamSpec; 10] {
     ]
 }
 
-/// Sets the export dialog's choices named in `params`.
+/// Sets the export dialog's choices named in `params`, all or, when one
+/// cannot be used, none.
 fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
     let keywords = params
         .text("keywords")
@@ -439,14 +440,20 @@ fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
                 .ok_or_else(|| format!("keywords `{text}` is not `hierarchy` or `leaves`"))
         })
         .transpose()?;
-    match params.text("size").map(str::trim) {
+    let size = match params.text("size").map(str::trim) {
+        None => None,
+        Some("original") => Some(None),
+        Some(edge) if edge.parse::<u32>().is_ok() => Some(Some(edge)),
+        Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
+    };
+    let sharpening = SharpenChoice::read(params)?;
+    match size {
         None => {}
-        Some("original") => state.set_size_mode(0),
-        Some(edge) if edge.parse::<u32>().is_ok() => {
+        Some(None) => state.set_size_mode(0),
+        Some(Some(edge)) => {
             state.set_size_mode(1);
             state.set_long_edge(edge.into());
         }
-        Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
     }
     if let Some(template) = params.text("template") {
         state.set_template(template.into());
@@ -460,47 +467,73 @@ fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
     if let Some(choice) = keywords {
         state.set_keywords_mode(crate::export::keywords_mode(choice));
     }
-    set_sharpening(state, params)
+    sharpening.apply(state);
+    Ok(())
 }
 
-/// Sets the dialog's Sharpening row: a Custom value chooses Custom, from
-/// the level chosen before it (or `sharpen_level`), and Screen.
-fn set_sharpening(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
-    let amount = params.integer("sharpen_amount");
-    let radius = params.number("sharpen_radius");
-    let threshold = params.integer("sharpen_threshold");
-    let custom = amount.is_some() || radius.is_some() || threshold.is_some();
-    let target = params.text("sharpen");
-    if custom && target == Some("off") {
-        return Err("the Custom sharpening values need `sharpen` `screen`".to_owned());
-    }
-    match target {
-        Some("off") => state.set_sharpen_mode(0),
-        Some(_) => state.set_sharpen_mode(1),
-        None if custom => state.set_sharpen_mode(1),
-        None => {}
-    }
-    if let Some(level) = params.text("sharpen_level") {
-        let index = ["low", "standard", "high", "custom"]
-            .iter()
-            .position(|name| *name == level)
-            .ok_or_else(|| format!("sharpen_level `{level}` is not a level"))?;
-        state.invoke_choose_sharpen_level(i32::try_from(index).unwrap_or(1));
-    }
-    if custom {
-        state.invoke_choose_sharpen_level(3);
-        let whole = |value: i64| f32::from(u8::try_from(value).unwrap_or(0));
-        if let Some(amount) = amount {
-            state.set_sharpen_amount(whole(amount));
+/// The Sharpening row's params, checked before the dialog changes.
+struct SharpenChoice {
+    /// `sharpen`: off (false) or screen (true).
+    screen: Option<bool>,
+    /// `sharpen_level` as the dialog's index.
+    level: Option<i32>,
+    amount: Option<i64>,
+    radius: Option<f64>,
+    threshold: Option<i64>,
+}
+
+impl SharpenChoice {
+    fn read(params: &Params) -> Result<Self, String> {
+        let mut choice = Self {
+            screen: params.text("sharpen").map(|target| target != "off"),
+            level: None,
+            amount: params.integer("sharpen_amount"),
+            radius: params.number("sharpen_radius"),
+            threshold: params.integer("sharpen_threshold"),
+        };
+        if choice.custom() && choice.screen == Some(false) {
+            return Err("the Custom sharpening values need `sharpen` `screen`".to_owned());
         }
-        if let Some(radius) = radius {
-            state.set_sharpen_radius(((radius * 10.0).round() / 10.0) as f32);
+        if let Some(level) = params.text("sharpen_level") {
+            let index = ["low", "standard", "high", "custom"]
+                .iter()
+                .position(|name| *name == level)
+                .ok_or_else(|| format!("sharpen_level `{level}` is not a level"))?;
+            choice.level = i32::try_from(index).ok();
         }
-        if let Some(threshold) = threshold {
-            state.set_sharpen_threshold(whole(threshold));
+        Ok(choice)
+    }
+
+    fn custom(&self) -> bool {
+        self.amount.is_some() || self.radius.is_some() || self.threshold.is_some()
+    }
+
+    /// Sets the dialog's Sharpening row: a Custom value chooses Custom,
+    /// from the level chosen before it (or `sharpen_level`), and Screen.
+    fn apply(&self, state: &ExportState<'_>) {
+        let custom = self.custom();
+        match self.screen {
+            Some(screen) => state.set_sharpen_mode(i32::from(screen)),
+            None if custom => state.set_sharpen_mode(1),
+            None => {}
+        }
+        if let Some(level) = self.level {
+            state.invoke_choose_sharpen_level(level);
+        }
+        if custom {
+            state.invoke_choose_sharpen_level(3);
+            let whole = |value: i64| f32::from(u8::try_from(value).unwrap_or(0));
+            if let Some(amount) = self.amount {
+                state.set_sharpen_amount(whole(amount));
+            }
+            if let Some(radius) = self.radius {
+                state.set_sharpen_radius(((radius * 10.0).round() / 10.0) as f32);
+            }
+            if let Some(threshold) = self.threshold {
+                state.set_sharpen_threshold(whole(threshold));
+            }
         }
     }
-    Ok(())
 }
 
 fn dialog_open(app: &AppWindow) -> impl Fn() -> bool + 'static {
