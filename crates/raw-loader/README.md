@@ -206,7 +206,9 @@ table or interleave factors, which rawler applies after decoding, is not
 taken as a JPEG XL frame at all, so its samples stay rawler's tone-mapped
 ones and its DNG rendering never applies. A lossless frame with them stays
 one: it is never decoded again nor proxied, and process 15 gives it its
-gain map and embedded profile as before.
+gain map and embedded profile as before. A codestream must fill its tile
+exactly (a strip may stop at the frame's last row), as rawler's decode
+asserts, or the decode fails.
 
 - Samples are quantised to the frame's u16 white level, rounded and
   clamped: a negative (an out-of-gamut lossy sample) is 0 and nothing

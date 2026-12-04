@@ -109,6 +109,8 @@ pub(crate) struct JpegXlFrame {
     /// The size of a tile (or a strip: the width by its rows) in the grid.
     tile_width: usize,
     tile_height: usize,
+    /// Tiles, not strips.
+    tiled: bool,
     /// White: the largest sample of the file's bit depth.
     white: f32,
     /// How the codestreams' XYB samples invert, `None` when they are not
@@ -243,6 +245,7 @@ impl JpegXlFrame {
             height,
             tile_width,
             tile_height,
+            tiled: ifd.entry(TILE_OFFSETS).is_some(),
             white: ((1_u32 << bits) - 1) as f32,
             xyb,
             gain_table_map,
@@ -468,6 +471,17 @@ impl JpegXlFrame {
         let (tile_width, tile_height) = (stream.width() as usize, stream.height() as usize);
         if stream.channels() != 3 {
             return Err(DevelopError::UnsupportedComponents);
+        }
+        // A codestream fills its tile exactly, as `rawler`'s decode asserts
+        // row by row: a smaller one would leave part of the frame unwritten
+        // (black, through the proxy) and a larger one would write into its
+        // neighbours. A strip may stop at the frame's last row.
+        let last_strip = !self.tiled && tile_height == self.height.saturating_sub(tile.y);
+        if tile_width != self.tile_width || (tile_height != self.tile_height && !last_strip) {
+            return Err(DevelopError::Development(format!(
+                "a JPEG XL codestream is {tile_width}x{tile_height}, not its tile's {}x{}",
+                self.tile_width, self.tile_height
+            )));
         }
         let columns = tile_width.min(self.width.saturating_sub(tile.x));
         let rows = tile_height.min(self.height.saturating_sub(tile.y));
@@ -1058,6 +1072,32 @@ mod tests {
         dng.extra_fields
             .push((ROW_INTERLEAVE_FACTOR, 3, 1, shorts(&[1])));
         assert!(JpegXlFrame::read(&dng.to_bytes(), None, None).is_some());
+    }
+
+    /// A codestream that does not fill its tile exactly fails the decode,
+    /// as `rawler`'s does, rather than leaving the proxy's zeros (or
+    /// writing into a neighbour).
+    #[test]
+    fn a_codestream_of_another_size_than_its_tile_fails() {
+        // One 256×256 tile over the 200×150 frame, holding a 128×128
+        // codestream; and 100×100 tiles holding 128×128 ones.
+        let mut smaller = JpegXlLinearRawDng::tiles();
+        (smaller.tile_width, smaller.tile_height) = (256, 256);
+        smaller.tiles.truncate(1);
+        let mut larger = JpegXlLinearRawDng::tiles();
+        (larger.tile_width, larger.tile_height) = (100, 100);
+        for (name, dng) in [("smaller", smaller), ("larger", larger)] {
+            let file = dng.to_bytes();
+            let frame = JpegXlFrame::read(&file, None, None).expect("a JPEG XL frame");
+            assert!(frame.proxy(&file).is_some(), "{name}");
+            at_path(name, &file, |path| {
+                let error = RawDecoder
+                    .decode_as(path, JpegXlDecoding::Linear, None)
+                    .err()
+                    .unwrap_or_else(|| panic!("{name} decodes"));
+                assert!(error.to_string().contains("128x128"), "{name}: {error}");
+            });
+        }
     }
 
     /// A pixel mapped within its segment ([`tone_mapped_segment`]) is
