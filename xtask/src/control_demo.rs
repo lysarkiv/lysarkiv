@@ -3873,6 +3873,7 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
                     && rendering["profile_summary"] == "Embedded (Apple Embedded Color Profile)",
                 &format!("{file} renders with its gain map and embedded profile: {rendering}"),
             )?;
+            profile_choice(client, &file, develop)?;
         }
         client.execute("view.grid", json!({}))?;
     }
@@ -3900,6 +3901,73 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
     if was_develop {
         client.execute("library.open", json!({}))?;
     }
+    Ok(())
+}
+
+/// On a process 14 LinearRaw DNG (#293) *None* and *Embedded* are
+/// explicit choices: *None* stores `embedded: false`, reads "None" and
+/// re-runs the final pass without the embedded profile; *Embedded* stores
+/// `embedded: true` and reads "Embedded (<name>)" again. Undo returns the
+/// photo to no choice.
+fn profile_choice(client: &mut Client, file: &str, before: &Value) -> Result<(), Box<dyn Error>> {
+    let finals = |inspect: &Value| inspect["render"]["stage_runs"]["final"].as_u64();
+    let settle = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
+        Ok(
+            client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]
+                .clone(),
+        )
+    };
+    let entries = client.call("ui.inspect", json!({}))?;
+    eprintln!("tiers: {file}: profiles {}", entries["camera_profiles"]);
+    client.execute("develop.profile.set", json!({ "name": "none" }))?;
+    let none = settle(client)?;
+    eprintln!(
+        "tiers: {file}: None: profile {}, DNG rendering {}, final runs {:?} -> {:?}",
+        none["profile"],
+        none["dng_rendering"],
+        finals(before),
+        finals(&none)
+    );
+    check(
+        none["profile"]["embedded"] == false
+            && none["profile"]["name"].is_null()
+            && none["dng_rendering"]["profile_summary"] == "None"
+            && none["dng_rendering"]["gain_map"] == true
+            && none["render"]["error"].is_null()
+            && finals(&none) > finals(before),
+        &format!("{file}: None is an explicit choice that drops the embedded profile"),
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "profile", "expanded": true }),
+    )?;
+    show_panel_row(client, "develop.profile.choice")?;
+    client.screenshot("03-tiers-proraw-profile-none")?;
+    client.execute("develop.profile.set", json!({ "name": "embedded" }))?;
+    let embedded = settle(client)?;
+    check(
+        embedded["profile"]["embedded"] == true
+            && embedded["dng_rendering"]["profile_summary"]
+                == "Embedded (Apple Embedded Color Profile)"
+            && embedded["history"]["undo"] == "Undo Profile: Embedded",
+        &format!(
+            "{file}: Embedded is an explicit choice: {} {}",
+            embedded["profile"], embedded["dng_rendering"]
+        ),
+    )?;
+    client.execute("edit.undo", json!({}))?;
+    client.execute("edit.undo", json!({}))?;
+    let undone = settle(client)?;
+    check(
+        undone["profile"].is_null()
+            && undone["dng_rendering"]["profile_summary"]
+                == "Embedded (Apple Embedded Color Profile)",
+        &format!("{file}: undo returns to no choice: {}", undone["profile"]),
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "profile", "expanded": false }),
+    )?;
     Ok(())
 }
 

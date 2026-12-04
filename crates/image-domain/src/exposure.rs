@@ -112,6 +112,10 @@ pub struct EditParameters {
     /// (`develop_pyramid::StageParams::with_profile`). `None` renders
     /// exactly as before profiles existed, under every process.
     pub profile: Option<ProfileChoice>,
+    /// Whether, with no `profile`, the profile a LinearRaw DNG embeds
+    /// renders (process 14 and later, #284). `false` is the explicit
+    /// *None* (#293): PWL's own colour, as process 13 renders the file.
+    pub embedded_profile: bool,
 }
 
 impl EditParameters {
@@ -140,6 +144,7 @@ impl EditParameters {
             grain: Grain::OFF,
             masks: LocalMasks::NONE,
             profile: None,
+            embedded_profile: true,
         }
     }
 
@@ -181,6 +186,11 @@ impl EditParameters {
 
     pub const fn with_profile(mut self, profile: Option<ProfileChoice>) -> Self {
         self.profile = profile;
+        self
+    }
+
+    pub const fn with_embedded_profile(mut self, embedded_profile: bool) -> Self {
+        self.embedded_profile = embedded_profile;
         self
     }
 

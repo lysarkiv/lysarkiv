@@ -925,7 +925,9 @@ pub(crate) mod tests {
                 "Presence (#128) is in the fixture: {edited:?}"
             );
         }
-        for leaf in &defaults {
+        // A named profile has no unnamed choice (#293), which only a
+        // profile without a name has; Reset clears the whole section.
+        for leaf in defaults.iter().filter(|leaf| *leaf != "embedded: None,") {
             assert!(
                 !edited.contains(leaf),
                 "`{leaf}` is the default in the reset fixture"

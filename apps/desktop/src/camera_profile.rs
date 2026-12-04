@@ -5,7 +5,9 @@
 //!
 //! A choice is stored by name and by the chosen file's hash
 //! ([`ProfileAdjustments`]), so it travels to other photos of the same
-//! camera, to other cameras by name, and to presets.
+//! camera, to other cameras by name, and to presets. For a DNG whose
+//! process renders with the profile it embeds (#284), *Embedded* and
+//! *None* are explicit choices too (#293).
 
 use std::path::Path;
 use std::rc::Rc;
@@ -20,8 +22,14 @@ use crate::{AppWindow, Editor, ProfileState};
 /// What `develop.profile.set` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileRequest<'a> {
-    /// No profile: PWL's own colour.
+    /// No choice: the profile a DNG embeds where its process renders with
+    /// one (#284), else none.
+    Clear,
+    /// *None* (#293): PWL's own colour, even for a DNG that embeds a
+    /// profile.
     None,
+    /// *Embedded* (#293): the profile the DNG embeds.
+    Embedded,
     /// The open photo's camera's profile of this name.
     Named(&'a str),
     /// The `.dcp` file at this path, read where it is.
@@ -46,7 +54,12 @@ fn resolve(
     camera: Option<&str>,
 ) -> Result<(ProfileAdjustments, String), String> {
     match request {
-        ProfileRequest::None => Ok((ProfileAdjustments::default(), "No Profile".to_owned())),
+        ProfileRequest::Clear => Ok((ProfileAdjustments::default(), "No Profile".to_owned())),
+        ProfileRequest::None => Ok((ProfileAdjustments::none(), "No Profile".to_owned())),
+        ProfileRequest::Embedded => Ok((
+            ProfileAdjustments::embedded(),
+            "Profile: Embedded".to_owned(),
+        )),
         ProfileRequest::Named(name) => {
             let camera = camera.ok_or("no photo is open yet: its camera is not known")?;
             let profiles = camera_profiles::profiles_for(camera);
@@ -118,14 +131,16 @@ pub fn missing(profile: &ProfileAdjustments, camera: Option<&str>) -> bool {
     }
 }
 
-/// The photo's profile for `ui.inspect`: null for none.
+/// The photo's profile for `ui.inspect`: null for no choice; `name` null
+/// and `embedded` true or false for *Embedded* or *None* (#293).
 pub fn inspect(profile: &ProfileAdjustments, camera: Option<&str>) -> serde_json::Value {
     if profile.is_default() {
         return serde_json::Value::Null;
     }
     serde_json::json!({
-        "name": profile.name,
+        "name": (!profile.name.is_empty()).then_some(profile.name.as_str()),
         "hash": (!profile.hash.is_empty()).then_some(profile.hash.as_str()),
+        "embedded": profile.embedded,
         "missing": missing(profile, camera),
     })
 }
@@ -158,7 +173,8 @@ fn entry(label: &str, params: serde_json::Value) -> (SharedString, SharedString)
 /// The section's menu, summary and warning for the photo's profile:
 /// "None", then the camera's profiles, plus the photo's own if the camera
 /// lacks it. `embedded` is the profile the open DNG embeds when its
-/// process renders with it and nothing is chosen (process 14, #284).
+/// process renders with it (process 14, #284), which adds an *Embedded*
+/// entry before *None* (#293).
 pub fn sync(app: &AppWindow, edits: &EditController, camera: Option<&str>, embedded: Option<&str>) {
     let state = app.global::<ProfileState>();
     state.set_heading(i32::try_from(heading_index()).unwrap_or_default());
@@ -194,31 +210,40 @@ struct Menu {
 }
 
 /// The menu for `profile` among the camera's `installed` profiles. With
-/// no choice and an `embedded` profile binding, the first entry is that
-/// profile, "Embedded (<name>)": choosing no profile renders with it.
+/// an `embedded` profile that the file's process renders with, the first
+/// entries are "Embedded (<name>)", selected without a choice (#284), and
+/// "None", PWL's own colour (#293); otherwise "None" clears the choice.
 fn menu(profile: &ProfileAdjustments, installed: &[String], embedded: Option<&str>) -> Menu {
     let embedded = embedded.map(|name| format!("Embedded ({name})"));
-    let first = match (&embedded, profile.is_default()) {
-        (Some(label), true) => label.as_str(),
-        _ => "None",
+    let mut entries = match &embedded {
+        Some(label) => vec![
+            entry(label, serde_json::json!({ "name": "embedded" })),
+            entry("None", serde_json::json!({ "name": "none" })),
+        ],
+        None => vec![entry("None", serde_json::json!({ "name": null }))],
     };
-    let mut entries = vec![entry(first, serde_json::json!({ "name": null }))];
+    let unnamed = entries.len();
     for name in installed {
         entries.push(entry(name, serde_json::json!({ "name": name })));
     }
-    if profile.is_default() {
+    if profile.name.is_empty() {
+        let (index, summary) = match embedded {
+            Some(label) if profile.allows_embedded() => (0, Some(label)),
+            Some(_) => (1, Some("None".to_owned())),
+            None => (0, None),
+        };
         return Menu {
             entries,
-            index: 0,
-            summary: embedded,
+            index,
+            summary,
         };
     }
     let index = match entries
         .iter()
-        .skip(1)
+        .skip(unnamed)
         .position(|(label, _)| label.as_str() == profile.name)
     {
-        Some(found) => found + 1,
+        Some(found) => found + unnamed,
         None => {
             entries.push(entry(
                 &profile.name,
@@ -402,35 +427,63 @@ mod tests {
         assert_eq!(labels(&plain), ["None", "Adobe Standard"]);
         assert_eq!((plain.index, plain.summary), (0, None));
 
-        let embedded = menu(&none, &installed, Some("Apple Embedded Color Profile"));
-        assert_eq!(
-            labels(&embedded),
-            ["Embedded (Apple Embedded Color Profile)", "Adobe Standard"]
-        );
-        assert_eq!(embedded.entries[0].1, r#"{"name":null}"#);
-        assert_eq!(embedded.index, 0);
-        assert_eq!(
-            embedded.summary.as_deref(),
-            Some("Embedded (Apple Embedded Color Profile)")
-        );
+        assert_eq!(plain.entries[0].1, r#"{"name":null}"#);
+        // Pasted from a DNG that embeds one: still "None" here.
+        for unnamed in [ProfileAdjustments::none(), ProfileAdjustments::embedded()] {
+            let plain = menu(&unnamed, &installed, None);
+            assert_eq!(labels(&plain), ["None", "Adobe Standard"]);
+            assert_eq!((plain.index, plain.summary), (0, None));
+        }
 
-        // A chosen profile replaces the embedded one: the first entry is
-        // "None" again.
+        // No choice and Embedded both select the embedded profile; None
+        // (#293) is PWL's own colour.
+        let apple = Some("Apple Embedded Color Profile");
+        let both = [
+            "Embedded (Apple Embedded Color Profile)",
+            "None",
+            "Adobe Standard",
+        ];
+        for unnamed in [none.clone(), ProfileAdjustments::embedded()] {
+            let embedded = menu(&unnamed, &installed, apple);
+            assert_eq!(labels(&embedded), both);
+            assert_eq!(embedded.entries[0].1, r#"{"name":"embedded"}"#);
+            assert_eq!(embedded.entries[1].1, r#"{"name":"none"}"#);
+            assert_eq!(embedded.index, 0);
+            assert_eq!(
+                embedded.summary.as_deref(),
+                Some("Embedded (Apple Embedded Color Profile)")
+            );
+        }
+        let without = menu(&ProfileAdjustments::none(), &installed, apple);
+        assert_eq!(labels(&without), both);
+        assert_eq!(without.index, 1);
+        assert_eq!(without.summary.as_deref(), Some("None"));
+
+        // A chosen profile replaces the embedded one.
         let chosen = menu(
             &ProfileAdjustments::named("Adobe Standard"),
             &installed,
-            Some("Apple Embedded Color Profile"),
+            apple,
         );
-        assert_eq!(labels(&chosen), ["None", "Adobe Standard"]);
-        assert_eq!(chosen.index, 1);
+        assert_eq!(labels(&chosen), both);
+        assert_eq!(chosen.index, 2);
         assert_eq!(chosen.summary.as_deref(), Some("Adobe Standard"));
+        let elsewhere = menu(&ProfileAdjustments::named("Elsewhere"), &installed, apple);
+        assert_eq!(elsewhere.index, 3);
+        assert_eq!(labels(&elsewhere)[3], "Elsewhere");
     }
 
     #[test]
     fn none_needs_no_camera_and_a_name_needs_one() {
-        let (none, label) = resolve(ProfileRequest::None, None).unwrap();
-        assert!(none.is_default());
+        let (clear, label) = resolve(ProfileRequest::Clear, None).unwrap();
+        assert!(clear.is_default());
         assert_eq!(label, "No Profile");
+        let (none, label) = resolve(ProfileRequest::None, None).unwrap();
+        assert_eq!(none, ProfileAdjustments::none());
+        assert_eq!(label, "No Profile");
+        let (embedded, label) = resolve(ProfileRequest::Embedded, None).unwrap();
+        assert_eq!(embedded, ProfileAdjustments::embedded());
+        assert_eq!(label, "Profile: Embedded");
         let error = resolve(ProfileRequest::Named("Adobe Standard"), None).unwrap_err();
         assert!(error.contains("not known"), "{error}");
     }
@@ -460,6 +513,16 @@ mod tests {
         assert_eq!(
             inspect(&ProfileAdjustments::default(), None),
             serde_json::Value::Null
+        );
+        assert!(!missing(&ProfileAdjustments::none(), Some("Any")));
+        assert_eq!(
+            inspect(&ProfileAdjustments::none(), Some("Any")),
+            serde_json::json!({
+                "name": null,
+                "hash": null,
+                "embedded": false,
+                "missing": false,
+            })
         );
     }
 }

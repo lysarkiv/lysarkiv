@@ -120,15 +120,24 @@ pub fn apply_lut(settings: &mut DevelopSettings, path: &str) -> Result<(), CliEr
     Ok(())
 }
 
-/// Chooses the camera profile (#254): `off` for none, a `.dcp` file's
-/// path (read, never copied; it renders photos of the camera it is for,
-/// recorded by name and SHA-256), or a profile's name ("Adobe Standard"),
-/// which each photo finds for its own camera in the camera profile folders.
+/// Chooses the camera profile (#254): `off` or `none` for none, PWL's own
+/// colour even for a DNG that embeds a profile, `embedded` for the profile
+/// a DNG embeds (#293), a `.dcp` file's path (read, never copied; it
+/// renders photos of the camera it is for, recorded by name and SHA-256),
+/// or a profile's name ("Adobe Standard"), which each photo finds for its
+/// own camera in the camera profile folders.
 pub fn apply_profile(settings: &mut DevelopSettings, choice: &str) -> Result<(), CliError> {
     let choice = choice.trim();
-    if choice == "off" {
-        settings.adjustments.profile = ProfileAdjustments::default();
-        return Ok(());
+    match choice {
+        "off" | "none" => {
+            settings.adjustments.profile = ProfileAdjustments::none();
+            return Ok(());
+        }
+        "embedded" => {
+            settings.adjustments.profile = ProfileAdjustments::embedded();
+            return Ok(());
+        }
+        _ => {}
     }
     let path = Path::new(choice);
     let is_file = path
@@ -1048,8 +1057,12 @@ mod tests {
             settings.adjustments.profile,
             ProfileAdjustments::named("Adobe Standard")
         );
-        apply_profile(&mut settings, "off").expect("off");
-        assert!(settings.adjustments.profile.is_default());
+        for off in ["off", "none"] {
+            apply_profile(&mut settings, off).expect("off");
+            assert_eq!(settings.adjustments.profile, ProfileAdjustments::none());
+        }
+        apply_profile(&mut settings, "embedded").expect("embedded");
+        assert_eq!(settings.adjustments.profile, ProfileAdjustments::embedded());
         std::fs::write(dir.join("bad.dcp"), b"not a profile").expect("writes");
         let error =
             apply_profile(&mut settings, dir.join("bad.dcp").to_str().expect("utf-8")).unwrap_err();

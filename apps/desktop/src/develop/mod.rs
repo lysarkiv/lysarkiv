@@ -1150,8 +1150,8 @@ impl DevelopController {
 
     /// The DNG rendering the open photo's source applies (#284): whether
     /// its ProfileGainTableMap applies, and the profile the DNG embeds when
-    /// its process renders with it (process 14 and later; a chosen profile
-    /// replaces it). `None` until it is open.
+    /// its process renders with it (process 14 and later; a chosen profile,
+    /// or *None* (#293), replaces it). `None` until it is open.
     pub fn dng_rendering(&self) -> Option<(bool, Option<String>)> {
         let pool = self.pool.borrow();
         let opened = pool.as_ref()?.current()?.opened()?;

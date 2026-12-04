@@ -336,8 +336,8 @@ fn a_curve_with_too_many_points_is_skipped_not_bent() {
 }
 
 /// `CameraProfile` (#254) carries a DCP by name; the review says whether
-/// one of that name is installed. "Embedded" and Lightroom's built-in
-/// legacy profiles are no DCP file.
+/// one of that name is installed. "Embedded" is the explicit *Embedded*
+/// choice (#293); Lightroom's built-in legacy profiles are no DCP file.
 #[test]
 fn camera_profiles_are_carried_by_name() {
     let dir =
@@ -376,7 +376,23 @@ fn camera_profiles_are_carried_by_name() {
         "Synthetic Film - F"
     );
 
-    for name in ["Embedded", "ACR 4.4", ""] {
+    let embedded = preset("CameraProfile = \"Embedded\"");
+    assert!(matches!(
+        outcome(&embedded, "CameraProfile"),
+        Outcome::Approximated { to, .. } if to == "Profile ▸ Embedded"
+    ));
+    assert_eq!(embedded.preset.parts(), [Section::Profile]);
+    let without = Adjustments {
+        profile: ProfileAdjustments::none(),
+        ..Adjustments::default()
+    };
+    assert_eq!(
+        embedded.preset.apply_to(&without).profile,
+        ProfileAdjustments::embedded()
+    );
+    assert!(embedded.missing_tools().is_empty());
+
+    for name in ["ACR 4.4", ""] {
         let skipped = preset(&format!("CameraProfile = \"{name}\""));
         assert!(
             matches!(outcome(&skipped, "CameraProfile"), Outcome::Skipped(_)),

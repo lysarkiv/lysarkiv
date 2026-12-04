@@ -764,7 +764,8 @@ impl Builder<'_> {
 
     /// `CameraProfile` (#254): a DCP by name ("Adobe Standard", a
     /// camera-matching or a third-party profile), which each photo finds
-    /// for its own camera. "Embedded" (the file's own) and Lightroom's
+    /// for its own camera. "Embedded" is the file's own (#293), which
+    /// process 14 and later render for a LinearRaw DNG; Lightroom's
     /// built-in legacy profiles ("ACR 4.4") are no DCP file.
     fn camera_profile(&mut self, value: &FieldValue) -> Outcome {
         let Some(name) = value
@@ -775,11 +776,15 @@ impl Builder<'_> {
             return Outcome::Skipped(Skip::Unsupported("not a profile name"));
         };
         if name == "Embedded" {
-            return Outcome::Skipped(Skip::Unsupported(
-                "the file's embedded profile: process 14 renders with it only for a \
-                 LinearRaw DNG with an embedded tone curve while no profile is chosen; \
-                 PWL does not use it otherwise",
-            ));
+            self.source.profile = ProfileAdjustments::embedded();
+            self.part(Section::Profile);
+            return Outcome::Approximated {
+                to: format!("{} ▸ Embedded", Section::Profile.label()),
+                note: "process 14 and later render with the file's embedded profile only \
+                       for a LinearRaw DNG with an embedded tone curve; other photos \
+                       render without a profile"
+                    .to_owned(),
+            };
         }
         if is_legacy_acr(name) {
             return Outcome::Skipped(Skip::Unsupported(

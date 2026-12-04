@@ -1187,8 +1187,9 @@ impl Host {
         };
         // Process 14's DNG rendering (#284): whether the open photo's
         // ProfileGainTableMap applies, the profile its DNG embeds (used
-        // while `profile` is null) and the Profile section's summary (the
-        // embedded profile's while it binds); null until it is open.
+        // unless a profile or *None* is chosen, #293) and the Profile
+        // section's summary (the embedded profile's while it binds); null
+        // until it is open.
         let profile_summary = app.global::<crate::ProfileState>().get_summary();
         inspected["dng_rendering"] = in_develop
             .then(|| self.editor.develop.dng_rendering())
