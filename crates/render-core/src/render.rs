@@ -356,7 +356,8 @@ pub fn source_options(edits: &EditParameters) -> DevelopOptions {
 /// and bound to its camera matrix and the white balance the edits develop
 /// with; `None` when the camera has no such profile (the photo then renders
 /// without one). Without a choice, process 14 binds the profile a LinearRaw
-/// DNG embeds (#284, [`raw_loader::CameraMetadata::embedded_profile`]).
+/// DNG embeds (#284, [`raw_loader::CameraMetadata::embedded_profile`]),
+/// unless *None* is chosen (#293, `EditParameters::embedded_profile`).
 /// The Develop view binds it the same way.
 pub fn profile_stage(source: &MosaicSource, edits: &EditParameters) -> Option<ProfileStage> {
     let metadata = source.metadata();
@@ -370,7 +371,10 @@ pub fn profile_stage(source: &MosaicSource, edits: &EditParameters) -> Option<Pr
             camera_to_working,
             multipliers,
         ),
-        None => metadata.embedded_profile_stage(edits.process, camera_to_working, multipliers),
+        None if edits.embedded_profile => {
+            metadata.embedded_profile_stage(edits.process, camera_to_working, multipliers)
+        }
+        None => None,
     }
 }
 

@@ -145,7 +145,8 @@ for it (`ProcessVersion::applies_dng_rendering`):
   matrices, forward matrices, HueSatMap and LookTable, and its
   `ProfileToneCurve` in place of the base curve, bound like a DCP
   (`CameraMetadata::embedded_profile_stage`) when the photo has no profile of
-  its own. A profile the user chooses replaces it. Only for three-channel
+  its own. A profile the user chooses replaces it, and an explicit *None*
+  (`EditParameters::embedded_profile` false, #293) leaves it off. Only for three-channel
   frames that embed a tone curve; `BaselineExposureOffset` is taken from
   the file's own baseline (above) rather than the profile, and a profile
   with forward matrices is skipped when the file has a non-unity

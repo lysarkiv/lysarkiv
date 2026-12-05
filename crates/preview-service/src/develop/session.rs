@@ -1448,11 +1448,12 @@ impl DevelopView {
                 camera_to_working,
                 multipliers,
             ),
-            None => opened.metadata.embedded_profile_stage(
+            None if edits.embedded_profile => opened.metadata.embedded_profile_stage(
                 edits.process,
                 camera_to_working,
                 multipliers,
             ),
+            None => None,
         }
     }
 

@@ -2993,7 +2993,9 @@ fn a_straightened_render_places_the_vignettes_through_the_framing_map() {
 /// Without a chosen profile, process 14 renders a LinearRaw DNG through the
 /// profile its IFD0 embeds (#284): Apple's matrices and ProfileToneCurve.
 /// Process 13 renders it without one, as before, and a file that embeds
-/// none (the PEF) has none to bind.
+/// none (the PEF) has none to bind. *None* chosen (#293) binds no profile:
+/// PWL's own colour, though the gain table map still applies, so not
+/// process 13's render.
 #[test]
 fn process_fourteen_binds_the_profile_a_dng_embeds() {
     let Some(proraw) = fixture("apple-iphone-16-pro-max-proraw.dng") else {
@@ -3020,6 +3022,12 @@ fn process_fourteen_binds_the_profile_a_dng_embeds() {
             }
             _ => assert_eq!(stage, None, "{process}"),
         }
+        let none = edits.with_embedded_profile(false);
+        assert_eq!(
+            render_core::profile_stage(&source, &none),
+            None,
+            "{process}"
+        );
         let camera = RawDecoder.decode(&pef).expect("decodes");
         assert!(camera.metadata().embedded_profile.is_none());
         let source = MosaicSource::with_options(camera, source_options(&edits)).expect("source");

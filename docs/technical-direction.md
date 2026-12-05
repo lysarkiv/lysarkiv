@@ -709,10 +709,12 @@ Calibration, where Lightroom 6's Camera Calibration panel held the
 profile, so the 13-inch panel keeps its fit; collapsed by default, its
 heading names the photo's profile) lists
 "None" and the camera's profiles, Adobe Standard first, then the
-camera-matching ones, then the rest; `develop.profile.set {name | path}`
+camera-matching ones, then the rest (a DNG whose process renders the
+profile it embeds lists "Embedded (<name>)" first, #284 and #293); `develop.profile.set {name | path}`
 and `ui.inspect`'s `profile` and `camera_profiles` drive and report it.
-`pwl render|export --profile NAME|FILE.dcp|off` and `--camera-profiles
-DIRS` do the same from the CLI (a file without a ProfileName is named by
+`pwl render|export --profile NAME|FILE.dcp|embedded|none|off` (`off` is
+`none`, the explicit *None*, #293) and `--camera-profiles DIRS` do the
+same from the CLI (a file without a ProfileName is named by
 its file name), and warn for each photo whose camera has none of it.
 
 **Not yet.** `.xmp` camera and creative profiles (Lightroom's newer
@@ -2745,10 +2747,26 @@ Apple's own preview.
   (`dng::jpeg_xl_compressed`): on the CC0 iPhone 15 Pro the map on top of
   that tone map rendered +1.29 EV, against −0.18 EV without it. Process
   15 decodes it scene-linear and lifts the exclusion (#290, below). Auto
-  tone still measures through the base curve. While it binds, the Profile
-  menu's first entry and the collapsed summary read "Embedded (<name>)";
-  choosing it stores no profile, as before. PWL's own colour on a process
-  14 LinearRaw DNG needs an explicit stored choice (#293).
+  tone still measures through the base curve.
+- **Profile choice (#293).** While the embedded profile can bind, the
+  Profile menu starts "Embedded (<name>)", then "None", then the camera's
+  profiles. Without a choice the embedded profile renders, and the menu
+  and the collapsed summary show "Embedded (<name>)", so every existing
+  edit renders as before (its stored settings and render key unchanged).
+  Choosing *Embedded* stores `{"embedded":true}`: the same render, now
+  pinned, so it survives a sync or preset onto another photo. *None*
+  stores `{"embedded":false}`: PWL's own colour, without the embedded
+  profile. It drops the profile only: the ProfileGainTableMap is Apple's
+  local tone, not colour, and stays (a named profile keeps it too), so
+  *None* under process 14 is not process 13's render. A named profile
+  clears either. Without an embedded profile the menu's "None" still
+  clears the choice, as before. `develop.profile.set` takes "embedded"
+  and "none"; a null `name` clears the choice. `pwl --profile embedded`
+  chooses it, and `--profile off` (or `none`) is now the explicit *None*.
+  Develop settings schema 24 adds the field; older documents have none
+  and render as before. Lightroom's "Embedded" profile imports as
+  *Embedded*, approximated, since PWL renders one only for a LinearRaw
+  DNG under process 14 and later.
 - **Look stability.** Process 13's develop of the CC0 fixture is pinned
   unchanged; CFA files render the same bytes under 14. Existing edits
   keep their process until **Update to Current Process**.

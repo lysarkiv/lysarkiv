@@ -118,9 +118,11 @@ Common options:
                        it is, never copied; named by its file name if it
                        has no ProfileName), or a name such as Adobe
                        Standard, found for the photo's camera in the
-                       camera profile folders; off: none (PWL's own colour,
-                       the default). Warns for a photo whose camera has
-                       none of it
+                       camera profile folders; embedded: the profile a
+                       DNG embeds (process 14 and later, the default for
+                       a LinearRaw DNG that embeds one); off or none: none
+                       (PWL's own colour, otherwise the default). Warns
+                       for a photo whose camera has none of it
       --camera-profiles DIRS
                        Search these colon-separated folders for camera
                        profiles instead of Camera Raw's and Lightroom

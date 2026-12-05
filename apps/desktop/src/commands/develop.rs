@@ -378,13 +378,16 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Chooses the photo's camera profile (#254), the DNG camera profile (.dcp) its \
              colour starts from, as one step: by `name`, one installed for the photo's \
              camera (`ui.inspect` lists them under `camera_profiles`), or by `path`, a \
-             .dcp file read where it is; a null `name` (or \"none\") for none, Photo \
-             Workflow Lab's own colour.",
+             .dcp file read where it is. A null `name` clears the choice: the profile a \
+             DNG embeds where its process renders with one (process 14 and later), else \
+             none. \"embedded\" and \"none\" choose explicitly (#293): the embedded \
+             profile, or none, Photo Workflow Lab's own colour.",
         )
         .param(ParamSpec::optional(
             "name",
             ParamKind::Text,
-            "Profile name, e.g. \"Adobe Standard\"; null or \"none\" removes it.",
+            "Profile name, e.g. \"Adobe Standard\"; \"embedded\" or \"none\"; null clears \
+             the choice.",
         ))
         .param(ParamSpec::optional(
             "path",
@@ -398,9 +401,10 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                     crate::camera_profile::ProfileRequest::File(std::path::Path::new(path))
                 }
                 (Some("none"), None) => crate::camera_profile::ProfileRequest::None,
+                (Some("embedded"), None) => crate::camera_profile::ProfileRequest::Embedded,
                 (Some(name), None) => crate::camera_profile::ProfileRequest::Named(name),
                 (None, None) if params.is_null("name") => {
-                    crate::camera_profile::ProfileRequest::None
+                    crate::camera_profile::ProfileRequest::Clear
                 }
                 (None, None) => return Err("pass a `name` or a `path`".into()),
             };
