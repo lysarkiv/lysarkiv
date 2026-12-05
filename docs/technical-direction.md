@@ -712,8 +712,9 @@ heading names the photo's profile) lists
 camera-matching ones, then the rest (a DNG whose process renders the
 profile it embeds lists "Embedded (<name>)" first, #284 and #293); `develop.profile.set {name | path}`
 and `ui.inspect`'s `profile` and `camera_profiles` drive and report it.
-`pwl render|export --profile NAME|FILE.dcp|off` and `--camera-profiles
-DIRS` do the same from the CLI (a file without a ProfileName is named by
+`pwl render|export --profile NAME|FILE.dcp|embedded|none|off` (`off` is
+`none`, the explicit *None*, #293) and `--camera-profiles DIRS` do the
+same from the CLI (a file without a ProfileName is named by
 its file name), and warn for each photo whose camera has none of it.
 
 **Not yet.** `.xmp` camera and creative profiles (Lightroom's newer

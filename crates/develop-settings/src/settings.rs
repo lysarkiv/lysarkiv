@@ -863,7 +863,9 @@ impl CalibrationAdjustments {
 /// Without a name, process 14 and later render a LinearRaw DNG with the
 /// profile it embeds (#284). `embedded` says whether that is chosen (#293):
 /// `Some(true)` for *Embedded*, `Some(false)` for *None* (PWL's own
-/// colour, as process 13 renders the file), and `None` for no choice,
+/// colour: without the embedded profile, but still with the file's
+/// `ProfileGainTableMap`, so not process 13's render), and `None` for no
+/// choice,
 /// which renders as *Embedded*, so edits written before the choice existed
 /// render as they did. A photo without an embedded profile renders without
 /// one either way.
