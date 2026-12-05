@@ -1059,9 +1059,9 @@ camera; the list fills in a moment after launch, once the folders have
 been read. **None** (the default) is PWL's own colour.
 
 A DNG that embeds its own profile and renders with it (Apple ProRAW, from
-process 14) lists two more choices first: **Embedded (<name>)**, the
-profile the file carries, which is its default, and **None**, PWL's own
-colour instead. **None** drops only the embedded profile: Apple's local
+process 14) lists **Embedded (<name>)** before **None**: the profile the
+file carries, which is its default. **None** is then a remembered choice
+of PWL's own colour instead. It drops only the embedded profile: Apple's local
 tone map (the file's gain map) still applies, so it is not the photo's
 look under an older process. Choosing **Embedded** explicitly renders the
 same as the default but is remembered, so Copy/paste, Sync and presets
