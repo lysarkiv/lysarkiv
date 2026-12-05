@@ -611,14 +611,17 @@ impl StageParams {
             // the source's develop (#167) and process 13 only the highlight
             // reconstruction at the source (#213). Process 14 changes a
             // LinearRaw DNG's develop at the source and binds its embedded
-            // profile (#284) where `profile` is bound, not here, and process
-            // 15 only the decode of a JPEG XL LinearRaw DNG (#290).
+            // profile (#284) where `profile` is bound, not here, process 15
+            // only the decode of a JPEG XL LinearRaw DNG (#290) and process
+            // 16 only a CRW's ISO, which the source's metadata carries
+            // (#288).
             ProcessVersion::V10
             | ProcessVersion::V11
             | ProcessVersion::V12
             | ProcessVersion::V13
             | ProcessVersion::V14
-            | ProcessVersion::V15 => {
+            | ProcessVersion::V15
+            | ProcessVersion::V16 => {
                 let lens_vignetting = Some(edits.lens_vignetting).filter(LensVignetting::is_active);
                 Self {
                     linear: LinearParams {

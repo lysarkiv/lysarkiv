@@ -728,6 +728,9 @@ fn assert_edges_are_exposed(image: &WorkingLinearRgb, file_name: &str) {
 
 fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {
     assert_eq!(metadata.make, fixture.make, "{} make", fixture.file_name);
+    // Their EXIF records the ISO: no maker's ISO stands in for it (#288),
+    // so process 16 denoises them as process 15 does.
+    assert_eq!(metadata.maker_note_iso, None, "{}", fixture.file_name);
     assert_eq!(metadata.model, fixture.model, "{} model", fixture.file_name);
     assert_eq!(
         metadata.dimensions,
@@ -909,9 +912,25 @@ fn an_unvalidated_camera_opens_and_develops() {
     assert_eq!(camera.support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().support_tier(), SupportTier::Opens);
     assert_eq!(camera.metadata().orientation, ExifOrientation::Normal);
-    // The CIFF ISO is for Info only: denoising by it would change existing
-    // CRW renders without a new process (#288).
+    // A CRW records no EXIF ISO: its CIFF ISO is kept apart, and only a
+    // source opened for process 16 denoises by it (#288). Its develop is
+    // the same either way, so a source may serve the other process only
+    // for files without one.
     assert_eq!(camera.metadata().iso, None);
+    assert_eq!(camera.metadata().maker_note_iso, Some(200));
+    let fifteen = MosaicSource::for_process(camera.clone(), ProcessVersion::V15).expect("opens");
+    let sixteen = MosaicSource::for_process(camera.clone(), ProcessVersion::V16).expect("opens");
+    assert_eq!(fifteen.metadata().iso, None);
+    assert_eq!(sixteen.metadata().iso, Some(200));
+    let options = DevelopOptions::for_process;
+    assert!(!fifteen.develops_as(options(ProcessVersion::V16)));
+    assert!(!sixteen.develops_as(options(ProcessVersion::V15)));
+    assert!(fifteen.develops_as(options(ProcessVersion::V14)));
+    // A source reopened from another process's camera takes its own.
+    let reopened = MosaicSource::for_process(fifteen.camera().clone(), ProcessVersion::V16);
+    assert_eq!(reopened.expect("opens").metadata().iso, Some(200));
+    let back = MosaicSource::for_process(sixteen.camera().clone(), ProcessVersion::V15);
+    assert_eq!(back.expect("opens").metadata().iso, None);
     assert_eq!(
         *camera.metadata().embedded_lens,
         raw_loader::EmbeddedLensData::default()

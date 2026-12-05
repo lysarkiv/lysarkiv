@@ -8,6 +8,7 @@ use crate::gain_map::GainTableMapping;
 use crate::highlights::HighlightMode;
 use crate::jxl::JpegXlDecoding;
 use crate::lens::{DistortionCorrection, VignettingCorrection};
+use crate::metadata::MakerNoteIso;
 use crate::xtrans::XTransDemosaic;
 
 /// Every choice of as-shot development that a [`ProcessVersion`] pins.
@@ -33,6 +34,11 @@ pub struct DevelopOptions {
     pub gain_table_map: GainTableMapping,
     /// How a JPEG XL compressed LinearRaw DNG's samples decode (#290).
     pub jpeg_xl: JpegXlDecoding,
+    /// Not a develop choice either: whether a CRW's CIFF ISO stands in for
+    /// the EXIF ISO it lacks (#288). It rides here so a
+    /// [`crate::MosaicSource`] opened for a process reports the ISO its
+    /// spatial stage denoises by.
+    pub maker_note_iso: MakerNoteIso,
 }
 
 impl DevelopOptions {
@@ -50,6 +56,7 @@ impl DevelopOptions {
             chromatic: ChromaticCorrection::for_process(process),
             gain_table_map: GainTableMapping::for_process(process),
             jpeg_xl: JpegXlDecoding::for_process(process),
+            maker_note_iso: MakerNoteIso::for_process(process),
         }
     }
 
@@ -81,6 +88,7 @@ impl DevelopOptions {
             chromatic: ChromaticCorrection::LATEST,
             gain_table_map: GainTableMapping::LATEST,
             jpeg_xl: JpegXlDecoding::LATEST,
+            maker_note_iso: MakerNoteIso::LATEST,
         }
     }
 }
@@ -178,6 +186,27 @@ mod tests {
                 assert_eq!(
                     DevelopOptions::for_process(process).jpeg_xl,
                     JpegXlDecoding::ToneMapped
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn process_sixteen_changes_only_the_maker_note_iso() {
+        let sixteen = DevelopOptions::for_process(ProcessVersion::V16);
+        assert_eq!(sixteen.maker_note_iso, MakerNoteIso::Fallback);
+        assert_eq!(
+            DevelopOptions {
+                maker_note_iso: MakerNoteIso::Ignored,
+                ..sixteen
+            },
+            DevelopOptions::for_process(ProcessVersion::V15)
+        );
+        for process in ProcessVersion::ALL {
+            if process < ProcessVersion::V16 {
+                assert_eq!(
+                    DevelopOptions::for_process(process).maker_note_iso,
+                    MakerNoteIso::Ignored
                 );
             }
         }

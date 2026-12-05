@@ -2227,6 +2227,60 @@ fn a_jpeg_xl_source_renders_only_its_own_decoding() {
     );
 }
 
+/// From process 16 a CRW, whose EXIF records no ISO, is denoised by the
+/// ISO in its CIFF maker data (#288). Process 15 keeps its base-ISO render,
+/// and a source opened for one process cannot render the other.
+#[test]
+fn a_crw_is_denoised_by_its_ciff_iso_from_process_sixteen() {
+    let Some(path) = fixture("canon-eos-10d.crw") else {
+        return;
+    };
+    let camera = RawDecoder.decode(&path).expect("decodes");
+    assert_eq!(camera.metadata().iso, None);
+    assert_eq!(camera.metadata().maker_note_iso, Some(200));
+    let request = |process| RenderRequest {
+        edits: edits(process, 0.0),
+        long_edge: Some(400),
+        ..RenderRequest::default()
+    };
+    let source = |process| {
+        MosaicSource::with_options(camera.clone(), source_options(&request(process).edits))
+            .expect("opens")
+    };
+    let render = |source: &MosaicSource, process| {
+        render_source(
+            source,
+            &request(process),
+            SourceScale::Developed,
+            &RenderControl::default(),
+        )
+    };
+    let (fourteen, fifteen, sixteen) = (
+        source(ProcessVersion::V14),
+        source(ProcessVersion::V15),
+        source(ProcessVersion::V16),
+    );
+    assert_eq!(fifteen.metadata().iso, None);
+    assert_eq!(sixteen.metadata().iso, Some(200));
+    assert!(matches!(
+        render(&fifteen, ProcessVersion::V16),
+        Err(RenderError::SourceProcess)
+    ));
+    assert!(matches!(
+        render(&sixteen, ProcessVersion::V15),
+        Err(RenderError::SourceProcess)
+    ));
+    let base = render(&fourteen, ProcessVersion::V14).expect("renders");
+    let fifteen = render(&fifteen, ProcessVersion::V15).expect("renders");
+    let sixteen = render(&sixteen, ProcessVersion::V16).expect("renders");
+    assert_eq!(
+        base.rgb, fifteen.rgb,
+        "process 15 keeps the base-ISO render"
+    );
+    assert_eq!(fifteen.dimensions, sixteen.dimensions);
+    assert_ne!(fifteen.rgb, sixteen.rgb, "process 16 denoises by ISO 200");
+}
+
 /// From process 12 Profile corrections also choose the source: the lateral
 /// chromatic aberration correction is applied to the mosaic (#167). A
 /// source opened with it cannot render a request with Profile corrections

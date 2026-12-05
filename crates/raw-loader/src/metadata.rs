@@ -30,8 +30,14 @@ pub struct CameraMetadata {
     pub orientation: ExifOrientation,
     /// The capture ISO from EXIF (`ISOSpeedRatings`, else `ISOSpeed`, else
     /// `RecommendedExposureIndex`), or `None` when the file records none.
-    /// Process 6 scales chroma noise reduction with it.
+    /// Process 6 scales chroma noise reduction with it. A source opened for
+    /// process 16 or later takes [`Self::maker_note_iso`] when EXIF has none
+    /// ([`MakerNoteIso::Fallback`], #288).
     pub iso: Option<u32>,
+    /// The ISO the maker's own records give for a file whose EXIF records
+    /// none: a Canon CRW's CIFF `ShotInfo` (#287), which Info and the
+    /// catalog show. `None` for every other file.
+    pub maker_note_iso: Option<u32>,
     /// The image aspect ratio set in the camera (RAF `RawImageAspectRatio`),
     /// in stored (sensor) orientation. The camera's JPEG is cropped to it;
     /// the developed frame is not. `None` for PEF and for RAF files without
@@ -71,6 +77,41 @@ pub struct CameraMetadata {
     /// fingerprint in every catalog and process; it seeds the film grain.
     pub fingerprint: u64,
     pub source: PathBuf,
+}
+
+/// Whether a file's [`CameraMetadata::maker_note_iso`] stands in for the
+/// EXIF ISO it lacks, so the spatial stage denoises by it (#288).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MakerNoteIso {
+    /// Only the EXIF ISO counts (process 15 and earlier): a CRW is denoised
+    /// as base ISO.
+    Ignored,
+    /// The maker's ISO counts where EXIF has none (process 16).
+    #[default]
+    Fallback,
+}
+
+impl MakerNoteIso {
+    /// The choice of [`ProcessVersion::LATEST`].
+    pub const LATEST: Self = Self::for_process(ProcessVersion::LATEST);
+
+    /// The choice a photo's process version makes.
+    pub const fn for_process(process: ProcessVersion) -> Self {
+        if process.denoises_by_maker_note_iso() {
+            Self::Fallback
+        } else {
+            Self::Ignored
+        }
+    }
+
+    /// The ISO `metadata` is denoised by under this choice.
+    pub fn iso(self, metadata: &CameraMetadata) -> Option<u32> {
+        match (self, metadata.maker_note_iso) {
+            (_, None) => metadata.iso,
+            (Self::Fallback, Some(iso)) => Some(iso),
+            (Self::Ignored, Some(_)) => None,
+        }
+    }
 }
 
 impl CameraMetadata {

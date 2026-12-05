@@ -85,7 +85,8 @@ impl XTransDemosaic {
             | ProcessVersion::V12
             | ProcessVersion::V13
             | ProcessVersion::V14
-            | ProcessVersion::V15 => Self::ResidualInterpolation,
+            | ProcessVersion::V15
+            | ProcessVersion::V16 => Self::ResidualInterpolation,
         }
     }
 

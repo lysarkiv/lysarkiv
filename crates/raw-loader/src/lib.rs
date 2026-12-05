@@ -83,7 +83,7 @@ pub use lens::{
     VignettingCorrection,
 };
 pub use maker::Maker;
-pub use metadata::{AspectRatio, CameraMetadata, ExifOrientation};
+pub use metadata::{AspectRatio, CameraMetadata, ExifOrientation, MakerNoteIso};
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
 pub use options::DevelopOptions;
 /// The RAW formats the app accepts, and the support tiers (#275).

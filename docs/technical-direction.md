@@ -229,6 +229,7 @@ Processes so far:
 | 13 | Hue-preserving highlight reconstruction (`raw_loader::HighlightMode::ReconstructHue`, #213): a channel in the highlight roll-off moves towards a floor its unclipped neighbours imply (green: the geometric mean `√(r·b)` of red and blue; red and blue: the smaller of the other two) and only on to the neutral brightest channel as the other two channels clip too, instead of straight to the brightest channel. A bright sky whose green clipped before its blue stays blue instead of turning cyan when Exposure or Highlights are lowered (DSCF1753: 177° → 212°, clear sky 212°); fully clipped pixels are still neutral, and pixels with no channel above 0.9 of the white level develop bit for bit as in process 12, whose lateral chromatic aberration correction it keeps. See [Hue-preserving highlight reconstruction](#hue-preserving-highlight-reconstruction-process-13-213) |
 | 14 | DNG rendering for LinearRaw DNGs (`ProcessVersion::applies_dng_rendering`, #284): Apple ProRAW's `ProfileGainTableMap` (local tone mapping, `raw_loader::GainTableMapping::Embedded`) scales each pixel after the lens vignetting gain, with `BaselineExposure` then a plain gain as in the DNG SDK; and, when the photo has no profile chosen, the DNG's embedded camera profile (matrices, HueSatMap, LookTable and `ProfileToneCurve` in place of the base curve) binds like a DCP. On Thomas's iPhone 13 Pro ProRAWs the render tracks Apple's embedded preview (luminance correlation 0.993–0.998 and mean within ±0.1 EV on 8 of 9; process 13: 0.915–0.988, +0.30 to +0.66 EV). Every CFA file, a JPEG XL-compressed frame (#290) and a LinearRaw DNG with neither a map nor an embedded tone curve render process 13's bytes exactly. See [DNG rendering](#dng-rendering-process-14-284) |
 | 15 | Scene-linear JPEG XL ProRAW (`raw_loader::JpegXlDecoding::Linear`, #290): a LinearRaw DNG whose tiles are JPEG XL (iPhone 14 Pro and later) is decoded a second time from its XYB samples straight to scene-linear RGB (the opsin inverse scaled by `255 / intensity_target`, then one matrix to the header's primaries), instead of rawler/jxl-oxide's Rec. 2408 tone map to 255 nits, which left mid-tones about 2 EV bright; and, the frame now being linear, process 14's gain map and embedded profile bind for it too. On the CC0 iPhone 15 Pro the render matches Core Image (luminance correlation 0.9995, +0.00 EV; process 14: 0.970, −0.06 EV) and Apple's preview as Core Image does (0.9987, −0.12 EV). Every other file renders process 14's bytes exactly, except that a lossless (non-XYB) JPEG XL frame, whose samples do not change, now takes the gain map and profile too. See [Scene-linear JPEG XL](#scene-linear-jpeg-xl-process-15-290) |
+| 16 | CRW ISO (`raw_loader::MakerNoteIso::Fallback`, #288): a Canon CRW, whose EXIF rawler cannot read, is denoised by the ISO its CIFF `ShotInfo` records (the one Info shows) rather than as base ISO, so chroma noise reduction and process 11's automatic edge mask follow its ISO as for every other camera. On 10D CRWs flat-area chroma noise falls 22 % at ISO 200 and 32–62 % at ISO 800–1600. A CRW at ISO 100 and every other file render process 15's bytes exactly. See [CRW ISO](#crw-iso-process-16-288) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -2855,6 +2856,48 @@ under process 14 because they would apply on top.
   across processes; the corpus pins the 15 Pro's develop at 14 and 15.
 - **Look stability.** Process 14's develop of the 15 Pro is pinned and
   unchanged; existing edits keep their process until **Update to Current
+  Process**.
+
+### CRW ISO, process 16 (#288)
+
+rawler gives a Canon CRW no EXIF, so its `CameraMetadata::iso` was `None`
+and the spatial stage denoised every CRW as base ISO: chroma noise
+reduction at its ISO 100 radius and, from process 11, no automatic edge
+mask, whatever the capture's ISO. Info already showed the CIFF ISO
+(`crw::exposure`, `ShotInfo`'s `BaseISO` × `AutoISO`, ExifTool's
+composite), but the develop did not use it, since that would change the
+look of every edited CRW.
+
+- **The ISO.** The decoder keeps the CIFF ISO apart, in
+  `CameraMetadata::maker_note_iso`, set only when EXIF records no ISO
+  (so only for CRWs); `iso` stays the EXIF value. `raw_loader::MakerNoteIso`
+  decides whether it stands in: `Ignored` for process 15 and earlier,
+  `Fallback` from process 16 (`ProcessVersion::denoises_by_maker_note_iso`).
+- **Where it binds.** The choice rides in `DevelopOptions::maker_note_iso`
+  (not a develop choice: the raw develop is unchanged) so a `MosaicSource`
+  opened for a process sets its camera's `iso` before anything reads it.
+  Both readers of the ISO, render-core's final renders and the preview
+  session's spatial stage, take it from the source's metadata, so the
+  viewport, thumbnails, offline previews and exports agree. A process
+  change already reopens the source under a new `SourceId`, and
+  `MosaicSource::develops_as` keeps a process 15 CRW source from serving a
+  process 16 render or the reverse (`RenderError::SourceProcess`, tested);
+  for a file with an EXIF ISO the choice changes nothing and is ignored.
+- **The effect.** Only the spatial stage's ISO changes: chroma noise
+  reduction widens 0.75 px a stop above ISO 100 (σ 1.75 px at ISO 200,
+  the 4 px cap from ISO 1600) and process 11's edge mask turns on
+  (`0.015 · √(2^stops − 1)` stops). A CRW at ISO 100 or with no
+  `ShotInfo` ISO renders process 15's bytes exactly, as does every other
+  file. Measured on full-size default renders, flat areas: the CC0 10D
+  CRW at ISO 200 loses 22 % of its 9×9 chroma noise and keeps its
+  luminance; four of Thomas's 10D CRWs lose 21 % (ISO 200), 32–43 % (ISO
+  800) and 62 % (ISO 1600) of it, with the sharpened luminance noise down
+  12–16 % at ISO 800 and 23 % at ISO 1600; the corpus's ISO 100 CRW is
+  byte-identical. The wider chroma kernel costs what it costs any camera
+  at that ISO: a full 6 MP render took 0.40 s at ISO 200 and 0.5–0.6 s at
+  ISO 800–1600, against 0.3 s before (M2, release).
+- **Look stability.** The 10D CRW's develop pin (`0xdf1f_a24b_00b0_9dbb`)
+  is unchanged; edited CRWs keep their process until **Update to Current
   Process**.
 
 ### Floating-point and very large LinearRaw DNGs (#285)

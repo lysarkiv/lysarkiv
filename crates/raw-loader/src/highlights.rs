@@ -105,7 +105,10 @@ impl HighlightMode {
             | ProcessVersion::V10
             | ProcessVersion::V11
             | ProcessVersion::V12 => Self::Reconstruct,
-            ProcessVersion::V13 | ProcessVersion::V14 | ProcessVersion::V15 => Self::ReconstructHue,
+            ProcessVersion::V13
+            | ProcessVersion::V14
+            | ProcessVersion::V15
+            | ProcessVersion::V16 => Self::ReconstructHue,
         }
     }
 
