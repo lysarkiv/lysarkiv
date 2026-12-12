@@ -7083,8 +7083,10 @@ or offscreen. A debug build with the window hidden opens a GFX 50R fixture and
 settles in about 5 s, and an exposure change settles in about 0.3 s. Each
 offscreen frame at 2240x1520 takes about 150 ms.
 
-`cargo xtask control-demo [--folder PATH] [--keep-open]` walks through v0.1
-as a person would. It launches the debug app on links to the five
+`cargo xtask control-demo [--folder PATH] [--keep-open] [--debug]` walks
+through v0.1 as a person would. It launches the app built with the `demo`
+profile (optimised, with debug assertions and overflow checks, #312; the
+debug build with `--debug`) on links to the five
 validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fresh catalog and channel directory under
 `target/control-demo`, sizes the window to 1440x900 (a 13" MacBook), then:
 1. waits for the Library and saves `01-library.png`; shows the Info panel

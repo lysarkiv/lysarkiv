@@ -158,8 +158,16 @@ them by id, reports render status and timings, and saves settled
 screenshots rendered in-process to `DIR`, even when the window is hidden.
 It is off unless asked for, and the app bundle never opens it.
 `cargo xtask control-demo` drives the app through it step by step. See
-[Control channel](technical-direction.md#control-channel-30). With
-`PHOTO_WORKFLOW_NO_OPEN` set (the demo sets it), the **Help** menu records
+[Control channel](technical-direction.md#control-channel-30). The demo
+builds the app and `pwl` with the `demo` profile (#312) into
+`target/demo`: optimised like `release`, so full-size renders take
+seconds, but with debug assertions, overflow checks and line-level
+backtraces. `--debug` builds and runs the unoptimised debug build in
+`target/debug` instead, as before #312 (several times slower; the full
+demo took about an hour). As each step ends the demo prints
+`step NAME: SECONDS s` (a Develop sub-step as `03 develop/NAME`), and at
+the end a table of the steps, longest first, with their share of the run.
+With `PHOTO_WORKFLOW_NO_OPEN` set (the demo sets it), the **Help** menu records
 the page it would open (`ui.inspect`'s `help.last_opened`) instead of
 opening a browser; `ui.inspect`'s `problem` is the problem banner's
 message, or null.

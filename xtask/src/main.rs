@@ -53,16 +53,20 @@ Commands:
       records the motion variants as mp4 (with ffmpeg), into
       target/style-lab. --run opens the lab as a live window on the app's
       renderer instead (1-8 pages, T theme, S saves a snapshot).
-  control-demo [--no-build] [--keep-open] [--folder PATH]
+  control-demo [--no-build] [--debug] [--keep-open] [--folder PATH]
         [--only offline|relink|lightroom-offline|presets-help|nef|tiers|export-profiles]
-      Launch the debug desktop app with its control channel (#30) in
-      target/control-demo and walk through v0.1 as a person would: open the
+      Launch the desktop app, built with the demo profile (optimised, with
+      debug assertions and overflow checks, into target/demo; --debug uses
+      the unoptimised debug build in target/debug), with its control
+      channel (#30) in target/control-demo and walk through v0.1 as a
+      person would: open the
       folder (links to the validated fixtures in fixtures/raw by default;
       only read), cull, filter the grid,
       open a photo in Develop, raise exposure and contrast, click the zoom
       bar by widget id, export a JPEG. Each step saves an in-process screenshot (01-library.png
       … 05-exported.png) and checks `ui.inspect`. Works whether or not macOS
-      shows the window. --keep-open leaves the app running afterwards.
+      shows the window. Prints each step's time as it ends and a table of
+      them, longest first, at the end. --keep-open leaves the app running afterwards.
       --only offline runs only the offline previews step (#227), on a disk
       image standing in for a share; --only relink runs only the relinking
       step (#227), Thomas's rsync-to-the-NAS-then-Trash workflow;
