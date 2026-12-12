@@ -23,7 +23,9 @@ pub use fields::{
     CRS_NAMESPACE, FieldValue, LightroomSettings, ReadError, format_number, read_develop_text,
     read_lrtemplate, read_xmp_preset,
 };
-pub use mapping::{Conversion, Counts, FieldReport, Outcome, Skip, Tool, convert};
+pub use mapping::{
+    Conversion, Counts, FieldReport, Outcome, PhotoFrame, Skip, Tool, convert, convert_photo,
+};
 pub use plan::{
     Action, EXTENSIONS, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan,
     Planned, ToolUse, Written, apply, find_files, plan, read_file, read_preset, remove_written,

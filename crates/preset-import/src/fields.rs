@@ -91,6 +91,10 @@ pub struct LightroomSettings {
     pub name: Option<String>,
     pub group: Option<String>,
     pub fields: Vec<(String, FieldValue)>,
+    /// The Lua tables of [`FieldValue::Structure`] fields as written
+    /// (local corrections, spots), for a photo's conversion
+    /// ([`crate::convert_photo`]). Camera Raw `.xmp` files keep none.
+    pub structures: Vec<(String, LuaValue)>,
 }
 
 impl LightroomSettings {
@@ -105,6 +109,15 @@ impl LightroomSettings {
 
     pub fn has(&self, field: &str) -> bool {
         self.get(field).is_some()
+    }
+
+    /// The Lua table of the structure `field`, if it was read from Lua.
+    pub fn structure(&self, field: &str) -> Option<&LuaValue> {
+        self.structures
+            .iter()
+            .rev()
+            .find(|(name, _)| name == field)
+            .map(|(_, value)| value)
     }
 
     fn push(&mut self, name: &str, value: FieldValue) {
@@ -198,7 +211,10 @@ fn settings_of(table: &LuaTable) -> LightroomSettings {
                 })
                 .and_then(|numbers| pairs(&numbers))
                 .map_or(FieldValue::Structure, FieldValue::Points),
-            LuaValue::Table(_) => FieldValue::Structure,
+            LuaValue::Table(_) => {
+                read.structures.push((name.clone(), value.clone()));
+                FieldValue::Structure
+            }
         };
         read.push(name, value);
     }
@@ -288,6 +304,7 @@ pub fn read_xmp_preset(bytes: &[u8]) -> Result<LightroomSettings, ReadError> {
         name: text("Name"),
         group: text("Group"),
         fields: Vec::new(),
+        structures: Vec::new(),
     };
     for property in &crs {
         if XMP_PRESET_METADATA.contains(&property.name.as_str()) {

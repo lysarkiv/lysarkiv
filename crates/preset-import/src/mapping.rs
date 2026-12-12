@@ -27,6 +27,10 @@ use image_domain::{TemperatureTint, VignetteStyle};
 
 use crate::fields::{FieldValue, LightroomSettings, format_number};
 
+mod photo;
+
+pub use photo::{PhotoFrame, convert_photo};
+
 /// A develop tool PWL does not have yet, which a field needs.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Tool {
@@ -63,6 +67,9 @@ pub enum Skip {
     PanelOff(&'static str),
     /// PWL has the tool but the value cannot be carried, and why.
     Unsupported(&'static str),
+    /// Made by machine learning (an AI mask, AI Denoise, Lens Blur):
+    /// never carried, by PWL's no-AI rule (#319).
+    NoAi(&'static str),
     /// A field this converter does not know.
     Unknown,
 }
@@ -74,6 +81,7 @@ impl fmt::Display for Skip {
             Self::PerPhoto => write!(formatter, "per photo, not part of a look"),
             Self::PanelOff(panel) => write!(formatter, "the preset turns {panel} off"),
             Self::Unsupported(why) => write!(formatter, "{why}"),
+            Self::NoAi(what) => write!(formatter, "{what}: never carried, PWL uses no AI"),
             Self::Unknown => write!(formatter, "not a field this import knows"),
         }
     }
