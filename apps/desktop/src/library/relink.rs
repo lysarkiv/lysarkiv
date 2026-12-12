@@ -972,7 +972,7 @@ impl LibraryController {
 
     /// A folder or volume source that is no longer catalogued gives way to
     /// All Photos.
-    fn after_removal(&mut self) {
+    pub(super) fn after_removal(&mut self) {
         self.reload_folders();
         let gone = match &self.source {
             Some(Source::Folder(folder)) => self.folders.tree.node_at(folder).is_none(),

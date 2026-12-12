@@ -675,6 +675,32 @@ fn removing_photos_from_the_catalog_is_undoable() {
     assert_eq!(library.move_proposals().expect("proposals").len(), 1);
 }
 
+/// Undoing Move to Trash (#316) restores only the photos whose files came
+/// back from the Trash, each with everything keyed by it.
+#[test]
+fn some_removed_photos_can_be_put_back_without_the_others() {
+    let (trip, mut library) = trip(false);
+    let rome = keyword(&mut library, &trip.old[2]);
+    let removed = library.remove_photos(&trip.old, &[]).expect("remove");
+    assert_eq!(removed.count, 3);
+    let some = removed.only(&[trip.old[0].clone(), trip.old[2].clone()]);
+    assert_eq!(some.count, 2);
+    assert_eq!(some.photos, [trip.old[0].clone(), trip.old[2].clone()]);
+    assert_eq!(library.restore_removed(&some).expect("restore"), 2);
+    assert_eq!(library.photo_count().expect("count"), 5);
+    assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
+    assert!(has_settings(&trip.workspace, &trip.old[0]));
+    assert_eq!(photo(&library, &trip.old[2]).keywords.assigned, vec![rome]);
+    assert!(
+        library.photo(&trip.old[1]).expect("read").is_none(),
+        "the other stays removed"
+    );
+    // The rest come back later on their own.
+    let rest = removed.only(&[trip.old[1].clone()]);
+    assert_eq!(library.restore_removed(&rest).expect("restore"), 1);
+    assert_eq!(library.photo_count().expect("count"), 6);
+}
+
 /// Catalog costs for a 10,000-photo move: detection while recording the
 /// NAS scan, grouping proposals, the relink transaction and its undo.
 /// `cargo test --release -p catalog-sqlite --test relink -- --ignored

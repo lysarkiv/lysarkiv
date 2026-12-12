@@ -950,6 +950,8 @@ impl Host {
             // File ▸ Import Photos…'s sheet, the running import and
             // Previous Import (#305).
             report["import"] = library.inspect_import();
+            // Delete Rejected Photos… and Remove Photo…'s dialog (#316).
+            report["remove_photos"] = library.inspect_removal();
             report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
             report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
             report

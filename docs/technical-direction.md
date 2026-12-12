@@ -5072,6 +5072,31 @@ being touched. Nothing on disk is changed.
   a removed folder or volume, and returns everything it deleted.
   `restore_removed` puts it back. The snapshot lives in the
   `LibraryStep::Remove` undo step for the session.
+- **Delete Rejected Photos… and Move to Trash (#316).** The one place the
+  app changes originals, and only by moving them to the Trash:
+  - `library_index::Trash` is the seam: `SystemTrash` (macOS
+    `NSFileManager trashItemAtURL:resultingItemURL:error:`; Cocoa errors
+    3328 and 642 mean the volume has no Trash) in the app; `FolderTrash`, a
+    folder, in ui_check and the control demo (`PHOTO_WORKFLOW_TRASH_DIR`,
+    honoured only with `--control`); `NoTrash` by default under
+    `cfg(test)`. Nothing ever deletes a file.
+  - `photo_files` gives a photo's companions: its XMP sidecars and, for a
+    RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
+    `trash_photo` checks the original is still a regular file of the
+    catalogued size, moves it first, then the companions.
+  - Only the photos whose originals moved leave the catalog, through
+    `remove_photos`; offline, missing or Trash-less photos stay and the
+    dialog then offers Remove from Catalog for them. If the catalog step
+    fails, the files are put back.
+  - `LibraryStep::Trash` holds the trashed URLs and the removal snapshot.
+    Undo moves each original back (if it is still in the Trash and its
+    name is free) and restores just those photos with
+    `RemovedPhotos::only`; what could not come back is in the status line.
+    Redo moves them to the Trash again.
+  - Delete Rejected acts on every rejected photo of the source, before the
+    filter, as Lightroom does; the dialog says how many the filter hides.
+  - `library.photos.remove` (`mode`, `rejected`, `ids`, `answer`) runs it;
+    `ui.inspect`'s `library.remove_photos` reports the dialog.
 - **UI.** `ui/relink.slint`:
   - `RelinkSheet` (Esc cancels, Return confirms) shows From, To, the
     plan's rows, the conflict choice and the note.

@@ -45,6 +45,7 @@ mod preferences_checks;
 mod preset_checks;
 mod profile_checks;
 mod relink_checks;
+mod remove_checks;
 mod session_checks;
 mod sidebar_checks;
 mod sliders_sections_checks;

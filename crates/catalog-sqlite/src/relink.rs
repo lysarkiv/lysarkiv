@@ -235,6 +235,28 @@ pub struct RemovedPhotos {
     snapshot: Snapshot,
 }
 
+impl RemovedPhotos {
+    /// Only `ids` of these photos, with their rows: what to put back when
+    /// some of them cannot come back (a file Move to Trash moved is no
+    /// longer in the Trash, #316).
+    pub fn only(&self, ids: &[PhotoId]) -> RemovedPhotos {
+        let keep: HashSet<PhotoId> = ids.iter().cloned().collect();
+        let mut snapshot = self.snapshot.clone();
+        snapshot.retain(&keep);
+        RemovedPhotos {
+            photos: self
+                .photos
+                .iter()
+                .filter(|id| keep.contains(id))
+                .cloned()
+                .collect(),
+            count: snapshot.row_count("photos"),
+            roots: 0,
+            snapshot,
+        }
+    }
+}
+
 /// The tables holding photo ids, found through the schema's foreign keys
 /// (directly on `photos(id)` or on a column that is itself a photo id),
 /// parents first, `photos` itself first of all.

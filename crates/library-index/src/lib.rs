@@ -3,7 +3,10 @@
 //! caching oriented thumbnails, and recording everything in the unified
 //! catalog (`catalog-sqlite`) on background threads.
 //!
-//! Originals are only ever opened for reading. Thumbnails live in a cache
+//! Originals are only ever opened for reading, with one exception: Move to
+//! Trash ([`trash_photo`], #316) moves a photo's files to the Trash at the
+//! user's request, and its undo moves them back. Nothing deletes them.
+//! Thumbnails live in a cache
 //! directory chosen by the caller (normally the app's cache dir), never next
 //! to the originals. Edited photos also get developed thumbnails rendered
 //! through `render-core` (#108); see [`render_developed`].
@@ -23,6 +26,7 @@ mod offline;
 mod relink;
 mod service;
 mod thumbnail;
+mod trash;
 
 pub use copy::{
     BY_DATE, Copied, CopyError, CopyRequest, ImportNaming, Organise, Placement, SIDECAR_EXTENSIONS,
@@ -70,4 +74,8 @@ pub use thumbnail::{
     EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE,
     PREVIEW_PIPELINE_VERSION, THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels,
     ThumbnailStore, encode_preview, make_thumbnail, orient,
+};
+pub use trash::{
+    FolderTrash, NoTrash, PAIRED_JPEG_EXTENSIONS, PhotoFiles, Trash, Trashed, TrashedPhoto,
+    no_trash, photo_files, put_back, trash_photo,
 };

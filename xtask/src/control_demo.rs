@@ -366,9 +366,9 @@ pub struct Options {
     folder: Option<PathBuf>,
     /// Run only this step (`offline`, `relink`, `import`,
     /// `lightroom-offline`, `lightroom-reference`, `presets-help`, `nef`,
-    /// `tiers`, `export-profiles`, `settings` or `appearance`), in one
-    /// launch, or `relaunch` (step 09: a launch that leaves Develop open
-    /// and one that reopens it, #315).
+    /// `tiers`, `remove-photos`, `export-profiles`, `settings` or
+    /// `appearance`), in one launch, or `relaunch` (step 09: a launch that
+    /// leaves Develop open and one that reopens it, #315).
     only: Option<String>,
 }
 
@@ -398,6 +398,7 @@ impl Options {
                             | "settings"
                             | "appearance"
                             | "info-overlay"
+                            | "remove-photos"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -543,6 +544,9 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
                 // Help's pages are recorded, never opened in a browser (#255).
                 .env("PHOTO_WORKFLOW_NO_OPEN", "1")
                 .env("PHOTO_WORKFLOW_PREFERENCES", dir.join("preferences"))
+                // Move to Trash moves into the demo's folder, never the
+                // user's Trash (#316).
+                .env("PHOTO_WORKFLOW_TRASH_DIR", dir.join("trash"))
                 .stdout(Stdio::null())
                 .stderr(File::create(log)?)
                 .spawn()?;
@@ -586,6 +590,26 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
         let mut app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
         let result = steps.time("12 lightroom reference", || {
             lightroom_reference(&mut app, &dir, catalog).and_then(|()| app.stop())
+        });
+        app.stop()?;
+        if result.is_err() {
+            eprintln!("app log: {}", log.display());
+        }
+        return result;
+    }
+    // Delete Rejected Photos… (#316) on its own catalog and on copies of
+    // the fixtures, never the fixtures (or their links) themselves.
+    let removal = dir.join("remove-photos");
+    let launch_removal = |log: &Path| -> Result<App, Box<dyn Error>> {
+        let _ = fs::remove_file(dir.join("control.json"));
+        let shoot = copy_removal_fixtures(&root.join(FIXTURES), &removal.join("Shoot"))?;
+        launch_on(log, &removal.join("catalog.sqlite3"), &shoot)
+    };
+    if options.only.as_deref() == Some("remove-photos") {
+        let log = dir.join("app-remove-photos.log");
+        let mut app = launch_removal(&log)?;
+        let result = steps.time("remove-photos", || {
+            remove_photos(&mut app, &dir, &removal.join("Shoot")).and_then(|()| app.stop())
         });
         app.stop()?;
         if result.is_err() {
@@ -657,6 +681,14 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
         app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
         result = steps.time("12 lightroom reference", || {
             lightroom_reference(&mut app, &dir, catalog).and_then(|()| app.stop())
+        });
+    }
+    if result.is_ok() {
+        // Delete Rejected Photos… and Move to Trash on copies (#316).
+        log = dir.join("app-remove-photos.log");
+        app = launch_removal(&log)?;
+        result = steps.time("remove-photos", || {
+            remove_photos(&mut app, &dir, &removal.join("Shoot")).and_then(|()| app.stop())
         });
     }
     if result.is_ok() {
@@ -10260,6 +10292,146 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// The photos Delete Rejected Photos… works on (#316): copies of three
+/// fixtures, never links, so Move to Trash can never move a fixture; the
+/// Pentax gets a paired JPEG and an XMP sidecar, which go along with it.
+fn copy_removal_fixtures(fixtures: &Path, shoot: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    if shoot.exists() {
+        fs::remove_dir_all(shoot)?;
+    }
+    fs::create_dir_all(shoot)?;
+    for name in REMOVAL_FIXTURES {
+        fs::copy(fixtures.join(name), shoot.join(name))?;
+    }
+    fs::write(shoot.join("pentax-k10d-iso100.JPG"), b"paired jpeg")?;
+    fs::write(shoot.join("pentax-k10d-iso100.xmp"), b"<x:xmpmeta/>")?;
+    Ok(shoot.canonicalize()?)
+}
+
+const REMOVAL_FIXTURES: [&str; 3] = [
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "nikon-z-50-iso250-12bit-lossless.nef",
+    "pentax-k10d-iso100.pef",
+];
+
+/// Photo ▸ Delete Rejected Photos… (#316), in a launch of its own: two of
+/// the three copies rejected, the dialog (`remove-photos-dialog.png`, with
+/// Remove from Catalog the default), Move to Trash, which takes the
+/// Pentax's JPEG and sidecar along into the demo's trash folder, and one
+/// undo, which moves every file back and restores the two photos with their
+/// rejects.
+fn remove_photos(app: &mut App, dir: &Path, shoot: &Path) -> Result<(), Box<dyn Error>> {
+    let trash = dir.join("trash");
+    let mut client = Client::connect(app, dir)?;
+    client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
+    let started = Instant::now();
+    loop {
+        let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        if settled["inspect"]["library"]["photos"] == 3 {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err("the three copies were not indexed".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for index in [0, 2] {
+        client.execute("library.select", json!({ "index": index }))?;
+        client.execute("cull.flag", json!({ "flag": "reject" }))?;
+    }
+    let inspect = client.call("ui.inspect", json!({}))?;
+    check(
+        inspect["library"]["remove_photos"]["rejected"] == 2,
+        "two photos are rejected",
+    )?;
+
+    client.execute("library.photos.remove", json!({ "rejected": true }))?;
+    let shot = client.screenshot("remove-photos-dialog")?;
+    let dialog = &shot["inspect"]["library"]["remove_photos"]["dialog"];
+    eprintln!("remove-photos: {dialog}");
+    check(
+        shot["inspect"]["library"]["remove_photos"]["open"] == true
+            && dialog["title"] == "Delete 2 Rejected Photos"
+            && dialog["can_trash"] == true,
+        "Delete Rejected Photos… asks about the two rejected photos",
+    )?;
+    client.check_labelled("the remove photos dialog")?;
+    let widgets = client.call("ui.widgets", json!({ "role": "button" }))?;
+    let default = widgets["widgets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|widget| widget["id"] == "remove_photos.catalog");
+    check(
+        default.is_some_and(|widget| widget["label"] == "Remove from Catalog"),
+        "Remove from Catalog is offered",
+    )?;
+
+    client.call("ui.click", json!({ "id": "remove_photos.trash" }))?;
+    let inspect =
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();
+    let status = inspect["library"]["status"].as_str().unwrap_or_default();
+    eprintln!("remove-photos: {status}");
+    let left = names_in(shoot)?;
+    let trashed = names_in(&trash)?;
+    eprintln!("remove-photos: left {left:?}, in the trash {trashed:?}");
+    check(
+        inspect["library"]["photos"] == 1 && inspect["library"]["remove_photos"]["open"] == false,
+        "the two photos left the catalog",
+    )?;
+    check(
+        left == ["nikon-z-50-iso250-12bit-lossless.nef"],
+        "the two photos' files, the JPEG and the sidecar left the folder",
+    )?;
+    check(
+        trashed
+            == [
+                "fujifilm-x-pro2-iso500-compressed.raf",
+                "pentax-k10d-iso100.JPG",
+                "pentax-k10d-iso100.pef",
+                "pentax-k10d-iso100.xmp",
+            ],
+        "they are in the demo's trash folder",
+    )?;
+    check(
+        status.starts_with("Moved 2 photos to the Trash"),
+        "the status line says what moved",
+    )?;
+    client.screenshot("remove-photos-trashed")?;
+
+    client.execute("library.undo", json!({}))?;
+    let inspect =
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();
+    let left = names_in(shoot)?;
+    eprintln!(
+        "remove-photos: undo: {}; {left:?}",
+        inspect["library"]["status"]
+    );
+    check(
+        left.len() == 5 && names_in(&trash)?.is_empty(),
+        "undo moved every file back",
+    )?;
+    check(
+        inspect["library"]["photos"] == 3 && inspect["library"]["remove_photos"]["rejected"] == 2,
+        "undo restored both photos, still rejected",
+    )?;
+    app.quit(&mut client)?;
+    Ok(())
+}
+
+/// The names in `folder`, sorted; none when it does not exist.
+fn names_in(folder: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    if !folder.exists() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// File ▸ Import Lightroom Catalog… with a root on a volume that is not

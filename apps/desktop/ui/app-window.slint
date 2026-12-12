@@ -31,6 +31,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState } from "lightroom.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { VolumeQuestionDialog, VolumeQuestionState } from "volumes.slint";
+import { RemovePhotosDialog, RemovePhotosState } from "remove-photos.slint";
 import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow } from "offline.slint";
 import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
 import { PresetImportCount, PresetImportDialog, PresetImportRow, PresetImportState } from "preset-import.slint";
@@ -47,7 +48,7 @@ import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -308,6 +309,19 @@ export component AppWindow inherits Window {
                 checkable: true;
                 checked <=> CullState.auto-advance;
                 activated => { Commands.run("cull.auto_advance", self.checked ? "{\"on\":true}" : "{\"on\":false}"); }
+            }
+            MenuSeparator { }
+            // Remove from Catalog or Move to Trash (#316).
+            MenuItem {
+                title: "Delete Rejected Photos…";
+                enabled: Commands.is-enabled("library.photos.remove") && RemovePhotosState.rejected > 0 && !TextInputInterface.text-input-focused;
+                shortcut: @keys(Control + Backspace);
+                activated => { Commands.run("library.photos.remove", "{\"rejected\":true}"); }
+            }
+            MenuItem {
+                title: (RemovePhotosState.selected > 1 ? "Remove " + RemovePhotosState.selected + " Photos…" : "Remove Photo…") + "  (Delete)";
+                enabled: Commands.is-enabled("library.photos.remove") && RemovePhotosState.selected > 0;
+                activated => { Commands.run("library.photos.remove", ""); }
             }
             MenuSeparator { }
             MenuItem {
@@ -1088,6 +1102,11 @@ export component AppWindow inherits Window {
     }
 
     if VolumeQuestionState.open: VolumeQuestionDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if RemovePhotosState.open: RemovePhotosDialog {
         width: root.width;
         height: root.height;
     }

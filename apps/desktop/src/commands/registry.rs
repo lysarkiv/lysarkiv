@@ -23,6 +23,8 @@ pub enum ParamKind {
     /// One of these strings.
     Choice(Vec<String>),
     Text,
+    /// An array of strings (photo ids, say).
+    TextList,
     /// A JSON object, checked by the command (a smart collection's rules).
     Object,
 }
@@ -45,6 +47,9 @@ impl ParamKind {
                 .as_str()
                 .is_some_and(|v| values.iter().any(|candidate| candidate == v)),
             Self::Text => value.is_string(),
+            Self::TextList => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
             Self::Object => value.is_object(),
         };
         if fits {
@@ -61,6 +66,7 @@ impl ParamKind {
             Self::Number { min, max } => format!("a number in {min}..={max}"),
             Self::Choice(values) => format!("one of {}", values.join(", ")),
             Self::Text => "a string".to_owned(),
+            Self::TextList => "an array of strings".to_owned(),
             Self::Object => "an object".to_owned(),
         }
     }
@@ -72,6 +78,7 @@ impl ParamKind {
             Self::Number { min, max } => json!({ "type": "number", "min": min, "max": max }),
             Self::Choice(values) => json!({ "type": "choice", "values": values }),
             Self::Text => json!({ "type": "string" }),
+            Self::TextList => json!({ "type": "string_list" }),
             Self::Object => json!({ "type": "object" }),
         }
     }
@@ -199,6 +206,14 @@ impl Params {
 
     pub fn text(&self, name: &str) -> Option<&str> {
         self.0.get(name).and_then(Value::as_str)
+    }
+
+    /// A list of strings.
+    pub fn texts(&self, name: &str) -> Option<Vec<&str>> {
+        self.0
+            .get(name)
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
     }
 
     /// A parameter as given (an object's, say).

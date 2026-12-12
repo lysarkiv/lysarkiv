@@ -41,11 +41,13 @@ pub mod picker;
 mod previews;
 pub mod reference;
 pub mod relink;
+pub mod remove;
 pub mod resume;
 pub mod sequence;
 pub mod settings;
 mod smart;
 pub mod survey;
+mod system_trash;
 mod thumbnails;
 pub mod volumes;
 
@@ -134,6 +136,8 @@ enum LibraryStep {
     Relink(relink::RelinkStep),
     /// Photos removed from the catalog (#227 step 4).
     Remove(relink::RemoveStep),
+    /// Photos moved to the Trash and removed from the catalog (#316).
+    Trash(remove::TrashStep),
     /// Lightroom develop presets imported as PWL presets (#175).
     PresetImport(PresetImportStep),
 }
@@ -184,6 +188,7 @@ impl LibraryStep {
             Self::Keywords(step) => &step.label,
             Self::Relink(step) => &step.label,
             Self::Remove(step) => &step.label,
+            Self::Trash(step) => &step.label,
             Self::PresetImport(step) => &step.label,
         }
     }
@@ -220,6 +225,7 @@ impl LibraryStep {
             | Self::Keywords(_)
             | Self::Relink(_)
             | Self::Remove(_)
+            | Self::Trash(_)
             | Self::PresetImport(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
@@ -320,6 +326,8 @@ pub struct LibraryController {
     /// Missing Photos, the detected moves and the relink sheet (#227
     /// step 4).
     relinking: relink::Relinking,
+    /// Delete Rejected Photos… and Remove Photo… (#316).
+    removing: remove::Removing,
     /// File ▸ Import Photos…'s sheet, the running import and Previous
     /// Import (#305).
     importing: import::Importing,
@@ -563,6 +571,7 @@ impl LibraryController {
             wake_pending,
             notify: Arc::clone(&notify),
             relinking: relink::Relinking::default(),
+            removing: remove::Removing::default(),
             importing: import::Importing::new(app, mounts.as_ref()),
             source: None,
             folder: None,
@@ -1757,6 +1766,7 @@ impl LibraryController {
         };
         let mut kept = TreeUndone::default();
         let mut presets_kept = None;
+        let mut note = None;
         let photos = match &step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.before)?;
@@ -1791,6 +1801,10 @@ impl LibraryController {
                 self.undo_remove(step)?;
                 Vec::new()
             }
+            LibraryStep::Trash(step) => {
+                note = self.undo_trash(step)?;
+                Vec::new()
+            }
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::remove_written(&step.written));
                 Vec::new()
@@ -1800,7 +1814,10 @@ impl LibraryController {
         self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
-            label: presets_kept_label(step.kept_label(photos.len(), kept), presets_kept, "kept"),
+            label: remove::noted(
+                presets_kept_label(step.kept_label(photos.len(), kept), presets_kept, "kept"),
+                note,
+            ),
             settings_changed: photos,
             presets_changed: presets_kept.is_some(),
         }))
@@ -1813,6 +1830,7 @@ impl LibraryController {
         };
         let kept = TreeUndone::default();
         let mut presets_kept = None;
+        let mut note = None;
         let photos = match &step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.after)?;
@@ -1847,6 +1865,10 @@ impl LibraryController {
                 self.redo_remove(step)?;
                 Vec::new()
             }
+            LibraryStep::Trash(step) => {
+                note = self.redo_trash(step)?;
+                Vec::new()
+            }
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::restore_written(&step.written)?);
                 Vec::new()
@@ -1856,10 +1878,13 @@ impl LibraryController {
         self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
-            label: presets_kept_label(
-                step.kept_label(photos.len(), kept),
-                presets_kept,
-                "left as is",
+            label: remove::noted(
+                presets_kept_label(
+                    step.kept_label(photos.len(), kept),
+                    presets_kept,
+                    "left as is",
+                ),
+                note,
             ),
             settings_changed: photos,
             presets_changed: presets_kept.is_some(),
@@ -2622,6 +2647,7 @@ impl LibraryController {
         self.publish_offline_view();
         self.publish_offline_sheet();
         self.publish_relink(&app);
+        self.publish_removal(&app);
         self.publish_import(&app);
         if !self.drain_survey() {
             self.update_survey();

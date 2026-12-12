@@ -65,7 +65,10 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   - Without a session to reopen, the app bundle opens the Library. A
     source-checkout run opens the reviewed Pentax K10D fixture in
     Develop.
-- Originals are only read, never written. Everything else lives in the
+- Originals are only read, never written. The one exception is **Move to
+  Trash** (Photo ▸ Delete Rejected Photos… and Remove Photo…), which moves
+  files to the Trash when you ask, never deletes them, and can be undone.
+  Everything else lives in the
   **catalog**, a SQLite file: the Library's index, culling, and every
   photo's develop settings and undo history. It defaults to
   `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`; pass
@@ -650,6 +653,43 @@ active photo). The keys are also in the **Photo** menu.
   anywhere) undoes the last culling change or multi-photo settings paste;
   Option-Shift-Cmd-Z redoes it. That undo lasts for the session and is
   separate from each photo's develop history.
+
+### Deleting rejected photos
+
+**Photo ▸ Delete Rejected Photos…** (**Cmd-Backspace**) acts on every
+rejected photo of the folder, collection or other source the grid shows,
+including those the filter hides (the dialog says how many are hidden),
+as in Lightroom. **Photo ▸ Remove Photo…** (**Delete** or **Backspace** in
+the Library grid and the Loupe; **Remove N Photos…** with several selected)
+acts on the selection. With a collection shown, **Delete** still only takes
+photos out of the collection; use the menu item to remove them.
+
+The dialog names the photos and says what the catalog would lose. It
+offers:
+
+- **Remove from Catalog** (the default, **Return**): the photos leave the
+  catalog with their culling, edits, keywords, collection memberships and
+  snapshots. The files stay on disk.
+- **Move to Trash**: each photo's original goes to the Trash with its XMP
+  sidecars and, for a RAW+JPEG pair, the JPEG, and the photo leaves the
+  catalog. Nothing is ever deleted: empty the Trash yourself when you are
+  sure.
+- **Cancel** (**Esc**).
+
+Offline or missing photos can only be removed from the catalog: when every
+photo is, Move to Trash is not offered. A volume without a Trash (some
+network shares, read-only media) cannot take the files either. Photos that
+were not moved stay in the catalog, the status line says how many
+were moved and why the rest were not, and a second dialog offers to remove
+them from the catalog instead (**Keep** leaves them).
+
+Either choice is one undo step (**Cmd-Z** in the Library, or **Photo ▸ Undo
+Library Step**): it puts the photos back in the catalog with everything
+they had and, after Move to Trash, moves their files back from the Trash.
+A photo whose original is no longer in the Trash (or whose folder is gone,
+or whose name is taken) stays out of the catalog, and the undo's status line
+says so; a sidecar or JPEG that cannot come back is reported the same way. This is the one place the
+app changes your files; originals are otherwise only read.
 
 ## Loupe
 
@@ -1970,7 +2010,8 @@ Where a key works:
 | **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
 | **L** | — | — | [Presets](#presets) | Link zoom | — |
 | **S** | — | — | — | Swap sides | — |
-| **Backspace**, **Delete** | Remove from the collection shown | — | — | — | Remove from survey |
+| **Backspace**, **Delete** | Remove from the collection shown, else [Remove Photo…](#deleting-rejected-photos) | Remove Photo… | — | — | Remove from survey |
+| **Cmd-Backspace** | Delete Rejected Photos… | Delete Rejected Photos… | — | — | — |
 | **/** | — | — | — | — | Remove from survey |
 
 Develop only:
@@ -2032,6 +2073,6 @@ text.
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo Workflow Lab** | Settings… (Cmd-,): Appearance, Larger Text, At Launch, Info Overlay |
-| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step; Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections |
+| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Delete Rejected Photos…, Remove Photo…, Undo and Redo Library Step; Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections |
 | **View** | Before / After, Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Info Overlay ▸ Off / Info 1 / Info 2, Show Lightroom Reference, Show Header, Show Side Panel, Show Info Panel, Show Filmstrip, Hide All Panels |
 | **Help** | Photo Workflow Lab User Guide, Keyboard Shortcuts, Command Line Tool… |
