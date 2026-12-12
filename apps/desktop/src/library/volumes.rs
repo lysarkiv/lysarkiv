@@ -41,9 +41,10 @@ impl MountSource for DesktopMounts {
     }
 }
 
-/// Whether the volume at `path` is removable or ejectable media (a memory
-/// card, a camera, a USB stick), as `NSURL` says. Reads the volume: call
-/// it off the UI thread, with a deadline.
+/// Whether the volume at `path` is removable media (a memory card in a
+/// reader, a camera), as `NSURL`'s IsRemovable says. An ejectable disk
+/// (USB or Thunderbolt, a disk image) is not, unless its medium is.
+/// Reads the volume: call it off the UI thread, with a deadline.
 pub fn removable_media(path: &Path) -> bool {
     platform::removable_media(path)
 }
@@ -104,8 +105,8 @@ mod platform {
     };
     use objc2_foundation::{
         NSArray, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL,
-        NSURLVolumeIsEjectableKey, NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey,
-        NSURLVolumeLocalizedNameKey, NSURLVolumeURLForRemountingKey, NSURLVolumeUUIDStringKey,
+        NSURLVolumeIsInternalKey, NSURLVolumeIsRemovableKey, NSURLVolumeLocalizedNameKey,
+        NSURLVolumeURLForRemountingKey, NSURLVolumeUUIDStringKey,
     };
 
     use super::{Resources, apply_resources};
@@ -128,7 +129,7 @@ mod platform {
         autoreleasepool(|_| {
             let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
             // SAFETY: the keys are AppKit's own constants.
-            let keys = unsafe { [NSURLVolumeIsRemovableKey, NSURLVolumeIsEjectableKey] };
+            let keys = unsafe { [NSURLVolumeIsRemovableKey] };
             let Ok(values) = url.resourceValuesForKeys_error(&NSArray::from_slice(&keys)) else {
                 return false;
             };

@@ -89,6 +89,10 @@
 //!   Import Photos… run (add in place or copy, its source and
 //!   destination) and `import_photos` the photos it catalogued, so
 //!   CATALOG's Previous Import survives a relaunch. Schema only.
+//! - `library` v13: import exclusions (#305). `import_excluded` keeps what
+//!   an Add import left unchecked (a file) or did not list (a subfolder,
+//!   without Include Subfolders) under its volume, so a later scan or sync
+//!   of the folder does not catalogue it after all. Schema only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -103,7 +107,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 12;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 13;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -196,6 +200,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 12,
         apply: library_v12_imports,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 13,
+        apply: library_v13_import_exclusions,
         rebuilds_tables: false,
     },
 ];
@@ -1254,6 +1264,20 @@ fn library_v12_imports(transaction: &Transaction<'_>) -> Result<(), CatalogError
              PRIMARY KEY (import_id, photo_id)
          ) WITHOUT ROWID;
          CREATE INDEX import_photos_photo ON import_photos(photo_id);",
+    )?;
+    Ok(())
+}
+
+fn library_v13_import_exclusions(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "CREATE TABLE import_excluded (
+             volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+             relative_path TEXT NOT NULL,
+             subtree INTEGER NOT NULL CHECK (subtree IN (0, 1)),
+             excluded INTEGER NOT NULL CHECK (excluded IN (0, 1)),
+             recorded_unix_ms INTEGER NOT NULL,
+             PRIMARY KEY (volume_id, relative_path)
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

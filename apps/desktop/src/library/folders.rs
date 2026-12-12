@@ -462,6 +462,7 @@ impl LibraryController {
                 name: "Folders".into(),
                 expandable: true,
                 expanded: open,
+                addable: true,
                 ..SidebarRow::default()
             },
         ));

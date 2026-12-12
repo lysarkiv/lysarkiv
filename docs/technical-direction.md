@@ -5187,6 +5187,22 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `Source::Import`), which therefore survives a relaunch;
   `recent_import_sources` is FROM's RECENT; `catalogued_paths` is the
   Add duplicate rule (a path already in the catalog).
+- **Exclusions (library v13).** Add catalogues the source folder, so a
+  later scan (showing the folder), sync (Synchronize Folder, the volume
+  coming back) would otherwise catalogue what the import left out.
+  `import_excluded` keeps, by volume and relative path, each listed photo
+  left unchecked (a file row) and, without Include Subfolders, each of
+  the folder's subfolders (a subtree row; one with `excluded` 0 lets a
+  folder inside an excluded one in again). A file's own row decides for
+  it, else the nearest subtree row above it. `IndexService::import` takes
+  the `ImportChoice` and records it (`Library::record_import_choice`)
+  once the folder is filed: checked photos lose their rows, unchecked
+  ones gain one, and with subfolders every row inside the folder is
+  replaced by this choice. `Library::register` skips an excluded file the
+  catalog does not have (a catalogued one is always kept, so nothing goes
+  missing); the import's own feed uses `register_chosen`, which does not.
+  `import_excluded` is the sheet's *Skipped before*: such a photo starts
+  unchecked.
 - **Listing.** `library_index::list_candidates` walks the source (with or
   without subfolders) on its own thread, in batches, with the same RAW
   test as a scan; videos (`VIDEO_EXTENSIONS`), other files and unreadable
@@ -5203,7 +5219,10 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `ImportState.tiles` and `headings`, so a card of thousands stays cheap.
 - **Places.** FROM's volumes come from `DesktopMounts` (user volumes only:
   not the startup disk) on a thread; a volume is a card when `NSURL` says
-  it is removable or ejectable, or it has `DCIM` at its root, each asked
+  it is removable (IsRemovable: a card reader's medium, a camera) or it
+  has `DCIM` at its root; an ejectable disk (USB, Thunderbolt, a disk
+  image) without `DCIM` is a disk, and only a card is chosen by itself.
+  Each is asked
   with a 2 s deadline (a volume that does not answer is left out). The
   sheet looks at the mount table every 2 s and asks again when it
   changes. A card becomes the source if none was chosen yet.
@@ -5221,9 +5240,10 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   (`index` and `checked`, or `all`), `.mode` (`add`; `copy` is refused
   until Copy mode lands), `.start`, `.cancel`, `.stop` and `.dismiss`.
   `ui.inspect`'s `library.import` has `sheet` (source, resolved path,
-  subfolders, mode, listing and `listed_ms`, `sources`, counts, `skipped`,
-  `summary`, `days` and every candidate with `index`, `name`, `path`,
-  `bytes`, `checked`, `catalogued`, `read`, `thumbnail`, `time`),
+  subfolders, mode, listing and `listed_ms`, `sources`, counts (with
+  `skipped_before`), `skipped`, `summary`, `days` and every candidate
+  with `index`, `name`, `path`, `bytes`, `checked`, `catalogued`,
+  `skipped_before`, `read`, `thumbnail`, `time`),
   `running`, `status`, `last` (the last import's outcome) and
   `previous_import`. The control demo's `import` step
   (`cargo xtask control-demo --only import`) lists a card-like folder,

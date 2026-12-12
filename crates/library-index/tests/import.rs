@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use catalog_sqlite::{
-    Availability, IndexState, Library, PhotoFilter, PhotoImportMode, ScanOutcome,
+    Availability, ImportChoice, IndexState, Library, PhotoFilter, PhotoImportMode, ScanOutcome,
 };
 use library_index::{IndexConfig, IndexEvent, IndexService, SyncChange};
 
@@ -75,7 +75,7 @@ fn an_import_catalogues_only_what_it_is_fed_and_logs_it() {
 
     let service = IndexService::new(workspace.config());
     let (feed, fed) = mpsc::channel();
-    let _handle = service.import(import, &workspace.card(), fed);
+    let _handle = service.import(import, &workspace.card(), fed, None);
     let folder = workspace.card().join("DCIM/100CANON");
     feed.send(vec![folder.join(FIXTURES[0])]).expect("feed");
     feed.send(vec![folder.join(FIXTURES[2]), folder.join("gone.raf")])
@@ -167,7 +167,7 @@ fn an_import_proves_nothing_missing() {
         .begin_import(PhotoImportMode::Add, &workspace.card(), None)
         .expect("begin");
     let (feed, fed) = mpsc::channel();
-    let handle = service.import(import, &workspace.card(), fed);
+    let handle = service.import(import, &workspace.card(), fed, None);
     feed.send(vec![folder.join(FIXTURES[0])]).expect("feed");
     // Stopping ends the import without closing the feed.
     handle.stop();
@@ -189,5 +189,146 @@ fn an_import_proves_nothing_missing() {
             .expect("photos")
             .iter()
             .all(|photo| photo.availability == Availability::Online)
+    );
+}
+
+/// Runs an Add import of `choice` from `folder` to its end.
+fn import_with_choice(
+    service: &IndexService,
+    library: &mut Library,
+    folder: &Path,
+    choice: ImportChoice,
+) {
+    let import = library
+        .begin_import(PhotoImportMode::Add, folder, None)
+        .expect("begin");
+    let (feed, fed) = mpsc::channel();
+    let _handle = service.import(import, folder, fed, Some(choice.clone()));
+    feed.send(choice.checked).expect("feed");
+    drop(feed);
+    loop {
+        if let Some(IndexEvent::Import {
+            change: SyncChange::Finished { outcome, .. },
+            ..
+        }) = service.next_event(Duration::from_secs(120))
+        {
+            assert_eq!(outcome, ScanOutcome::Completed);
+            break;
+        }
+    }
+}
+
+/// Scans `folder` again, as clicking it in FOLDERS does, to its end.
+fn scan_again(service: &mut IndexService, folder: &Path) {
+    service.scan(folder);
+    loop {
+        if let Some(IndexEvent::Finished { .. }) = service.next_event(Duration::from_secs(120)) {
+            break;
+        }
+    }
+}
+
+fn catalogued_names(library: &Library) -> Vec<String> {
+    let mut names: Vec<String> = library
+        .all_photos(&PhotoFilter::default())
+        .expect("photos")
+        .into_iter()
+        .map(|photo| photo.file_name)
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn what_an_add_left_out_stays_out_when_the_folder_is_scanned_or_synced() {
+    let workspace = Workspace::new("partial");
+    // The card's top holds two more photos beside DCIM/100CANON's three.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let card = workspace.card();
+    let (top_a, top_b) = (card.join("TOP_A.RAF"), card.join("TOP_B.PEF"));
+    fs::copy(fixtures.join(FIXTURES[0]), &top_a).expect("fixture");
+    fs::copy(fixtures.join(FIXTURES[2]), &top_b).expect("fixture");
+    let dcim = card.join("DCIM/100CANON");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let mut service = IndexService::new(workspace.config());
+
+    // Without subfolders: TOP_A checked, TOP_B not; DCIM is not listed.
+    import_with_choice(
+        &service,
+        &mut library,
+        &card,
+        ImportChoice {
+            folder: card.clone(),
+            subfolders: false,
+            checked: vec![top_a.clone()],
+            unchecked: vec![top_b.clone()],
+            unlisted: Vec::new(),
+        },
+    );
+    assert_eq!(catalogued_names(&library), ["TOP_A.RAF"]);
+    scan_again(&mut service, &card);
+    assert_eq!(catalogued_names(&library), ["TOP_A.RAF"], "a scan");
+    let canonical = |path: &Path| fs::canonicalize(path).expect("canonical");
+    let excluded = library
+        .import_excluded(&[
+            canonical(&top_a),
+            canonical(&top_b),
+            canonical(&dcim.join(FIXTURES[1])),
+        ])
+        .expect("excluded");
+    assert_eq!(excluded.len(), 2, "{excluded:?}");
+    assert!(!excluded.contains(&canonical(&top_a)));
+
+    // With subfolders: one DCIM photo checked, the rest (TOP_B too) not.
+    import_with_choice(
+        &service,
+        &mut library,
+        &card,
+        ImportChoice {
+            folder: card.clone(),
+            subfolders: true,
+            checked: vec![dcim.join(FIXTURES[1])],
+            unchecked: vec![
+                top_b.clone(),
+                dcim.join(FIXTURES[0]),
+                dcim.join(FIXTURES[2]),
+            ],
+            unlisted: Vec::new(),
+        },
+    );
+    let two = ["TOP_A.RAF", FIXTURES[1]];
+    let mut two = two.map(str::to_owned).to_vec();
+    two.sort();
+    assert_eq!(catalogued_names(&library), two);
+    scan_again(&mut service, &card);
+    assert_eq!(catalogued_names(&library), two, "a scan");
+    let volume = library.catalogued_folders().expect("folders")[0]
+        .root
+        .volume;
+    service.sync(volume, Some(canonical(&card)));
+    assert!(service.wait_synced(Duration::from_secs(120)));
+    assert_eq!(catalogued_names(&library), two, "a sync");
+    assert_eq!(library.missing_count().expect("missing"), 0);
+
+    // Checking TOP_B later lets it in, and it stays in.
+    import_with_choice(
+        &service,
+        &mut library,
+        &card,
+        ImportChoice {
+            folder: card.clone(),
+            subfolders: false,
+            checked: vec![top_b.clone()],
+            unchecked: Vec::new(),
+            unlisted: Vec::new(),
+        },
+    );
+    scan_again(&mut service, &card);
+    assert_eq!(catalogued_names(&library).len(), 3);
+    assert!(
+        library
+            .import_excluded(&[canonical(&top_b)])
+            .expect("excluded")
+            .is_empty()
     );
 }

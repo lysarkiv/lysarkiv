@@ -75,6 +75,13 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   files skipped*. Videos and other files are never imported.
 - A photo already in the catalog is dimmed, unchecked and marked
   *Already in catalog*; it cannot be checked.
+- A photo you left unchecked when you added from this folder before
+  starts unchecked and is marked *Skipped before* (the line above counts
+  them as *left out before*); check it to add it now. What you leave out
+  stays out of the catalog, also when the folder is scanned again,
+  synchronised or its card is connected again. With **Include
+  Subfolders** off, so do the photos in its subfolders until you import
+  them.
 - **Add** catalogues the checked photos where they are: nothing is
   copied, moved or changed, and the source folder appears in
   [FOLDERS](#folders). (**Copy**, which copies photos off a card first,

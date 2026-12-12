@@ -55,10 +55,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use catalog_sqlite::{
-    CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
-    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoImportId, PhotoMetadata, PreviewOrigin,
-    ScanId, ScanOutcome, SourceFile, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeKind,
-    VolumeState,
+    CatalogError, ExposureTime, FileIdentity, ImportChoice, IndexOutcome, IndexState, IndexedPhoto,
+    Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoImportId, PhotoMetadata,
+    PreviewOrigin, ScanId, ScanOutcome, SourceFile, Storage, ThumbnailKeeping, Volume, VolumeId,
+    VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
@@ -619,11 +619,16 @@ impl IndexService {
     /// The import ends when `feed` closes (or [`ImportHandle::stop`] is
     /// called) and what was fed is indexed; it reports through
     /// [`IndexEvent::Import`]. Only stopping the service cancels it.
+    ///
+    /// With `choice` (Add), what the import left out of `folder` is
+    /// recorded once it is filed, so later scans and syncs leave it out
+    /// too (see [`Library::record_import_choice`]).
     pub fn import(
         &self,
         import: PhotoImportId,
         folder: &Path,
         feed: Receiver<Vec<PathBuf>>,
+        choice: Option<ImportChoice>,
     ) -> ImportHandle {
         let stop_feed = Arc::new(AtomicBool::new(false));
         let context = ScanContext {
@@ -633,6 +638,7 @@ impl IndexService {
                 folder: folder.to_path_buf(),
                 feed,
                 stop_feed: Arc::clone(&stop_feed),
+                choice,
             },
             config: self.config.clone(),
             cancel: Arc::clone(&self.background.stop),
@@ -963,6 +969,8 @@ enum Target {
         folder: PathBuf,
         feed: Receiver<Vec<PathBuf>>,
         stop_feed: Arc<AtomicBool>,
+        /// What an Add import left out, as given.
+        choice: Option<ImportChoice>,
     },
 }
 
@@ -1021,6 +1029,36 @@ impl Files<'_> {
             Err(RecvTimeoutError::Timeout) => Fed::Waiting,
             Err(RecvTimeoutError::Disconnected) => Fed::Closed,
         }
+    }
+}
+
+/// `choice` with its paths rebased from the folder as given onto it as
+/// resolved, and, without subfolders, the folder's own subfolders found.
+fn resolved_choice(choice: &ImportChoice, given: &Path, resolved: &Path) -> ImportChoice {
+    let rebase = |path: &PathBuf| match path.strip_prefix(given) {
+        Ok(inside) if given != resolved => resolved.join(inside),
+        _ => path.clone(),
+    };
+    let unlisted = if choice.subfolders {
+        Vec::new()
+    } else {
+        std::fs::read_dir(resolved)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|entry| entry.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    ImportChoice {
+        folder: resolved.to_path_buf(),
+        subfolders: choice.subfolders,
+        checked: choice.checked.iter().map(rebase).collect(),
+        unchecked: choice.unchecked.iter().map(rebase).collect(),
+        unlisted,
     }
 }
 
@@ -1393,6 +1431,14 @@ impl ScanContext {
         }
         let scan = library.begin_scan_at(root.id, &relative)?;
         *scan_id = Some(scan);
+        if let Target::Import {
+            folder: given,
+            choice: Some(choice),
+            ..
+        } = &self.target
+        {
+            library.record_import_choice(scan, &resolved_choice(choice, given, &folder))?;
+        }
         let volume = library
             .volume(root.volume)?
             .ok_or(CatalogError::UnknownVolume(root.volume))?;
@@ -1566,7 +1612,10 @@ impl ScanContext {
             }
             batch = (batch * 2).min(MAX_BATCH);
             progress.discovered += files.len() as u64;
-            let registered = library.register(scan, &files)?;
+            let registered = match &files_from {
+                Files::Walk(_) => library.register(scan, &files)?,
+                Files::Feed { .. } => library.register_chosen(scan, &files)?,
+            };
             if let Some(import) = self.import() {
                 let ids: Vec<PhotoId> = registered
                     .iter()

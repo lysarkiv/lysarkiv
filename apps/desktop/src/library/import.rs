@@ -23,7 +23,9 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use catalog_sqlite::{Library, PhotoImport, PhotoImportId, PhotoImportMode, ScanOutcome};
+use catalog_sqlite::{
+    ImportChoice, Library, PhotoImport, PhotoImportId, PhotoImportMode, ScanOutcome,
+};
 use library_index::{
     Candidate, ImportHandle, MountSource, ScanProgress, Skipped, SyncChange, candidate_preview,
     list_candidates, with_deadline,
@@ -131,6 +133,8 @@ struct Entry {
     checked: bool,
     /// Already in the catalog: Add leaves it be.
     catalogued: bool,
+    /// An earlier Add left it unchecked: it starts unchecked again.
+    skipped_before: bool,
     /// Its preview has been read.
     read: bool,
     thumbnail: Option<Image>,
@@ -231,7 +235,7 @@ struct Outcome {
 enum Message {
     Listed {
         generation: u64,
-        found: Vec<(Candidate, bool)>,
+        found: Vec<Listed>,
         skipped: Skipped,
     },
     ListDone {
@@ -249,6 +253,13 @@ enum Message {
         opened: u64,
         volumes: Vec<Place>,
     },
+}
+
+/// A listed candidate and what the catalog knows of it.
+struct Listed {
+    candidate: Candidate,
+    catalogued: bool,
+    skipped_before: bool,
 }
 
 /// The previews to read: the listed paths, those in view first.
@@ -749,14 +760,20 @@ impl LibraryController {
                     skipped,
                 } if generation == sheet.generation => {
                     sheet.skipped = skipped;
-                    for (candidate, catalogued) in found {
+                    for Listed {
+                        candidate,
+                        catalogued,
+                        skipped_before,
+                    } in found
+                    {
                         sheet.entries.push(Entry {
                             modified: modified_time(candidate.identity.modified_ns),
                             size: candidate.identity.byte_size,
                             path: candidate.path,
                             captured: None,
-                            checked: !catalogued,
+                            checked: !catalogued && !skipped_before,
                             catalogued,
+                            skipped_before,
                             read: false,
                             thumbnail: None,
                             dropped: false,
@@ -916,6 +933,18 @@ impl LibraryController {
         if paths.is_empty() {
             return Err("no photos are checked".to_owned());
         }
+        let choice = ImportChoice {
+            folder: source.clone(),
+            subfolders: sheet.subfolders,
+            checked: paths.clone(),
+            unchecked: sheet
+                .entries
+                .iter()
+                .filter(|entry| !entry.checked && !entry.catalogued)
+                .map(|entry| entry.path.clone())
+                .collect(),
+            unlisted: Vec::new(),
+        };
         let index = self.index.as_ref().ok_or("the Library is unavailable")?;
         let catalog = self
             .catalog
@@ -929,7 +958,7 @@ impl LibraryController {
             let _ = feed.send(batch.to_vec());
         }
         drop(feed);
-        let handle = index.import(import, &source, receiver);
+        let handle = index.import(import, &source, receiver, Some(choice));
         eprintln!(
             "library: importing {} photos from {} (add)",
             paths.len(),
@@ -1182,6 +1211,8 @@ impl LibraryController {
                 enabled: !entry.catalogued,
                 note: if entry.catalogued {
                     "Already in catalog".into()
+                } else if entry.skipped_before {
+                    "Skipped before".into()
                 } else {
                     Default::default()
                 },
@@ -1312,6 +1343,7 @@ impl LibraryController {
                         "bytes": entry.size,
                         "checked": entry.checked && !entry.catalogued,
                         "catalogued": entry.catalogued,
+                        "skipped_before": entry.skipped_before,
                         "read": entry.read,
                         "thumbnail": entry.thumbnail.is_some(),
                         "time": entry.time().map(time_label),
@@ -1338,6 +1370,7 @@ impl LibraryController {
                 "checked": checked.len(),
                 "checked_bytes": checked.iter().map(|entry| entry.size).sum::<u64>(),
                 "catalogued": sheet.entries.iter().filter(|entry| entry.catalogued).count(),
+                "skipped_before": sheet.entries.iter().filter(|entry| entry.skipped_before && !entry.catalogued).count(),
                 "read": sheet.entries.iter().filter(|entry| entry.read).count(),
                 "thumbnails": sheet.entries.iter().filter(|entry| entry.thumbnail.is_some()).count(),
                 "skipped": {
@@ -1457,19 +1490,25 @@ fn list_on_thread(
             .as_ref()
             .and_then(|catalog| catalog.catalogued_paths(&paths).ok())
             .unwrap_or_default();
-        let found: Vec<(Candidate, bool)> = found
+        let excluded: HashSet<PathBuf> = catalog
+            .as_ref()
+            .and_then(|catalog| catalog.import_excluded(&paths).ok())
+            .unwrap_or_default();
+        let found: Vec<Listed> = found
             .into_iter()
-            .map(|candidate| {
-                let known = catalogued.contains(&candidate.path);
-                (candidate, known)
+            .map(|candidate| Listed {
+                catalogued: catalogued.contains(&candidate.path),
+                skipped_before: excluded.contains(&candidate.path),
+                candidate,
             })
             .collect();
-        jobs.push(paths);
+        // The entries first, so no preview arrives before its entry.
         send(Message::Listed {
             generation,
             found,
             skipped,
         });
+        jobs.push(paths);
     });
     send(Message::ListDone {
         generation,
@@ -1505,6 +1544,14 @@ fn import_summary(sheet: &Sheet) -> String {
             "{} already in the catalog",
             group_digits(catalogued)
         ));
+    }
+    let before = sheet
+        .entries
+        .iter()
+        .filter(|entry| entry.skipped_before && !entry.catalogued)
+        .count();
+    if before > 0 {
+        parts.push(format!("{} left out before", group_digits(before)));
     }
     let skipped = skipped_label(&sheet.skipped);
     if !skipped.is_empty() {

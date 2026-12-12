@@ -75,7 +75,7 @@ pub use collections::{
 };
 pub use edits::{EditCatalog, GroupMember};
 pub use folders::{CataloguedFolder, FolderCount, relative_within};
-pub use imports::{IMPORTS_KEPT, PhotoImport, PhotoImportId, PhotoImportMode};
+pub use imports::{IMPORTS_KEPT, ImportChoice, PhotoImport, PhotoImportId, PhotoImportMode};
 pub use keywords::{
     Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget, KeywordTree,
     KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR, TYPED_SEPARATOR,

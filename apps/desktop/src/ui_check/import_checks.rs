@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use slint::ComponentHandle;
-use slint::platform::Key;
+use slint::platform::{Key, PointerEventButton};
 
 use super::{Harness, place_fixture};
 use crate::control::widgets;
@@ -58,6 +58,38 @@ fn stamps(paths: &[PathBuf]) -> Vec<(u64, SystemTime)> {
             (metadata.len(), metadata.modified().expect("modified"))
         })
         .collect()
+}
+
+fn click(ui: &mut Harness, id: &str) {
+    let widget = widgets::find(&ui.app, id).unwrap_or_else(|error| panic!("{id}: {error}"));
+    for (delay, event) in widgets::click(widget.point(0.5, 0.5), PointerEventButton::Left) {
+        ui.wait(delay.as_millis() as u64);
+        ui.dispatch(event);
+    }
+    ui.render();
+}
+
+/// Drains until the Library has nothing to do.
+fn wait_idle(ui: &mut Harness, library: &RefCell<LibraryController>, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        if library.borrow().is_idle() && library.borrow().inspect_import()["running"].is_null() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// All Photographs' count in CATALOG.
+fn all_count(library: &LibraryController) -> Value {
+    rows(library)
+        .into_iter()
+        .find(|row| row["key"] == "all")
+        .expect("All Photographs")["count"]
+        .clone()
 }
 
 fn candidate<'a>(report: &'a Value, name: &str) -> &'a Value {
@@ -128,6 +160,13 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
             .iter()
             .all(|row| row["kind"] != "import")
     );
+
+    // FOLDERS' + opens the sheet.
+    click(&mut ui, "sidebar.add.section.folders");
+    library.borrow_mut().drain();
+    assert_eq!(library.borrow().inspect_import()["sheet"]["open"], true);
+    run("library.import.cancel", json!({})).expect("close the sheet");
+    assert_eq!(library.borrow().inspect_import()["sheet"]["open"], false);
 
     // The card is listed: three photos by day, the clip and the note
     // skipped, every photo checked.
@@ -225,15 +264,52 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     run("library.import.dismiss", json!({})).expect("dismiss");
     assert!(widgets::find(&app, "import.status").is_err());
 
-    // The card again: the two are dimmed and cannot be checked; Esc
-    // closes the sheet.
+    // Showing the card's folder scans it, and Synchronize Folder syncs
+    // it: the Pentax left unchecked stays out of the catalog.
+    run(
+        "library.source",
+        json!({ "kind": "folder", "path": std::fs::canonicalize(&card).expect("card") }),
+    )
+    .expect("show the card's folder");
+    wait_idle(&mut ui, &library, "the folder's scan");
+    assert_eq!(all_count(&library.borrow()), "2", "after a scan");
+    run(
+        "library.folder.sync",
+        json!({ "folder": std::fs::canonicalize(&card).expect("card") }),
+    )
+    .expect("synchronize the card's folder");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        let report = library.borrow().inspect_folders();
+        let busy = report["folders"]["volumes"]
+            .as_array()
+            .expect("volumes")
+            .iter()
+            .any(|volume| volume["busy"] == true);
+        if !busy && report["scans"].as_array().is_some_and(Vec::is_empty) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the sync: {report:#}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_idle(&mut ui, &library, "the folder's sync");
+    assert_eq!(all_count(&library.borrow()), "2", "after a sync");
+
+    // The card again: the two are dimmed and cannot be checked, the
+    // Pentax starts unchecked as left out before; Esc closes the sheet.
     run("library.import.open", json!({ "path": card })).expect("open again");
     wait_until(&mut ui, &library, "the second listing", |report| {
         report["sheet"]["listing"] == false && report["sheet"]["read"] == 3
     });
     let report = library.borrow().inspect_import();
     assert_eq!(report["sheet"]["catalogued"], 2, "{report:#}");
-    assert_eq!(report["sheet"]["checked"], 1);
+    assert_eq!(report["sheet"]["checked"], 0);
+    assert_eq!(report["sheet"]["skipped_before"], 1);
+    let pentax = candidate(&report, "pentax-k10d-iso100.pef");
+    assert_eq!(pentax["skipped_before"], true);
+    assert_eq!(pentax["checked"], false);
     let gfx = candidate(&report, "fujifilm-gfx-50r-iso100-compressed.raf");
     assert_eq!(gfx["catalogued"], true);
     assert_eq!(gfx["checked"], false);
@@ -243,9 +319,11 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
         report["sheet"]["summary"]
             .as_str()
             .expect("summary")
-            .contains("2 already in the catalog"),
+            .contains("2 already in the catalog, 1 left out before"),
         "{report:#}"
     );
+    assert_eq!(state.get_start_label(), "Add Photos");
+    run("library.import.check", json!({ "all": true })).expect("check all");
     assert_eq!(state.get_start_label(), "Add 1 Photo");
     let recent = report["sheet"]["sources"]
         .as_array()
@@ -258,11 +336,13 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     ui.render();
     assert_eq!(library.borrow().inspect_import()["sheet"]["open"], false);
 
-    // Again, and Return adds the Pentax: Previous Import is just it.
+    // Again, and Return adds the Pentax once checked: Previous Import is
+    // just it.
     run("library.import.open", json!({ "path": card })).expect("open a third time");
     wait_until(&mut ui, &library, "the third listing", |report| {
         report["sheet"]["listing"] == false && report["sheet"]["count"] == 3
     });
+    run("library.import.check", json!({ "all": true })).expect("check all");
     ui.press_key(Key::Return);
     wait_until(&mut ui, &library, "the second import", |report| {
         report["sheet"]["open"] == false

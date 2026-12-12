@@ -2,14 +2,20 @@
 //! or copies them in, and the catalog logs each import (`imports`) with the
 //! photos it catalogued (`import_photos`), so CATALOG's Previous Import
 //! survives a relaunch. Only the last few imports keep their photos.
+//!
+//! Add catalogues a folder, so a later scan or sync of it would catalogue
+//! everything in it. What an Add import left unchecked, and the subfolders
+//! it did not list, are kept in `import_excluded` (by volume and relative
+//! path), and scans and syncs skip them while they are not catalogued.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::library::{PhotoFilter, utf8};
-use crate::volumes::photo_at;
+use crate::library::{PhotoFilter, ScanId, scan_root, utf8};
+use crate::volumes::{VolumeId, candidates, photo_at, relative_to};
 use crate::{CatalogError, Library, LibraryPhoto, PhotoId, unix_time_ms};
 
 /// How many imports keep their photos; older ones keep only their log row.
@@ -74,7 +80,194 @@ pub struct PhotoImport {
     pub photos: u64,
 }
 
+/// What an Add import chose in the folder it imported from: the scans and
+/// syncs that walk the folder later leave out what it left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportChoice {
+    /// The folder imported from, canonical (as scans record paths).
+    pub folder: PathBuf,
+    /// Whether its subfolders were listed (Include Subfolders).
+    pub subfolders: bool,
+    /// The photos imported.
+    pub checked: Vec<PathBuf>,
+    /// The photos listed and left unchecked (none catalogued).
+    pub unchecked: Vec<PathBuf>,
+    /// The folder's own subfolders, when they were not listed.
+    pub unlisted: Vec<PathBuf>,
+}
+
+/// A volume's exclusions: relative path to (subtree, excluded). A file's
+/// own row decides for it; otherwise the nearest folder row at or above
+/// it does (a subtree row with `excluded` false lets a folder inside an
+/// excluded one in again); with none, it is not excluded.
+#[derive(Default)]
+pub(crate) struct Exclusions(HashMap<String, (bool, bool)>);
+
+impl Exclusions {
+    fn load(connection: &Connection, volume: VolumeId) -> Result<Self, CatalogError> {
+        let mut statement = connection.prepare_cached(
+            "SELECT relative_path, subtree, excluded FROM import_excluded WHERE volume_id = ?1",
+        )?;
+        let rows = statement.query_map([volume.0], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, bool>(1)?, row.get::<_, bool>(2)?),
+            ))
+        })?;
+        Ok(Self(rows.collect::<Result<_, _>>()?))
+    }
+
+    /// Whether the file at `relative` is excluded.
+    pub(crate) fn file(&self, relative: &str) -> bool {
+        if let Some(&(false, excluded)) = self.0.get(relative) {
+            return excluded;
+        }
+        self.folder(parent_of(relative))
+    }
+
+    /// Whether what is in the folder at `relative` is excluded.
+    fn folder(&self, relative: &str) -> bool {
+        let mut folder = relative;
+        loop {
+            if let Some(&(true, excluded)) = self.0.get(folder) {
+                return excluded;
+            }
+            if folder.is_empty() {
+                return false;
+            }
+            folder = parent_of(folder);
+        }
+    }
+}
+
+/// The relative path's folder (`""` at the volume's top).
+fn parent_of(relative: &str) -> &str {
+    relative.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// Whether `relative` is strictly inside the folder `folder`.
+fn inside(folder: &str, relative: &str) -> bool {
+    if folder.is_empty() {
+        !relative.is_empty()
+    } else {
+        relative
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// Whether anything is excluded at all (most catalogs: nothing).
+pub(crate) fn any_excluded(connection: &Connection) -> Result<bool, CatalogError> {
+    Ok(
+        connection.query_row("SELECT EXISTS (SELECT 1 FROM import_excluded)", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+/// Each volume's exclusions, read once.
+#[derive(Default)]
+pub(crate) struct ExclusionCache(HashMap<VolumeId, Exclusions>);
+
+impl ExclusionCache {
+    pub(crate) fn get(
+        &mut self,
+        connection: &Connection,
+        volume: VolumeId,
+    ) -> Result<&Exclusions, CatalogError> {
+        Ok(match self.0.entry(volume) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Exclusions::load(connection, volume)?),
+        })
+    }
+}
+
 impl Library {
+    /// Records what an Add import (scanning as `scan`) chose in its
+    /// folder: the unchecked photos and, without subfolders, the unlisted
+    /// subfolders are excluded from later scans and syncs; the checked
+    /// ones are not; with subfolders, what was excluded inside the folder
+    /// before is replaced by this choice.
+    pub fn record_import_choice(
+        &mut self,
+        scan: ScanId,
+        choice: &ImportChoice,
+    ) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let root = scan_root(&transaction, scan)?;
+        let volume = root.volume;
+        let relative = |path: &Path| -> Option<String> { relative_to(&root.mount, path.to_str()?) };
+        let Some(folder) = relative(&choice.folder) else {
+            return Ok(());
+        };
+        let now = unix_time_ms();
+        let delete = |path: &str| {
+            transaction.execute(
+                "DELETE FROM import_excluded WHERE volume_id = ?1 AND relative_path = ?2",
+                params![volume.0, path],
+            )
+        };
+        let put = |path: &str, subtree: bool, excluded: bool| {
+            transaction.execute(
+                "INSERT OR REPLACE INTO import_excluded
+                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![volume.0, path, subtree, excluded, now],
+            )
+        };
+        if choice.subfolders {
+            // Everything inside was listed: this choice replaces any before.
+            let before = Exclusions::load(&transaction, volume)?;
+            for path in before.0.keys().filter(|path| inside(&folder, path)) {
+                delete(path)?;
+            }
+            delete(&folder)?;
+            if before.folder(parent_of(&folder)) && !folder.is_empty() {
+                put(&folder, true, false)?;
+            }
+        } else {
+            let before = Exclusions::load(&transaction, volume)?;
+            for path in choice.unlisted.iter().filter_map(|path| relative(path)) {
+                if !before.0.contains_key(&path) {
+                    put(&path, true, true)?;
+                }
+            }
+        }
+        for path in choice.checked.iter().filter_map(|path| relative(path)) {
+            delete(&path)?;
+        }
+        for path in choice.unchecked.iter().filter_map(|path| relative(path)) {
+            put(&path, false, true)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Of `paths` (canonical files), those an earlier Add import left
+    /// out: Import's "Skipped before".
+    pub fn import_excluded(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, CatalogError> {
+        let mut found = HashSet::new();
+        if paths.is_empty() || !any_excluded(&self.connection)? {
+            return Ok(found);
+        }
+        let mut cache = ExclusionCache::default();
+        for path in paths {
+            let Some(text) = path.to_str() else {
+                continue;
+            };
+            let Some((located, _)) = candidates(&self.connection, text)?.into_iter().next() else {
+                continue;
+            };
+            if cache
+                .get(&self.connection, located.volume)?
+                .file(&located.relative)
+            {
+                found.insert(path.clone());
+            }
+        }
+        Ok(found)
+    }
+
     /// Logs a new import and returns its id. Imports older than the last
     /// [`IMPORTS_KEPT`] lose their photo lists.
     pub fn begin_import(

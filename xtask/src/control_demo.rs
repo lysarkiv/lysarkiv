@@ -9037,7 +9037,8 @@ fn import(
     client.screenshot("import-2-previous")?;
     client.execute("library.import.dismiss", json!({}))?;
 
-    // Listed again: what was added is dimmed and cannot be checked.
+    // Listed again: what was added is dimmed and cannot be checked; the
+    // one left out starts unchecked, as skipped before.
     client.execute("library.import.open", json!({ "path": card_text }))?;
     let (library, _) = wait(client, "the second listing", &|library| {
         library["import"]["sheet"]["listing"] == false
@@ -9045,8 +9046,8 @@ fn import(
     })?;
     let sheet = &library["import"]["sheet"];
     check(
-        sheet["catalogued"] == count - 1 && sheet["checked"] == 1,
-        "the photos already added are dimmed and unchecked",
+        sheet["catalogued"] == count - 1 && sheet["checked"] == 0 && sheet["skipped_before"] == 1,
+        "the photos already added are dimmed and the one left out is unchecked",
     )?;
     client.screenshot("import-3-again")?;
     client.execute("library.import.cancel", json!({}))?;
