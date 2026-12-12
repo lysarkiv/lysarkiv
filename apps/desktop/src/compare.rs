@@ -228,9 +228,10 @@ pub fn pick(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
         .cloned()
         .unwrap_or_else(|| candidate.clone());
     let next = next_candidate(library, &select, &furthest, true).filter(|next| next != &candidate);
+    // Picked even if it already was: Return never toggles a pick off (#314).
     let culled = library.borrow_mut().cull(
         std::slice::from_ref(winner),
-        CullCommand::Flag(Flag::Picked),
+        CullCommand::SetFlag(Flag::Picked),
         false,
     );
     if let Err(error) = culled {

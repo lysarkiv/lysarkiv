@@ -297,7 +297,8 @@ fn register_culling(registry: &Registry, context: &Context) {
             "cull.flag",
             "Flag",
             "Picks, rejects or unflags the grid selection, the photo in Develop, or the \
-             active side of a comparison.",
+             active side of a comparison. Pick and reject toggle: when every photo already \
+             has the flag, they unflag.",
         )
         .menu("Photo")
         .param(ParamSpec::required(

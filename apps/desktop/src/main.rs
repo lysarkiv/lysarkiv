@@ -754,7 +754,9 @@ impl Editor {
         match request {
             Ok(request) => {
                 if request.is_some() {
-                    app.set_status_label(format!("Rendering {summary}").into());
+                    app.set_status_label(
+                        develop::status_with_summary("Rendering", &summary).into(),
+                    );
                     app.set_availability_status(AvailabilityStatus::Available);
                 }
                 self.develop.set_edits(parameters, summary);

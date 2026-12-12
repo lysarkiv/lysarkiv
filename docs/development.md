@@ -175,10 +175,14 @@ message, or null.
 The README's screenshots in [`docs/img`](img) were taken this way, on
 copies of the author's own photos in a folder named `Photos/City walks`,
 at 1000 × 560 (Library) and 1280 × 800 (Loupe and Develop) logical
-pixels, and saved as JPEGs at half the Retina resolution. The diagnostic
-status line at the top left of the Loupe and Develop viewports has no
-switch, so for these shots it was hidden with a local, uncommitted
-`visible: false;` on `StatusLine` in `apps/desktop/ui/develop-viewport.slint`.
+pixels, and saved as JPEGs at half the Retina resolution. The status
+chip at the top left of the Loupe and Develop viewports, which then also
+showed the frame's identity, has no switch, so for these shots it was
+hidden with a local, uncommitted `visible: false;` on `StatusLine` in
+`apps/desktop/ui/develop-viewport.slint`. It now shows only the edit
+summary, and nothing for an unedited photo (#314); the frame's image,
+revision and sequence are in the develop trace, the diagnostics overlay
+and `ui.inspect`'s `render.presented_frame`.
 
 ## Diagnostics
 

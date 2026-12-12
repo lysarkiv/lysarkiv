@@ -916,40 +916,30 @@ impl EditController {
         parts.join(" · ")
     }
 
-    /// A short description of the live settings for status text.
+    /// A short description of the live settings that differ from a
+    /// never-edited photo's, for the Develop status chip; empty when
+    /// nothing is changed, which hides the chip (#314).
     pub fn summary(&self) -> String {
         let adjustments = &self.document.live().adjustments;
         let white_balance = adjustments.white_balance;
-        let mut parts = vec![match white_balance.mode {
-            mode if mode.is_per_photo() => format!("WB {}", mode.label()),
-            mode => format!(
+        let mut parts = Vec::new();
+        match white_balance.mode {
+            WhiteBalanceMode::AsShot => {}
+            mode if mode.is_per_photo() => parts.push(format!("WB {}", mode.label())),
+            mode => parts.push(format!(
                 "WB {} {:.0} K {:+.0}",
                 mode.label(),
                 white_balance.temperature_k,
                 white_balance.tint
-            ),
-        }];
+            )),
+        }
         parts.extend(
             CONTROLS
                 .iter()
                 .filter(|spec| spec.kind == ControlKind::Value)
-                // Perspective, distortion, sharpening, the Colour Mixer,
-                // Colour Grading and Calibration only once they are changed; the LUT's
-                // strength with the LUT, below.
+                // The LUT's strength with the LUT, below.
                 .filter(|spec| spec.section != Section::Lut)
-                .filter(|spec| {
-                    !matches!(
-                        spec.section,
-                        Section::Geometry
-                            | Section::Lens
-                            | Section::Detail
-                            | Section::Effects
-                            | Section::ColorMixer
-                            | Section::ColorGrading
-                            | Section::Calibration
-                            | Section::ToneCurve
-                    ) || !spec.is_default(adjustments)
-                })
+                .filter(|spec| !spec.is_default(adjustments))
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
         // The Tone Curve's shape (#248): moved splits and edited point
@@ -2359,7 +2349,7 @@ mod tests {
         assert_eq!(view(&views, TINT).display, "+16");
         assert!(view(&views, TEMPERATURE).is_default);
         assert_eq!(view(&views, TEMPERATURE).default, 4402.4);
-        assert!(controller.summary().starts_with("WB As Shot | Exposure"));
+        assert_eq!(controller.summary(), "", "an unedited photo has no summary");
 
         // A temperature drag keeps the as-shot tint and is one step.
         for value in [4500.0, 4800.0, 5000.0] {

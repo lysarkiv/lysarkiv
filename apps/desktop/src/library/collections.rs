@@ -1379,6 +1379,19 @@ impl LibraryController {
                 state.set_highlighted(index as i32);
             }
         }
+        // The headings' rows, for the sidebar's taller section headings
+        // (#314).
+        let headings: Vec<i32> = self
+            .sidebar
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| matches!(key, RowKey::Section(_)))
+            .map(|(index, _)| index as i32)
+            .collect();
+        if !state.get_heading_rows().iter().eq(headings.iter().copied()) {
+            state.set_heading_rows(slint::ModelRc::new(VecModel::from(headings)));
+        }
         let highlighted = state.get_highlighted();
         if highlighted >= self.sidebar.keys.len() as i32 {
             state.set_highlighted(self.sidebar.keys.len() as i32 - 1);

@@ -4,7 +4,8 @@
 //!
 //! Keys (no modifiers, in the grid and in Develop): **P** pick, **X**
 //! reject, **U** unflag, **0**–**5** stars, **6**–**9** red, yellow, green
-//! and blue labels (pressing a photo's own label again clears it).
+//! and blue labels. Flags and labels toggle: pressing a photo's own flag or
+//! label again clears it (#314).
 //!
 //! The history is separate from each photo's develop history: one session
 //! stack of culling steps, each holding the complete before and after
@@ -19,7 +20,10 @@ pub const HISTORY_LIMIT: usize = 100;
 /// One culling decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CullCommand {
+    /// Sets a flag, or unflags when every target already has it (#314).
     Flag(Flag),
+    /// Sets a flag whatever the targets have: Compare's Pick Active Side.
+    SetFlag(Flag),
     /// 0 (clear) to 5 stars.
     Rating(u8),
     /// Sets a label, or clears it when every target already has it.
@@ -28,44 +32,44 @@ pub enum CullCommand {
 
 impl CullCommand {
     /// The new state of a photo, given whether the whole batch already has
-    /// this command's label (labels toggle).
-    pub fn apply(self, culling: Culling, batch_has_label: bool) -> Culling {
+    /// this command's flag or label (they toggle).
+    pub fn apply(self, culling: Culling, batch_has_it: bool) -> Culling {
         let mut next = culling;
         match self {
-            Self::Flag(flag) => next.flag = flag,
+            Self::Flag(_) if batch_has_it => next.flag = Flag::Unflagged,
+            Self::Flag(flag) | Self::SetFlag(flag) => next.flag = flag,
             Self::Rating(rating) => next.rating = rating.min(5),
-            Self::Label(_) if batch_has_label => next.color_label = ColorLabel::None,
+            Self::Label(_) if batch_has_it => next.color_label = ColorLabel::None,
             Self::Label(label) => next.color_label = label,
         }
         next.reviewed = true;
         next
     }
 
-    /// The new states for a batch: labels clear only when every photo in
-    /// the batch already carries the label.
+    /// The new states for a batch: a flag or label clears only when every
+    /// photo in the batch already carries it, so the batch ends up alike.
     pub fn apply_to_batch(self, batch: &[(PhotoId, Culling)]) -> Vec<(PhotoId, Culling)> {
-        let has_label = match self {
-            Self::Label(label) => {
-                !batch.is_empty()
-                    && batch
-                        .iter()
-                        .all(|(_, culling)| culling.color_label == label)
-            }
-            _ => false,
-        };
+        let has_it = !batch.is_empty()
+            && batch.iter().all(|(_, culling)| match self {
+                Self::Flag(flag) => culling.flag == flag,
+                Self::Label(label) => culling.color_label == label,
+                Self::SetFlag(_) | Self::Rating(_) => false,
+            });
         batch
             .iter()
-            .map(|(id, culling)| (id.clone(), self.apply(*culling, has_label)))
+            .map(|(id, culling)| (id.clone(), self.apply(*culling, has_it)))
             .collect()
     }
 
     /// A short label for menus and the status line, e.g. "Pick",
-    /// "3 Stars" or "Red Label".
+    /// "3 Stars" or "Red Label"; `cleared` when a flag or label toggled
+    /// off ("Unflag", "Clear Label").
     pub fn label(self, cleared: bool) -> String {
         match self {
-            Self::Flag(Flag::Picked) => "Pick".to_owned(),
-            Self::Flag(Flag::Rejected) => "Reject".to_owned(),
-            Self::Flag(Flag::Unflagged) => "Unflag".to_owned(),
+            Self::Flag(_) if cleared => "Unflag".to_owned(),
+            Self::Flag(Flag::Picked) | Self::SetFlag(Flag::Picked) => "Pick".to_owned(),
+            Self::Flag(Flag::Rejected) | Self::SetFlag(Flag::Rejected) => "Reject".to_owned(),
+            Self::Flag(Flag::Unflagged) | Self::SetFlag(Flag::Unflagged) => "Unflag".to_owned(),
             Self::Rating(0) => "Clear Rating".to_owned(),
             Self::Rating(1) => "1 Star".to_owned(),
             Self::Rating(stars) => format!("{stars} Stars"),
@@ -166,10 +170,11 @@ impl<T> LibraryHistory<T> {
 
 /// The step's label with the batch size when it is more than one photo.
 pub fn step_label(command: CullCommand, after: &[(PhotoId, Culling)]) -> String {
-    let cleared = matches!(command, CullCommand::Label(_))
-        && after
-            .first()
-            .is_some_and(|(_, culling)| culling.color_label == ColorLabel::None);
+    let cleared = after.first().is_some_and(|(_, culling)| match command {
+        CullCommand::Flag(_) => culling.flag == Flag::Unflagged,
+        CullCommand::Label(_) => culling.color_label == ColorLabel::None,
+        CullCommand::SetFlag(_) | CullCommand::Rating(_) => false,
+    });
     let label = command.label(cleared);
     if after.len() > 1 {
         format!("{label} ({} Photos)", after.len())
@@ -209,6 +214,63 @@ mod tests {
         );
         assert_eq!(step_label(command, &cleared), "Clear Label (2 Photos)");
         assert_eq!(step_label(command, &mixed[..1]), "Red Label");
+    }
+
+    #[test]
+    fn flags_toggle_only_when_the_whole_batch_has_them() {
+        let picked = Culling {
+            flag: Flag::Picked,
+            rating: 3,
+            reviewed: true,
+            ..Culling::default()
+        };
+        let rejected = Culling {
+            flag: Flag::Rejected,
+            ..picked
+        };
+        let pick = CullCommand::Flag(Flag::Picked);
+        // One photo already picked: P unflags it, keeping its stars.
+        let single = pick.apply_to_batch(&[(id("a"), picked)]);
+        assert_eq!(
+            single[0].1,
+            Culling {
+                flag: Flag::Unflagged,
+                ..picked
+            }
+        );
+        assert_eq!(step_label(pick, &single), "Unflag");
+        // A mixed batch is picked; then, all picked, unflagged.
+        let mixed = pick.apply_to_batch(&[(id("a"), picked), (id("b"), rejected)]);
+        assert!(
+            mixed
+                .iter()
+                .all(|(_, culling)| culling.flag == Flag::Picked)
+        );
+        assert_eq!(step_label(pick, &mixed), "Pick (2 Photos)");
+        let cleared = pick.apply_to_batch(&mixed);
+        assert!(
+            cleared
+                .iter()
+                .all(|(_, culling)| culling.flag == Flag::Unflagged && culling.reviewed)
+        );
+        assert_eq!(step_label(pick, &cleared), "Unflag (2 Photos)");
+        // X on a rejected photo unflags; U stays Unflag.
+        let reject = CullCommand::Flag(Flag::Rejected);
+        let unrejected = reject.apply_to_batch(&[(id("b"), rejected)]);
+        assert_eq!(unrejected[0].1.flag, Flag::Unflagged);
+        assert_eq!(step_label(reject, &unrejected), "Unflag");
+        let unflag = CullCommand::Flag(Flag::Unflagged);
+        let still = unflag.apply_to_batch(&unrejected);
+        assert_eq!(still[0].1.flag, Flag::Unflagged);
+        assert_eq!(step_label(unflag, &still), "Unflag");
+        // Compare's winner stays picked.
+        let set = CullCommand::SetFlag(Flag::Picked);
+        let kept = set.apply_to_batch(&[(id("a"), picked)]);
+        assert_eq!(kept[0].1.flag, Flag::Picked);
+        assert_eq!(step_label(set, &kept), "Pick");
+        // Ratings do not toggle: 3 on a 3-star photo stays 3.
+        let rated = CullCommand::Rating(3).apply_to_batch(&[(id("a"), picked)]);
+        assert_eq!(rated[0].1.rating, 3);
     }
 
     #[test]

@@ -602,15 +602,20 @@ active photo). The keys are also in the **Photo** menu.
 
 | Key | Action |
 |---|---|
-| **P** | Pick |
-| **X** | Reject |
+| **P** | Toggle Pick |
+| **X** | Toggle Reject |
 | **U** | Unflag |
 | **0**–**5** | Star rating (0 clears it) |
 | **6**, **7**, **8**, **9** | Toggle the red, yellow, green or blue colour label |
 | **Shift-P**, **Shift-X**, **Shift-U** | Flag and move to the next photo |
 
+- **P**, **X** and the colour label keys toggle: on photos that all have
+  that flag or label already, they clear it (the undo step and the message
+  say **Unflag** or **Clear Label**). On a selection where only some have
+  it, they set it on all. Star ratings do not toggle; **0** clears them.
+  In Compare, **Return** always picks.
 - With **Photo ▸ Auto Advance** or Caps Lock on, the next photo follows
-  every culling key.
+  every culling key, including one that clears a flag.
 - Badges show on the grid and filmstrip tiles and at the bottom left of
   the Loupe; in Develop a short message says what the key did. Rejected
   photos are dimmed in the grid.
