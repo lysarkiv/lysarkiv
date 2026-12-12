@@ -46,7 +46,7 @@ use crate::highlights::HighlightMode;
 use crate::jxl::JpegXlDecoding;
 use crate::lens::{DistortionCorrection, VignettingCorrection, VignettingGain};
 use crate::linear::develop_linear;
-use crate::metadata::CameraMetadata;
+use crate::metadata::{CameraMetadata, MakerNoteIso};
 use crate::mosaic::{CfaMosaic, SensorRect};
 use crate::options::DevelopOptions;
 use crate::xtrans::{XTransDemosaic, develop_residual};
@@ -173,6 +173,8 @@ pub struct MosaicSource {
     gain_map: Option<GainMapStage>,
     /// How a JPEG XL compressed LinearRaw DNG's samples are decoded (#290).
     jpeg_xl: JpegXlDecoding,
+    /// Whether a CRW's CIFF ISO is the metadata's ISO (#288).
+    maker_note_iso: MakerNoteIso,
     /// Whether the file has a chromatic aberration profile usable for the
     /// developed frame.
     chromatic_profile: bool,
@@ -249,6 +251,7 @@ impl MosaicSource {
             return Err(DevelopError::Cancelled);
         }
         let highlights = options.highlights;
+        camera.denoise_by(options.maker_note_iso);
         if camera.is_linear() {
             camera.decode_jpeg_xl_as(options.jpeg_xl, cancel)?;
             return Self::linear(camera, options);
@@ -332,6 +335,7 @@ impl MosaicSource {
             gain_table_mapping: options.gain_table_map,
             gain_map: None,
             jpeg_xl: options.jpeg_xl,
+            maker_note_iso: options.maker_note_iso,
             chromatic_profile,
             auto_white_balance: std::sync::OnceLock::new(),
         })
@@ -379,6 +383,7 @@ impl MosaicSource {
             gain_table_mapping: options.gain_table_map,
             gain_map,
             jpeg_xl: options.jpeg_xl,
+            maker_note_iso: options.maker_note_iso,
             chromatic_profile: false,
             auto_white_balance: std::sync::OnceLock::new(),
         })
@@ -409,13 +414,15 @@ impl MosaicSource {
             chromatic: self.chromatic_correction,
             gain_table_map: self.gain_table_mapping,
             jpeg_xl: self.jpeg_xl,
+            maker_note_iso: self.maker_note_iso,
         }
     }
 
     /// Whether this source develops exactly as `options` define: its options
     /// equal them, except that the chromatic aberration correction may
-    /// differ for a file without a usable profile, and the JPEG XL decoding
-    /// for a file that is not a JPEG XL LinearRaw DNG, where they change
+    /// differ for a file without a usable profile, the JPEG XL decoding
+    /// for a file that is not a JPEG XL LinearRaw DNG and the maker's ISO
+    /// for a file without one (every file but a CRW), where they change
     /// nothing.
     /// Callers that reuse an open source for other options check this
     /// rather than [`Self::options`]. A source whose camera was corrected
@@ -429,6 +436,11 @@ impl MosaicSource {
                     self.jpeg_xl
                 } else {
                     options.jpeg_xl
+                },
+                maker_note_iso: if self.metadata().maker_note_iso.is_some() {
+                    self.maker_note_iso
+                } else {
+                    options.maker_note_iso
                 },
                 ..self.options()
             } == options

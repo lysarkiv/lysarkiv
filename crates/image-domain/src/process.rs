@@ -126,13 +126,21 @@ pub enum ProcessVersion {
     /// other file renders
     /// exactly as under [`Self::V14`].
     V15,
+    /// [`Self::V15`] with a Canon CRW denoised by its ISO (#288): the CRW
+    /// format records no EXIF, so the ISO its CIFF `ShotInfo` records (read
+    /// for Info and the catalog since #287) scales the spatial stage's
+    /// chroma noise reduction and noise-aware sharpening as an EXIF ISO
+    /// does (`raw_loader::MakerNoteIso::Fallback`). Every other file, and a
+    /// CRW at ISO 100 or without the record, renders exactly as under
+    /// [`Self::V15`].
+    V16,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V15;
+    pub const LATEST: Self = Self::V16;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -148,6 +156,7 @@ impl ProcessVersion {
         Self::V13,
         Self::V14,
         Self::V15,
+        Self::V16,
     ];
 
     /// The stable persisted number for this process.
@@ -168,6 +177,7 @@ impl ProcessVersion {
             Self::V13 => 13,
             Self::V14 => 14,
             Self::V15 => 15,
+            Self::V16 => 16,
         }
     }
 
@@ -190,6 +200,7 @@ impl ProcessVersion {
             13 => Some(Self::V13),
             14 => Some(Self::V14),
             15 => Some(Self::V15),
+            16 => Some(Self::V16),
             _ => None,
         }
     }
@@ -208,7 +219,8 @@ impl ProcessVersion {
             | Self::V12
             | Self::V13
             | Self::V14
-            | Self::V15 => true,
+            | Self::V15
+            | Self::V16 => true,
         }
     }
 
@@ -225,7 +237,8 @@ impl ProcessVersion {
             | Self::V12
             | Self::V13
             | Self::V14
-            | Self::V15 => true,
+            | Self::V15
+            | Self::V16 => true,
         }
     }
 
@@ -242,9 +255,14 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 | Self::V15 => {
-                true
-            }
+            Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14
+            | Self::V15
+            | Self::V16 => true,
         }
     }
 
@@ -261,7 +279,9 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 | Self::V15 => true,
+            Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 => {
+                true
+            }
         }
     }
 
@@ -281,7 +301,7 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 | Self::V13 | Self::V14 | Self::V15 => true,
+            Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 => true,
         }
     }
 
@@ -303,7 +323,7 @@ impl ProcessVersion {
             | Self::V11
             | Self::V12
             | Self::V13 => false,
-            Self::V14 | Self::V15 => true,
+            Self::V14 | Self::V15 | Self::V16 => true,
         }
     }
 
@@ -327,7 +347,31 @@ impl ProcessVersion {
             | Self::V12
             | Self::V13
             | Self::V14 => false,
-            Self::V15 => true,
+            Self::V15 | Self::V16 => true,
+        }
+    }
+
+    /// Whether a file whose EXIF records no ISO (a Canon CRW) is denoised
+    /// by the ISO its maker's own records give (#288).
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn denoises_by_maker_note_iso(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14
+            | Self::V15 => false,
+            Self::V16 => true,
         }
     }
 }
@@ -348,7 +392,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(16), None);
+        assert_eq!(ProcessVersion::from_number(17), None);
     }
 
     #[test]

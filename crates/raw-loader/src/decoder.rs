@@ -19,7 +19,7 @@ use crate::gain_map::GainTableMap;
 use crate::inspect::contain_panic;
 use crate::jxl::{JpegXlDecoding, JpegXlFrame};
 use crate::maker::Maker;
-use crate::metadata::{CameraMetadata, ExifOrientation};
+use crate::metadata::{CameraMetadata, ExifOrientation, MakerNoteIso};
 use crate::region::PixelRect;
 
 /// An opaquely decoded RAW frame plus its project-owned metadata.
@@ -69,6 +69,12 @@ impl CameraRaw {
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
         Ok(Some(aspect.centred_crop(frame)))
+    }
+
+    /// Sets [`CameraMetadata::iso`] as `choice` defines (#288): the maker's
+    /// ISO where EXIF records none, or none.
+    pub(crate) fn denoise_by(&mut self, choice: MakerNoteIso) {
+        self.metadata.iso = choice.iso(&self.metadata);
     }
 
     /// How this frame's samples are decoded when it is a JPEG XL
@@ -276,8 +282,8 @@ impl RawDecoder {
         checkpoint()?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
         // read still develops, shown as stored and denoised as base ISO. A
-        // CRW's CIFF ISO is for Info and the catalog only: denoising by it
-        // would change existing CRW renders without a new process (#288).
+        // CRW records no EXIF: its CIFF ISO is kept apart, and only a source
+        // opened for process 16 denoises by it (#288, `MakerNoteIso`).
         let exif = decoder
             .raw_metadata(source, &RawDecodeParams::default())
             .ok()
@@ -296,6 +302,14 @@ impl RawDecoder {
                 .filter(|iso| *iso > 0)
         });
 
+        let maker_note_iso = if iso.is_none() {
+            maker
+                .exposure(source.buf())
+                .and_then(|exposure| exposure.iso)
+        } else {
+            None
+        };
+
         let width = u32::try_from(raw.width).map_err(|_| DomainError::DimensionsTooLarge)?;
         let height = u32::try_from(raw.height).map_err(|_| DomainError::DimensionsTooLarge)?;
         let metadata = CameraMetadata {
@@ -310,6 +324,7 @@ impl RawDecoder {
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
             iso,
+            maker_note_iso,
             in_camera_aspect: maker.in_camera_aspect(file.buf()),
             embedded_lens: Box::new(maker.embedded_lens_data(
                 file.buf(),

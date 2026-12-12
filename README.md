@@ -72,7 +72,9 @@ extension). Each camera has a support tier:
 Canon CRW files have no EXIF that rawler reads; their capture time,
 orientation and exposure (ISO, aperture, shutter speed and focal length)
 come from the CRW's own (CIFF) records, so portrait frames stand upright,
-sort by date and show their settings in Info.
+sort by date and show their settings in Info. From process 16 the noise
+reduction follows that ISO too (#288); before, a CRW is denoised as base
+ISO.
 
 These cameras are validated:
 

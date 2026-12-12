@@ -344,7 +344,12 @@ their block means.
 develop: the highlight mode, the X-Trans demosaic, the lens vignetting
 correction and the as-shot dynamic range baseline (process 8). Process 6 changes nothing here: its sharpening and chroma noise
 reduction run after the develop (`image_domain::SpatialLook`), and the decoder
-reports the capture ISO they scale with in `CameraMetadata::iso`.
+reports the capture ISO they scale with in `CameraMetadata::iso`. A CRW has
+no EXIF ISO; its CIFF ISO is kept in `CameraMetadata::maker_note_iso`, and
+`DevelopOptions::maker_note_iso` (`MakerNoteIso::Fallback` from process 16,
+#288) lets a `MosaicSource` copy it into `iso`, so a CRW is denoised by its
+ISO only from process 16 and as base ISO before. It changes no develop, and
+`MosaicSource::develops_as` ignores it for a file with an EXIF ISO.
 `DevelopOptions::for_process`, `MosaicSource::for_process` and
 `RawDeveloper::develop_for_process` select a stored process;
 `MosaicSource::with_options` and `RawDeveloper::develop_as_shot_with_options`
