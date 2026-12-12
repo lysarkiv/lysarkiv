@@ -20,7 +20,7 @@ use std::thread;
 
 use library_index::{
     BY_DATE, CopyError, CopyRequest, ImportNaming, Organise, Placement, copy_verified,
-    remove_leftovers, sidecars,
+    remove_leftovers, sidecars, sync_folder,
 };
 use render_core::export::NamingFacts;
 
@@ -256,8 +256,12 @@ pub(super) struct CopyJob {
 pub(super) enum CopyMessage {
     /// One photo done: its copy (or the identical file kept), or why not.
     Done(Result<library_index::Copied, (PathBuf, String)>),
-    /// The thread is done (before the index service's feed closes).
-    Finished { cancelled: bool },
+    /// The thread is done (before the index service's feed closes), the
+    /// folders it wrote in flushed to disk but for `unsynced`.
+    Finished {
+        cancelled: bool,
+        unsynced: Vec<String>,
+    },
 }
 
 /// Eject after import's state.
@@ -296,6 +300,8 @@ pub(super) struct CopyRun {
     pub failed: Vec<(PathBuf, String)>,
     pub sidecars: usize,
     pub sidecar_errors: Vec<String>,
+    /// Folders whose new names could not be flushed to disk.
+    pub unsynced: Vec<String>,
     pub finished: bool,
     pub cancelled: bool,
     pub eject: Option<Eject>,
@@ -324,16 +330,33 @@ impl CopyRun {
                     }
                 }
             }
-            CopyMessage::Finished { cancelled } => {
+            CopyMessage::Finished {
+                cancelled,
+                unsynced,
+            } => {
+                for error in &unsynced {
+                    eprintln!("library: import could not flush {error}");
+                }
                 self.finished = true;
                 self.cancelled = cancelled;
+                self.unsynced = unsynced;
             }
         }
     }
 
-    /// Whether every photo was copied and verified (or found there).
-    pub(super) fn all_verified(&self, total: usize) -> bool {
-        self.finished && !self.cancelled && self.failed.is_empty() && self.processed == total
+    /// `None` when every photo and sidecar was copied and verified (or
+    /// found there) and is on disk: only then is the card ejected. Else
+    /// why it is kept.
+    pub(super) fn unverified(&self, total: usize) -> Option<&'static str> {
+        if !self.finished || self.cancelled || !self.failed.is_empty() || self.processed != total {
+            Some("not every photo was copied")
+        } else if !self.sidecar_errors.is_empty() {
+            Some("not every sidecar was copied")
+        } else if !self.unsynced.is_empty() {
+            Some("not every copy could be flushed to disk")
+        } else {
+            None
+        }
     }
 
     /// "Copied 212 photos from EOS_DIGITAL to 2026, 2 failed: …".
@@ -383,6 +406,13 @@ impl CopyRun {
                 count_label(self.sidecar_errors.len(), "sidecar")
             );
         }
+        if !self.unsynced.is_empty() {
+            let _ = write!(
+                label,
+                ", {} not flushed to disk",
+                count_label(self.unsynced.len(), "folder")
+            );
+        }
         match &self.eject {
             Some(Eject::Ejecting { name }) => {
                 let _ = write!(label, ". Ejecting {name}…");
@@ -410,6 +440,7 @@ impl CopyRun {
             })).collect::<Vec<_>>(),
             "sidecars": self.sidecars,
             "sidecar_errors": self.sidecar_errors,
+            "unsynced": self.unsynced,
             "bytes": self.bytes.load(Ordering::Relaxed),
             "total_bytes": self.total_bytes,
             "finished": self.finished,
@@ -458,6 +489,7 @@ pub(super) fn spawn_copy(
             let mut tidied: HashSet<PathBuf> = HashSet::new();
             let mut siblings: HashMap<PathBuf, Vec<OsString>> = HashMap::new();
             let mut cancelled = false;
+            let mut written: HashSet<PathBuf> = HashSet::new();
             for job in jobs {
                 if cancel.load(Ordering::Acquire) {
                     cancelled = true;
@@ -509,6 +541,9 @@ pub(super) fn spawn_copy(
                 );
                 match result {
                     Ok(done) => {
+                        if done.placement == Placement::Copied || !done.sidecars.is_empty() {
+                            written.insert(folder.to_path_buf());
+                        }
                         let _ = feed.send(vec![done.path.clone()]);
                         send(CopyMessage::Done(Ok(done)));
                     }
@@ -521,8 +556,12 @@ pub(super) fn spawn_copy(
                     }
                 }
             }
+            let unsynced = sync_folders(&destination, &written);
             // Before the feed closes, so the import's end finds it.
-            send(CopyMessage::Finished { cancelled });
+            send(CopyMessage::Finished {
+                cancelled,
+                unsynced,
+            });
             drop(feed);
         })
         .map(|_| ())
@@ -650,9 +689,133 @@ impl LibraryController {
     }
 }
 
+/// Flushes to disk each folder copies went into, and the folders above
+/// them up to the destination's own (which may have made them), before
+/// the run says it is done or the card is ejected. Returns the failures.
+fn sync_folders(destination: &Path, written: &HashSet<PathBuf>) -> Vec<String> {
+    let mut folders: Vec<&Path> = Vec::new();
+    for folder in written {
+        let mut folder = folder.as_path();
+        while folder.starts_with(destination) {
+            folders.push(folder);
+            match folder.parent() {
+                Some(parent) => folder = parent,
+                None => break,
+            }
+        }
+    }
+    if !written.is_empty()
+        && let Some(parent) = destination.parent()
+    {
+        folders.push(parent);
+    }
+    // The deepest first, so each folder's own name is flushed after it.
+    folders.sort_by_key(|folder| (std::cmp::Reverse(folder.components().count()), *folder));
+    folders.dedup();
+    folders
+        .into_iter()
+        .filter_map(|folder| {
+            sync_folder(folder)
+                .err()
+                .map(|error| format!("{}: {error}", folder.display()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run() -> CopyRun {
+        CopyRun {
+            destination: PathBuf::from("/tmp/pwl-import-test"),
+            cancel: Arc::new(AtomicBool::new(false)),
+            bytes: Arc::new(AtomicU64::new(0)),
+            total_bytes: 0,
+            processed: 0,
+            copied: 0,
+            existing: 0,
+            failed: Vec::new(),
+            sidecars: 0,
+            sidecar_errors: Vec::new(),
+            unsynced: Vec::new(),
+            finished: false,
+            cancelled: false,
+            eject: None,
+        }
+    }
+
+    fn copied(name: &str, sidecar_errors: Vec<String>) -> CopyMessage {
+        CopyMessage::Done(Ok(library_index::Copied {
+            path: PathBuf::from("/tmp/pwl-import-test").join(name),
+            placement: Placement::Copied,
+            bytes: 1,
+            sidecars: Vec::new(),
+            sidecar_errors,
+        }))
+    }
+
+    #[test]
+    fn the_card_stays_mounted_unless_everything_is_verified_and_on_disk() {
+        let finished = CopyMessage::Finished {
+            cancelled: false,
+            unsynced: Vec::new(),
+        };
+        let mut all = run();
+        all.apply(copied("A.CR3", Vec::new()));
+        assert!(all.unverified(1).is_some(), "not finished yet");
+        all.apply(finished);
+        assert_eq!(all.unverified(1), None);
+        assert!(all.unverified(2).is_some(), "a photo is missing");
+
+        let mut sidecar = run();
+        sidecar.apply(copied("A.CR3", vec!["Could not write A.xmp".to_owned()]));
+        sidecar.apply(CopyMessage::Finished {
+            cancelled: false,
+            unsynced: Vec::new(),
+        });
+        assert_eq!(sidecar.unverified(1), Some("not every sidecar was copied"));
+        assert!(
+            sidecar
+                .label(Path::new("/Volumes/EOS_DIGITAL"), 1)
+                .contains("1 sidecar not copied")
+        );
+
+        let mut unsynced = run();
+        unsynced.apply(copied("A.CR3", Vec::new()));
+        unsynced.apply(CopyMessage::Finished {
+            cancelled: false,
+            unsynced: vec!["/tmp/pwl-import-test: I/O error".to_owned()],
+        });
+        assert_eq!(
+            unsynced.unverified(1),
+            Some("not every copy could be flushed to disk")
+        );
+
+        let mut cancelled = run();
+        cancelled.apply(copied("A.CR3", Vec::new()));
+        cancelled.apply(CopyMessage::Finished {
+            cancelled: true,
+            unsynced: Vec::new(),
+        });
+        assert_eq!(cancelled.unverified(1), Some("not every photo was copied"));
+    }
+
+    #[test]
+    fn the_folders_written_in_are_flushed_up_to_the_destinations_own() {
+        let root = std::env::temp_dir().join(format!("pwl-import-sync-{}", std::process::id()));
+        let destination = root.join("Pictures");
+        let day = destination.join("2026/2026-12-12");
+        std::fs::create_dir_all(&day).expect("folders");
+        let written: HashSet<PathBuf> = [day.clone()].into_iter().collect();
+        assert!(sync_folders(&destination, &written).is_empty());
+        let gone: HashSet<PathBuf> = [destination.join("gone")].into_iter().collect();
+        let errors = sync_folders(&destination, &gone);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("gone"), "{errors:?}");
+        assert!(sync_folders(&destination, &HashSet::new()).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn settings_round_trip_and_default_to_copy_for_cards() {

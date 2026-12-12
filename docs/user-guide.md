@@ -120,7 +120,7 @@ With **Copy**, the sheet shows where the copies go:
   [File-name templates](#file-name-templates).
 - **Preview** shows where the first photo would go.
 - **Eject after import** (for a card, off each time) ejects the card
-  once every photo was copied and checked.
+  once every photo and sidecar was copied and checked.
 
 The choices are remembered. Every copy is written to a hidden temporary
 file, read back and compared with the original (SHA-256) and only then
@@ -138,11 +138,12 @@ same time and with the same content where both are known; you can still
 check it. Copied photos renamed by a template are not recognised this
 way, but copying one again finds the identical file and adds nothing.
 
-**Cancel** on the bar stops after the photo being copied: the photos
-already copied and checked stay catalogued, and nothing half-copied is
-left. When it ends the bar says what happened, for example *Copied 212
-photos from EOS_DIGITAL to ~/Pictures, 2 failed: IMG_0040.CR3 (…)*.
-Photos that failed are not catalogued, and the card is not ejected.
+**Cancel** on the bar stops at once: the photo being copied is abandoned
+and its partial copy removed, the photos already copied and checked stay
+catalogued, and nothing half-copied is left. When it ends the bar says
+what happened, for example *Copied 212 photos from EOS_DIGITAL to
+~/Pictures, 2 failed: IMG_0040.CR3 (…)*. Photos that failed are not
+catalogued, and the card is not ejected if any photo or sidecar failed.
 
 When a card is put in while the sheet is closed, the bar at the bottom
 offers it: *EOS_DIGITAL connected* with **Import…** and **Dismiss**.

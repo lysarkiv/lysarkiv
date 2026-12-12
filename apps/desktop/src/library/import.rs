@@ -85,8 +85,9 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-/// How long the destination's disk may take to say how much is free.
-const SPACE_CHECK: Duration = Duration::from_secs(3);
+/// How long the destination's disk may take to make the destination
+/// folder and say how much is free.
+const SPACE_CHECK: Duration = Duration::from_secs(5);
 
 /// Add catalogues photos where they are; Copy copies them into the
 /// destination first and catalogues the copies.
@@ -108,7 +109,7 @@ impl ImportMode {
 /// What a place in FROM is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlaceKind {
-    /// Removable or ejectable media, or a volume with `DCIM` at its root.
+    /// Removable media, or a volume with `DCIM` at its root.
     Card,
     Disk,
     Share,
@@ -1366,14 +1367,30 @@ impl LibraryController {
                 mount: card.path.clone(),
                 name: card.name.clone(),
             });
-        if let Err(error) = std::fs::create_dir_all(&destination) {
-            return problem(
-                self,
-                format!("Could not make {}: {error}", tilde(&destination)),
-            );
-        }
+        // Made and measured on a thread: a share that stopped answering
+        // must not hang the app.
         let probe = destination.clone();
-        match with_deadline(SPACE_CHECK, move || free_space_for(&probe)).flatten() {
+        let space = with_deadline(SPACE_CHECK, move || {
+            std::fs::create_dir_all(&probe)
+                .map(|()| free_space_for(&probe))
+                .map_err(|error| error.to_string())
+        });
+        let space = match space {
+            Some(Ok(space)) => space,
+            Some(Err(error)) => {
+                return problem(
+                    self,
+                    format!("Could not make {}: {error}", tilde(&destination)),
+                );
+            }
+            None => {
+                return problem(
+                    self,
+                    format!("{} did not answer in time; try again.", tilde(&destination)),
+                );
+            }
+        };
+        match space {
             Some(free) if free < total_bytes => {
                 return problem(
                     self,
@@ -1400,7 +1417,7 @@ impl LibraryController {
             .begin_import(PhotoImportMode::Copy, &source, Some(&destination))
             .map_err(|error| format!("could not start the import: {error}"))?;
         let (feed, receiver) = mpsc::channel();
-        let handle = index.import(import, &destination, receiver);
+        let handle = index.import(import, &destination, receiver, None);
         let cancel = Arc::new(AtomicBool::new(false));
         let bytes = Arc::new(AtomicU64::new(0));
         let total = jobs.len();
@@ -1449,6 +1466,7 @@ impl LibraryController {
                 failed: Vec::new(),
                 sidecars: 0,
                 sidecar_errors: Vec::new(),
+                unsynced: Vec::new(),
                 finished: false,
                 cancelled: false,
                 eject,
@@ -1549,13 +1567,14 @@ impl LibraryController {
                     if let Some(copy) = copy.as_mut() {
                         copy.finished = true;
                         if let Some(Eject::Wanted { name, .. }) = &copy.eject {
-                            if copy.all_verified(run.total) {
-                                eject = true;
-                            } else {
-                                copy.eject = Some(Eject::Kept {
-                                    name: name.clone(),
-                                    reason: "not every photo was copied".to_owned(),
-                                });
+                            match copy.unverified(run.total) {
+                                None => eject = true,
+                                Some(reason) => {
+                                    copy.eject = Some(Eject::Kept {
+                                        name: name.clone(),
+                                        reason: reason.to_owned(),
+                                    });
+                                }
                             }
                         }
                         eprintln!(
@@ -1913,9 +1932,12 @@ impl LibraryController {
     }
 
     /// Where the first checked photo would be copied to, `~`-abbreviated
-    /// (Copy's Preview).
+    /// (Copy's Preview). From what the sheet knows: no file is read.
     fn import_example(&self) -> Option<String> {
         let sheet = self.importing.sheet.as_ref()?;
+        if sheet.mode != ImportMode::Copy {
+            return None;
+        }
         let settings = &self.importing.settings;
         let naming = settings.naming().ok()?;
         let root = sheet.resolved.as_deref().or(sheet.source.as_deref())?;
@@ -1926,7 +1948,15 @@ impl LibraryController {
             .map(|&index| &sheet.entries[index])
             .find(|entry| entry.is_checked(sheet.mode))
             .or_else(|| sheet.entries.first())?;
-        let facts = entry.facts().unwrap_or_default();
+        let mut facts = entry.facts().unwrap_or_default();
+        // The capture time, or the listing's modification time: never
+        // the template's own look at the file.
+        if let Some(time) = entry.time() {
+            facts.capture_time = Some(format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+                time.year, time.month, time.day, time.hour, time.minute, time.second
+            ));
+        }
         Some(tilde(&settings.destination.join(naming.relative(
             root,
             &entry.path,

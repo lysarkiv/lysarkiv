@@ -27,7 +27,7 @@ mod thumbnail;
 pub use copy::{
     BY_DATE, Copied, CopyError, CopyRequest, ImportNaming, Organise, Placement, SIDECAR_EXTENSIONS,
     TEMP_PREFIX as IMPORT_TEMP_PREFIX, TEMP_SUFFIX as IMPORT_TEMP_SUFFIX, copy_verified,
-    free_space_for, remove_leftovers, sidecars,
+    free_space_for, remove_leftovers, sidecars, sync_folder,
 };
 pub use developed::{
     DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, RenderPriority, Trimmed,

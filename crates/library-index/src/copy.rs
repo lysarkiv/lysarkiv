@@ -19,7 +19,7 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use render_core::export::{FilenameTemplate, NamingFacts, sanitise};
 use sha2::{Digest, Sha256};
@@ -37,6 +37,9 @@ pub const BY_DATE: &str = "{YYYY}/{YYYY}-{MM}-{DD}";
 const CHUNK: usize = 1 << 20;
 /// The highest `-n` tried before a copy gives up for want of a name.
 const MAX_NUMBER: u32 = 9999;
+
+/// How long a dead process's temporary copy is left before it is removed.
+pub const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -242,15 +245,17 @@ pub fn copy_verified(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<Copied, CopyError> {
-    copy_numbered(request, MAX_NUMBER, cancel, progress)
+    copy_numbered(request, MAX_NUMBER, cancel, progress, &mut || {})
 }
 
 /// [`copy_verified`], trying `-1` to `-highest` after the target's name.
+/// `reading_back` hears of each chunk the read-back reads.
 fn copy_numbered(
     request: &CopyRequest<'_>,
     highest: u32,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
+    reading_back: &mut dyn FnMut(),
 ) -> Result<Copied, CopyError> {
     let CopyRequest {
         source,
@@ -275,30 +280,34 @@ fn copy_numbered(
             return Err(CopyError::Cancelled);
         }
         let candidate = numbered(target, number);
-        let sidecar_targets: Vec<(PathBuf, PathBuf)> = sidecars
-            .iter()
-            .filter_map(|sidecar| {
-                let name = sidecar_name(sidecar, source, &candidate)?;
-                Some((sidecar.clone(), folder.join(name)))
-            })
-            .collect();
+        let sidecars_of = |copy: &Path| -> Vec<(PathBuf, PathBuf)> {
+            sidecars
+                .iter()
+                .filter_map(|sidecar| {
+                    let name = sidecar_name(sidecar, source, copy)?;
+                    Some((sidecar.clone(), folder.join(name)))
+                })
+                .collect()
+        };
+        let sidecar_targets = sidecars_of(&candidate);
         match fs::symlink_metadata(&candidate) {
             Ok(existing) => {
                 if existing.is_file() && existing.len() == size {
                     let wanted = match source_hash {
                         Some(hash) => hash,
                         None => {
-                            let hash = hash_file(source, cancel, false)
+                            let hash = hash_file(source, cancel, false, &mut || {})
                                 .map_err(|error| read_error(error, source))?;
                             *source_hash.insert(hash)
                         }
                     };
-                    let there = hash_file(&candidate, cancel, false)
+                    let there = hash_file(&candidate, cancel, false, &mut || {})
                         .map_err(|error| read_error(error, &candidate))?;
                     if there == wanted {
-                        let (copied, errors) = copy_sidecars(&sidecar_targets);
+                        let path = on_disk_name(&candidate, &existing);
+                        let (copied, errors) = copy_sidecars(&sidecars_of(&path));
                         return Ok(Copied {
-                            path: candidate,
+                            path,
                             placement: Placement::Existing,
                             bytes: 0,
                             sidecars: copied,
@@ -334,7 +343,7 @@ fn copy_numbered(
                 source.display()
             )));
         }
-        match hash_file(&temp, cancel, true) {
+        match hash_file(&temp, cancel, true, reading_back) {
             Ok(read_back) if read_back == hash => {}
             Ok(_) => {
                 let _ = fs::remove_file(&temp);
@@ -379,6 +388,45 @@ fn copy_numbered(
     )))
 }
 
+/// `path` under the name its folder lists it by: on a case-insensitive
+/// volume `img_0001.cr3` finds `IMG_0001.CR3`, which is what is catalogued.
+/// `found` is what `path` led to.
+fn on_disk_name(path: &Path, found: &fs::Metadata) -> PathBuf {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return path.to_path_buf();
+    };
+    let mut same_file = None;
+    for entry in entries.flatten() {
+        let listed = entry.file_name();
+        if listed == name {
+            return path.to_path_buf();
+        }
+        if same_file.is_none()
+            && listed.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
+            && entry
+                .metadata()
+                .is_ok_and(|metadata| same_inode(&metadata, found))
+        {
+            same_file = Some(listed);
+        }
+    }
+    same_file.map_or_else(|| path.to_path_buf(), |listed| folder.join(listed))
+}
+
+#[cfg(unix)]
+fn same_inode(one: &fs::Metadata, other: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    one.dev() == other.dev() && one.ino() == other.ino()
+}
+
+#[cfg(not(unix))]
+fn same_inode(one: &fs::Metadata, other: &fs::Metadata) -> bool {
+    one.len() == other.len() && one.modified().ok() == other.modified().ok()
+}
+
 fn read_error(error: io::Error, path: &Path) -> CopyError {
     if error.kind() == io::ErrorKind::Interrupted {
         CopyError::Cancelled
@@ -400,7 +448,7 @@ fn copy_sidecars(sidecars: &[(PathBuf, PathBuf)]) -> (Vec<PathBuf>, Vec<String>)
             sidecars: &[],
         };
         // Under its own name or not at all.
-        match copy_numbered(&request, 0, &never, &mut |_| {}) {
+        match copy_numbered(&request, 0, &never, &mut |_| {}, &mut || {}) {
             Ok(done) => copied.push(done.path),
             Err(error) => errors.push(error.to_string()),
         }
@@ -449,6 +497,9 @@ fn write_temp(
         .create_new(true)
         .open(temp)
         .map_err(|error| failed("Could not create", temp, error))?;
+    // Before the first write, so none of the copy stays in the cache for
+    // the read-back to find.
+    no_cache(&output);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; CHUNK];
     let mut total = 0_u64;
@@ -487,9 +538,15 @@ fn write_temp(
 }
 
 /// The SHA-256 of a file's content. `uncached` reads it from the disk
-/// rather than the cache where the system allows (a copy's read-back). An
-/// `Interrupted` error means `cancel` was set.
-fn hash_file(path: &Path, cancel: &AtomicBool, uncached: bool) -> io::Result<[u8; 32]> {
+/// rather than the cache where the system allows (a copy's read-back).
+/// `tick` hears of each chunk before it is read. An `Interrupted` error
+/// means `cancel` was set.
+fn hash_file(
+    path: &Path,
+    cancel: &AtomicBool,
+    uncached: bool,
+    tick: &mut dyn FnMut(),
+) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     if uncached {
         no_cache(&file);
@@ -497,6 +554,7 @@ fn hash_file(path: &Path, cancel: &AtomicBool, uncached: bool) -> io::Result<[u8
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; CHUNK];
     loop {
+        tick();
         if cancel.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
@@ -513,7 +571,8 @@ fn hash_file(path: &Path, cancel: &AtomicBool, uncached: bool) -> io::Result<[u8
 #[cfg(target_os = "macos")]
 fn no_cache(file: &File) {
     use std::os::fd::AsRawFd;
-    // SAFETY: F_NOCACHE on an open descriptor only changes how it reads.
+    // SAFETY: F_NOCACHE on an open descriptor only changes how it reads
+    // and writes.
     unsafe {
         libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1);
     }
@@ -547,8 +606,8 @@ pub(crate) fn place(temp: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// [`place`] where the file system has no exclusive rename: a hard link
-/// (which never replaces), or where there are none either, a look then a
-/// rename.
+/// (which never replaces), or where there are none either (ExFAT, FAT),
+/// a reservation ([`place_by_reservation`]).
 pub(crate) fn place_without_exclusive_rename(temp: &Path, target: &Path) -> io::Result<()> {
     match fs::hard_link(temp, target) {
         Ok(()) => {
@@ -556,23 +615,54 @@ pub(crate) fn place_without_exclusive_rename(temp: &Path, target: &Path) -> io::
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        Err(_) => {
-            if fs::symlink_metadata(target).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("{} exists", target.display()),
-                ));
-            }
-            fs::rename(temp, target)
-        }
+        Err(_) => place_by_reservation(temp, target, &mut || {}),
     }
 }
 
-/// Removes the temporary copies an interrupted import left in `folder`
-/// (only names [`TEMP_PREFIX`]`<pid>-<n>`[`TEMP_SUFFIX`] of a process that
-/// is gone, or this one's: a run tidies a folder before it writes there).
-/// Returns how many went.
+/// Takes `target`'s name with a new empty file (which fails if anything
+/// is there), then renames `temp` over it only if the name still holds
+/// that same empty file: anything that took the name meanwhile is left
+/// be, and the copy moves on to the next name. `meanwhile` runs between
+/// the two (a test's rival).
+pub(crate) fn place_by_reservation(
+    temp: &Path,
+    target: &Path,
+    meanwhile: &mut dyn FnMut(),
+) -> io::Result<()> {
+    let reservation = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    let reserved = reservation.metadata()?;
+    drop(reservation);
+    meanwhile();
+    let ours = |path: &Path| {
+        fs::symlink_metadata(path)
+            .is_ok_and(|now| now.is_file() && now.len() == 0 && same_inode(&now, &reserved))
+    };
+    if !ours(target) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} was taken", target.display()),
+        ));
+    }
+    fs::rename(temp, target).inspect_err(|_| {
+        if ours(target) {
+            let _ = fs::remove_file(target);
+        }
+    })
+}
+
+/// Removes the temporary copies an interrupted import left in `folder`:
+/// only names [`TEMP_PREFIX`]`<pid>-<n>`[`TEMP_SUFFIX`], of this process
+/// (a run tidies a folder before it writes there), or of a process that
+/// is gone and untouched for [`LEFTOVER_AGE`] (on a shared destination
+/// the pid may be another computer's). Returns how many went.
 pub fn remove_leftovers(folder: &Path) -> usize {
+    remove_leftovers_older_than(folder, LEFTOVER_AGE)
+}
+
+fn remove_leftovers_older_than(folder: &Path, age: Duration) -> usize {
     let Ok(entries) = fs::read_dir(folder) else {
         return 0;
     };
@@ -583,14 +673,54 @@ pub fn remove_leftovers(folder: &Path) -> usize {
         let Some(pid) = name.to_str().and_then(leftover_pid) else {
             continue;
         };
-        let is_file = entry
-            .file_type()
-            .is_ok_and(|kind| kind.is_file() && !kind.is_symlink());
-        if is_file && (pid == own || !process_alive(pid)) && fs::remove_file(entry.path()).is_ok() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.is_symlink() {
+            continue;
+        }
+        let gone = pid == own || (!process_alive(pid) && untouched_for(&metadata) >= age);
+        if gone && fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+/// How long since a file was last written or changed (its status too: a
+/// copy's modification time is set back to its source's).
+fn untouched_for(metadata: &fs::Metadata) -> Duration {
+    let mut latest = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let changed = u64::try_from(metadata.ctime())
+            .ok()
+            .map(|seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+        latest = latest.max(changed.unwrap_or(SystemTime::UNIX_EPOCH));
+    }
+    SystemTime::now()
+        .duration_since(latest)
+        .unwrap_or(Duration::ZERO)
+}
+
+/// Flushes `folder`'s entries (the names of the copies made in it, or of
+/// the folders made in it) to disk. File systems that cannot flush a
+/// folder are not an error.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    let file = File::open(folder)?;
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The process id in a temporary copy's name.
@@ -644,6 +774,8 @@ mod tests {
         path
     }
 
+    /// The names in `folder`, without the `._` files macOS keeps extended
+    /// attributes in on ExFAT and FAT.
     fn names(folder: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(folder)
             .expect("read")
@@ -654,6 +786,7 @@ mod tests {
                     .to_string_lossy()
                     .into_owned()
             })
+            .filter(|name| !name.starts_with("._"))
             .collect();
         names.sort();
         names
@@ -867,7 +1000,11 @@ mod tests {
         ] {
             write(&out.join(name), b"x");
         }
-        assert_eq!(remove_leftovers(&out), 2);
+        // A dead process's is only removed once it is an hour old: on a
+        // shared destination its pid may be another computer's.
+        assert_eq!(remove_leftovers(&out), 1);
+        assert!(out.join(&dead).exists());
+        assert_eq!(remove_leftovers_older_than(&out, Duration::ZERO), 1);
         let mut kept = vec![
             ".pwl-import-notes.part".to_owned(),
             "IMG_0001.CR3".to_owned(),
@@ -889,7 +1026,10 @@ mod tests {
         let (temp, target) = (root.join(".temp"), root.join("photo.ARW"));
         write(&temp, b"new");
         write(&target, b"old");
-        let ways: [fn(&Path, &Path) -> io::Result<()>; 2] = [place, place_without_exclusive_rename];
+        let ways: [fn(&Path, &Path) -> io::Result<()>; 3] =
+            [place, place_without_exclusive_rename, |temp, target| {
+                place_by_reservation(temp, target, &mut || {})
+            }];
         for place in ways {
             let error = place(&temp, &target).expect_err("taken");
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -901,6 +1041,265 @@ mod tests {
         assert_eq!(fs::read(&free).expect("placed"), b"new");
         assert!(!temp.exists());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_reservation_taken_meanwhile_is_left_be() {
+        let root = workspace("reserve");
+        let temp = root.join(".temp");
+        write(&temp, b"ours");
+        // Nobody else: the copy takes the reserved name.
+        let free = root.join("free.ARW");
+        place_by_reservation(&temp, &free, &mut || {}).expect("placed");
+        assert_eq!(fs::read(&free).expect("placed"), b"ours");
+        assert!(!temp.exists());
+        // Someone replaces the reservation between the two steps: theirs
+        // stays and the copy is told to move on.
+        write(&temp, b"ours");
+        let target = root.join("photo.ARW");
+        let error = place_by_reservation(&temp, &target, &mut || {
+            fs::remove_file(&target).expect("rival removes");
+            fs::write(&target, b"theirs").expect("rival writes");
+        })
+        .expect_err("taken");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).expect("theirs"), b"theirs");
+        assert_eq!(fs::read(&temp).expect("temp"), b"ours");
+        // Or swaps in an empty file of its own (another inode).
+        let other = root.join("other.ARW");
+        let error = place_by_reservation(&temp, &other, &mut || {
+            let keep = root.join("keep");
+            fs::write(&keep, b"").expect("rival's");
+            fs::rename(&keep, &other).expect("rival swaps");
+        })
+        .expect_err("taken");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&other).expect("theirs"), b"");
+        assert_eq!(fs::read(&temp).expect("temp"), b"ours");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_cancel_during_the_read_back_leaves_nothing() {
+        let root = workspace("cancel-read-back");
+        let source = root.join("card/big.NEF");
+        write(&source, &vec![9; 2 * CHUNK + 5]);
+        let out = root.join("out");
+        fs::create_dir_all(&out).expect("out");
+        let cancel = AtomicBool::new(false);
+        let mut written = 0;
+        let mut chunks = 0;
+        let result = copy_numbered(
+            &CopyRequest {
+                source: &source,
+                target: &out.join("big.NEF"),
+                sidecars: &[],
+            },
+            MAX_NUMBER,
+            &cancel,
+            &mut |bytes| written += bytes,
+            &mut || {
+                chunks += 1;
+                if chunks == 2 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert_eq!(result, Err(CopyError::Cancelled));
+        assert_eq!(written, 2 * CHUNK as u64 + 5, "the copy was written");
+        assert!(names(&out).is_empty(), "{:?}", names(&out));
+        assert_eq!(fs::read(&source).expect("source"), vec![9; 2 * CHUNK + 5]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Whether `folder`'s volume tells names apart by case alone.
+    fn case_insensitive(folder: &Path) -> bool {
+        let probe = folder.join("CaseProbe");
+        fs::write(&probe, b"").expect("probe");
+        let insensitive = folder.join("caseprobe").exists();
+        fs::remove_file(probe).expect("probe");
+        insensitive
+    }
+
+    /// Copies onto `out`, already holding `IMG_0001.CR3` and its sidecar,
+    /// the same photo named in lower case: the files there are kept and
+    /// reported under their own names. A different photo of that name is
+    /// numbered.
+    fn case_only_matches_are_reported_by_their_names(root: &Path, out: &Path) {
+        let card = root.join("card");
+        let source = card.join("img_0001.cr3");
+        write(&source, b"the photo");
+        write(&card.join("img_0001.xmp"), b"<xmp/>");
+        write(&card.join("img_0001.cr3.xmp"), b"<xmp whole/>");
+        let found = sidecars(
+            &source,
+            &[
+                "img_0001.cr3".into(),
+                "img_0001.xmp".into(),
+                "img_0001.cr3.xmp".into(),
+            ],
+        );
+        write(&out.join("IMG_0001.CR3"), b"the photo");
+        write(&out.join("IMG_0001.XMP"), b"<xmp/>");
+        let done = copy(&source, &out.join("img_0001.cr3"), &found).expect("kept");
+        assert_eq!(done.placement, Placement::Existing);
+        assert_eq!(done.path, out.join("IMG_0001.CR3"));
+        assert_eq!(
+            done.sidecars,
+            [out.join("IMG_0001.CR3.xmp"), out.join("IMG_0001.XMP")]
+        );
+        assert!(done.sidecar_errors.is_empty(), "{:?}", done.sidecar_errors);
+        assert_eq!(
+            names(out),
+            ["IMG_0001.CR3", "IMG_0001.CR3.xmp", "IMG_0001.XMP"]
+        );
+        // A different photo under the name in another case: numbered,
+        // nothing there touched.
+        let other = card.join("Img_0001.cr3");
+        let _ = fs::remove_file(&source);
+        write(&other, b"another photo");
+        let done = copy(&other, &out.join("Img_0001.cr3"), &[]).expect("numbered");
+        assert_eq!(done.placement, Placement::Copied);
+        assert_eq!(done.path, out.join("Img_0001-1.cr3"));
+        assert_eq!(
+            fs::read(out.join("IMG_0001.CR3")).expect("kept"),
+            b"the photo"
+        );
+    }
+
+    #[test]
+    fn a_case_only_match_is_catalogued_under_its_name_on_disk() {
+        let root = workspace("case");
+        let out = root.join("out");
+        fs::create_dir_all(&out).expect("out");
+        if case_insensitive(&out) {
+            case_only_matches_are_reported_by_their_names(&root, &out);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// An ExFAT disk image, made and attached with `hdiutil` in a temporary
+    /// folder of this test's own; detached (only it) when dropped.
+    #[cfg(target_os = "macos")]
+    struct ExfatImage {
+        root: PathBuf,
+        mount: PathBuf,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl ExfatImage {
+        fn attach(root: &Path) -> Option<Self> {
+            use std::process::Command;
+            let image = root.join("destination.dmg");
+            let mount = root.join("PWL_DEST");
+            let made = Command::new("hdiutil")
+                .args(["create", "-quiet", "-size", "16m", "-fs", "ExFAT"])
+                .args(["-volname", "PWL_DEST", "-layout", "NONE"])
+                .arg(&image)
+                .status()
+                .ok()?;
+            if !made.success() {
+                eprintln!("skipped: hdiutil could not make an ExFAT image");
+                return None;
+            }
+            fs::create_dir_all(&mount).ok()?;
+            let attached = Command::new("hdiutil")
+                .args(["attach", "-quiet", "-nobrowse", "-noverify", "-mountpoint"])
+                .arg(&mount)
+                .arg(&image)
+                .status()
+                .ok()?;
+            if !attached.success() {
+                eprintln!("skipped: hdiutil could not attach the ExFAT image");
+                return None;
+            }
+            Some(Self {
+                root: root.to_path_buf(),
+                mount,
+            })
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for ExfatImage {
+        fn drop(&mut self) {
+            use std::process::Command;
+            let detach = |force: bool| {
+                let mut command = Command::new("hdiutil");
+                command.args(["detach", "-quiet"]);
+                if force {
+                    command.arg("-force");
+                }
+                command
+                    .arg(&self.mount)
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            if !detach(false) {
+                let _ = detach(true);
+            }
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copies_onto_exfat_are_verified_numbered_and_never_replace() {
+        let root = workspace("exfat");
+        let Some(image) = ExfatImage::attach(&root) else {
+            return;
+        };
+        let out = image.mount.join("2026");
+        fs::create_dir_all(&out).expect("out");
+        let source = root.join("card/DSCF1234.RAF");
+        let content: Vec<u8> = (0..(CHUNK + 99)).map(|index| (index % 13) as u8).collect();
+        write(&source, &content);
+        write(&root.join("card/DSCF1234.xmp"), b"<xmp/>");
+        let found = [root.join("card/DSCF1234.xmp")];
+        let target = out.join("DSCF1234.RAF");
+        // No exclusive rename and no hard links here: the reservation.
+        let done = copy(&source, &target, &found).expect("copied");
+        assert_eq!(done.placement, Placement::Copied);
+        assert_eq!(done.path, target);
+        assert_eq!(fs::read(&target).expect("copy"), content);
+        assert_eq!(done.sidecars, [out.join("DSCF1234.xmp")]);
+        // Again: kept. A different one of that name: numbered.
+        assert_eq!(
+            copy(&source, &target, &found).expect("kept").placement,
+            Placement::Existing
+        );
+        let other = root.join("other/DSCF1234.RAF");
+        write(&other, b"another photo");
+        let done = copy(&other, &target, &[]).expect("numbered");
+        assert_eq!(done.path, out.join("DSCF1234-1.RAF"));
+        assert_eq!(fs::read(&target).expect("untouched"), content);
+        // A reservation someone else takes over is left be here too.
+        let temp = out.join(".temp");
+        write(&temp, b"ours");
+        let taken = out.join("taken.RAF");
+        let error = place_by_reservation(&temp, &taken, &mut || {
+            fs::remove_file(&taken).expect("rival removes");
+            fs::write(&taken, b"theirs").expect("rival writes");
+        })
+        .expect_err("taken");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&taken).expect("theirs"), b"theirs");
+        fs::remove_file(&temp).expect("temp");
+        sync_folder(&out).expect("synced");
+        // ExFAT ignores case: a case-only match keeps its own name.
+        let case = image.mount.join("case");
+        fs::create_dir_all(&case).expect("case");
+        if case_insensitive(&case) {
+            case_only_matches_are_reported_by_their_names(&root, &case);
+        }
+        assert!(
+            names(&out)
+                .iter()
+                .all(|name| !name.starts_with(TEMP_PREFIX)),
+            "{:?}",
+            names(&out)
+        );
+        drop(image);
     }
 
     #[test]

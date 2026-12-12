@@ -9070,24 +9070,35 @@ fn import(
     Ok(())
 }
 
-/// A small ExFAT disk image named EOS_DIGITAL standing in for a camera's
-/// card, attached at `mount` (not under /Volumes, so a real card of that
-/// name is never in the way) and detached when dropped.
+/// Whether `mount` lists a volume mounted at `path`.
+fn mounted_at(path: &Path) -> bool {
+    Command::new("mount")
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout).contains(&format!(" on {} (", path.display()))
+        })
+        .unwrap_or(false)
+}
+
+/// A small ExFAT disk image (EOS_DIGITAL standing in for a camera's card,
+/// or the copies' destination drive), attached at `mount` (not under
+/// /Volumes, so a real volume of that name is never in the way) and
+/// detached when dropped.
 struct Card {
     image: PathBuf,
     mount: PathBuf,
 }
 
 impl Card {
-    fn create(image: &Path, mount: &Path) -> Result<Self, Box<dyn Error>> {
+    fn create(image: &Path, mount: &Path, name: &str, size: &str) -> Result<Self, Box<dyn Error>> {
         let _ = fs::remove_file(image);
         let created = Command::new("hdiutil")
-            .args(["create", "-quiet", "-size", "96m", "-fs", "ExFAT"])
-            .args(["-volname", "EOS_DIGITAL"])
+            .args(["create", "-quiet", "-size", size, "-fs", "ExFAT"])
+            .args(["-volname", name])
             .arg(image)
             .stdin(Stdio::null())
             .status()?;
-        check(created.success(), "hdiutil made the card's image")?;
+        check(created.success(), "hdiutil made the ExFAT image")?;
         let card = Self {
             image: image.to_path_buf(),
             mount: mount.to_path_buf(),
@@ -9106,7 +9117,7 @@ impl Card {
             attach.arg("-readonly");
         }
         let status = attach.arg(&self.image).stdin(Stdio::null()).status()?;
-        check(status.success(), "hdiutil attached the card")
+        check(status.success(), "hdiutil attached the ExFAT image")
     }
 
     fn detach(&self) {
@@ -9118,13 +9129,7 @@ impl Card {
     }
 
     fn mounted(&self) -> bool {
-        Command::new("mount")
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .contains(&format!(" on {} (", self.mount.display()))
-            })
-            .unwrap_or(false)
+        mounted_at(&self.mount)
     }
 }
 
@@ -9141,10 +9146,11 @@ impl Drop for Card {
 /// EOS_DIGITAL with DCIM/100CANON (content-unique copies of the folder's
 /// three smallest photos, one with an XMP sidecar) is attached; the import
 /// bar offers it; Import… opens the sheet on it in Copy, which copies the
-/// photos by date into a temporary destination, verified, catalogues the
-/// copies as Previous Import and ejects the card. Attached again read-only,
-/// the card's files are as they were. Remove from Catalog… then takes the
-/// destination out again. Never ~/Pictures: the destination is set first.
+/// photos by date onto a second ExFAT image (a drive without an exclusive
+/// rename or hard links), verified, catalogues the copies as Previous
+/// Import and ejects the card. Attached again read-only, the card's files
+/// are as they were. Remove from Catalog… then takes the destination out
+/// again. Never ~/Pictures: the destination is set first.
 fn import_copy(
     client: &mut Client,
     photos: u64,
@@ -9195,12 +9201,17 @@ fn import_copy(
     let count = originals.len() as u64;
     check(count >= 2, "the folder has photos for the card")?;
     let work = dir.join("import-copy");
-    if let Ok(stale) = fs::read_dir(&work) {
-        // A card a failed run left attached.
-        for entry in stale.flatten() {
+    // The images a failed run left attached: only these two, and only
+    // when they are mounted there.
+    for name in ["EOS_DIGITAL", "PWL_COPIES"] {
+        let mount = work
+            .canonicalize()
+            .unwrap_or_else(|_| work.clone())
+            .join(name);
+        if mounted_at(&mount) {
             let _ = Command::new("hdiutil")
                 .args(["detach", "-quiet", "-force"])
-                .arg(entry.path())
+                .arg(&mount)
                 .stdin(Stdio::null())
                 .status();
         }
@@ -9208,7 +9219,29 @@ fn import_copy(
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work)?;
     let work = work.canonicalize()?;
-    let card = Card::create(&work.join("card.dmg"), &work.join("EOS_DIGITAL"))?;
+    // The destination drive first: removable, so it may be offered for
+    // import too; that offer is let go.
+    let drive = Card::create(
+        &work.join("copies.dmg"),
+        &work.join("PWL_COPIES"),
+        "PWL_COPIES",
+        "128m",
+    )?;
+    let offered = Instant::now();
+    while offered.elapsed() < Duration::from_secs(6) {
+        let library = client.call("ui.inspect", json!({}))?["library"].clone();
+        if library["import"]["card_offer"]["name"] == "PWL_COPIES" {
+            client.execute("library.import.offer", json!({ "action": "dismiss" }))?;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let card = Card::create(
+        &work.join("card.dmg"),
+        &work.join("EOS_DIGITAL"),
+        "EOS_DIGITAL",
+        "96m",
+    )?;
     let dcim = card.mount.join("DCIM").join("100CANON");
     fs::create_dir_all(&dcim)?;
     let mut contents = Vec::new();
@@ -9260,8 +9293,8 @@ fn import_copy(
             && sheet["skipped"]["videos"] == 1,
         "the sheet lists the card in Copy, every photo checked",
     )?;
-    // A temporary destination, by date, the original names.
-    let destination = work.join("Copies");
+    // A destination on the ExFAT drive, by date, the original names.
+    let destination = drive.mount.join("Copies");
     client.execute(
         "library.import.destination",
         json!({ "path": text(&destination)? }),
@@ -9276,7 +9309,7 @@ fn import_copy(
     let copy = &library["import"]["sheet"]["copy"];
     let example = copy["example"].as_str().unwrap_or_default();
     check(
-        copy["problem"].is_null() && example.contains("/import-copy/Copies/"),
+        copy["problem"].is_null() && example.contains("/import-copy/PWL_COPIES/Copies/"),
         "Copy's preview shows where the first photo goes",
     )?;
     eprintln!("import copy: e.g. {example}");
@@ -9325,6 +9358,10 @@ fn import_copy(
     while let Some(next) = folders.pop() {
         for entry in fs::read_dir(&next)?.flatten() {
             let path = entry.path();
+            // Where macOS keeps extended attributes on ExFAT.
+            if entry.file_name().to_string_lossy().starts_with("._") {
+                continue;
+            }
             if path.is_dir() {
                 folders.push(path);
             } else {
@@ -9390,6 +9427,8 @@ fn import_copy(
         "the folder is the source again",
     )?;
     client.execute("library.select", json!({ "index": 0 }))?;
+    drive.detach();
+    drop(drive);
     let _ = fs::remove_dir_all(&work);
     Ok(())
 }

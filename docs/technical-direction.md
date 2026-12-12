@@ -5261,18 +5261,38 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `import-copy` thread (`library/import/copy.rs`), following
   [failure-safe transfers](library-and-catalog.md#failure-safe-transfers):
   it writes a hidden `.pwl-import-<pid>-<n>.part` beside the target
-  (`create_new`), hashing SHA-256 as it reads, sets the source's
-  modification time, `fsync`s, reads the file back (`F_NOCACHE`) and
-  compares the hash, then gives it its name with `renamex_np(RENAME_EXCL)`
-  (ExFAT and other volumes without it: a hard link, else an exists check
-  and `rename`). A name taken by a different file, or a sidecar's name
-  taken, moves on to `NAME-1`, `NAME-2`…; a byte-identical file already
-  there (same size, same hash) is kept (`Placement::Existing`) and
-  catalogued instead. Sidecars (`NAME.xmp`, `NAME.EXT.xmp`) are copied
-  the same way under the photo's final name, never numbered. Any failure
-  or cancel removes the temporary file; `remove_leftovers` removes ones
-  an interrupted import left (a dead process's, or ours) once per folder.
-  Sources are opened read-only and never changed.
+  (`create_new`, then `F_NOCACHE` on that descriptor before the first
+  write), hashing SHA-256 as it reads, sets the source's modification
+  time, `sync_all`s (`F_FULLFSYNC` on macOS), reads the file back through
+  a new `F_NOCACHE` descriptor and compares the hash, then gives it its
+  name with `renamex_np(RENAME_EXCL)`. What the read-back guarantees:
+  the bytes the file system returns for the file, after a full flush and
+  without the unified buffer cache holding the copy's pages, are the
+  source's. `F_NOCACHE` is advisory and a drive's own cache is out of
+  reach, so it is not a proof of what is on the medium; it catches what
+  goes wrong between the app and the file system (a short or failed
+  write, an unplugged drive, a full disk). Volumes without an exclusive
+  rename (ExFAT, FAT, some SMB) get a hard link where they have them
+  (which never replaces), else `place_by_reservation`: `create_new` on
+  the name as a reservation, then the `rename` over it only if the name
+  still holds that empty file (same `dev`/`ino`, length 0); anything that
+  took the name meanwhile is left be and the copy moves on. A name taken
+  by a different file, or a sidecar's name taken, moves on to `NAME-1`,
+  `NAME-2`…; a byte-identical file already there (same size, same hash)
+  is kept (`Placement::Existing`) and catalogued under the name its
+  folder lists (on a case-insensitive volume `img_0001.cr3` finds
+  `IMG_0001.CR3`: `on_disk_name` matches by `dev`/`ino`), its sidecars
+  named after it. Sidecars (`NAME.xmp`, `NAME.EXT.xmp`) are copied the
+  same way under the photo's final name, never numbered. Any failure or
+  cancel (checked before each chunk written or read back) removes the
+  temporary file; `remove_leftovers` removes ones an interrupted import
+  left, once per folder: ours, or a dead process's that is untouched
+  (modification and status change) for `LEFTOVER_AGE`, an hour, since on
+  a shared destination the pid may be another computer's. Before the run
+  reports done (and before Eject), the thread flushes each folder it
+  wrote in, and those above it up to the destination's own, with
+  `sync_folder`; a failure is reported and keeps the card. Sources are
+  opened read-only and never changed.
 - **Copy's names.** `ImportNaming` turns Organise (a template of the
   export's tokens, `BY_DATE` = `{YYYY}/{YYYY}-{MM}-{DD}` at first; one
   folder; or `KeepFolders`) and Rename (`{original}` or a template) into
@@ -5283,8 +5303,9 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   the mode per kind of source live in `CATALOG_PATH.import-settings`
   (`key=value` lines); Eject after import is not remembered.
 - **Running a copy.** `start_copy` checks the names, that the destination
-  is not inside the source, and its free space (`free_space_for` against
-  the checked photos' bytes, with a 3 s deadline), then begins a `copy`
+  is not inside the source, and on a thread with a 5 s deadline makes the
+  destination and reads its free space (`free_space_for` against the
+  checked photos' bytes), then begins a `copy`
   import of the source with the destination and starts
   `IndexService::import` on the destination, which the copy thread feeds
   each verified copy. The destination therefore becomes the catalogued
@@ -5294,7 +5315,8 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   outcome. The bar shows *Importing 37 of 214 from EOS_DIGITAL…* with
   progress by bytes, then `CopyRun::label` (*Copied 212 photos from
   EOS_DIGITAL to ~/Pictures, 2 failed: …*). If Eject after import was on
-  and every photo verified, `volumes::eject` (`NSWorkspace
+  and every photo and sidecar verified and every folder flushed
+  (`CopyRun::unverified` is `None`), `volumes::eject` (`NSWorkspace
   unmountAndEjectDeviceAtURL:error:`) runs on a thread.
 - **Copy's duplicate rule.** A candidate with twins is read first, with
   its head-and-tail fingerprint (`library_index::fingerprint`);
