@@ -1027,7 +1027,7 @@ export component AppWindow inherits Window {
             }
         }
         if ExportState.status-visible: ExportStatus { }
-        if ImportState.status-visible: ImportStatus { }
+        if ImportState.status-visible || ImportState.offer-visible: ImportStatus { }
     }
 
     if ExportState.dialog-open: ExportDialog {
@@ -1078,6 +1078,13 @@ export component AppWindow inherits Window {
     if VolumeQuestionState.open: VolumeQuestionDialog {
         width: root.width;
         height: root.height;
+    }
+
+    // The import sheet's volumes, and cards mounted since (#305).
+    Timer {
+        interval: 2s;
+        running: true;
+        triggered => { ImportState.poll-volumes(); }
     }
 
     if ImportState.open: ImportSheet {

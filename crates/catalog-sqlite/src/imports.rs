@@ -65,6 +65,15 @@ impl PhotoImportMode {
     }
 }
 
+/// A catalogued photo with a candidate's file name and size: what Copy's
+/// duplicate rule compares further.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportTwin {
+    /// As the catalog keeps it (`YYYY-MM-DDTHH:MM:SS`), when indexed.
+    pub capture_time: Option<String>,
+    pub fingerprint: Option<String>,
+}
+
 /// One import, as logged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhotoImport {
@@ -312,7 +321,7 @@ impl Library {
     }
 
     /// Of `paths` (canonical files), those an earlier Add import left
-    /// out: Import's "Skipped before".
+    /// out: Import's "Left out before".
     pub fn import_excluded(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, CatalogError> {
         let mut found = HashSet::new();
         if paths.is_empty() || !any_excluded(&self.connection)? {
@@ -467,5 +476,38 @@ impl Library {
             }
         }
         Ok(found)
+    }
+
+    /// The catalogued photos with each file name and size, for Copy's
+    /// duplicate rule (#305): a candidate is already imported when one of
+    /// them also has its capture time and fingerprint, where both are
+    /// known.
+    pub fn import_twins(
+        &self,
+        files: &[(String, u64)],
+    ) -> Result<HashMap<(String, u64), Vec<ImportTwin>>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT m.capture_time, p.fingerprint FROM photos p
+             LEFT JOIN photo_metadata m ON m.photo_id = p.id
+             WHERE p.file_name = ?1 AND p.byte_size = ?2",
+        )?;
+        let mut twins = HashMap::new();
+        for (name, size) in files {
+            let Ok(bytes) = i64::try_from(*size) else {
+                continue;
+            };
+            let found = statement
+                .query_map(params![name, bytes], |row| {
+                    Ok(ImportTwin {
+                        capture_time: row.get(0)?,
+                        fingerprint: row.get(1)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            if !found.is_empty() {
+                twins.insert((name.clone(), *size), found);
+            }
+        }
+        Ok(twins)
     }
 }

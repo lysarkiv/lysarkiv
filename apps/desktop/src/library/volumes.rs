@@ -49,6 +49,13 @@ pub fn removable_media(path: &Path) -> bool {
     platform::removable_media(path)
 }
 
+/// Unmounts and ejects the volume mounted at `path` (Eject after import,
+/// #305), as the Finder's Eject does. Blocks until the system answers:
+/// call it off the UI thread. Never touches the files on it.
+pub fn eject(path: &Path) -> Result<(), String> {
+    platform::eject(path)
+}
+
 /// Fills in what the mount table cannot say: the file-system UUID, the
 /// system's name for the volume, internal or external, and a share's
 /// remount URL (AFP's table entry names no host).
@@ -120,6 +127,18 @@ mod platform {
         if let Some(resources) = resources {
             apply_resources(mount, identity, resources);
         }
+    }
+
+    pub fn eject(path: &std::path::Path) -> Result<(), String> {
+        let text = path
+            .to_str()
+            .ok_or_else(|| format!("{} is not a UTF-8 path", path.display()))?;
+        autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(text), true);
+            NSWorkspace::sharedWorkspace()
+                .unmountAndEjectDeviceAtURL_error(&url)
+                .map_err(|error| error.localizedDescription().to_string())
+        })
     }
 
     pub fn removable_media(path: &std::path::Path) -> bool {
@@ -289,6 +308,10 @@ mod platform {
 
     pub fn removable_media(_path: &std::path::Path) -> bool {
         false
+    }
+
+    pub fn eject(_path: &std::path::Path) -> Result<(), String> {
+        Err("ejecting is only available on macOS".to_owned())
     }
 
     /// The poll alone notices mounts here.

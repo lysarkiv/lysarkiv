@@ -116,7 +116,7 @@ pub fn default_link_dir() -> Option<PathBuf> {
 }
 
 /// `path` with the home folder as `~`.
-fn tilde(path: &Path) -> String {
+pub(crate) fn tilde(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home
         .as_deref()

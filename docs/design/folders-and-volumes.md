@@ -298,7 +298,7 @@ under it, keeping their photos.
 *Superseded by #305:* **File ▸ Import Photos…** (Shift-Cmd-I) replaced
 Open Folder…, Open Recent and Add Folder to Catalog…; its Add mode adds
 the checked photos of a folder or card as described here. See
-[Importing photos](../technical-direction.md#importing-photos-305-add-mode).
+[Importing photos](../technical-direction.md#importing-photos-305).
 
 ## Volumes
 

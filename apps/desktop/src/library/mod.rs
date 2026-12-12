@@ -581,6 +581,7 @@ impl LibraryController {
         controller.reload_folders();
         controller.refresh_missing();
         controller.load_last_import();
+        controller.load_import_settings();
         app.global::<crate::CollectionState>()
             .set_reduce_motion(crate::motion::reduced());
         controller.update_ui();

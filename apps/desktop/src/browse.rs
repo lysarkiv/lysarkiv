@@ -128,6 +128,24 @@ pub fn install_callbacks(
     });
     let controller = Rc::clone(library);
     import.on_poll_volumes(move || controller.borrow_mut().poll_import_volumes());
+    let controller = Rc::clone(library);
+    import.on_organise_edited(move |text| {
+        if let Err(error) = controller
+            .borrow_mut()
+            .set_import_organise(None, Some(text.as_str()))
+        {
+            eprintln!("library: {error}");
+        }
+    });
+    let controller = Rc::clone(library);
+    import.on_rename_edited(move |text| {
+        if let Err(error) = controller
+            .borrow_mut()
+            .set_import_rename(true, Some(text.as_str()))
+        {
+            eprintln!("library: {error}");
+        }
+    });
 
     let controller = Rc::clone(library);
     state.on_tile_clicked(move |index, extend, toggle| {

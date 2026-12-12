@@ -14,7 +14,8 @@ use raw_loader::{InspectOptions, RawDecoder};
 use crate::discover::{file_identity, is_supported};
 use crate::service::normalize_exif_time;
 use crate::thumbnail::make_thumbnail;
-use catalog_sqlite::FileIdentity;
+use catalog_sqlite::{FileIdentity, ImportTwin};
+use render_core::export::CaptureTime;
 
 /// Extensions (lower case) counted as videos, which Import skips.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
@@ -36,9 +37,11 @@ pub struct Candidate {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
     pub videos: u64,
-    /// Neither a supported photo nor a video (sidecars, JPEGs, the
+    /// Neither a supported photo, a video nor a sidecar (JPEGs, the
     /// camera's own files).
     pub others: u64,
+    /// XMP sidecars: they go with their photo (Copy copies them).
+    pub sidecars: u64,
     /// Folders that could not be read.
     pub unreadable: u64,
 }
@@ -47,6 +50,16 @@ impl Skipped {
     fn count(&mut self, path: &Path) {
         if is_video(path) {
             self.videos += 1;
+        } else if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                crate::copy::SIDECAR_EXTENSIONS
+                    .iter()
+                    .any(|sidecar| extension.eq_ignore_ascii_case(sidecar))
+            })
+        {
+            self.sidecars += 1;
         } else {
             self.others += 1;
         }
@@ -150,6 +163,8 @@ fn read_sorted(directory: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
 pub struct CandidatePreview {
     /// `YYYY-MM-DDTHH:MM:SS`, local camera time, when recorded.
     pub capture_time: Option<String>,
+    /// The camera model, as Info shows it, for Copy's `{camera}` token.
+    pub camera: Option<String>,
     /// Display orientation, at most [`CANDIDATE_THUMBNAIL_EDGE`] on its
     /// long edge; `None` when the file has no readable preview.
     pub thumbnail: Option<RgbImage>,
@@ -175,9 +190,38 @@ pub fn candidate_preview(decoder: &RawDecoder, path: &Path) -> Option<CandidateP
     let thumbnail = inspection
         .preview
         .and_then(|preview| make_thumbnail(preview, orientation, CANDIDATE_THUMBNAIL_EDGE).ok());
+    let camera = Some(inspection.capture.model).filter(|model| !model.trim().is_empty());
     Some(CandidatePreview {
         capture_time,
+        camera,
         thumbnail,
+    })
+}
+
+/// Copy's duplicate rule (#305): a candidate is already imported when the
+/// catalog holds a photo with its file name and size (`twins`, from
+/// [`catalog_sqlite::Library::import_twins`]) that also has its capture
+/// time and its head-and-tail [`crate::fingerprint`], each compared where
+/// both are known.
+pub fn suspected_duplicate(
+    twins: &[ImportTwin],
+    capture_time: Option<&str>,
+    fingerprint: Option<&str>,
+) -> bool {
+    let capture_time = capture_time.and_then(CaptureTime::parse);
+    twins.iter().any(|twin| {
+        let time = match (
+            twin.capture_time.as_deref().and_then(CaptureTime::parse),
+            capture_time,
+        ) {
+            (Some(theirs), Some(ours)) => theirs == ours,
+            _ => true,
+        };
+        let content = match (twin.fingerprint.as_deref(), fingerprint) {
+            (Some(theirs), Some(ours)) => theirs == ours,
+            _ => true,
+        };
+        time && content
     })
 }
 
@@ -206,6 +250,7 @@ mod tests {
             "DCIM/100CANON/IMG_0001.JPG",
             "DCIM/100CANON/MVI_0003.MOV",
             "DCIM/101CANON/IMG_0100.cr3",
+            "DCIM/101CANON/IMG_0100.XMP",
             "DCIM/101CANON/.hidden.CR2",
             "top.raf",
         ] {
@@ -238,6 +283,7 @@ mod tests {
             Skipped {
                 videos: 1,
                 others: 1,
+                sidecars: 1,
                 unreadable: 0
             }
         );
@@ -273,5 +319,53 @@ mod tests {
             CANDIDATE_THUMBNAIL_EDGE
         );
         assert!(candidate_preview(&RawDecoder, Path::new("/nonexistent/a.raf")).is_none());
+    }
+
+    #[test]
+    fn copy_duplicates_match_name_size_time_and_content_where_known() {
+        let twin = |time: Option<&str>, print: Option<&str>| ImportTwin {
+            capture_time: time.map(str::to_owned),
+            fingerprint: print.map(str::to_owned),
+        };
+        let indexed = [twin(Some("2026-12-12T09:30:00"), Some("fp:a"))];
+        assert!(suspected_duplicate(
+            &indexed,
+            Some("2026-12-12T09:30:00"),
+            Some("fp:a")
+        ));
+        // EXIF's form of the same time.
+        assert!(suspected_duplicate(
+            &indexed,
+            Some("2026:12:12 09:30:00"),
+            Some("fp:a")
+        ));
+        assert!(!suspected_duplicate(
+            &indexed,
+            Some("2026-12-12T09:30:01"),
+            Some("fp:a")
+        ));
+        assert!(!suspected_duplicate(
+            &indexed,
+            Some("2026-12-12T09:30:00"),
+            Some("fp:b")
+        ));
+        // Unknown on either side: what is known decides.
+        assert!(suspected_duplicate(&indexed, None, Some("fp:a")));
+        assert!(suspected_duplicate(
+            &[twin(None, None)],
+            Some("2026-12-12T09:30:00"),
+            Some("fp:b")
+        ));
+        assert!(!suspected_duplicate(
+            &[twin(None, Some("fp:a"))],
+            None,
+            Some("fp:b")
+        ));
+        // No photo of that name and size.
+        assert!(!suspected_duplicate(
+            &[],
+            Some("2026-12-12T09:30:00"),
+            Some("fp:a")
+        ));
     }
 }

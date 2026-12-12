@@ -198,3 +198,76 @@ fn a_library_v11_catalog_gains_the_import_log() {
     library.add_import_photos(import, &ids).expect("add");
     assert_eq!(names(&library, import), ["000.raf"]);
 }
+
+#[test]
+fn copy_duplicates_are_looked_up_by_name_and_size() {
+    use catalog_sqlite::{ImportTwin, IndexOutcome, IndexedPhoto, PhotoMetadata, ScanOutcome};
+
+    let workspace = Workspace::new("twins");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.photos()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let identity = |size: u64| FileIdentity {
+        byte_size: size,
+        modified_ns: 1,
+        change_token: format!("c{size}"),
+    };
+    let files: Vec<SourceFile> = [("IMG_0001.CR3", 3), ("IMG_0002.CR3", 5)]
+        .into_iter()
+        .map(|(name, size)| {
+            let path = workspace.photos().join(name);
+            fs::write(&path, vec![0; size as usize]).expect("source");
+            SourceFile {
+                path,
+                identity: identity(size),
+            }
+        })
+        .collect();
+    let registered = library.register(scan, &files).expect("register");
+    // The first is indexed (capture time and fingerprint known), the
+    // second not yet.
+    library
+        .record_indexed(
+            scan,
+            &[IndexedPhoto {
+                id: registered[0].photo.id.clone(),
+                identity: identity(3),
+                fingerprint: Some("sha256-headtail-v1:abc".to_owned()),
+                outcome: IndexOutcome::Indexed {
+                    extractor_version: 3,
+                    metadata: Box::new(PhotoMetadata {
+                        capture_time: Some("2026-12-12T09:30:00".to_owned()),
+                        orientation: 1,
+                        ..PhotoMetadata::default()
+                    }),
+                    details: None,
+                    thumbnail: None,
+                },
+            }],
+        )
+        .expect("record");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+
+    let twins = library
+        .import_twins(&[
+            ("IMG_0001.CR3".to_owned(), 3),
+            ("IMG_0002.CR3".to_owned(), 5),
+            ("IMG_0002.CR3".to_owned(), 6),
+            ("IMG_0003.CR3".to_owned(), 3),
+        ])
+        .expect("twins");
+    assert_eq!(twins.len(), 2);
+    assert_eq!(
+        twins[&("IMG_0001.CR3".to_owned(), 3)],
+        [ImportTwin {
+            capture_time: Some("2026-12-12T09:30:00".to_owned()),
+            fingerprint: Some("sha256-headtail-v1:abc".to_owned()),
+        }]
+    );
+    assert_eq!(
+        twins[&("IMG_0002.CR3".to_owned(), 5)],
+        [ImportTwin::default()]
+    );
+}

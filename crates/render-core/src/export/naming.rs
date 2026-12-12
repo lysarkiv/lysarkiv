@@ -51,6 +51,9 @@ const UNKNOWN: &str = "unknown";
 /// The extension every export gets.
 const EXTENSION: &str = ".jpg";
 
+/// The longest extension a kept one may have, in bytes (with no dot).
+const MAX_EXTENSION_BYTES: usize = 16;
+
 /// Room kept in a file name for the `-n` a collision adds.
 const NUMBER_ROOM: usize = "-4294967295".len();
 
@@ -182,6 +185,34 @@ impl FilenameTemplate {
     /// time in local time when it has none; `profile` is the export
     /// profile's name, or "".
     pub fn relative_path(&self, source: &Path, facts: &NamingFacts, profile: &str) -> RelativePath {
+        self.expand(source, facts, profile, EXTENSION)
+    }
+
+    /// Where a copy of `source` lands under a destination folder, keeping
+    /// the source's own extension as it is written (`DSCF1234.RAF`): the
+    /// import's organise and rename templates (#305). The tokens read as in
+    /// [`Self::relative_path`], `{profile}` empty.
+    pub fn relative_path_keeping_extension(
+        &self,
+        source: &Path,
+        facts: &NamingFacts,
+    ) -> RelativePath {
+        let extension = source
+            .extension()
+            .map(|extension| sanitise(&extension.to_string_lossy()))
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| format!(".{}", truncate(&extension, MAX_EXTENSION_BYTES)))
+            .unwrap_or_default();
+        self.expand(source, facts, "", &extension)
+    }
+
+    fn expand(
+        &self,
+        source: &Path,
+        facts: &NamingFacts,
+        profile: &str,
+        extension: &str,
+    ) -> RelativePath {
         let time = if self.tokens().any(Token::uses_time) {
             facts
                 .capture_time()
@@ -212,8 +243,8 @@ impl FilenameTemplate {
                 let expanded: String = parts.iter().map(|part| values.expand(part)).collect();
                 let name = finish_segment(&expanded);
                 if index == last {
-                    let stem = truncate(&name, MAX_SEGMENT_BYTES - EXTENSION.len() - NUMBER_ROOM);
-                    format!("{stem}{EXTENSION}")
+                    let stem = truncate(&name, MAX_SEGMENT_BYTES - extension.len() - NUMBER_ROOM);
+                    format!("{stem}{extension}")
                 } else {
                     truncate(&name, MAX_SEGMENT_BYTES).to_owned()
                 }
@@ -1012,5 +1043,36 @@ mod tests {
             assert_eq!(OverwritePolicy::parse(policy.as_str()), Some(policy));
         }
         assert_eq!(OverwritePolicy::parse("replace"), None);
+    }
+
+    #[test]
+    fn import_paths_keep_the_source_extension() {
+        let template = FilenameTemplate::new("{YYYY}/{YYYY}-{MM}-{DD}/{original}").expect("valid");
+        let path = template
+            .relative_path_keeping_extension(Path::new(SOURCE), &facts("2026-12-12T09:30:00"));
+        assert_eq!(path.to_string(), "2026/2026-12-12/DSCF1234.RAF");
+        assert!(path.stays_inside());
+        let renamed = FilenameTemplate::new("{date}-{original}").expect("valid");
+        assert_eq!(
+            renamed
+                .relative_path_keeping_extension(
+                    Path::new("/card/IMG_0001.cr3"),
+                    &facts("2024:03:05 01:02:03")
+                )
+                .to_string(),
+            "20240305-IMG_0001.cr3"
+        );
+        // No extension, or a hostile one, stays a plain name.
+        let plain = FilenameTemplate::default();
+        assert_eq!(
+            plain
+                .relative_path_keeping_extension(Path::new("/card/README"), &NamingFacts::default())
+                .to_string(),
+            "README"
+        );
+        let odd = plain
+            .relative_path_keeping_extension(Path::new("/card/a.b:c"), &NamingFacts::default());
+        assert_eq!(odd.to_string(), "a.b_c");
+        assert!(odd.stays_inside());
     }
 }

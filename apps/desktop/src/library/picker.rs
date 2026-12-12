@@ -1,7 +1,7 @@
-//! The native pickers: a folder of photos, Import's source (#305), the
-//! export destination, a LUT to import (#81), a Lightroom catalog and its
-//! moved folders (#185), and a preset to import or the folder to export
-//! one to (#188).
+//! The native pickers: a folder of photos, Import's source and destination
+//! (#305), the export destination, a LUT to import (#81), a Lightroom
+//! catalog and its moved folders (#185), and a preset to import or the
+//! folder to export one to (#188).
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,17 @@ pub fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>, Strin
         "Choose",
         "Choose a folder or memory card to import photos from. Originals are only read.",
         Choose::Folder { can_create: false },
+        start,
+    )
+}
+
+/// Asks the user where Import's Copy puts the copies (#305), starting in
+/// `start`. New folders can be created in the dialog.
+pub fn pick_import_destination(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose(
+        "Choose",
+        "Choose the folder Import copies photos into. Nothing there is overwritten.",
+        Choose::Folder { can_create: true },
         start,
     )
 }

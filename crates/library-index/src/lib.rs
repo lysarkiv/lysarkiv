@@ -12,6 +12,7 @@
 //! what is mounted, so a scan never mistakes an unplugged disk or a dead
 //! share for deleted photos.
 
+mod copy;
 mod developed;
 mod discover;
 mod import;
@@ -23,6 +24,11 @@ mod relink;
 mod service;
 mod thumbnail;
 
+pub use copy::{
+    BY_DATE, Copied, CopyError, CopyRequest, ImportNaming, Organise, Placement, SIDECAR_EXTENSIONS,
+    TEMP_PREFIX as IMPORT_TEMP_PREFIX, TEMP_SUFFIX as IMPORT_TEMP_SUFFIX, copy_verified,
+    free_space_for, remove_leftovers, sidecars, sync_folder,
+};
 pub use developed::{
     DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, RenderPriority, Trimmed,
     camera_of, developed_entry, developed_key, developed_key_at, developed_look,
@@ -34,7 +40,7 @@ pub use discover::{
 };
 pub use import::{
     CANDIDATE_THUMBNAIL_EDGE, Candidate, CandidatePreview, Skipped, VIDEO_EXTENSIONS,
-    candidate_preview, is_video, list_candidates, subfolders_of,
+    candidate_preview, is_video, list_candidates, subfolders_of, suspected_duplicate,
 };
 pub use listing::{Entry, EntryKind, Method as ListingMethod, list, list_with_read_dir};
 pub use monitor::{

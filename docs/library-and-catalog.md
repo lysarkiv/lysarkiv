@@ -151,6 +151,20 @@ Safety requirements:
 - never let an older or incomplete transfer overwrite newer destination edits;
 - show a clear final summary of moved, copied, skipped, conflicted, and failed assets.
 
+Import's Copy mode (#305) is the first copy built on these rules, without
+a journal because nothing is ever deleted: each file is written to a
+hidden temporary file, verified by reading it back (SHA-256), and only
+then given a name that no other file holds; a byte-identical file already
+there is kept, so importing again is idempotent; an interrupted copy's
+temporary files are removed by the next import into that folder (another
+process's only once they are an hour old); the folders written in are
+flushed to disk before the import reports done or the card is ejected;
+and the import bar ends with a summary of what was copied and what
+failed. The read-back checks what the file system returns after a full
+flush with the copy kept out of the system's cache; a drive's own cache
+is beyond what an app can check. See
+[technical direction](technical-direction.md#importing-photos-305).
+
 ## Culling
 
 The library should support fast, keyboard-oriented culling with:
