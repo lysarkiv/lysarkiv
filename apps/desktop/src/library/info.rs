@@ -4,7 +4,8 @@
 //! 3). Sections with nothing to show are left out. The same rows are
 //! `ui.inspect`'s `info`, so a check sees what the panel shows.
 
-use catalog_sqlite::{IndexState, LibraryPhoto, LightroomLink};
+use catalog_sqlite::{DevelopReport, IndexState, LibraryPhoto, LightroomLink};
+use lightroom_import::PhotoReport;
 use photo_metadata::{PhotoDetails, labels};
 use serde_json::{Value, json};
 
@@ -353,7 +354,16 @@ fn support_note(photo: &LibraryPhoto) -> Option<String> {
 /// (#185): the catalog, the original's path as Lightroom recorded it, and
 /// its reference: cached, why there is none, or available (`status` is
 /// `None`) to extract on first view.
-pub fn lightroom(link: &LightroomLink, status: Option<&Status>) -> Section {
+///
+/// With `develop`, what its develop settings import brought (#319): what
+/// was carried, what not, and how close it comes to Lightroom's preview
+/// (`measuring` while the background measurement runs).
+pub fn lightroom(
+    link: &LightroomLink,
+    status: Option<&Status>,
+    develop: Option<&DevelopReport>,
+    measuring: bool,
+) -> Section {
     let reference = match status {
         Some(Status::Cached(width, height)) => format!("Cached, {width} × {height} (O in Develop)"),
         Some(Status::None(reason)) => format!("None: {reason}"),
@@ -364,6 +374,34 @@ pub fn lightroom(link: &LightroomLink, status: Option<&Status>) -> Section {
         .row("Catalog", Some(reference::file_name(&link.catalog_path)))
         .row("Path", Some(link.image.lightroom_path.clone()))
         .row("Reference", Some(reference));
+    if let Some(develop) = develop {
+        let report = PhotoReport::parse(&develop.report_json);
+        section
+            .row(
+                "Develop",
+                Some(match &report {
+                    Some(report) => format!("From Lightroom: {}", report.carried_text()),
+                    None => "From Lightroom".to_owned(),
+                }),
+            )
+            .row(
+                "Not carried",
+                report
+                    .as_ref()
+                    .map(|report| match report.not_carried.len() {
+                        0 => "Nothing".to_owned(),
+                        _ => report.not_carried.join("; "),
+                    }),
+            )
+            .row(
+                "ΔE",
+                Some(match develop.delta_e {
+                    Some(delta_e) => format!("{delta_e:.1} against Lightroom's preview"),
+                    None if measuring => "Measuring…".to_owned(),
+                    None => "Not measured".to_owned(),
+                }),
+            );
+    }
     Section {
         title: section.title,
         rows: section.rows,

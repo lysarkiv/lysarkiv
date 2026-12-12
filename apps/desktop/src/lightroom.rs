@@ -28,6 +28,14 @@
 //! same dialog runs Library ▸ Apply Lightroom Collections and Keywords…
 //! ([`Backfill`]): the tree and collections for photos imported before,
 //! from what their links stored, with its own dry run and undo step.
+//!
+//! #319: "Import develop settings" brings each photo's Lightroom develop as
+//! its starting point (crop, masks, spots and the rest, never AI masks or
+//! AI Denoise). Ticking it reads and converts every importable image's
+//! settings in the background (`Plan::scan_develop`) for the dry run's
+//! DEVELOP SETTINGS section; the import writes them in its transaction and
+//! undo step, and the Library then measures each photo's ΔE against
+//! Lightroom's preview in the background.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -36,16 +44,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use catalog_sqlite::{Library, TreeCounts, VolumeId};
+use catalog_sqlite::{Library, PhotoId, TreeCounts, VolumeId};
 use lightroom_import::{
-    Applied, Backfill, BackfillReport, BackfillRun, Catalog, Plan, Policy, PreviewReport, Report,
-    TreeReport, color_name,
+    Applied, Backfill, BackfillReport, BackfillRun, Catalog, DevelopPolicy, DevelopSection, Plan,
+    Policy, PreviewReport, Report, TreeReport, color_name,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::library::{LibraryController, group_digits, picker};
 use crate::{
-    AppWindow, DropdownItem, LightroomCount, LightroomField, LightroomRoot, LightroomState,
+    AppWindow, DropdownItem, Editor, LightroomCount, LightroomField, LightroomRoot, LightroomState,
 };
 
 /// What the background thread did. Moved once, from the worker thread to
@@ -55,6 +63,8 @@ enum Done {
     /// Read and matched, or matched again after a root moved.
     Planned(Result<Matched, String>),
     Imported(Plan, Result<Applied, String>),
+    /// The develop settings read for the dry run (#319).
+    DevelopScanned(Plan, Result<(), String>),
     /// The backfill's dry run.
     BackfillPlanned(Result<(Backfill, BackfillReport), String>),
     Backfilled(Backfill, Result<BackfillRun, String>),
@@ -88,6 +98,9 @@ pub struct LightroomController {
     policy: Policy,
     /// "Also import unused keywords".
     unused_keywords: bool,
+    /// "Import develop settings" (#319), and for which photos.
+    import_develop: bool,
+    develop_policy: DevelopPolicy,
     /// The dialog runs the backfill rather than an import.
     backfilling: bool,
     backfill: Option<Backfill>,
@@ -109,6 +122,8 @@ impl LightroomController {
             offline_volumes: Vec::new(),
             policy: Policy::default(),
             unused_keywords: false,
+            import_develop: false,
+            develop_policy: DevelopPolicy::default(),
             backfilling: false,
             backfill: None,
             backfill_report: None,
@@ -187,6 +202,8 @@ impl LightroomController {
         self.report = None;
         self.policy = Policy::default();
         self.unused_keywords = false;
+        self.import_develop = false;
+        self.develop_policy = DevelopPolicy::default();
         self.backfilling = backfilling;
         self.backfill = None;
         self.backfill_report = None;
@@ -195,6 +212,9 @@ impl LightroomController {
             let state = app.global::<LightroomState>();
             state.set_backfill(backfilling);
             state.set_include_unused(false);
+            state.set_import_develop(false);
+            state.set_develop_policy(0);
+            state.set_develop_details_open(false);
             state.set_details_open(false);
             state.set_problem(SharedString::default());
         }
@@ -281,11 +301,85 @@ impl LightroomController {
                     .unwrap_or_default() as i32,
             );
         }
+        self.rereport();
+    }
+
+    /// The dry run's report under the dialog's choices, shown.
+    fn rereport(&mut self) {
+        let develop = self.develop();
         self.report = self
             .plan
             .as_ref()
-            .map(|plan| plan.report(policy, self.unused_keywords));
+            .map(|plan| plan.report_with(self.policy, self.unused_keywords, develop));
         self.publish();
+    }
+
+    /// The develop policy when "Import develop settings" is ticked.
+    fn develop(&self) -> Option<DevelopPolicy> {
+        self.import_develop.then_some(self.develop_policy)
+    }
+
+    /// "Import develop settings": the first time, reads every importable
+    /// image's settings in the background for the dry run.
+    pub fn set_import_develop(&mut self, on: bool) {
+        self.import_develop = on;
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>().set_import_develop(on);
+        }
+        let scanned = self
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.develop.is_some());
+        if !on || scanned || self.running.is_some() {
+            self.rereport();
+            return;
+        }
+        let Some(mut plan) = self.plan.take() else {
+            return;
+        };
+        self.rereport();
+        self.spawn(false, "Reading the develop settings…", move || {
+            let started = std::time::Instant::now();
+            let result = match plan.scan_develop() {
+                Ok(scan) => {
+                    eprintln!(
+                        "lightroom: read the develop settings of {} in {:.1}s",
+                        photos(scan.images.len() as u64),
+                        started.elapsed().as_secs_f32()
+                    );
+                    plan.develop = Some(scan);
+                    Ok(())
+                }
+                Err(error) => Err(format!("Could not read the develop settings: {error}")),
+            };
+            Done::DevelopScanned(plan, result)
+        });
+    }
+
+    pub fn set_develop_policy(&mut self, policy: DevelopPolicy) {
+        self.develop_policy = policy;
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>().set_develop_policy(
+                DevelopPolicy::ALL
+                    .iter()
+                    .position(|candidate| *candidate == policy)
+                    .unwrap_or_default() as i32,
+            );
+        }
+        self.rereport();
+    }
+
+    /// The dialog's develop policy changed.
+    pub fn develop_policy_changed(&mut self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let index = app.global::<LightroomState>().get_develop_policy();
+        let policy = usize::try_from(index)
+            .ok()
+            .and_then(|index| DevelopPolicy::ALL.get(index).copied())
+            .unwrap_or_default();
+        self.set_develop_policy(policy);
     }
 
     /// "Also import unused keywords".
@@ -326,14 +420,14 @@ impl LightroomController {
         let Some(plan) = self.plan.take() else {
             return;
         };
-        let (policy, unused) = (self.policy, self.unused_keywords);
+        let (policy, unused, develop) = (self.policy, self.unused_keywords, self.develop());
         let label = format!(
             "Importing {}…",
             photos(self.report.as_ref().map_or(0, Report::matched))
         );
         self.spawn(true, &label, move || {
             let result = Library::open(&target)
-                .and_then(|mut library| plan.apply(policy, unused, &mut library))
+                .and_then(|mut library| plan.apply_with(policy, unused, develop, &mut library))
                 .map_err(|error| format!("The import failed; nothing was changed: {error}"));
             Done::Imported(plan, result)
         });
@@ -448,10 +542,24 @@ impl LightroomController {
         }
         match done {
             Done::Planned(Ok((plan, volumes))) => {
-                self.report = Some(plan.report(self.policy, self.unused_keywords));
                 self.plan = Some(plan);
                 self.offline_volumes = volumes;
-                self.publish();
+                // Ticked while the catalog was read: read the settings now.
+                self.set_import_develop(self.import_develop);
+                None
+            }
+            Done::DevelopScanned(plan, result) => {
+                self.plan = Some(plan);
+                if let Err(problem) = result {
+                    self.import_develop = false;
+                    if let Some(app) = self.app.upgrade() {
+                        app.global::<LightroomState>().set_import_develop(false);
+                    }
+                    self.rereport();
+                    self.fail(problem);
+                } else {
+                    self.rereport();
+                }
                 None
             }
             Done::Planned(Err(problem)) => {
@@ -559,6 +667,13 @@ impl LightroomController {
             ));
         }
         message.push_str(&tree_summary(&outcome.tree.counts()));
+        if !outcome.develop.is_empty() {
+            message.push_str(&format!(
+                ", develop settings for {}; measuring how close they come to Lightroom's \
+                 previews…",
+                photos(outcome.develop.len() as u64)
+            ));
+        }
         message.push('.');
         eprintln!("lightroom: {message}");
         message
@@ -692,6 +807,19 @@ impl LightroomController {
                 .map(SharedString::from)
                 .collect(),
         ));
+        let develop = report.develop.as_ref();
+        state.set_develop(model(develop.map(develop_rows).unwrap_or_default()));
+        state.set_develop_details(model(
+            develop
+                .map(develop_details)
+                .unwrap_or_default()
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
+        ));
+        let (note, warning) = develop.map(develop_note).unwrap_or_default();
+        state.set_develop_note(note.into());
+        state.set_develop_warning(warning);
     }
 
     /// The backfill's dry run.
@@ -733,6 +861,8 @@ impl LightroomController {
         state.set_labels(ModelRc::default());
         state.set_tree(model(placement_rows(&report.counts)));
         state.set_unused_label(SharedString::default());
+        state.set_develop(ModelRc::default());
+        state.set_develop_details(ModelRc::default());
         state.set_notes(model(
             backfill_notes(report)
                 .into_iter()
@@ -749,6 +879,10 @@ impl LightroomController {
 }
 
 fn clear(state: &LightroomState<'_>) {
+    state.set_develop(ModelRc::default());
+    state.set_develop_details(ModelRc::default());
+    state.set_develop_note(SharedString::default());
+    state.set_develop_warning(false);
     state.set_counts(ModelRc::default());
     state.set_roots(ModelRc::default());
     state.set_root_choices(ModelRc::default());
@@ -1106,12 +1240,185 @@ fn notes(report: &Report) -> Vec<String> {
         );
     }
     notes.push(
-        "Develop settings and virtual copies are not imported in this version; Lightroom's \
-         previews are not copied now but read once, when O in Develop first shows one beside \
-         our develop. Undo takes the import back as one step."
+        if report.develop.is_some() {
+            "Develop settings are a starting point made with this app's own tools, not a copy \
+             of Lightroom's look: each photo keeps a report of what was carried and what was \
+             not (Info panel). Virtual copies are not imported in this version."
+        } else {
+            "Develop settings are imported only with Import develop settings below. Virtual \
+             copies are not imported in this version."
+        }
+        .to_owned(),
+    );
+    notes.push(
+        "Lightroom's previews are not copied now but read once, when O in Develop first shows \
+         one beside our develop. Undo takes the import back as one step."
             .to_owned(),
     );
     notes
+}
+
+/// The dry run's DEVELOP SETTINGS rows (#319).
+fn develop_rows(section: &DevelopSection) -> Vec<LightroomCount> {
+    if !section.scanned {
+        return vec![count("Reading", 0, "the develop settings of every photo…")];
+    }
+    let mut rows = vec![count(
+        "With settings",
+        section.with_settings,
+        plural(
+            section.with_settings,
+            "matched photo edited in Lightroom",
+            "matched photos edited in Lightroom",
+        ),
+    )];
+    if section.kept_edited > 0 {
+        rows.push(count(
+            "Edited here",
+            section.kept_edited,
+            plural(
+                section.kept_edited,
+                "keeps its edits (not imported)",
+                "keep their edits (not imported)",
+            ),
+        ));
+    }
+    if section.overwritten > 0 {
+        rows.push(count(
+            "Edits replaced",
+            section.overwritten,
+            plural(
+                section.overwritten,
+                "photo edited here takes Lightroom's",
+                "photos edited here take Lightroom's",
+            ),
+        ));
+    }
+    rows.push(count(
+        "Will import",
+        section.will_import,
+        plural(section.will_import, "photo's develop", "photos' develops"),
+    ));
+    let mut carried = Vec::new();
+    if section.crops > 0 {
+        carried.push(counted(section.crops, "crop", "crops"));
+    }
+    if section.masks > 0 {
+        carried.push(format!(
+            "{} on {}",
+            counted(section.masks, "mask", "masks"),
+            photos(section.with_masks)
+        ));
+    }
+    if section.spots > 0 {
+        carried.push(format!(
+            "{} on {}",
+            counted(section.spots, "spot", "spots"),
+            photos(section.with_spots)
+        ));
+    }
+    if !carried.is_empty() {
+        rows.push(LightroomCount {
+            label: "Carried".into(),
+            value: SharedString::default(),
+            detail: carried.join(", ").into(),
+        });
+    }
+    let fields = section.fields.iter().fold((0, 0, 0), |sum, field| {
+        (
+            sum.0 + u64::from(field.mapped > 0),
+            sum.1 + u64::from(field.approximated > 0),
+            sum.2 + u64::from(field.skipped > 0),
+        )
+    });
+    if section.will_import > 0 {
+        rows.push(LightroomCount {
+            label: "Fields".into(),
+            value: number(section.fields.len() as u64).into(),
+            detail: format!(
+                "{} mapped, {} approximated, {} skipped somewhere",
+                number(fields.0),
+                number(fields.1),
+                number(fields.2)
+            )
+            .into(),
+        });
+    }
+    if let Some((line, most)) = section.not_carried.first() {
+        let kinds = section.not_carried.len() as u64;
+        rows.push(count(
+            "Not carried",
+            kinds,
+            match kinds {
+                1 => format!("{line}: {}", photos(*most)),
+                _ => format!("kinds; most often {line}: {}", photos(*most)),
+            },
+        ));
+    }
+    if section.at_defaults > 0 {
+        rows.push(count(
+            "At defaults",
+            section.at_defaults,
+            "nothing to bring",
+        ));
+    }
+    if section.unreadable > 0 {
+        rows.push(count(
+            "Unreadable",
+            section.unreadable,
+            plural(section.unreadable, "photo's settings", "photos' settings"),
+        ));
+    }
+    rows
+}
+
+/// DEVELOP SETTINGS' details: what is not carried and in how many photos,
+/// then each Lightroom field's outcome.
+fn develop_details(section: &DevelopSection) -> Vec<String> {
+    let mut details: Vec<String> = section
+        .not_carried
+        .iter()
+        .map(|(line, count)| format!("Not carried: {line} — {}", photos(*count)))
+        .collect();
+    details.extend(section.fields.iter().map(|field| {
+        let outcomes: Vec<String> = [
+            (field.mapped, "mapped"),
+            (field.approximated, "approximated"),
+            (field.skipped, "skipped"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, how)| format!("{} {how}", number(count)))
+        .collect();
+        format!("{}: {}", field.field, outcomes.join(", "))
+    }));
+    details
+}
+
+/// What the develop policy does, and whether it is the overwrite warning.
+fn develop_note(section: &DevelopSection) -> (String, bool) {
+    match section.policy {
+        DevelopPolicy::Unedited => (
+            "Photos already edited here keep their edits; the others start from Lightroom's \
+             develop."
+                .to_owned(),
+            false,
+        ),
+        DevelopPolicy::Overwrite if section.scanned && section.overwritten > 0 => (
+            format!(
+                "Replaces the edits of {} edited here with Lightroom's develop. Undo brings \
+                 them back.",
+                photos(section.overwritten)
+            ),
+            true,
+        ),
+        DevelopPolicy::Overwrite => (
+            "Photos edited here would take Lightroom's develop, replacing their edits; none \
+             are edited here now."
+                .to_owned(),
+            false,
+        ),
+    }
 }
 
 /// The dry run's COLLECTIONS AND KEYWORDS rows.
@@ -1436,16 +1743,24 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl 
 }
 
 /// Hands a finished import to the Library (one undo step) and closes the
-/// dialog; anything else updates the dialog.
+/// dialog; anything else updates the dialog. Returns the photos whose
+/// develop settings the import brought (#319), for Develop to reload.
 pub fn finish(
     controller: &RefCell<LightroomController>,
     library: &RefCell<LibraryController>,
     finished: Option<Finished>,
-) {
+) -> Vec<PhotoId> {
+    let mut developed = Vec::new();
     let message = match finished {
-        None => return,
+        None => return developed,
         Some(Finished::Imported(applied)) => {
             let recorded = library.borrow_mut().lightroom_imported(&applied.outcome);
+            developed = applied
+                .outcome
+                .develop
+                .iter()
+                .map(|member| member.photo.clone())
+                .collect();
             controller.borrow_mut().imported(&applied, recorded)
         }
         Some(Finished::Backfilled(run)) => {
@@ -1454,13 +1769,15 @@ pub fn finish(
         }
     };
     library.borrow_mut().report(message);
+    developed
 }
 
 pub fn install(
     app: &AppWindow,
     library: &Rc<RefCell<LibraryController>>,
-    registry: &crate::commands::Registry,
+    editor: &Rc<Editor>,
 ) -> Rc<RefCell<LightroomController>> {
+    let registry = &editor.commands;
     let target = library.borrow().catalog_path().map(Path::to_path_buf);
     let controller = Rc::new(RefCell::new(LightroomController::new(app, target)));
     let state = app.global::<LightroomState>();
@@ -1546,14 +1863,29 @@ pub fn install(
             lightroom.borrow_mut().set_unused_keywords(include);
         }
     });
+    let (lightroom, weak) = (Rc::clone(&controller), app.as_weak());
+    state.on_develop_changed(move || {
+        if let Some(app) = weak.upgrade() {
+            let on = app.global::<LightroomState>().get_import_develop();
+            lightroom.borrow_mut().set_import_develop(on);
+        }
+    });
+    let lightroom = Rc::clone(&controller);
+    state.on_develop_policy_changed(move || lightroom.borrow_mut().develop_policy_changed());
     let lightroom = Rc::clone(&controller);
     state.on_start_import(move || lightroom.borrow_mut().start_import());
     let lightroom = Rc::clone(&controller);
     state.on_close_dialog(move || lightroom.borrow_mut().close_dialog());
     let (lightroom, catalog_library) = (Rc::clone(&controller), Rc::clone(library));
+    let editor = Rc::downgrade(editor);
     state.on_wake(move || {
         let finished = lightroom.borrow_mut().drain();
-        finish(&lightroom, &catalog_library, finished);
+        let developed = finish(&lightroom, &catalog_library, finished);
+        if let Some(editor) = editor.upgrade()
+            && !developed.is_empty()
+        {
+            crate::settings_changed(&catalog_library, &editor, &developed);
+        }
     });
     controller
 }

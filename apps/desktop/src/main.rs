@@ -374,7 +374,7 @@ fn install_library(
 ) -> Installed {
     browse::install_callbacks(app, library, editor);
     let export = export::install(app, library, editor);
-    let lightroom = lightroom::install(app, library, &editor.commands);
+    let lightroom = lightroom::install(app, library, editor);
     settings_sync::install(app, library, editor);
     presets::install(app, library, editor);
     presets::install_panel(app, library, editor);

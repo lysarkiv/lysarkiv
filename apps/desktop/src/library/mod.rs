@@ -67,6 +67,7 @@ use library_index::{
     IndexConfig, IndexEvent, IndexService, MountSource, OfflineConfig, OfflinePreviews,
     ScanProgress, VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
 };
+use lightroom_import::DeltaETask;
 use lightroom_import::thumbnails::LightroomThumbnails;
 use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField, ExportKeywords};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
@@ -159,6 +160,9 @@ struct ImportStep {
     before: Vec<(PhotoId, ImportState)>,
     after: Vec<(PhotoId, ImportState)>,
     tree: TreeChange,
+    /// The develop history step written for each photo whose Lightroom
+    /// develop settings it imported (#319).
+    develop: Vec<catalog_sqlite::GroupMember>,
 }
 
 /// What Apply Lightroom Collections and Keywords did.
@@ -235,6 +239,40 @@ fn presets_kept_label(label: String, kept: Option<usize>, how: &str) -> String {
         Some(1) => format!("{label} (1 preset changed since was {how})"),
         Some(count) => format!("{label} ({count} presets changed since were {how})"),
     }
+}
+
+/// The photos whose develop settings an import brought.
+fn developed_photos(members: &[catalog_sqlite::GroupMember]) -> Vec<PhotoId> {
+    members.iter().map(|member| member.photo.clone()).collect()
+}
+
+/// The status line once the imported develop settings are measured.
+fn delta_e_message(progress: &lightroom_import::DeltaEProgress) -> String {
+    let photos = |count: u64| match count {
+        1 => "1 photo".to_owned(),
+        count => format!("{} photos", group_digits(count as usize)),
+    };
+    let mut message = match progress.mean() {
+        Some(mean) => format!(
+            "Imported develop settings: mean ΔE {mean:.1} against Lightroom's previews ({})",
+            photos(progress.measured)
+        ),
+        None => "Imported develop settings: no photo could be compared with Lightroom's \
+                 preview"
+            .to_owned(),
+    };
+    if progress.unmeasured > 0 && progress.measured > 0 {
+        message.push_str(&format!("; {} not compared", photos(progress.unmeasured)));
+    }
+    if let Some(why) = progress
+        .last_error
+        .as_deref()
+        .filter(|_| progress.unmeasured > 0)
+    {
+        message.push_str(&format!(" ({why})"));
+    }
+    message.push('.');
+    message
 }
 
 /// What a Library undo or redo did.
@@ -409,6 +447,9 @@ pub struct LibraryController {
     /// The photo the last session had at the top of the grid (#315), until
     /// the grid has its size to scroll to it.
     resume_top: Option<PhotoId>,
+    /// Measures how close imported develop settings come to Lightroom's
+    /// previews (#319), in the background after an import.
+    lightroom_delta_e: Option<DeltaETask>,
 }
 
 impl LibraryController {
@@ -584,6 +625,7 @@ impl LibraryController {
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
             resume_top: None,
+            lightroom_delta_e: None,
         };
         controller.offline_view_init(app);
         controller.load_collections();
@@ -729,6 +771,7 @@ impl LibraryController {
             indexed |= self.apply(event);
         }
         changed |= self.drain_lightroom_thumbnails();
+        changed |= self.drain_delta_e();
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
@@ -1721,8 +1764,8 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Import(step) => {
-                kept = self.restore_import(step.import, true, &step.before, &step.tree)?;
-                Vec::new()
+                kept = self.restore_import(step, true)?;
+                developed_photos(&step.develop)
             }
             LibraryStep::Backfill(step) => {
                 kept = self.restore_backfill(&step.change, true)?;
@@ -1777,8 +1820,8 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Import(step) => {
-                self.restore_import(step.import, false, &step.after, &step.tree)?;
-                Vec::new()
+                self.restore_import(step, false)?;
+                developed_photos(&step.develop)
             }
             LibraryStep::Backfill(step) => {
                 self.restore_backfill(&step.change, false)?;
@@ -1832,7 +1875,7 @@ impl LibraryController {
         if outcome.roots_added > 0 || !outcome.created.is_empty() {
             self.lightroom_photos_added();
         }
-        if outcome.changes.is_empty() && outcome.tree.is_empty() {
+        if outcome.changes.is_empty() && outcome.tree.is_empty() && outcome.develop.is_empty() {
             self.update_ui();
             return Ok(None);
         }
@@ -1851,12 +1894,18 @@ impl LibraryController {
             })
             .unzip();
         self.adopt_import(&after, &outcome.tree);
+        let developed = developed_photos(&outcome.develop);
+        if !developed.is_empty() {
+            self.settings_changed(&developed);
+            self.measure_delta_e(developed);
+        }
         self.record_step(LibraryStep::Import(ImportStep {
             label: label.clone(),
             import: outcome.import,
             before,
             after,
             tree: outcome.tree.clone(),
+            develop: outcome.develop.clone(),
         }));
         self.update_ui();
         Ok(Some(label))
@@ -1923,20 +1972,74 @@ impl LibraryController {
         self.catalog.as_ref().ok().and(self.catalog_path.as_deref())
     }
 
-    fn restore_import(
-        &mut self,
-        import: ImportId,
-        undone: bool,
-        states: &[(PhotoId, ImportState)],
-        tree: &TreeChange,
-    ) -> Result<TreeUndone, String> {
+    /// Undoes (`undone`) or redoes an import: its values, keywords,
+    /// collections and develop settings.
+    fn restore_import(&mut self, step: &ImportStep, undone: bool) -> Result<TreeUndone, String> {
+        let states = if undone { &step.before } else { &step.after };
         let kept = self
             .catalog_mut()?
-            .restore_lightroom_import(import, undone, states, tree)
+            .restore_lightroom_import(step.import, undone, states, &step.tree, &step.develop)
             .map_err(|error| format!("could not restore the Lightroom import: {error}"))?;
         self.info_lightroom = None;
-        self.adopt_import(states, tree);
+        self.adopt_import(states, &step.tree);
+        let developed = developed_photos(&step.develop);
+        if !developed.is_empty() {
+            self.settings_changed(&developed);
+        }
         Ok(kept)
+    }
+
+    /// Measures, in the background, how close the develop settings just
+    /// imported to `photos` come to Lightroom's previews (#319); each
+    /// figure is stored with the photo's report, and the mean is reported
+    /// when all are done.
+    fn measure_delta_e(&mut self, photos: Vec<PhotoId>) {
+        let (Some(catalog), Some(index)) = (self.catalog_path(), self.index.as_ref()) else {
+            return;
+        };
+        let (catalog, store) = (catalog.to_path_buf(), index.thumbnails());
+        let mut photos = photos;
+        // Photos still queued from an earlier import are measured too.
+        if let Some(mut task) = self.lightroom_delta_e.take() {
+            task.shutdown();
+            let _ = task.try_measured();
+        }
+        photos.sort();
+        photos.dedup();
+        self.lightroom_delta_e = Some(DeltaETask::start(
+            catalog,
+            store,
+            photos,
+            Some(Arc::clone(&self.notify)),
+        ));
+    }
+
+    /// Shows the ΔE measured since the last drain in the Info panel, and the
+    /// mean once every photo is measured. Returns whether to update.
+    fn drain_delta_e(&mut self) -> bool {
+        let Some(task) = &self.lightroom_delta_e else {
+            return false;
+        };
+        let measured = task.try_measured();
+        let progress = task.progress();
+        if progress.busy {
+            if measured.is_empty() {
+                return false;
+            }
+            self.info_lightroom = None;
+            return true;
+        }
+        self.lightroom_delta_e = None;
+        self.info_lightroom = None;
+        let message = delta_e_message(&progress);
+        eprintln!("lightroom: {message}");
+        self.notice = Some(message);
+        true
+    }
+
+    /// The background ΔE measurement's progress, for `ui.inspect`.
+    pub fn lightroom_delta_e_progress(&self) -> Option<lightroom_import::DeltaEProgress> {
+        self.lightroom_delta_e.as_ref().map(DeltaETask::progress)
     }
 
     fn restore_backfill(
@@ -2297,6 +2400,9 @@ impl LibraryController {
         if let Some(mut task) = self.lightroom_thumbnails.take() {
             threads.extend(task.stop_threads());
         }
+        if let Some(mut task) = self.lightroom_delta_e.take() {
+            threads.extend(task.stop_threads());
+        }
         threads.extend(self.survey.stop_threads());
         if let Some(mut renderer) = self.renderer.take() {
             threads.extend(renderer.stop_threads());
@@ -2587,9 +2693,19 @@ impl LibraryController {
                     eprintln!("library: could not read the Lightroom links of {id}: {error}");
                     Vec::new()
                 });
+                let develop = catalog
+                    .lightroom_develop_report(id)
+                    .unwrap_or_else(|error| {
+                        eprintln!("library: could not read the Lightroom develop of {id}: {error}");
+                        None
+                    });
+                let measuring = self
+                    .lightroom_delta_e
+                    .as_ref()
+                    .is_some_and(|task| task.progress().busy);
                 lightroom_import::reference_link(&links).map(|link| {
                     let status = self.reference.status(catalog, id, &links);
-                    info::lightroom(link, status.as_ref())
+                    info::lightroom(link, status.as_ref(), develop.as_ref(), measuring)
                 })
             }
             Err(_) => None,
