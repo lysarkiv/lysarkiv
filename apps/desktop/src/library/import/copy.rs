@@ -625,6 +625,7 @@ impl LibraryController {
             return;
         };
         copy.eject = Some(Eject::Ejecting { name: name.clone() });
+        let card = name.clone();
         let sender = self.importing.sender.clone();
         let notify = Arc::clone(&self.notify);
         let spawned = thread::Builder::new()
@@ -642,7 +643,7 @@ impl LibraryController {
                 .and_then(|outcome| outcome.copy.as_mut())
         {
             copy.eject = Some(Eject::Kept {
-                name: String::new(),
+                name: card,
                 reason: error.to_string(),
             });
         }

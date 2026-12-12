@@ -2313,6 +2313,7 @@ mod tests {
                 videos: 3,
                 others: 2,
                 unreadable: 0,
+                sidecars: 4,
             }),
             "3 videos and 2 other files skipped"
         );
@@ -2321,6 +2322,7 @@ mod tests {
                 videos: 0,
                 others: 1,
                 unreadable: 1,
+                sidecars: 0,
             }),
             "1 other file skipped, 1 folder could not be read"
         );

@@ -37,9 +37,11 @@ pub struct Candidate {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
     pub videos: u64,
-    /// Neither a supported photo nor a video (sidecars, JPEGs, the
+    /// Neither a supported photo, a video nor a sidecar (JPEGs, the
     /// camera's own files).
     pub others: u64,
+    /// XMP sidecars: they go with their photo (Copy copies them).
+    pub sidecars: u64,
     /// Folders that could not be read.
     pub unreadable: u64,
 }
@@ -48,6 +50,16 @@ impl Skipped {
     fn count(&mut self, path: &Path) {
         if is_video(path) {
             self.videos += 1;
+        } else if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                crate::copy::SIDECAR_EXTENSIONS
+                    .iter()
+                    .any(|sidecar| extension.eq_ignore_ascii_case(sidecar))
+            })
+        {
+            self.sidecars += 1;
         } else {
             self.others += 1;
         }
@@ -238,6 +250,7 @@ mod tests {
             "DCIM/100CANON/IMG_0001.JPG",
             "DCIM/100CANON/MVI_0003.MOV",
             "DCIM/101CANON/IMG_0100.cr3",
+            "DCIM/101CANON/IMG_0100.XMP",
             "DCIM/101CANON/.hidden.CR2",
             "top.raf",
         ] {
@@ -270,6 +283,7 @@ mod tests {
             Skipped {
                 videos: 1,
                 others: 1,
+                sidecars: 1,
                 unreadable: 0
             }
         );

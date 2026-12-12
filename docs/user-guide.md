@@ -74,29 +74,79 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   *214 photos, 5.2 GB, 12 already in the catalog, 3 videos and 2 other
   files skipped*. Videos and other files are never imported.
 - A photo already in the catalog is dimmed, unchecked and marked
-  *Already in catalog*; it cannot be checked.
-- A photo you left unchecked when you added from this folder before
-  starts unchecked and is marked *Skipped before* (the line above counts
-  them as *left out before*); check it to add it now. What you leave out
-  stays out of the catalog, also when the folder is shown again from
-  FOLDERS, synchronised or its card is connected again; the status line
-  then says, for example, *12 photos left out by an earlier import*.
-  With **Include Subfolders** off, so do the photos in its subfolders
-  until you import them, unless a subfolder already has photos in the
-  catalog. Removing the folder from the catalog forgets what was left
-  out.
+  *Already in catalog* in Add; it cannot be checked.
+- In Add, a photo you left unchecked when you added from this folder
+  before starts unchecked and is marked *Skipped before* (the line above
+  counts them as *left out before*); check it to add it now. What you
+  leave out stays out of the catalog, also when the folder is shown
+  again from FOLDERS, synchronised or its card is connected again; the
+  status line then says, for example, *12 photos left out by an earlier
+  import*. With **Include Subfolders** off, so do the photos in its
+  subfolders until you import them, unless a subfolder already has
+  photos in the catalog. Removing the folder from the catalog forgets
+  what was left out.
 - **Add** catalogues the checked photos where they are: nothing is
   copied, moved or changed, and the source folder appears in
-  [FOLDERS](#folders). (**Copy**, which copies photos off a card first,
-  is not available yet.)
-- **Add N Photos** (or **Return**) imports and closes the sheet; **Cancel**
-  (or **Esc**) closes it without importing. The Library then shows
-  **CATALOG ▸ Previous Import**, filling in as the photos are read, and a
-  bar at the bottom shows the progress. **Cancel** on the bar stops the
-  import: the photos taken in so far stay. **Dismiss** hides the bar once
-  it has finished.
+  [FOLDERS](#folders).
+- **Copy** copies the checked photos into a folder first and catalogues
+  the copies; the card or folder you copy from is only read. Copy is
+  chosen for a memory card and Add for anything else; the sheet
+  remembers what you last used for each kind of source.
+- **Add N Photos** or **Copy N Photos** (or **Return**) imports and
+  closes the sheet; **Cancel** (or **Esc**) closes it without importing.
+  The Library then shows **CATALOG ▸ Previous Import**, filling in as the
+  photos are read, and a bar at the bottom shows the progress. **Cancel**
+  on the bar stops the import: the photos taken in so far stay.
+  **Dismiss** hides the bar once it has finished.
 - **Previous Import** always shows the last import's photos, also after
   the app is restarted.
+
+#### Copying from a card
+
+With **Copy**, the sheet shows where the copies go:
+
+- **Destination**: the folder the copies go into (**Choose…**);
+  `~/Pictures` at first, then the last one you used. It appears in
+  [FOLDERS](#folders) with the copies.
+- **Organise**: **By date** puts each photo in a folder of the day it
+  was taken, `{YYYY}/{YYYY}-{MM}-{DD}` (for example
+  `2026/2026-12-12`); edit the template to change it. **Into one
+  folder** puts them all in the folder you name (*Imported* at first).
+  **Keep the source's folders** copies the folders under the source as
+  they are.
+- **Rename**: **Original names**, or **Rename** with a template,
+  `{date}-{original}` at first. The extension is always kept. Organise
+  and Rename use the export's tokens; see
+  [File-name templates](#file-name-templates).
+- **Preview** shows where the first photo would go.
+- **Eject after import** (for a card, off each time) ejects the card
+  once every photo was copied and checked.
+
+The choices are remembered. Every copy is written to a hidden temporary
+file, read back and compared with the original (SHA-256) and only then
+given its name, so an unplugged card or a full disk never leaves a
+half-written photo behind. An existing file is never overwritten: a
+different file of the same name makes the copy *IMG_0001-1.CR3*, and a
+byte-identical one is kept and catalogued instead of copied again. A
+photo's XMP sidecar (*IMG_0001.xmp* or *IMG_0001.CR3.xmp*) is copied
+with it. The import first checks the destination has room for all the
+photos.
+
+A photo is marked *Already imported* and starts unchecked when the
+catalog holds a photo with the same file name and size, taken at the
+same time and with the same content where both are known; you can still
+check it. Copied photos renamed by a template are not recognised this
+way, but copying one again finds the identical file and adds nothing.
+
+**Cancel** on the bar stops after the photo being copied: the photos
+already copied and checked stay catalogued, and nothing half-copied is
+left. When it ends the bar says what happened, for example *Copied 212
+photos from EOS_DIGITAL to ~/Pictures, 2 failed: IMG_0040.CR3 (…)*.
+Photos that failed are not catalogued, and the card is not ejected.
+
+When a card is put in while the sheet is closed, the bar at the bottom
+offers it: *EOS_DIGITAL connected* with **Import…** and **Dismiss**.
+Nothing opens by itself.
 
 ## Library
 
