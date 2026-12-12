@@ -297,6 +297,10 @@ pub struct Layout {
     pub theme: Theme,
     /// Settings ▸ Appearance ▸ Larger Text (#264).
     pub larger_text: bool,
+    /// Settings ▸ At Launch (#315): show the Import sheet instead of
+    /// reopening where the last session left off. #171's Settings window
+    /// is to move it to the app-wide preferences.
+    pub launch_import: bool,
 }
 
 /// The layout file's version: files without a `layout=` line predate the
@@ -359,12 +363,19 @@ impl Layout {
         catalog.with_file_name(name)
     }
 
+    /// The layout kept next to `catalog`, or the default.
+    pub fn read(catalog: &Path) -> Self {
+        std::fs::read_to_string(Self::path_for(catalog))
+            .map_or_else(|_| Self::default(), |text| Self::parse(&text))
+    }
+
     /// `view=panels`, `view.hidden=panels`, `view.side_width=px`,
     /// `view.filmstrip_height=px`, `develop.collapsed=headings`,
-    /// `develop.expanded=headings`, `appearance=theme` and
-    /// `appearance.text=larger` lines; anything else keeps the defaults
-    /// (every panel shown at its default size, every heading but
-    /// [`COLLAPSED_BY_DEFAULT`] expanded, Graphite, the default text size).
+    /// `develop.expanded=headings`, `appearance=theme`,
+    /// `appearance.text=larger` and `launch=import` lines; anything else
+    /// keeps the defaults (every panel shown at its default size, every
+    /// heading but [`COLLAPSED_BY_DEFAULT`] expanded, Graphite, the default
+    /// text size, reopening where the last session left off).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         let mut version = 1;
@@ -375,6 +386,10 @@ impl Layout {
             }
             if key.trim() == "appearance.text" {
                 layout.larger_text = value.trim() == "larger";
+                continue;
+            }
+            if key.trim() == "launch" {
+                layout.launch_import = value.trim() == "import";
                 continue;
             }
             if key.trim() == "layout" {
@@ -508,6 +523,9 @@ impl Layout {
         }
         if self.larger_text {
             text.push_str("appearance.text=larger\n");
+        }
+        if self.launch_import {
+            text.push_str("launch=import\n");
         }
         text
     }
@@ -691,6 +709,14 @@ impl Controller {
     }
 }
 
+/// Settings ▸ At Launch's check marks (#315).
+fn show_launch(app: &AppWindow, import: bool) {
+    let state = app.global::<LayoutState>();
+    state.set_launch_import(import);
+    state.set_reopen_checked(!import);
+    state.set_import_checked(import);
+}
+
 /// Applies the current view's panels: call after every view change.
 pub fn sync(app: &AppWindow) {
     app.global::<LayoutState>().invoke_sync();
@@ -737,10 +763,7 @@ pub fn install(
     theme_changed: impl Fn() + 'static,
 ) -> LayoutHandle {
     let path = catalog.map(Layout::path_for);
-    let layout = path
-        .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .map_or_else(Layout::default, |text| Layout::parse(&text));
+    let layout = catalog.map_or_else(Layout::default, Layout::read);
     let collapsed = Rc::new(VecModel::default());
     app.global::<LayoutState>()
         .set_collapsed(Rc::clone(&collapsed).into());
@@ -754,6 +777,7 @@ pub fn install(
     controller.borrow().apply(app);
     appearance::apply(app, controller.borrow().layout.theme);
     appearance::apply_text_size(app, controller.borrow().layout.larger_text);
+    show_launch(app, controller.borrow().layout.launch_import);
     theme_changed();
 
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
@@ -817,6 +841,37 @@ pub fn install(
             appearance::apply_text_size(&app, larger);
             if handler.layout.larger_text != larger {
                 handler.layout.larger_text = larger;
+                handler.save();
+            }
+            Ok(())
+        },
+    );
+
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "app.at_launch",
+            "At Launch",
+            "What the app shows when it opens without a photo or folder: reopen (the default) \
+             where the last session left off (the view, source, filter, selection and grid \
+             scroll), or import (the Import Photos sheet). Remembered with the panels.",
+        )
+        .menu("Settings > At Launch")
+        .param(ParamSpec::required(
+            "open",
+            ParamKind::choice(&["reopen", "import"]),
+            "reopen or import.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let import = params.text("open") == Some("import");
+            show_launch(&app, import);
+            let mut handler = handler.borrow_mut();
+            if handler.layout.launch_import != import {
+                handler.layout.launch_import = import;
                 handler.save();
             }
             Ok(())

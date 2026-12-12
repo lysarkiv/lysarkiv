@@ -573,6 +573,29 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // What a launch without a photo or folder shows (#315). #171's
+            // Settings window is to take it over.
+            Menu {
+                title: "At Launch";
+                MenuItem {
+                    title: "Reopen Where I Left Off";
+                    checkable: true;
+                    checked <=> LayoutState.reopen-checked;
+                    activated => {
+                        Commands.run("app.at_launch", "{\"open\":\"reopen\"}");
+                        LayoutState.reopen-checked = !LayoutState.launch-import;
+                    }
+                }
+                MenuItem {
+                    title: "Show the Import Sheet";
+                    checkable: true;
+                    checked <=> LayoutState.import-checked;
+                    activated => {
+                        Commands.run("app.at_launch", "{\"open\":\"import\"}");
+                        LayoutState.import-checked = LayoutState.launch-import;
+                    }
+                }
+            }
         }
         Menu {
             title: "View";

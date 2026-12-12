@@ -41,6 +41,7 @@ pub mod picker;
 mod previews;
 pub mod reference;
 pub mod relink;
+pub mod resume;
 pub mod sequence;
 pub mod settings;
 mod smart;
@@ -402,6 +403,9 @@ pub struct LibraryController {
     /// Thumbnails from Lightroom's previews for photos imported while
     /// their volume was not connected (#227 step 5).
     lightroom_thumbnails: Option<LightroomThumbnails>,
+    /// The photo the last session had at the top of the grid (#315), until
+    /// the grid has its size to scroll to it.
+    resume_top: Option<PhotoId>,
 }
 
 impl LibraryController {
@@ -574,6 +578,7 @@ impl LibraryController {
             offline,
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
+            resume_top: None,
         };
         controller.offline_view_init(app);
         controller.load_collections();
@@ -1445,6 +1450,7 @@ impl LibraryController {
         if (scroll - self.scroll).abs() > 0.25 {
             self.scroll = scroll;
         }
+        self.scroll_to_resumed_top();
         self.update_ui();
     }
 
@@ -3237,14 +3243,12 @@ impl LibraryController {
             return format!("The Library is unavailable: {error}");
         }
         match (&self.source, &self.status) {
-            (None, _) => {
-                "Choose a source in the sidebar, or open a folder of RAW photos".to_owned()
-            }
+            (None, _) => "Choose a source in the sidebar, or import photos".to_owned(),
             (Some(Source::Folder(_)), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
                 "No RAW photos in this folder".to_owned()
             }
             (Some(Source::All), _) if self.rows.is_empty() => {
-                "The catalog has no photos yet: open a folder of RAW photos".to_owned()
+                "The catalog has no photos yet: import some to start".to_owned()
             }
             (Some(Source::Collection(id)), _) if self.rows.is_empty() => {
                 match self.collection(*id).map(|collection| collection.kind) {
