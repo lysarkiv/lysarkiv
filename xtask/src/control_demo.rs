@@ -9041,7 +9041,7 @@ fn import(
     })?;
     let sheet = &library["import"]["sheet"];
     check(
-        sheet["catalogued"] == count - 1 && sheet["checked"] == 0 && sheet["skipped_before"] == 1,
+        sheet["catalogued"] == count - 1 && sheet["checked"] == 0 && sheet["left_out_before"] == 1,
         "the photos already added are dimmed and the one left out is unchecked",
     )?;
     client.screenshot("import-3-again")?;

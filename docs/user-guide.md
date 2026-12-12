@@ -76,8 +76,8 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
 - A photo already in the catalog is dimmed, unchecked and marked
   *Already in catalog* in Add; it cannot be checked.
 - In Add, a photo you left unchecked when you added from this folder
-  before starts unchecked and is marked *Skipped before* (the line above
-  counts them as *left out before*); check it to add it now. What you
+  before starts unchecked and is marked *Left out before* (the line above
+  counts them too); check it to add it now. What you
   leave out stays out of the catalog, also when the folder is shown
   again from FOLDERS, synchronised or its card is connected again; the
   status line then says, for example, *12 photos left out by an earlier

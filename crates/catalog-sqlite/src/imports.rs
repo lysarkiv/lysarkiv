@@ -321,7 +321,7 @@ impl Library {
     }
 
     /// Of `paths` (canonical files), those an earlier Add import left
-    /// out: Import's "Skipped before".
+    /// out: Import's "Left out before".
     pub fn import_excluded(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>, CatalogError> {
         let mut found = HashSet::new();
         if paths.is_empty() || !any_excluded(&self.connection)? {

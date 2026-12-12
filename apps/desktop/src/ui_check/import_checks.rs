@@ -312,9 +312,9 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     let report = library.borrow().inspect_import();
     assert_eq!(report["sheet"]["catalogued"], 2, "{report:#}");
     assert_eq!(report["sheet"]["checked"], 0);
-    assert_eq!(report["sheet"]["skipped_before"], 1);
+    assert_eq!(report["sheet"]["left_out_before"], 1);
     let pentax = candidate(&report, "pentax-k10d-iso100.pef");
-    assert_eq!(pentax["skipped_before"], true);
+    assert_eq!(pentax["left_out_before"], true);
     assert_eq!(pentax["checked"], false);
     let gfx = candidate(&report, "fujifilm-gfx-50r-iso100-compressed.raf");
     assert_eq!(gfx["catalogued"], true);

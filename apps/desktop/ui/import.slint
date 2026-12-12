@@ -421,7 +421,10 @@ export component ImportSheet inherits Rectangle {
                         width: Metrics.import-from-width;
                         spacing: Metrics.space-xs;
                         alignment: start;
-                        Heading { text: "FROM"; }
+                        // With only recent sources, RECENT heads the list alone.
+                        if ImportState.sources.length == 0 || !ImportState.sources[0].first-recent: Heading {
+                            text: "FROM";
+                        }
                         for source[index] in ImportState.sources: VerticalLayout {
                             spacing: Metrics.space-xs;
                             if source.first-recent: Heading {

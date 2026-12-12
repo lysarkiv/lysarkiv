@@ -5215,7 +5215,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `library.folder.add`) lifts them at and under it
   (`Library::include_left_out`). Remove from Catalog of a folder or
   volume deletes the rows under its catalogued folders, undoably.
-  `import_excluded` is the sheet's *Skipped before*: such a photo starts
+  `import_excluded` is the sheet's *Left out before*: such a photo starts
   unchecked.
 - **Listing.** `library_index::list_candidates` walks the source (with or
   without subfolders) on its own thread, in batches, with the same RAW
@@ -5347,9 +5347,9 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `.offer` (`action` import or dismiss).
   `ui.inspect`'s `library.import` has `sheet` (source, resolved path,
   subfolders, mode, listing and `listed_ms`, `sources`, counts (with
-  `skipped_before`), `skipped`, `summary`, `days` and every candidate
+  `left_out_before`), `skipped`, `summary`, `days` and every candidate
   with `index`, `name`, `path`, `bytes`, `checked`, `catalogued`,
-  `skipped_before`, `twins`, `duplicate`, `note`, `read`, `thumbnail`,
+  `left_out_before`, `twins`, `duplicate`, `note`, `read`, `thumbnail`,
   `time`; and Copy's `copy` block: destination, organise, rename,
   `example`, `problem`; `card`, `eject`, `duplicates`), `running` and
   `last` (with `copy`: processed, copied, existing, failed, sidecars,

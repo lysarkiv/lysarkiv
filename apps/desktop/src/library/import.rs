@@ -156,7 +156,7 @@ struct Entry {
     /// Already in the catalog: Add leaves it be.
     catalogued: bool,
     /// An earlier Add left it unchecked: Add starts it unchecked again.
-    skipped_before: bool,
+    left_out_before: bool,
     /// Catalogued photos with its name and size (Copy's duplicate rule).
     twins: Vec<ImportTwin>,
     /// Its head-and-tail fingerprint, read when it has twins.
@@ -192,7 +192,7 @@ impl Entry {
 
     fn is_checked(&self, mode: ImportMode) -> bool {
         match mode {
-            ImportMode::Add => !self.catalogued && self.choice.unwrap_or(!self.skipped_before),
+            ImportMode::Add => !self.catalogued && self.choice.unwrap_or(!self.left_out_before),
             ImportMode::Copy => self.choice.unwrap_or(!self.suspect()),
         }
     }
@@ -201,7 +201,7 @@ impl Entry {
     fn note(&self, mode: ImportMode) -> &'static str {
         match mode {
             ImportMode::Add if self.catalogued => "Already in catalog",
-            ImportMode::Add if self.skipped_before => "Skipped before",
+            ImportMode::Add if self.left_out_before => "Left out before",
             ImportMode::Copy if self.duplicate == Some(true) => "Already imported",
             ImportMode::Copy if self.suspect() => "Checking…",
             _ => "",
@@ -379,7 +379,7 @@ enum Message {
 struct Listed {
     candidate: Candidate,
     catalogued: bool,
-    skipped_before: bool,
+    left_out_before: bool,
     twins: Vec<ImportTwin>,
 }
 
@@ -1077,7 +1077,7 @@ impl LibraryController {
                     for Listed {
                         candidate,
                         catalogued,
-                        skipped_before,
+                        left_out_before,
                         twins,
                     } in found
                     {
@@ -1090,7 +1090,7 @@ impl LibraryController {
                             camera: None,
                             choice: None,
                             catalogued,
-                            skipped_before,
+                            left_out_before,
                             twins,
                             fingerprint: None,
                             duplicate: None,
@@ -1982,7 +1982,7 @@ impl LibraryController {
                         "bytes": entry.size,
                         "checked": entry.is_checked(sheet.mode),
                         "catalogued": entry.catalogued,
-                        "skipped_before": entry.skipped_before,
+                        "left_out_before": entry.left_out_before,
                         "twins": entry.twins.len(),
                         "duplicate": entry.duplicate,
                         "note": entry.note(sheet.mode),
@@ -2025,7 +2025,7 @@ impl LibraryController {
                 "checked": checked.len(),
                 "checked_bytes": checked.iter().map(|entry| entry.size).sum::<u64>(),
                 "catalogued": sheet.entries.iter().filter(|entry| entry.catalogued).count(),
-                "skipped_before": sheet.entries.iter().filter(|entry| entry.skipped_before && !entry.catalogued).count(),
+                "left_out_before": sheet.entries.iter().filter(|entry| entry.left_out_before && !entry.catalogued).count(),
                 "read": sheet.entries.iter().filter(|entry| entry.read).count(),
                 "thumbnails": sheet.entries.iter().filter(|entry| entry.thumbnail.is_some()).count(),
                 "skipped": {
@@ -2179,7 +2179,7 @@ fn list_on_thread(
                 let known = catalogued.contains(&candidate.path);
                 Listed {
                     catalogued: known,
-                    skipped_before: excluded.contains(&candidate.path),
+                    left_out_before: excluded.contains(&candidate.path),
                     // A photo's own catalogue entry is not a twin.
                     twins: if known {
                         Vec::new()
@@ -2254,7 +2254,7 @@ fn import_summary(sheet: &Sheet) -> String {
     let before = sheet
         .entries
         .iter()
-        .filter(|entry| entry.skipped_before && !entry.catalogued)
+        .filter(|entry| entry.left_out_before && !entry.catalogued)
         .count();
     if sheet.mode == ImportMode::Add && before > 0 {
         parts.push(format!("{} left out before", group_digits(before)));
