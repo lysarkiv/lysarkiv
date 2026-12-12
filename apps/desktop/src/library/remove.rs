@@ -3,7 +3,7 @@
 //!
 //! Remove from Catalog is the folder removal's (#227 step 4) on the chosen
 //! photos. Move to Trash moves each photo's files to the Trash
-//! ([`library_index::trash_photo`]: the original, its XMP sidecars and the
+//! ([`library_index::trash_photos`]: the original, its XMP sidecars and the
 //! JPEG of a RAW+JPEG pair), then removes from the catalog only the photos
 //! whose original moved. Nothing is ever deleted: a file the Trash refuses
 //! (a volume without one, read-only media) stays where it is, and the
@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use catalog_sqlite::{Availability, Flag, PhotoId, RemovalSummary, RemovedPhotos};
-use library_index::{NoTrash, PhotoFiles, Trash, Trashed, photo_files, put_back, trash_photo};
+use library_index::{NoTrash, PhotoFiles, Trash, Trashed, photo_files, put_back, trash_photos};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
@@ -508,10 +508,13 @@ impl LibraryController {
     /// files are put back.
     fn trash_and_remove(&mut self, targets: &[Target]) -> Result<TrashRun, String> {
         let trash = Arc::clone(&self.removing.trash);
-        let paths: Vec<PathBuf> = targets.iter().map(|target| target.path.clone()).collect();
+        let photos: Vec<(PathBuf, Option<u64>)> = targets
+            .iter()
+            .map(|target| (target.path.clone(), target.byte_size))
+            .collect();
         let mut run = TrashRun::default();
-        for (target, files) in targets.iter().zip(photo_files(&paths)) {
-            match trash_photo(trash.as_ref(), &files, target.byte_size) {
+        for (target, result) in targets.iter().zip(trash_photos(trash.as_ref(), &photos)) {
+            match result {
                 Ok(photo) => {
                     run.left.extend(photo.left);
                     run.moved.push(MovedPhoto {

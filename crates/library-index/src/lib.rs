@@ -4,7 +4,7 @@
 //! catalog (`catalog-sqlite`) on background threads.
 //!
 //! Originals are only ever opened for reading, with one exception: Move to
-//! Trash ([`trash_photo`], #316) moves a photo's files to the Trash at the
+//! Trash ([`trash_photos`], #316) moves a photo's files to the Trash at the
 //! user's request, and its undo moves them back. Nothing deletes them.
 //! Thumbnails live in a cache
 //! directory chosen by the caller (normally the app's cache dir), never next
@@ -76,6 +76,6 @@ pub use thumbnail::{
     ThumbnailStore, encode_preview, make_thumbnail, orient,
 };
 pub use trash::{
-    FolderTrash, NoTrash, PAIRED_JPEG_EXTENSIONS, PhotoFiles, Trash, Trashed, TrashedPhoto,
-    no_trash, photo_files, put_back, trash_photo,
+    FileStamp, FolderTrash, NoTrash, PAIRED_JPEG_EXTENSIONS, PhotoFiles, Trash, Trashed,
+    TrashedPhoto, no_trash, photo_files, put_back, trash_photos,
 };

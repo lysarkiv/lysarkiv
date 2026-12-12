@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use crate::copy::{place, sidecars};
 use crate::discover::is_supported;
@@ -238,6 +239,52 @@ pub struct Trashed {
     pub original: PathBuf,
     /// Where the Trash put it.
     pub trashed: PathBuf,
+    /// The file as it went into the Trash, so that only it comes back:
+    /// the Trash reuses free names, and camera file names repeat. `None`
+    /// when it could not be looked at; it then stays in the Trash.
+    pub stamp: Option<FileStamp>,
+}
+
+impl Trashed {
+    /// The file `original` that the Trash moved to `trashed`, as it is
+    /// there now.
+    pub fn record(original: PathBuf, trashed: PathBuf) -> Self {
+        let stamp = fs::symlink_metadata(&trashed)
+            .ok()
+            .map(|metadata| FileStamp::of(&metadata));
+        Self {
+            original,
+            trashed,
+            stamp,
+        }
+    }
+}
+
+/// What tells one file from another of the same name: its size,
+/// modification time and (on Unix) device and inode, none of which a move
+/// within a volume changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    inode: Option<(u64, u64)>,
+}
+
+impl FileStamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            Some((metadata.dev(), metadata.ino()))
+        };
+        #[cfg(not(unix))]
+        let inode = None;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            inode,
+        }
+    }
 }
 
 /// A photo moved to the Trash: its original first, then its companions.
@@ -250,56 +297,80 @@ pub struct TrashedPhoto {
     pub left: Vec<(PathBuf, String)>,
 }
 
-/// Moves `files` to `trash`: the original first and, only once it has
-/// gone, its companions. `byte_size`, the size the catalog knows, must
-/// still be the original's; a file that changed since it was catalogued
-/// (or is no longer a plain file) is left alone, with an
-/// `ErrorKind::InvalidData` error. On an error nothing has moved.
-pub fn trash_photo(
+/// Moves each of `photos` (an original and the size the catalog knows) to
+/// `trash`, with its companions; one result per photo, in order.
+///
+/// Every original goes first; a file that changed since it was catalogued
+/// (another size, or no longer a plain file) is left alone, with an
+/// `ErrorKind::InvalidData` error, and on any error nothing of that photo
+/// moves. Only then are the companions of the originals that moved found
+/// ([`photo_files`], reading the folders again) and moved, so a sidecar or
+/// JPEG shared by a photo of the same stem that stayed (refused, changed,
+/// offline) stays with it.
+pub fn trash_photos(
     trash: &dyn Trash,
-    files: &PhotoFiles,
+    photos: &[(PathBuf, Option<u64>)],
+) -> Vec<io::Result<TrashedPhoto>> {
+    let mut results: Vec<io::Result<TrashedPhoto>> = photos
+        .iter()
+        .map(|(original, byte_size)| {
+            trash_original(trash, original, *byte_size).map(|trashed| TrashedPhoto {
+                moved: vec![trashed],
+                left: Vec::new(),
+            })
+        })
+        .collect();
+    let gone: Vec<PathBuf> = photos
+        .iter()
+        .zip(&results)
+        .filter(|(_, result)| result.is_ok())
+        .map(|((original, _), _)| original.clone())
+        .collect();
+    let mut files = photo_files(&gone).into_iter();
+    for photo in results.iter_mut().filter_map(|result| result.as_mut().ok()) {
+        let Some(files) = files.next() else {
+            break;
+        };
+        for companion in files.companions {
+            match trash.trash(&companion) {
+                Ok(trashed) => photo.moved.push(Trashed::record(companion, trashed)),
+                Err(error) => photo.left.push((companion, error.to_string())),
+            }
+        }
+    }
+    results
+}
+
+fn trash_original(
+    trash: &dyn Trash,
+    original: &Path,
     byte_size: Option<u64>,
-) -> io::Result<TrashedPhoto> {
-    let metadata = fs::symlink_metadata(&files.original)?;
+) -> io::Result<Trashed> {
+    let metadata = fs::symlink_metadata(original)?;
     if !metadata.is_file() || byte_size.is_some_and(|size| size != metadata.len()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the file changed since it was catalogued",
         ));
     }
-    let trashed = trash.trash(&files.original)?;
-    let mut photo = TrashedPhoto {
-        moved: vec![Trashed {
-            original: files.original.clone(),
-            trashed,
-        }],
-        left: Vec::new(),
-    };
-    for companion in &files.companions {
-        match trash.trash(companion) {
-            Ok(trashed) => photo.moved.push(Trashed {
-                original: companion.clone(),
-                trashed,
-            }),
-            Err(error) => photo.left.push((companion.clone(), error.to_string())),
-        }
-    }
-    Ok(photo)
+    let trashed = trash.trash(original)?;
+    Ok(Trashed::record(original.to_path_buf(), trashed))
 }
 
-/// Moves a trashed file back to where it was, if it is still in the Trash
-/// and nothing has taken its name or removed its folder; otherwise it
-/// stays in the Trash and the error says why (`NotFound` for a file no
-/// longer in the Trash, `AlreadyExists` for a name taken).
+/// Moves a trashed file back to where it was, if that same file is still
+/// in the Trash and nothing has taken its name or removed its folder;
+/// otherwise it stays in the Trash and the error says why (`NotFound` for
+/// a file no longer in the Trash, or another file in its place there;
+/// `AlreadyExists` for a name taken).
 pub fn put_back(file: &Trashed) -> io::Result<()> {
+    let gone = || io::Error::new(io::ErrorKind::NotFound, "no longer in the Trash");
     match fs::symlink_metadata(&file.trashed) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "no longer in the Trash",
-            ));
+        Ok(metadata) => {
+            if file.stamp.as_ref() != Some(&FileStamp::of(&metadata)) {
+                return Err(gone());
+            }
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(gone()),
         Err(error) => return Err(error),
     }
     if let Some(folder) = file.original.parent()
@@ -351,6 +422,16 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn trash_one(
+        trash: &dyn Trash,
+        original: &Path,
+        byte_size: Option<u64>,
+    ) -> io::Result<TrashedPhoto> {
+        trash_photos(trash, &[(original.to_path_buf(), byte_size)])
+            .pop()
+            .expect("one result")
     }
 
     fn names(paths: &[PathBuf]) -> Vec<String> {
@@ -406,8 +487,7 @@ mod tests {
         let jpg = temp.file("shoot/A.JPG", "jpeg");
         // Something of the same name already in the Trash.
         temp.file("Trash/A.RAF", "older");
-        let files = photo_files(std::slice::from_ref(&raf));
-        let photo = trash_photo(&trash, &files[0], Some(3)).expect("trash");
+        let photo = trash_one(&trash, &raf, Some(3)).expect("trash");
         assert!(photo.left.is_empty());
         assert_eq!(photo.moved.len(), 2);
         assert_eq!(photo.moved[0].original, raf);
@@ -437,11 +517,10 @@ mod tests {
         trash.refuse_below(&share);
         let raf = temp.file("share/A.RAF", "raw");
         temp.file("share/A.xmp", "xmp");
-        let files = photo_files(std::slice::from_ref(&raf));
-        let error = trash_photo(&trash, &files[0], None).expect_err("refused");
+        let error = trash_one(&trash, &raf, None).expect_err("refused");
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert!(raf.exists() && share.join("A.xmp").exists());
-        let error = trash_photo(&NoTrash, &files[0], None).expect_err("refused");
+        let error = trash_one(&NoTrash, &raf, None).expect_err("refused");
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert!(raf.exists());
     }
@@ -451,29 +530,75 @@ mod tests {
         let temp = Temp::new("changed");
         let trash = FolderTrash::new(temp.0.join("Trash")).expect("trash");
         let raf = temp.file("shoot/A.RAF", "raw, rewritten");
-        let files = photo_files(std::slice::from_ref(&raf));
-        let error = trash_photo(&trash, &files[0], Some(3)).expect_err("changed");
+        let error = trash_one(&trash, &raf, Some(3)).expect_err("changed");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(raf.exists());
         let gone = temp.0.join("shoot/B.RAF");
-        let files = photo_files(std::slice::from_ref(&gone));
-        let error = trash_photo(&trash, &files[0], None).expect_err("gone");
+        let error = trash_one(&trash, &gone, None).expect_err("gone");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// A Trash that refuses sidecars, as a volume might refuse one file.
+    struct RefusesSidecars(FolderTrash);
+
+    impl Trash for RefusesSidecars {
+        fn trash(&self, path: &Path) -> io::Result<PathBuf> {
+            if path.extension().is_some_and(|extension| extension == "xmp") {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "refused"))
+            } else {
+                self.0.trash(path)
+            }
+        }
     }
 
     #[test]
     fn a_companion_left_behind_is_reported() {
         let temp = Temp::new("left");
-        let trash = FolderTrash::new(temp.0.join("Trash")).expect("trash");
+        let trash = RefusesSidecars(FolderTrash::new(temp.0.join("Trash")).expect("trash"));
         let raf = temp.file("shoot/A.RAF", "raw");
         let xmp = temp.file("shoot/A.xmp", "xmp");
-        let files = photo_files(std::slice::from_ref(&raf));
-        // The sidecar is removed by someone else before its turn.
-        fs::remove_file(&xmp).expect("remove");
-        let photo = trash_photo(&trash, &files[0], None).expect("trash");
+        let photo = trash_one(&trash, &raf, None).expect("trash");
         assert_eq!(photo.moved.len(), 1);
         assert_eq!(photo.left.len(), 1);
         assert_eq!(photo.left[0].0, xmp);
+        assert!(xmp.exists() && !raf.exists());
+    }
+
+    #[test]
+    fn a_shared_companion_stays_with_a_photo_that_could_not_move() {
+        let temp = Temp::new("shared-left");
+        let trash = FolderTrash::new(temp.0.join("Trash")).expect("trash");
+        let raf = temp.file("shoot/IMG_1.RAF", "raw");
+        // Rewritten since it was catalogued (3 bytes then).
+        let dng = temp.file("shoot/IMG_1.DNG", "raw, rewritten");
+        let jpg = temp.file("shoot/IMG_1.JPG", "jpeg");
+        let xmp = temp.file("shoot/IMG_1.xmp", "xmp");
+        let own = temp.file("shoot/IMG_1.RAF.xmp", "xmp");
+        let results = trash_photos(&trash, &[(raf.clone(), Some(3)), (dng.clone(), Some(3))]);
+        let moved = results[0].as_ref().expect("the RAF moves");
+        assert_eq!(
+            moved
+                .moved
+                .iter()
+                .map(|file| file.original.clone())
+                .collect::<Vec<_>>(),
+            [raf.clone(), own.clone()]
+        );
+        assert_eq!(
+            results[1].as_ref().expect_err("the DNG changed").kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(dng.exists() && jpg.exists() && xmp.exists());
+        assert!(!raf.exists() && !own.exists());
+        // Both moving: the shared ones go once, with the first.
+        let trash = FolderTrash::new(temp.0.join("Trash 2")).expect("trash");
+        let raw = temp.file("shoot/IMG_2.RAF", "raw");
+        let other = temp.file("shoot/IMG_2.DNG", "raw");
+        temp.file("shoot/IMG_2.JPG", "jpeg");
+        temp.file("shoot/IMG_2.xmp", "xmp");
+        let results = trash_photos(&trash, &[(raw, Some(3)), (other, Some(3))]);
+        assert_eq!(results[0].as_ref().expect("first").moved.len(), 3);
+        assert_eq!(results[1].as_ref().expect("second").moved.len(), 1);
     }
 
     #[test]
@@ -481,10 +606,7 @@ mod tests {
         let temp = Temp::new("back");
         let trash = FolderTrash::new(temp.0.join("Trash")).expect("trash");
         let raf = temp.file("shoot/A.RAF", "raw");
-        let moved = Trashed {
-            original: raf.clone(),
-            trashed: trash.trash(&raf).expect("trash"),
-        };
+        let moved = Trashed::record(raf.clone(), trash.trash(&raf).expect("trash"));
         temp.file("shoot/A.RAF", "newcomer");
         let error = put_back(&moved).expect_err("taken");
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
@@ -495,5 +617,13 @@ mod tests {
         let error = put_back(&moved).expect_err("gone");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_to_string(&raf).unwrap(), "newcomer");
+        // Another file of that name trashed since: it stays in the Trash.
+        fs::remove_file(&raf).expect("clear the name");
+        let other = temp.file("card/A.RAF", "another photo");
+        assert_eq!(trash.trash(&other).expect("trash"), moved.trashed);
+        let error = put_back(&moved).expect_err("another file");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!raf.exists());
+        assert_eq!(fs::read_to_string(&moved.trashed).unwrap(), "another photo");
     }
 }
