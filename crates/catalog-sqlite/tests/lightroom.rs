@@ -942,6 +942,16 @@ fn develop_settings_import_as_one_step_with_their_report() {
             .expect("photos"),
         std::slice::from_ref(&fresh_id)
     );
+    assert_eq!(
+        library
+            .lightroom_develop_delta_e(outcome.import)
+            .expect("mean"),
+        catalog_sqlite::DevelopDeltaE {
+            photos: 1,
+            measured: 1,
+            mean: Some(3.25)
+        }
+    );
 
     // Undone and redone with the import, as one step.
     library

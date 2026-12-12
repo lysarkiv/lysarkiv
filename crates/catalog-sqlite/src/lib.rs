@@ -90,9 +90,10 @@ pub use library::{
     Storage,
 };
 pub use lightroom::{
-    BackfillCatalog, BackfillPhoto, DEVELOP_IMPORT_LABEL, DevelopImport, DevelopReport,
-    ImportChange, ImportDecision, ImportId, ImportOutcome, ImportState, LightroomImage,
-    LightroomImport, LightroomImportRecord, LightroomLink, LightroomPhoto, LinkedPath, PhotoState,
+    BackfillCatalog, BackfillPhoto, DEVELOP_IMPORT_LABEL, DevelopDeltaE, DevelopImport,
+    DevelopReport, ImportChange, ImportDecision, ImportId, ImportOutcome, ImportState,
+    LightroomImage, LightroomImport, LightroomImportRecord, LightroomLink, LightroomPhoto,
+    LinkedPath, PhotoState,
 };
 pub use lightroom_roots::{ImportRoot, LightroomThumbnailWork};
 pub use lightroom_tree::{

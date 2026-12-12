@@ -7,13 +7,22 @@
 //! that size, so the app measures in the background after an import and
 //! stores the figure with the photo's develop report.
 
-use std::path::Path;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use catalog_sqlite::{CatalogError, EditCatalog, Library, PhotoId};
 use develop_settings::DevelopSettings;
 use image::RgbImage;
 use image::imageops::FilterType;
-use library_index::{DevelopedSource, RenderPriority, ThumbnailStore, render_developed_at};
+use library_index::{
+    BACKGROUND_WORKERS, DevelopedSource, Notify, RenderPriority, ThumbnailStore,
+    render_developed_at,
+};
 use render_core::RenderControl;
 
 use crate::reference::ensure_reference;
@@ -101,6 +110,167 @@ pub fn measure_develop_delta_e(
     };
     library.set_lightroom_develop_delta_e(photo, report.import, measured.mean)?;
     Ok(Ok(measured))
+}
+
+/// The background measurement's progress, for the status and `ui.inspect`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeltaEProgress {
+    pub busy: bool,
+    /// Photos still to measure.
+    pub queued: usize,
+    pub measured: u64,
+    /// Photos that could not be measured (no reference, original offline…).
+    pub unmeasured: u64,
+    /// The sum of the measured photos' mean ΔE.
+    pub sum: f64,
+    pub elapsed_ms: u64,
+    pub last_error: Option<String>,
+}
+
+impl DeltaEProgress {
+    /// The mean ΔE over the photos measured so far.
+    pub fn mean(&self) -> Option<f64> {
+        (self.measured > 0).then(|| self.sum / self.measured as f64)
+    }
+}
+
+/// Measures the ΔE of the photos an import brought develop settings to, one
+/// at a time on a thread of its own with its own catalog connections, and
+/// stores each with the photo's report. Dropping it cancels the render in
+/// progress and waits for the thread.
+pub struct DeltaETask {
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<DeltaEProgress>>,
+    measured: Receiver<PhotoId>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DeltaETask {
+    /// Starts measuring `photos` in the catalog at `catalog`. `notify` is
+    /// called after each photo ([`Self::try_measured`]) and at the end.
+    pub fn start(
+        catalog: PathBuf,
+        store: ThumbnailStore,
+        photos: Vec<PhotoId>,
+        notify: Option<Notify>,
+    ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(DeltaEProgress {
+            busy: !photos.is_empty(),
+            queued: photos.len(),
+            ..DeltaEProgress::default()
+        }));
+        let (sender, measured) = mpsc::channel();
+        let thread = {
+            let (cancel, progress) = (Arc::clone(&cancel), Arc::clone(&progress));
+            thread::Builder::new()
+                .name("lightroom-delta-e".to_owned())
+                .spawn(move || {
+                    let update = |change: &dyn Fn(&mut DeltaEProgress)| {
+                        change(&mut progress.lock().unwrap_or_else(|p| p.into_inner()));
+                    };
+                    let wake = || {
+                        if let Some(notify) = &notify {
+                            notify();
+                        }
+                    };
+                    let started = Instant::now();
+                    let opened = Library::open(&catalog)
+                        .and_then(|library| Ok((library, EditCatalog::open(&catalog)?)));
+                    let (mut library, edits) = match opened {
+                        Ok(opened) => opened,
+                        Err(error) => {
+                            update(&|progress| {
+                                progress.busy = false;
+                                progress.unmeasured += progress.queued as u64;
+                                progress.queued = 0;
+                                progress.last_error = Some(error.to_string());
+                            });
+                            wake();
+                            return;
+                        }
+                    };
+                    let control = RenderControl {
+                        workers: NonZeroUsize::new(BACKGROUND_WORKERS),
+                        cancel: Some(&cancel),
+                        worker_start: None,
+                    };
+                    for photo in photos {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let result =
+                            measure_develop_delta_e(&mut library, &edits, &store, &photo, &control);
+                        update(&|progress| {
+                            progress.queued = progress.queued.saturating_sub(1);
+                            progress.elapsed_ms = started.elapsed().as_millis() as u64;
+                            match &result {
+                                Ok(Ok(measured)) => {
+                                    progress.measured += 1;
+                                    progress.sum += measured.mean;
+                                }
+                                Ok(Err(why)) => {
+                                    progress.unmeasured += 1;
+                                    progress.last_error = Some(why.clone());
+                                }
+                                Err(error) => {
+                                    progress.unmeasured += 1;
+                                    progress.last_error = Some(error.to_string());
+                                }
+                            }
+                        });
+                        if matches!(result, Ok(Ok(_))) {
+                            let _ = sender.send(photo);
+                        }
+                        wake();
+                    }
+                    update(&|progress| progress.busy = false);
+                    wake();
+                })
+                .ok()
+        };
+        if thread.is_none() {
+            progress.lock().unwrap_or_else(|p| p.into_inner()).busy = false;
+        }
+        Self {
+            cancel,
+            progress,
+            measured,
+            thread,
+        }
+    }
+
+    /// The photos measured since the last call.
+    pub fn try_measured(&self) -> Vec<PhotoId> {
+        self.measured.try_iter().collect()
+    }
+
+    pub fn progress(&self) -> DeltaEProgress {
+        self.progress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Cancels the render in progress and hands the thread over without
+    /// waiting: a measurement is stored only once complete.
+    pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.thread.take().into_iter().collect()
+    }
+
+    /// Cancels and waits for the thread.
+    pub fn shutdown(&mut self) {
+        for thread in self.stop_threads() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DeltaETask {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 /// CIELAB (D65) of an sRGB pixel.

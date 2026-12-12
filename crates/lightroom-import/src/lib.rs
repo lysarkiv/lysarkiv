@@ -64,10 +64,10 @@ pub use catalog::{
     Catalog, Collection, CollectionCounts, CollectionKind, ExportFlags, Image, Keyword, ReadError,
     Root, SmartRule, develop_settings, read_only_uri, smart_rules,
 };
-pub use delta_e::{DeltaE, measure_develop_delta_e};
+pub use delta_e::{DeltaE, DeltaEProgress, DeltaETask, measure_develop_delta_e};
 pub use develop::{
-    DevelopPolicy, DevelopReader, DevelopScan, DevelopSection, DevelopSummary, LightroomDevelop,
-    PhotoReport, sentence,
+    DevelopFieldCount, DevelopPolicy, DevelopReader, DevelopScan, DevelopSection, DevelopSummary,
+    FieldOutcome, LightroomDevelop, PhotoReport, sentence,
 };
 pub use labels::{LABEL_NAMES, color_label, color_name};
 pub use plan::{

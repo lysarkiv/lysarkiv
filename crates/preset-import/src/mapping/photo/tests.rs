@@ -559,7 +559,9 @@ fn catalog_information_is_not_reported_as_skipped() {
 fn fields_skipped_for_one_reason_give_one_report_line() {
     let (conversion, _) = photo(
         "PerspectiveUpright = 2, UprightVersion = 151388160, UprightCenterMode = 0, \
-         UprightFocalMode = 0, UprightTransformCount = 6, AutoLateralCA = 1",
+         UprightFocalMode = 0, UprightTransformCount = 6, UprightFourSegments_0 = \"x\", \
+         AutoLateralCA = 1, EnableSplitToning = false, SplitToningShadowHue = 30, \
+         SplitToningHighlightHue = 60",
         LANDSCAPE,
     );
     let mut lines: Vec<String> = conversion.fields.iter().filter_map(not_carried).collect();
@@ -569,6 +571,7 @@ fn fields_skipped_for_one_reason_give_one_report_line() {
         [
             "Lightroom's Upright and Transform; level it with Geometry here",
             "Lightroom's chromatic aberration removal; PWL has Defringe",
+            "Split Toning / Colour Grading (turned off in Lightroom)",
         ]
     );
 }

@@ -10,8 +10,9 @@ use catalog_sqlite::{
     DEVELOP_IMPORT_LABEL, EditCatalog, FileIdentity, Library, PhotoId, ScanOutcome, SourceFile,
 };
 use develop_settings::{Adjustments, MaskShape, WhiteBalanceMode};
+use library_index::ThumbnailStore;
 use lightroom_import::{
-    Catalog, DevelopPolicy, DevelopSection, PhotoReport, Plan, Policy, synthetic,
+    Catalog, DeltaETask, DevelopPolicy, DevelopSection, PhotoReport, Plan, Policy, synthetic,
 };
 
 struct Workspace(PathBuf);
@@ -142,6 +143,33 @@ fn the_dry_run_counts_what_each_policy_brings() {
     assert_eq!(
         overwrite.not_carried,
         [(AI_MASKS.to_owned(), 1), (NOISE.to_owned(), 1)]
+    );
+    // Per field: in how many of the two photos it is mapped, approximated
+    // or skipped.
+    let field = |name: &str| {
+        overwrite
+            .fields
+            .iter()
+            .find(|count| count.field == name)
+            .map(|count| (count.mapped, count.approximated, count.skipped))
+    };
+    assert_eq!(
+        field("Exposure2012"),
+        Some((0, 2, 0)),
+        "{:#?}",
+        overwrite.fields
+    );
+    assert_eq!(field("CropLeft"), Some((1, 0, 0)));
+    assert_eq!(field("LuminanceSmoothing"), Some((0, 0, 1)));
+    assert_eq!(
+        field("MaskGroupBasedCorrections"),
+        Some((0, 0, 1)),
+        "the beach's AI mask"
+    );
+    assert_eq!(
+        field("CircularGradientBasedCorrections"),
+        Some((0, 1, 0)),
+        "the harbour's radial"
     );
 }
 
@@ -336,4 +364,43 @@ fn without_the_option_no_develop_settings_are_imported() {
     )
     .expect("summary");
     assert!(summary["develop"].is_null());
+}
+
+#[test]
+fn the_background_measurement_finishes_and_says_why_it_could_not_measure() {
+    let (workspace, fixture, mut library, [_, beach]) = setup("delta", false);
+    let plan = scanned_plan(&fixture, &library);
+    plan.apply_with(
+        Policy::FillEmpty,
+        false,
+        Some(DevelopPolicy::Unedited),
+        &mut library,
+    )
+    .expect("apply");
+    let mut task = DeltaETask::start(
+        workspace.catalog(),
+        ThumbnailStore::new(&workspace.0.join("cache")),
+        vec![beach.clone()],
+        None,
+    );
+    let started = std::time::Instant::now();
+    while task.progress().busy {
+        assert!(started.elapsed().as_secs() < 60, "{:?}", task.progress());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let progress = task.progress();
+    // The synthetic originals are stubs: nothing to render.
+    assert_eq!((progress.measured, progress.unmeasured), (0, 1));
+    assert!(progress.last_error.is_some());
+    assert_eq!(progress.mean(), None);
+    assert!(task.try_measured().is_empty());
+    task.shutdown();
+    assert_eq!(
+        library
+            .lightroom_develop_report(&beach)
+            .expect("report")
+            .expect("imported")
+            .delta_e,
+        None
+    );
 }

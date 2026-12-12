@@ -460,8 +460,47 @@ pub struct DevelopScan {
     pub images: HashMap<usize, ScannedDevelop>,
     /// The not-carried lines the images refer to.
     pub lines: Vec<String>,
+    /// The Lightroom fields the images have, and the outcome profiles the
+    /// images share: each a sorted list of (index into `fields`, outcome).
+    pub fields: Vec<String>,
+    pub profiles: Vec<Vec<(u32, FieldOutcome)>>,
     /// Images whose settings could not be read.
     pub unreadable: u64,
+}
+
+/// What became of a Lightroom field, for the dry run's counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldOutcome {
+    Mapped,
+    Approximated,
+    Skipped,
+}
+
+impl FieldOutcome {
+    fn of(outcome: &Outcome) -> Option<Self> {
+        match outcome {
+            Outcome::Mapped { .. } => Some(Self::Mapped),
+            Outcome::Approximated { .. } => Some(Self::Approximated),
+            Outcome::Skipped(_) => Some(Self::Skipped),
+            Outcome::Neutral | Outcome::Ignored(_) => None,
+        }
+    }
+}
+
+/// A report row's field without its index and name:
+/// "MaskGroupBasedCorrections 2 “Sky”" counts as "MaskGroupBasedCorrections".
+fn field_name(field: &str) -> &str {
+    match field.split_once(' ') {
+        Some((name, rest))
+            if rest
+                .split(' ')
+                .next()
+                .is_some_and(|index| index.bytes().all(|byte| byte.is_ascii_digit())) =>
+        {
+            name
+        }
+        _ => field,
+    }
 }
 
 /// One image's [`DevelopSummary`], compactly.
@@ -474,6 +513,8 @@ pub struct ScannedDevelop {
     pub spots: u32,
     /// Indices into [`DevelopScan::lines`].
     pub not_carried: Vec<u32>,
+    /// Index into [`DevelopScan::profiles`].
+    pub profile: u32,
 }
 
 impl DevelopScan {
@@ -487,6 +528,8 @@ impl DevelopScan {
             .collect();
         let mut scan = Self::default();
         let mut line_index: HashMap<String, u32> = HashMap::new();
+        let mut field_index: HashMap<String, u32> = HashMap::new();
+        let mut profile_index: HashMap<Vec<(u32, FieldOutcome)>, u32> = HashMap::new();
         reader.each(|develop| {
             let Some(&index) = wanted.get(&develop.image_id) else {
                 return;
@@ -507,6 +550,30 @@ impl DevelopScan {
                     })
                 })
                 .collect();
+            let mut profile: Vec<(u32, FieldOutcome)> = conversion
+                .fields
+                .iter()
+                .filter_map(|row| {
+                    let outcome = FieldOutcome::of(&row.outcome)?;
+                    let name = field_name(&row.field);
+                    let field = match field_index.get(name) {
+                        Some(&field) => field,
+                        None => {
+                            scan.fields.push(name.to_owned());
+                            let field = (scan.fields.len() - 1) as u32;
+                            field_index.insert(name.to_owned(), field);
+                            field
+                        }
+                    };
+                    Some((field, outcome))
+                })
+                .collect();
+            profile.sort_unstable();
+            profile.dedup();
+            let profile = *profile_index.entry(profile).or_insert_with_key(|profile| {
+                scan.profiles.push(profile.clone());
+                (scan.profiles.len() - 1) as u32
+            });
             scan.images.insert(
                 index,
                 ScannedDevelop {
@@ -516,6 +583,7 @@ impl DevelopScan {
                     masks: summary.masks,
                     spots: summary.spots,
                     not_carried,
+                    profile,
                 },
             );
         })?;
@@ -548,7 +616,25 @@ pub struct DevelopSection {
     /// Not carried, and in how many of the photos that would import: most
     /// first.
     pub not_carried: Vec<(String, u64)>,
+    /// Per Lightroom field, in how many of the photos that would import it
+    /// is mapped, approximated or skipped: most photos first.
+    pub fields: Vec<DevelopFieldCount>,
     pub unreadable: u64,
+}
+
+/// One Lightroom field's outcomes across the photos that would import.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DevelopFieldCount {
+    pub field: String,
+    pub mapped: u64,
+    pub approximated: u64,
+    pub skipped: u64,
+}
+
+impl DevelopFieldCount {
+    pub fn photos(&self) -> u64 {
+        self.mapped + self.approximated + self.skipped
+    }
 }
 
 impl DevelopSection {
@@ -569,6 +655,7 @@ impl DevelopSection {
         section.scanned = true;
         section.unreadable = scan.unreadable;
         let mut lines: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut profiles: BTreeMap<u32, u64> = BTreeMap::new();
         for (image, developed) in matched {
             let Some(found) = scan.images.get(&image) else {
                 continue;
@@ -592,7 +679,31 @@ impl DevelopSection {
             for line in &found.not_carried {
                 *lines.entry(*line).or_insert(0) += 1;
             }
+            *profiles.entry(found.profile).or_insert(0) += 1;
         }
+        let mut fields: BTreeMap<u32, DevelopFieldCount> = BTreeMap::new();
+        for (profile, photos) in profiles {
+            for &(field, outcome) in scan.profiles.get(profile as usize).into_iter().flatten() {
+                let count = fields.entry(field).or_default();
+                match outcome {
+                    FieldOutcome::Mapped => count.mapped += photos,
+                    FieldOutcome::Approximated => count.approximated += photos,
+                    FieldOutcome::Skipped => count.skipped += photos,
+                }
+            }
+        }
+        section.fields = fields
+            .into_iter()
+            .map(|(field, mut count)| {
+                count.field = scan.fields.get(field as usize).cloned().unwrap_or_default();
+                count
+            })
+            .collect();
+        section.fields.sort_by(|a, b| {
+            b.photos()
+                .cmp(&a.photos())
+                .then_with(|| a.field.cmp(&b.field))
+        });
         section.not_carried = lines
             .into_iter()
             .filter_map(|(line, photos)| scan.lines.get(line as usize).map(|l| (l.clone(), photos)))
@@ -617,6 +728,12 @@ impl DevelopSection {
             "photos_with_spots": self.with_spots,
             "spots": self.spots,
             "not_carried": self.not_carried.iter().map(|(line, photos)| json!({"what": line, "photos": photos})).collect::<Vec<_>>(),
+            "fields": self.fields.iter().map(|count| json!({
+                "field": count.field,
+                "mapped": count.mapped,
+                "approximated": count.approximated,
+                "skipped": count.skipped,
+            })).collect::<Vec<_>>(),
             "unreadable": self.unreadable,
         })
     }

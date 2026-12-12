@@ -117,6 +117,7 @@ pub fn not_carried(row: &FieldReport) -> Option<String> {
         // The reason names what is lost, so fields that share one
         // (Upright's dozen) give one line.
         Skip::Unsupported(why) if *why != NOT_YET => capitalised(why),
+        Skip::PanelOff(panel) => format!("{panel} (turned off in Lightroom)"),
         skip => format!("{}: {skip}", row.field),
     })
 }
@@ -485,12 +486,15 @@ impl<'a> Photo<'a> {
                         .to_owned(),
                 }
             }
+            Outcome::Skipped(Skip::PerPhoto | Skip::Unknown)
+                if field.starts_with("Perspective") || field.starts_with("Upright") =>
+            {
+                Outcome::Skipped(Skip::Unsupported(
+                    "Lightroom's Upright and Transform; level it with Geometry here",
+                ))
+            }
             Outcome::Skipped(Skip::PerPhoto) => {
-                if field.starts_with("Perspective") || field.starts_with("Upright") {
-                    Outcome::Skipped(Skip::Unsupported(
-                        "Lightroom's Upright and Transform; level it with Geometry here",
-                    ))
-                } else if field == "AutoLateralCA" {
+                if field == "AutoLateralCA" {
                     Outcome::Skipped(Skip::Unsupported(
                         "Lightroom's chromatic aberration removal; PWL has Defringe",
                     ))

@@ -192,6 +192,15 @@ pub struct DevelopReport {
     pub delta_e: Option<f64>,
 }
 
+/// An import's develop settings and their measured ΔE.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DevelopDeltaE {
+    pub photos: u64,
+    pub measured: u64,
+    /// The mean over the measured photos.
+    pub mean: Option<f64>,
+}
+
 /// One photo an import changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportChange {
@@ -675,6 +684,27 @@ impl Library {
             .map(|id| id.map(PhotoId::from_catalog))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(photos)
+    }
+
+    /// An import's develop settings: how many photos it brought them to, how
+    /// many of those are measured, and their mean ΔE.
+    pub fn lightroom_develop_delta_e(
+        &self,
+        import: ImportId,
+    ) -> Result<DevelopDeltaE, CatalogError> {
+        self.connection
+            .prepare_cached(
+                "SELECT COUNT(*), COUNT(delta_e), AVG(delta_e)
+                 FROM lightroom_develop WHERE import_id = ?1",
+            )?
+            .query_row([import.0], |row| {
+                Ok(DevelopDeltaE {
+                    photos: row.get::<_, i64>(0)?.max(0) as u64,
+                    measured: row.get::<_, i64>(1)?.max(0) as u64,
+                    mean: row.get(2)?,
+                })
+            })
+            .map_err(Into::into)
     }
 
     /// Records the mean ΔE measured for a photo's imported develop
