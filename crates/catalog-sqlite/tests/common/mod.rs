@@ -1,11 +1,12 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v12 (photo imports, #305) and v13 (import
-/// exclusions) added.
+/// Drops what `library` v12 (photo imports, #305), v13 (import
+/// exclusions) and v14 (Lightroom develop reports, #319) added.
 macro_rules! downgrade_v12 {
     () => {
         "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE lightroom_develop;
     DROP TABLE import_excluded;
     DROP TABLE import_photos;
     DROP TABLE imports;

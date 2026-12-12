@@ -10,13 +10,20 @@
 //! current state, records the link and logs the import. It returns every
 //! photo's before and after state, so the desktop app can undo the import
 //! as one Library step with [`Library::restore_lightroom_import`].
+//!
+//! An import may also bring a photo's develop settings (#319): they are
+//! written as one step of the photo's develop history in the same
+//! transaction, with the report of what was carried, and undone with the
+//! import.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use develop_settings::{Adjustments, DEFAULT_HISTORY_CAPACITY};
 use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::edits::{GroupMember, load_document, save_document};
 use crate::library::{upsert_cache_entry, utf8};
 use crate::lightroom_roots::{ImportRoot, PlacedRoot, parent_of, pinned_location, place_roots};
 use crate::lightroom_tree::{
@@ -134,6 +141,12 @@ pub struct PhotoState {
     pub edits: DescriptiveEdits,
     /// The keywords assigned in the tree, with their paths.
     pub keywords: Vec<AssignedKeyword>,
+    /// Whether it has been edited in Develop here: its committed develop
+    /// settings are not the neutral ones.
+    pub developed: bool,
+    /// The original's EXIF orientation (1..=8) as indexed here; `None`
+    /// before it is indexed or for a new photo.
+    pub orientation: Option<u8>,
 }
 
 /// A photo's culling and descriptive edits, as written and restored.
@@ -151,6 +164,32 @@ pub struct ImportState {
 pub struct ImportDecision {
     pub state: ImportState,
     pub keywords: Option<Vec<KeywordRef>>,
+    /// The develop settings to write, if any.
+    pub develop: Option<DevelopImport>,
+}
+
+/// A photo's develop settings from Lightroom (#319): the adjustments that
+/// replace its own, as one step of its develop history, and the report of
+/// what was carried, stored with the import.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevelopImport {
+    pub adjustments: Adjustments,
+    pub report_json: String,
+}
+
+/// The label of the develop history step an import writes.
+pub const DEVELOP_IMPORT_LABEL: &str = "Import from Lightroom";
+
+/// A photo's develop report from its latest Lightroom import not undone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevelopReport {
+    pub import: ImportId,
+    pub catalog_path: PathBuf,
+    pub imported_unix_ms: i64,
+    pub report_json: String,
+    /// The mean ΔE of this app's render against Lightroom's reference
+    /// preview, once measured.
+    pub delta_e: Option<f64>,
 }
 
 /// One photo an import changed.
@@ -176,13 +215,17 @@ pub struct ImportOutcome {
     /// How many of the import's roots became catalogued folders (the others
     /// already were).
     pub roots_added: u64,
+    /// The develop history step written for each photo whose develop
+    /// settings were imported: one undo step with the import.
+    pub develop: Vec<GroupMember>,
 }
 
 impl ImportOutcome {
-    /// Every photo it changed: values, keywords or collections.
+    /// Every photo it changed: values, keywords, collections or develop.
     pub fn changed_photos(&self) -> Vec<PhotoId> {
         let mut photos = self.tree.photos();
         photos.extend(self.changes.iter().map(|change| change.id.clone()));
+        photos.extend(self.develop.iter().map(|member| member.photo.clone()));
         photos.sort();
         photos.dedup();
         photos
@@ -228,9 +271,10 @@ impl Library {
     /// current)` returns its new culling, descriptive edits and keywords
     /// (photos the catalog does not know yet are created first, with a
     /// never-reviewed, unedited state); edits that restate the file's own
-    /// value are dropped. Each photo joins its collections, is linked to its
-    /// Lightroom image, and the import is logged. The originals are never
-    /// touched.
+    /// value are dropped. A decision's develop settings replace the
+    /// photo's as one step of its develop history, with their report. Each
+    /// photo joins its collections, is linked to its Lightroom image, and
+    /// the import is logged. The originals are never touched.
     pub fn import_lightroom(
         &mut self,
         import: &LightroomImport,
@@ -262,6 +306,7 @@ impl Library {
             changes: Vec::new(),
             tree: TreeChange::default(),
             roots_added: 0,
+            develop: Vec::new(),
         };
         let (roots, roots_added) = place_roots(&transaction, &import.roots)?;
         outcome.roots_added = roots_added;
@@ -297,6 +342,11 @@ impl Library {
             if let Some(keywords) = &decision.keywords {
                 set_photo_keywords(&transaction, &id, keywords, &placed, &mut outcome.tree)?;
             }
+            if let Some(develop) = decision.develop
+                && let Some(member) = import_develop(&transaction, &id, import_id, develop, now)?
+            {
+                outcome.develop.push(member);
+            }
             add_memberships(
                 &transaction,
                 &id,
@@ -317,7 +367,10 @@ impl Library {
     /// collections (`tree`), and records whether `import` is undone: the
     /// Library's undo (`undone`, with the before states) and redo (the after
     /// states) of an import. Undo keeps the sets, collections and keywords
-    /// it created that have been used since, and says how many. Links are
+    /// it created that have been used since, and says how many. The develop
+    /// steps it wrote (`develop`) are undone or redone too, where they are
+    /// still the photo's latest step (a photo edited since keeps its later
+    /// edits); its develop reports show while it is not undone. Links are
     /// kept either way; they say which Lightroom image a photo is, not what
     /// it shows.
     pub fn restore_lightroom_import(
@@ -326,6 +379,7 @@ impl Library {
         undone: bool,
         states: &[(PhotoId, ImportState)],
         tree: &TreeChange,
+        develop: &[GroupMember],
     ) -> Result<TreeUndone, CatalogError> {
         if states.iter().any(|(_, state)| state.culling.rating > 5) {
             return Err(CatalogError::InvalidValue("rating"));
@@ -342,6 +396,18 @@ impl Library {
                 return Err(CatalogError::UnknownPhoto(id.clone()));
             }
             write_state(&transaction, id, state, now)?;
+        }
+        for member in develop {
+            let mut document =
+                load_document(&transaction, &member.photo, DEFAULT_HISTORY_CAPACITY)?;
+            let stepped = if undone {
+                document.undo_step(member.seq)
+            } else {
+                document.redo_step(member.seq)
+            };
+            if stepped {
+                save_document(&transaction, &member.photo, &document, now)?;
+            }
         }
         let kept = if undone {
             undo_tree(&transaction, tree)?
@@ -573,6 +639,62 @@ impl Library {
         Ok(())
     }
 
+    /// A photo's develop report from its latest Lightroom import that
+    /// brought develop settings and is not undone.
+    pub fn lightroom_develop_report(
+        &self,
+        photo: &PhotoId,
+    ) -> Result<Option<DevelopReport>, CatalogError> {
+        self.connection
+            .prepare_cached(
+                "SELECT d.import_id, i.catalog_path, i.imported_unix_ms, d.report_json, d.delta_e
+                 FROM lightroom_develop d JOIN lightroom_imports i ON i.id = d.import_id
+                 WHERE d.photo_id = ?1 AND i.undone_unix_ms IS NULL
+                 ORDER BY d.import_id DESC LIMIT 1",
+            )?
+            .query_row([photo.as_str()], |row| {
+                Ok(DevelopReport {
+                    import: ImportId(row.get(0)?),
+                    catalog_path: PathBuf::from(row.get::<_, String>(1)?),
+                    imported_unix_ms: row.get(2)?,
+                    report_json: row.get(3)?,
+                    delta_e: row.get(4)?,
+                })
+            })
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// The photos an import brought develop settings to, by photo id.
+    pub fn lightroom_develop_photos(&self, import: ImportId) -> Result<Vec<PhotoId>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT photo_id FROM lightroom_develop WHERE import_id = ?1 ORDER BY photo_id",
+        )?;
+        let photos = statement
+            .query_map([import.0], |row| row.get::<_, String>(0))?
+            .map(|id| id.map(PhotoId::from_catalog))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(photos)
+    }
+
+    /// Records the mean ΔE measured for a photo's imported develop
+    /// settings. Unknown pairs are ignored.
+    pub fn set_lightroom_develop_delta_e(
+        &mut self,
+        photo: &PhotoId,
+        import: ImportId,
+        delta_e: f64,
+    ) -> Result<(), CatalogError> {
+        if !delta_e.is_finite() || delta_e < 0.0 {
+            return Err(CatalogError::InvalidValue("delta E"));
+        }
+        self.connection.execute(
+            "UPDATE lightroom_develop SET delta_e = ?3 WHERE photo_id = ?1 AND import_id = ?2",
+            params![photo.as_str(), import.0, delta_e],
+        )?;
+        Ok(())
+    }
+
     /// Every logged import, newest first.
     pub fn lightroom_imports(&self) -> Result<Vec<LightroomImportRecord>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
@@ -617,7 +739,67 @@ pub(crate) fn state_of(
         file,
         edits,
         keywords: assigned_keywords(connection, &photo.id)?,
+        developed: developed(connection, &photo.id)?,
+        orientation: photo
+            .metadata
+            .as_ref()
+            .and_then(|metadata| u8::try_from(metadata.orientation).ok())
+            .filter(|code| (1..=8).contains(code)),
     })
+}
+
+/// Whether a photo's committed develop settings are not the neutral ones.
+fn developed(connection: &Connection, photo: &PhotoId) -> Result<bool, CatalogError> {
+    let json: Option<String> = connection
+        .prepare_cached("SELECT settings_json FROM develop_state WHERE photo_id = ?1")?
+        .query_row([photo.as_str()], |row| row.get(0))
+        .optional()?;
+    let Some(json) = json else {
+        return Ok(false);
+    };
+    let settings = develop_settings::DevelopSettings::decode(&json)?;
+    Ok(settings.adjustments != Adjustments::default())
+}
+
+/// Writes a photo's imported develop settings as one history step, and
+/// their report. `None` when they are the photo's settings already.
+fn import_develop(
+    transaction: &Transaction<'_>,
+    photo: &PhotoId,
+    import: ImportId,
+    develop: DevelopImport,
+    now: i64,
+) -> Result<Option<GroupMember>, CatalogError> {
+    let mut document = load_document(transaction, photo, DEFAULT_HISTORY_CAPACITY)?;
+    let seq = if document.apply_adjustments(develop.adjustments, DEVELOP_IMPORT_LABEL) {
+        let seq = document
+            .history()
+            .undo_seq()
+            .ok_or(CatalogError::Corrupt("an applied step has no history"))?;
+        save_document(transaction, photo, &document, now)?;
+        Some(seq)
+    } else {
+        None
+    };
+    transaction.execute(
+        "INSERT INTO lightroom_develop (photo_id, import_id, history_seq, report_json)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(photo_id, import_id) DO UPDATE SET
+             history_seq = excluded.history_seq,
+             report_json = excluded.report_json,
+             delta_e = NULL",
+        params![
+            photo.as_str(),
+            import.0,
+            seq.map_or(Ok(-1), i64::try_from)
+                .map_err(|_| CatalogError::Corrupt("seq"))?,
+            develop.report_json
+        ],
+    )?;
+    Ok(seq.map(|seq| GroupMember {
+        photo: photo.clone(),
+        seq,
+    }))
 }
 
 fn current_state(

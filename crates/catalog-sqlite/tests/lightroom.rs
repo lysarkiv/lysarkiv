@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
-    BackfillCatalog, BackfillPhoto, CacheEntry, CollectionKind, ColorLabel, Culling, FileIdentity,
-    Flag, ImportDecision, ImportState, IndexState, KeywordFlags, KeywordRef, KeywordTarget,
-    LIBRARY_COMPONENT_VERSION, Library, LightroomImage, LightroomImport, LightroomPhoto,
-    LightroomTree, LinkedPath, PhotoId, PreviewKind, PreviewOrigin, ScanOutcome, SourceFile,
-    TreeCollection, TreeKeyword,
+    BackfillCatalog, BackfillPhoto, CacheEntry, CollectionKind, ColorLabel, Culling,
+    DEVELOP_IMPORT_LABEL, DevelopImport, EditCatalog, FileIdentity, Flag, ImportDecision,
+    ImportState, IndexState, KeywordFlags, KeywordRef, KeywordTarget, LIBRARY_COMPONENT_VERSION,
+    Library, LightroomImage, LightroomImport, LightroomPhoto, LightroomTree, LinkedPath, PhotoId,
+    PreviewKind, PreviewOrigin, ScanOutcome, SourceFile, TreeCollection, TreeKeyword,
 };
 use common::DOWNGRADE_TO_V6;
 use photo_metadata::DescriptiveEdits;
@@ -67,6 +67,7 @@ fn decision(state: ImportState) -> ImportDecision {
     ImportDecision {
         state,
         keywords: None,
+        develop: None,
     }
 }
 
@@ -209,7 +210,7 @@ fn import_creates_links_and_undoes_in_one_step() {
         .map(|change| (change.id.clone(), change.before.clone()))
         .collect();
     library
-        .restore_lightroom_import(outcome.import, true, &before, &outcome.tree)
+        .restore_lightroom_import(outcome.import, true, &before, &outcome.tree, &[])
         .expect("undo");
     let known_undone = library.photo(&known_id).expect("query").expect("known");
     assert_eq!(known_undone.culling.rating, 2);
@@ -237,7 +238,7 @@ fn import_creates_links_and_undoes_in_one_step() {
         .map(|change| (change.id.clone(), change.after.clone()))
         .collect();
     library
-        .restore_lightroom_import(outcome.import, false, &after, &outcome.tree)
+        .restore_lightroom_import(outcome.import, false, &after, &outcome.tree, &[])
         .expect("redo");
     assert_eq!(
         library
@@ -340,7 +341,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
             .iter()
             .all(Option::is_none)
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 13);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 14);
 }
 
 #[test]
@@ -650,6 +651,7 @@ fn the_tree_is_placed_merged_by_path_and_undone_unless_used_since() {
                     edits: current.edits.clone(),
                 },
                 keywords: Some(vec![KeywordRef::Tree(1), KeywordRef::Existing(holiday)]),
+                develop: None,
             }
         })
         .expect("import");
@@ -686,7 +688,7 @@ fn the_tree_is_placed_merged_by_path_and_undone_unless_used_since() {
         .add_to_collection(empty.id, std::slice::from_ref(&other))
         .expect("add");
     let kept = library
-        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree)
+        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree, &[])
         .expect("undo");
     assert_eq!(kept.kept_collections, 2);
     assert_eq!(kept.kept_keywords, 0);
@@ -706,7 +708,7 @@ fn the_tree_is_placed_merged_by_path_and_undone_unless_used_since() {
     );
 
     library
-        .restore_lightroom_import(outcome.import, false, &[], &outcome.tree)
+        .restore_lightroom_import(outcome.import, false, &[], &outcome.tree, &[])
         .expect("redo");
     assert_eq!(names(&library, &photo), vec!["Holiday", "Places › Denmark"]);
     assert!(
@@ -823,7 +825,191 @@ fn links_in_the_first_form_are_read_and_rewritten_by_the_backfill() {
 
     // Links of an undone import are left alone.
     library
-        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree)
+        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree, &[])
         .expect("undo import");
     assert!(library.legacy_lightroom_links().expect("legacy").is_empty());
+}
+
+#[test]
+fn develop_settings_import_as_one_step_with_their_report() {
+    let workspace = Workspace::new("develop");
+    let edited = workspace.source("edited.raf");
+    let fresh = workspace.source("fresh.raf");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let edited_id = edits.photo_for_source(&edited).expect("photo");
+    let mut document = edits.load(&edited_id).expect("load");
+    let mut mine = document.committed().adjustments.clone();
+    mine.light.exposure_ev = 0.7;
+    assert!(document.apply_adjustments(mine.clone(), "Exposure"));
+    edits.save(&edited_id, &document).expect("save");
+
+    let states = library
+        .photo_states(&[edited.clone(), fresh.clone()])
+        .expect("states");
+    assert!(states[0].as_ref().expect("edited").1.developed);
+    assert!(states[1].is_none());
+
+    let photos: Vec<LightroomPhoto> = [&edited, &fresh]
+        .iter()
+        .enumerate()
+        .map(|(index, path)| LightroomPhoto {
+            path: (*path).clone(),
+            image: image(20 + index as i64, path),
+            collections: Vec::new(),
+        })
+        .collect();
+    let mut theirs = develop_settings::Adjustments::default();
+    theirs.light.exposure_ev = -0.3;
+    theirs.geometry.straighten_degrees = 2.0;
+    let mut seen = Vec::new();
+    let outcome = library
+        .import_lightroom(
+            &import(&workspace),
+            &catalog_sqlite::LightroomTree::default(),
+            &photos,
+            |index, current| {
+                seen.push(current.developed);
+                ImportDecision {
+                    state: ImportState {
+                        culling: current.culling,
+                        edits: current.edits.clone(),
+                    },
+                    keywords: None,
+                    // Only the photos not edited here.
+                    develop: (!current.developed).then(|| DevelopImport {
+                        adjustments: theirs.clone(),
+                        report_json: format!("{{\"photo\":{index}}}"),
+                    }),
+                }
+            },
+        )
+        .expect("import");
+    assert_eq!(seen, [true, false]);
+    let [member] = outcome.develop.as_slice() else {
+        panic!("one develop step: {:?}", outcome.develop);
+    };
+    let fresh_id = member.photo.clone();
+    assert!(outcome.changed_photos().contains(&fresh_id));
+
+    let edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let imported = edits.load(&fresh_id).expect("load");
+    assert_eq!(imported.committed().adjustments, theirs);
+    assert_eq!(
+        imported
+            .history()
+            .entries()
+            .last()
+            .map(|entry| entry.label.as_str()),
+        Some(DEVELOP_IMPORT_LABEL)
+    );
+    assert_eq!(
+        edits
+            .load(&edited_id)
+            .expect("load")
+            .committed()
+            .adjustments,
+        mine,
+        "an edited photo keeps its develop"
+    );
+    let report = library
+        .lightroom_develop_report(&fresh_id)
+        .expect("report")
+        .expect("a report");
+    assert_eq!(report.report_json, "{\"photo\":1}");
+    assert_eq!(report.import, outcome.import);
+    assert_eq!(report.delta_e, None);
+    assert!(
+        library
+            .lightroom_develop_report(&edited_id)
+            .expect("report")
+            .is_none()
+    );
+    library
+        .set_lightroom_develop_delta_e(&fresh_id, outcome.import, 3.25)
+        .expect("delta E");
+    assert_eq!(
+        library
+            .lightroom_develop_report(&fresh_id)
+            .expect("report")
+            .expect("report")
+            .delta_e,
+        Some(3.25)
+    );
+    assert_eq!(
+        library
+            .lightroom_develop_photos(outcome.import)
+            .expect("photos"),
+        std::slice::from_ref(&fresh_id)
+    );
+
+    // Undone and redone with the import, as one step.
+    library
+        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree, &outcome.develop)
+        .expect("undo");
+    assert_eq!(
+        edits.load(&fresh_id).expect("load").committed().adjustments,
+        develop_settings::Adjustments::default()
+    );
+    assert!(
+        library
+            .lightroom_develop_report(&fresh_id)
+            .expect("report")
+            .is_none()
+    );
+    library
+        .restore_lightroom_import(outcome.import, false, &[], &outcome.tree, &outcome.develop)
+        .expect("redo");
+    assert_eq!(
+        edits.load(&fresh_id).expect("load").committed().adjustments,
+        theirs
+    );
+    assert_eq!(
+        library
+            .lightroom_develop_report(&fresh_id)
+            .expect("report")
+            .expect("report")
+            .delta_e,
+        Some(3.25)
+    );
+
+    // Overwriting an edited photo is one more step of its history.
+    let outcome = library
+        .import_lightroom(
+            &import(&workspace),
+            &catalog_sqlite::LightroomTree::default(),
+            &photos[..1],
+            |_, current| ImportDecision {
+                state: ImportState {
+                    culling: current.culling,
+                    edits: current.edits.clone(),
+                },
+                keywords: None,
+                develop: Some(DevelopImport {
+                    adjustments: theirs.clone(),
+                    report_json: "{}".to_owned(),
+                }),
+            },
+        )
+        .expect("overwrite");
+    assert_eq!(outcome.develop.len(), 1);
+    assert_eq!(
+        edits
+            .load(&edited_id)
+            .expect("load")
+            .committed()
+            .adjustments,
+        theirs
+    );
+    library
+        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree, &outcome.develop)
+        .expect("undo overwrite");
+    assert_eq!(
+        edits
+            .load(&edited_id)
+            .expect("load")
+            .committed()
+            .adjustments,
+        mine
+    );
 }
