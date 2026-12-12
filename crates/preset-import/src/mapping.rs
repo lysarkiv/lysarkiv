@@ -29,7 +29,7 @@ use crate::fields::{FieldValue, LightroomSettings, format_number};
 
 mod photo;
 
-pub use photo::{PhotoFrame, convert_photo};
+pub use photo::{PhotoFrame, convert_photo, not_carried};
 
 /// A develop tool PWL does not have yet, which a field needs.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

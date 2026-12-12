@@ -25,6 +25,7 @@ pub use fields::{
 };
 pub use mapping::{
     Conversion, Counts, FieldReport, Outcome, PhotoFrame, Skip, Tool, convert, convert_photo,
+    not_carried,
 };
 pub use plan::{
     Action, EXTENSIONS, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan,

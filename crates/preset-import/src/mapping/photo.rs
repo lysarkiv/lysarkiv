@@ -93,6 +93,52 @@ pub fn convert_photo(name: &str, settings: &LightroomSettings, frame: &PhotoFram
     conversion
 }
 
+/// What a photo's skipped `row` is, as one line of an import's "not
+/// carried" list: AI masks, brush masks, a missing tool… shared by many
+/// photos; `None` when the row is carried or nothing is lost.
+pub fn not_carried(row: &FieldReport) -> Option<String> {
+    let Outcome::Skipped(skip) = &row.outcome else {
+        return None;
+    };
+    let mask_row = CORRECTION_FIELDS
+        .iter()
+        .any(|field| row.field.starts_with(field));
+    let spot_row = row.field.starts_with("Retouch");
+    Some(match skip {
+        Skip::NoAi(what) => match *what {
+            AI_MASK => "AI masks (never carried: no AI)".to_owned(),
+            what => format!("{} (never carried: no AI)", without_article(what)),
+        },
+        Skip::MissingTool(tool) => format!("{} (not in PWL yet)", tool.label()),
+        Skip::Unsupported(BRUSH_MASK) => "Brush masks (not carried yet)".to_owned(),
+        Skip::Unsupported(RANGE_MASK) => "Range masks (not carried yet)".to_owned(),
+        Skip::Unsupported(why) if mask_row => format!("Masks: {}", without_article(why)),
+        Skip::Unsupported(why) if spot_row => format!("Spots: {}", without_article(why)),
+        // The reason names what is lost, so fields that share one
+        // (Upright's dozen) give one line.
+        Skip::Unsupported(why) if *why != NOT_YET => capitalised(why),
+        skip => format!("{}: {skip}", row.field),
+    })
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn without_article(text: &str) -> &str {
+    text.strip_prefix("an ")
+        .or_else(|| text.strip_prefix("a "))
+        .unwrap_or(text)
+}
+
+const AI_MASK: &str = "an AI mask (Subject, Sky, People, Objects…)";
+const BRUSH_MASK: &str = "a Lightroom brush mask; paint it again with the Brush";
+const NOT_YET: &str = "not carried for a photo yet";
+const RANGE_MASK: &str = "a Lightroom range mask; add a Luminance or Colour range here";
+
 /// A quarter-turn orientation: `quarters` clockwise, then mirrored left
 /// to right when `flip` (the order of [`Geometry`]'s turns and flip).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,7 +275,13 @@ const TONE_2012: &[&str] = &[
     "Blacks2012",
 ];
 
-const CROP_FIELDS: &[&str] = &["CropLeft", "CropTop", "CropRight", "CropBottom", "CropAngle"];
+const CROP_FIELDS: &[&str] = &[
+    "CropLeft",
+    "CropTop",
+    "CropRight",
+    "CropBottom",
+    "CropAngle",
+];
 
 const CORRECTION_FIELDS: &[&str] = &[
     "MaskGroupBasedCorrections",
@@ -301,8 +353,12 @@ impl<'a> Photo<'a> {
         }
         match field {
             "RetouchAreas" | "RetouchInfo" => return Some(self.retouch(field, value)),
-            "HasCrop" | "CropConstrainToWarp" | "CropConstrainToUnitSquare" | "CropWidth"
-            | "CropHeight" | "CropUnit" => {
+            "HasCrop"
+            | "CropConstrainToWarp"
+            | "CropConstrainToUnitSquare"
+            | "CropWidth"
+            | "CropHeight"
+            | "CropUnit" => {
                 return Some(row(Outcome::Ignored("information on the crop")));
             }
             "orientation" | "Orientation" => {
@@ -312,8 +368,12 @@ impl<'a> Photo<'a> {
             }
             "LensProfileEnable" => return Some(row(self.lens_profile(value))),
             "LensBlur" => return Some(row(self.lens_blur(value))),
-            "AutoWhiteVersion" | "CompatibleVersion" | "HealVersion" | "GrainSeed"
-            | "CropConstrainAspectRatio" | "HDRMaxValue" => {
+            "AutoWhiteVersion"
+            | "CompatibleVersion"
+            | "HealVersion"
+            | "GrainSeed"
+            | "CropConstrainAspectRatio"
+            | "HDRMaxValue" => {
                 return Some(row(Outcome::Ignored("information, not a setting")));
             }
             "AutoGrayscaleMix" => {
@@ -397,7 +457,10 @@ impl<'a> Photo<'a> {
     fn channel_curve_2010(&self, field: &str, value: &FieldValue) -> Outcome {
         if identity_curve(value) {
             Outcome::Neutral
-        } else if self.settings.has(&field.replace("ToneCurve", "ToneCurvePV2012")) {
+        } else if self
+            .settings
+            .has(&field.replace("ToneCurve", "ToneCurvePV2012"))
+        {
             Outcome::Ignored("process 2010's curve, superseded by process 2012's")
         } else {
             Outcome::Skipped(Skip::Unsupported(
@@ -432,7 +495,7 @@ impl<'a> Photo<'a> {
                         "Lightroom's chromatic aberration removal; PWL has Defringe",
                     ))
                 } else {
-                    Outcome::Skipped(Skip::Unsupported("not carried for a photo yet"))
+                    Outcome::Skipped(Skip::Unsupported(NOT_YET))
                 }
             }
             Outcome::Ignored("the preset's white balance is not Custom") => {
@@ -589,8 +652,7 @@ impl<'a> Photo<'a> {
                 .structure("LensBlur")
                 .and_then(LuaValue::as_table)
                 .is_some_and(|table| {
-                    !table.fields.is_empty()
-                        && table.get("Active").is_none_or(truthy)
+                    !table.fields.is_empty() && table.get("Active").is_none_or(truthy)
                 }),
             other => other.as_bool().unwrap_or(false),
         };
@@ -897,13 +959,7 @@ impl<'a> Photo<'a> {
                     Some("PWL's own radial falloff"),
                 )
             }
-            "Mask/Paint" => (
-                "brush".to_owned(),
-                Err(Skip::Unsupported(
-                    "a Lightroom brush mask; paint it again with the Brush",
-                )),
-                None,
-            ),
+            "Mask/Paint" => ("brush".to_owned(), Err(Skip::Unsupported(BRUSH_MASK)), None),
             "Mask/Image" => {
                 let kind = mask
                     .get("MaskName")
@@ -911,19 +967,11 @@ impl<'a> Photo<'a> {
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
                     .map_or_else(|| "AI mask".to_owned(), |name| format!("AI mask “{name}”"));
-                (
-                    kind,
-                    Err(Skip::NoAi("an AI mask (Subject, Sky, People, Objects…)")),
-                    None,
-                )
+                (kind, Err(Skip::NoAi(AI_MASK)), None)
             }
-            what if what.contains("Range") => (
-                "range".to_owned(),
-                Err(Skip::Unsupported(
-                    "a Lightroom range mask; add a Luminance or Colour range here",
-                )),
-                None,
-            ),
+            what if what.contains("Range") => {
+                ("range".to_owned(), Err(Skip::Unsupported(RANGE_MASK)), None)
+            }
             other => (
                 other.trim_start_matches("Mask/").to_lowercase(),
                 Err(Skip::Unsupported("a mask kind PWL does not have")),
@@ -1238,9 +1286,7 @@ fn retouch_area(spot: &LuaTable) -> Result<(Spot, Option<&'static str>), Skip> {
         match shape.get("What").and_then(LuaValue::as_str) {
             Some("Mask/Ellipse") | None => {}
             Some("Mask/Paint") => {
-                return Err(Skip::Unsupported(
-                    "a brushed spot; PWL's spots are circles",
-                ));
+                return Err(Skip::Unsupported("a brushed spot; PWL's spots are circles"));
             }
             Some(_) => return Err(Skip::Unsupported("a spot shape PWL does not have")),
         }

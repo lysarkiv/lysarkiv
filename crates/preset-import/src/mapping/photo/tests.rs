@@ -71,7 +71,10 @@ fn turns_compose_and_invert() {
             for probe in probes {
                 let (x, y) = a.then(b).point(probe);
                 let (u, v) = b.point(a.point(probe));
-                assert!((x - u).abs() < 1e-9 && (y - v).abs() < 1e-9, "{a:?} then {b:?}");
+                assert!(
+                    (x - u).abs() < 1e-9 && (y - v).abs() < 1e-9,
+                    "{a:?} then {b:?}"
+                );
             }
         }
     }
@@ -91,7 +94,10 @@ fn a_straight_crop_is_carried() {
     );
     let crop = adjustments.geometry.crop.expect("a crop");
     assert!(close(crop.x, 0.1) && close(crop.y, 0.2), "{crop:?}");
-    assert!(close(crop.width, 0.8) && close(crop.height, 0.6), "{crop:?}");
+    assert!(
+        close(crop.width, 0.8) && close(crop.height, 0.6),
+        "{crop:?}"
+    );
     assert_eq!(adjustments.geometry.straighten_degrees, 0.0);
     assert_eq!(adjustments.geometry.quarter_turns, 0);
     assert!(matches!(
@@ -111,7 +117,10 @@ fn an_angled_crop_straightens() {
     let fields = turned_crop((6000.0, 4000.0), (0.5, 0.5), (3000.0, 2000.0), 5.0);
     let (conversion, adjustments) = photo(&fields, LANDSCAPE);
     let crop = adjustments.geometry.crop.expect("a crop");
-    assert!(close(crop.width, 0.5) && close(crop.height, 0.5), "{crop:?}");
+    assert!(
+        close(crop.width, 0.5) && close(crop.height, 0.5),
+        "{crop:?}"
+    );
     assert!(close(crop.x, 0.25) && close(crop.y, 0.25), "{crop:?}");
     assert!(close(adjustments.geometry.straighten_degrees, -5.0));
     assert!(matches!(
@@ -134,7 +143,10 @@ fn a_crop_follows_lightroom_s_orientation() {
     );
     let crop = adjustments.geometry.crop.expect("a crop");
     assert!(close(crop.x, 0.0) && close(crop.y, 0.5), "{crop:?}");
-    assert!(close(crop.width, 1.0) && close(crop.height, 0.5), "{crop:?}");
+    assert!(
+        close(crop.width, 1.0) && close(crop.height, 0.5),
+        "{crop:?}"
+    );
     // The file shows the same way here: no turn of its own.
     assert_eq!(adjustments.geometry.quarter_turns, 0);
     assert!(!adjustments.geometry.flip_horizontal);
@@ -182,7 +194,10 @@ fn a_crop_switched_off_is_not_carried() {
         LANDSCAPE,
     );
     assert_eq!(adjustments.geometry.crop, None);
-    assert!(matches!(outcome(&conversion, "CropLeft"), Outcome::Ignored(_)));
+    assert!(matches!(
+        outcome(&conversion, "CropLeft"),
+        Outcome::Ignored(_)
+    ));
 }
 
 #[test]
@@ -297,7 +312,10 @@ fn a_radial_gradient_becomes_a_radial_mask() {
     };
     assert!(close(centre.x, 0.4) && close(centre.y, 0.5), "{centre:?}");
     // Fractions of the long side.
-    assert!(close(radius.x, 0.2) && close(radius.y, 0.4 / 3.0), "{radius:?}");
+    assert!(
+        close(radius.x, 0.2) && close(radius.y, 0.4 / 3.0),
+        "{radius:?}"
+    );
     assert!(close(angle, 10.0) && close(feather, 40.0));
     // Lightroom's radial filter works outside unless flipped.
     assert!(mask.invert);
@@ -370,7 +388,10 @@ fn ai_masks_are_never_carried() {
     assert_eq!(adjustments.masks[0].name, "Top");
     let subject = rows(&conversion, "MaskGroupBasedCorrections 1");
     assert_eq!(subject[0].value, "AI mask “Subject 1”");
-    assert!(matches!(subject[0].outcome, Outcome::Skipped(Skip::NoAi(_))));
+    assert!(matches!(
+        subject[0].outcome,
+        Outcome::Skipped(Skip::NoAi(_))
+    ));
     assert!(
         subject[0]
             .outcome
@@ -382,6 +403,14 @@ fn ai_masks_are_never_carried() {
         brushed[0].outcome,
         Outcome::Skipped(Skip::Unsupported(why)) if why.contains("brush")
     ));
+    let lines: Vec<String> = conversion.fields.iter().filter_map(not_carried).collect();
+    assert_eq!(
+        lines,
+        [
+            "AI masks (never carried: no AI)",
+            "Brush masks (not carried yet)"
+        ]
+    );
 }
 
 #[test]
@@ -407,13 +436,23 @@ fn ai_denoise_and_lens_blur_are_never_carried() {
          EnhanceSuperResolution = 0, LensBlur = { Active = true, BlurAmount = 50 }",
         LANDSCAPE,
     );
-    for field in ["EnhanceDenoiseLumaAmount", "EnhanceDenoiseAlreadyApplied", "LensBlur"] {
+    for field in [
+        "EnhanceDenoiseLumaAmount",
+        "EnhanceDenoiseAlreadyApplied",
+        "LensBlur",
+    ] {
         assert!(
             matches!(outcome(&conversion, field), Outcome::Skipped(Skip::NoAi(_))),
             "{field}"
         );
     }
-    assert_eq!(outcome(&conversion, "EnhanceSuperResolution"), &Outcome::Neutral);
+    assert_eq!(
+        outcome(&conversion, "EnhanceSuperResolution"),
+        &Outcome::Neutral
+    );
+    let lines: Vec<String> = conversion.fields.iter().filter_map(not_carried).collect();
+    assert!(lines.contains(&"AI Denoise and Enhance (never carried: no AI)".to_owned()));
+    assert!(lines.contains(&"Lens Blur (never carried: no AI)".to_owned()));
 }
 
 #[test]
@@ -514,6 +553,24 @@ fn catalog_information_is_not_reported_as_skipped() {
         LANDSCAPE,
     );
     assert_eq!(conversion.counts().skipped, 0, "{:#?}", conversion.fields);
+}
+
+#[test]
+fn fields_skipped_for_one_reason_give_one_report_line() {
+    let (conversion, _) = photo(
+        "PerspectiveUpright = 2, UprightVersion = 151388160, UprightCenterMode = 0, \
+         UprightFocalMode = 0, UprightTransformCount = 6, AutoLateralCA = 1",
+        LANDSCAPE,
+    );
+    let mut lines: Vec<String> = conversion.fields.iter().filter_map(not_carried).collect();
+    lines.dedup();
+    assert_eq!(
+        lines,
+        [
+            "Lightroom's Upright and Transform; level it with Geometry here",
+            "Lightroom's chromatic aberration removal; PWL has Defringe",
+        ]
+    );
 }
 
 #[test]
