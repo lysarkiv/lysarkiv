@@ -28,7 +28,7 @@ use catalog_sqlite::{
 };
 use library_index::{
     Candidate, ImportHandle, MountSource, ScanProgress, Skipped, SyncChange, candidate_preview,
-    list_candidates, with_deadline,
+    list_candidates, subfolders_of, with_deadline,
 };
 use raw_loader::RawDecoder;
 use render_core::export::CaptureTime;
@@ -173,6 +173,8 @@ struct Sheet {
     /// The source as chosen, and as the listing resolved it.
     source: Option<PathBuf>,
     resolved: Option<PathBuf>,
+    /// Without subfolders, the source's own subfolders, once listed.
+    unlisted: Vec<PathBuf>,
     subfolders: bool,
     mode: ImportMode,
     entries: Vec<Entry>,
@@ -241,6 +243,8 @@ enum Message {
     ListDone {
         generation: u64,
         resolved: Option<PathBuf>,
+        /// Without subfolders, the source's own subfolders.
+        unlisted: Vec<PathBuf>,
         result: Result<Skipped, String>,
     },
     Preview {
@@ -416,6 +420,7 @@ impl LibraryController {
                 generation,
                 source: None,
                 resolved: None,
+                unlisted: Vec::new(),
                 subfolders: true,
                 mode: ImportMode::Add,
                 entries: Vec::new(),
@@ -662,6 +667,7 @@ impl LibraryController {
         sheet.entries.clear();
         sheet.skipped = Skipped::default();
         sheet.resolved = None;
+        sheet.unlisted.clear();
         sheet.listing = true;
         sheet.error = None;
         sheet.layout = Layout {
@@ -785,10 +791,12 @@ impl LibraryController {
                 Message::ListDone {
                     generation,
                     resolved,
+                    unlisted,
                     result,
                 } if generation == sheet.generation => {
                     sheet.listing = false;
                     sheet.resolved = resolved;
+                    sheet.unlisted = unlisted;
                     sheet.listed = Some(sheet.started.elapsed());
                     match result {
                         Ok(skipped) => sheet.skipped = skipped,
@@ -943,7 +951,7 @@ impl LibraryController {
                 .filter(|entry| !entry.checked && !entry.catalogued)
                 .map(|entry| entry.path.clone())
                 .collect(),
-            unlisted: Vec::new(),
+            unlisted: sheet.unlisted.clone(),
         };
         let index = self.index.as_ref().ok_or("the Library is unavailable")?;
         let catalog = self
@@ -1463,6 +1471,7 @@ fn list_on_thread(
             send(Message::ListDone {
                 generation,
                 resolved: None,
+                unlisted: Vec::new(),
                 result: Err(format!("{} is not a folder", source.display())),
             });
             return;
@@ -1471,6 +1480,7 @@ fn list_on_thread(
             send(Message::ListDone {
                 generation,
                 resolved: None,
+                unlisted: Vec::new(),
                 result: Err(format!("Could not open {}: {error}", source.display())),
             });
             return;
@@ -1510,9 +1520,15 @@ fn list_on_thread(
         });
         jobs.push(paths);
     });
+    let unlisted = if subfolders || cancel.load(Ordering::Acquire) {
+        Vec::new()
+    } else {
+        subfolders_of(&resolved).unwrap_or_default()
+    };
     send(Message::ListDone {
         generation,
         resolved: Some(resolved.clone()),
+        unlisted,
         result: result.map_err(|error| format!("Could not read {}: {error}", resolved.display())),
     });
 }

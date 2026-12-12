@@ -185,7 +185,7 @@ pub fn install_callbacks(
         };
         crate::compare::end(&controller, &develop);
         match picker::pick_folder() {
-            Ok(Some(folder)) => open_folder(&app, &controller, &folder),
+            Ok(Some(folder)) => open_folder(&app, &controller, &folder, true),
             Ok(None) => {}
             Err(error) => {
                 eprintln!("photo-workflow warning: {error}");
@@ -199,7 +199,7 @@ pub fn install_callbacks(
     state.on_open_path(move |path| {
         if let Some(app) = weak.upgrade() {
             crate::compare::end(&controller, &develop);
-            open_folder(&app, &controller, Path::new(path.as_str()));
+            open_folder(&app, &controller, Path::new(path.as_str()), true);
         }
     });
 }
@@ -405,8 +405,19 @@ pub(crate) fn tell(app: &AppWindow, library: &RefCell<LibraryController>, messag
     }
 }
 
-pub(crate) fn open_folder(app: &AppWindow, library: &RefCell<LibraryController>, folder: &Path) {
-    let opened = library.borrow_mut().open_folder(folder);
+/// Shows `folder` in the grid, scanning it. `explicit` (a folder the user
+/// named, not one clicked in FOLDERS) lets in what an Add import left out.
+pub(crate) fn open_folder(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    folder: &Path,
+    explicit: bool,
+) {
+    let opened = if explicit {
+        library.borrow_mut().open_folder_explicitly(folder)
+    } else {
+        library.borrow_mut().open_folder(folder)
+    };
     if let Err(error) = opened {
         eprintln!("photo-workflow warning: {error}");
         library.borrow_mut().report(error);

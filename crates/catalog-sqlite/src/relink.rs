@@ -26,6 +26,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::folders::relative_within;
+use crate::imports::delete_exclusions_within;
 use crate::library::{Library, LibraryPhoto, PhotoFilter, RootId, utf8};
 use crate::volumes::{
     VolumeId, candidates, derive_path, folder_row, join_relative, locate_or_create,
@@ -1243,6 +1244,34 @@ impl Library {
             [],
         )?;
         for root in roots {
+            // What an Add import left out there goes too: added again, the
+            // folder brings in everything.
+            let place: Option<(i64, String)> = transaction
+                .query_row(
+                    "SELECT volume_id, relative_path FROM library_roots WHERE id = ?1",
+                    [root.value()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((volume, relative)) = place {
+                let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
+                let within = if relative.is_empty() {
+                    format!("volume_id = {volume}")
+                } else {
+                    let (lower, upper) = relative_subtree_bounds(&relative);
+                    format!(
+                        "volume_id = {volume} AND (relative_path = {} \
+                         OR (relative_path > {} AND relative_path < {}))",
+                        quoted(&relative),
+                        quoted(&lower),
+                        quoted(&upper)
+                    )
+                };
+                snapshot
+                    .tables
+                    .push(read_rows(&transaction, "import_excluded", &within, &[])?);
+                delete_exclusions_within(&transaction, VolumeId(volume), &relative)?;
+            }
             transaction.execute("DELETE FROM library_roots WHERE id = ?1", [root.value()])?;
         }
         let count = snapshot.row_count("photos");
@@ -1278,7 +1307,7 @@ fn subject_from_row(row: &rusqlite::Row<'_>, folder: &str) -> Result<RelinkSubje
 }
 
 /// Whether any photo is at or below `relative` on `volume`.
-fn subtree_has_photos(
+pub(crate) fn subtree_has_photos(
     connection: &Connection,
     volume: VolumeId,
     relative: &str,

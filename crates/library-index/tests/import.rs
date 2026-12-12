@@ -262,7 +262,7 @@ fn what_an_add_left_out_stays_out_when_the_folder_is_scanned_or_synced() {
             subfolders: false,
             checked: vec![top_a.clone()],
             unchecked: vec![top_b.clone()],
-            unlisted: Vec::new(),
+            unlisted: vec![card.join("DCIM")],
         },
     );
     assert_eq!(catalogued_names(&library), ["TOP_A.RAF"]);
@@ -320,15 +320,129 @@ fn what_an_add_left_out_stays_out_when_the_folder_is_scanned_or_synced() {
             subfolders: false,
             checked: vec![top_b.clone()],
             unchecked: Vec::new(),
-            unlisted: Vec::new(),
+            unlisted: vec![card.join("DCIM")],
         },
     );
     scan_again(&mut service, &card);
     assert_eq!(catalogued_names(&library).len(), 3);
+    // DCIM has a catalogued photo, so leaving it unlisted did not leave it
+    // out: a new photo there comes in with a sync.
+    fs::copy(fixtures.join(FIXTURES[0]), dcim.join("NEW_0001.RAF")).expect("fixture");
+    service.sync(volume, Some(canonical(&card)));
+    assert!(service.wait_synced(Duration::from_secs(120)));
+    let names = catalogued_names(&library);
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(names.contains(&"NEW_0001.RAF".to_owned()), "{names:?}");
     assert!(
         library
             .import_excluded(&[canonical(&top_b)])
             .expect("excluded")
             .is_empty()
     );
+}
+
+/// Scans `folder` as opening it by path does, to its end.
+fn scan_explicitly(service: &mut IndexService, folder: &Path) {
+    service.scan_explicitly(folder);
+    loop {
+        if let Some(IndexEvent::Finished { .. }) = service.next_event(Duration::from_secs(120)) {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_folder_imported_or_opened_explicitly_lets_in_what_was_left_out_above_it() {
+    let workspace = Workspace::new("lifted");
+    let card = workspace.card();
+    let dcim = card.join("DCIM/100CANON");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let canonical = |path: &Path| fs::canonicalize(path).expect("canonical");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let mut service = IndexService::new(workspace.config());
+
+    // The card without subfolders: nothing on top, DCIM left out.
+    fs::copy(fixtures.join(FIXTURES[1]), card.join("TOP.RAF")).expect("fixture");
+    import_with_choice(
+        &service,
+        &mut library,
+        &card,
+        ImportChoice {
+            folder: card.clone(),
+            subfolders: false,
+            checked: vec![card.join("TOP.RAF")],
+            unchecked: Vec::new(),
+            unlisted: vec![card.join("DCIM")],
+        },
+    );
+    scan_again(&mut service, &card);
+    assert_eq!(catalogued_names(&library), ["TOP.RAF"]);
+
+    // DCIM/100CANON without subfolders, one photo checked: the folder is
+    // in again, its two unchecked photos are not, and a new one comes in.
+    import_with_choice(
+        &service,
+        &mut library,
+        &dcim,
+        ImportChoice {
+            folder: dcim.clone(),
+            subfolders: false,
+            checked: vec![dcim.join(FIXTURES[0])],
+            unchecked: vec![dcim.join(FIXTURES[1]), dcim.join(FIXTURES[2])],
+            unlisted: Vec::new(),
+        },
+    );
+    fs::copy(fixtures.join(FIXTURES[0]), dcim.join("NEW_0001.RAF")).expect("fixture");
+    scan_again(&mut service, &card);
+    let mut expected = vec![FIXTURES[0], "NEW_0001.RAF", "TOP.RAF"];
+    expected.sort_unstable();
+    assert_eq!(catalogued_names(&library), expected);
+    let unchecked = [
+        canonical(&dcim.join(FIXTURES[1])),
+        canonical(&dcim.join(FIXTURES[2])),
+    ];
+    assert_eq!(
+        library.import_excluded(&unchecked).expect("excluded").len(),
+        2
+    );
+
+    // Opening the card by path lets everything in.
+    scan_explicitly(&mut service, &card);
+    assert_eq!(catalogued_names(&library).len(), 5);
+    assert!(
+        library
+            .import_excluded(&unchecked)
+            .expect("excluded")
+            .is_empty()
+    );
+
+    // Left out again, then the card removed from the catalog: its
+    // exclusions go with it, and come back with an undo.
+    import_with_choice(
+        &service,
+        &mut library,
+        &dcim,
+        ImportChoice {
+            folder: dcim.clone(),
+            subfolders: false,
+            checked: vec![dcim.join(FIXTURES[0])],
+            unchecked: vec![dcim.join("NEW_0001.RAF")],
+            unlisted: Vec::new(),
+        },
+    );
+    let new = [canonical(&dcim.join("NEW_0001.RAF"))];
+    let ids: Vec<_> = library
+        .all_photos(&PhotoFilter::default())
+        .expect("photos")
+        .into_iter()
+        .map(|photo| photo.id)
+        .collect();
+    let volume = library.catalogued_folders().expect("folders")[0]
+        .root
+        .volume;
+    let roots = library.roots_within(volume, None).expect("roots");
+    let removed = library.remove_photos(&ids, &roots).expect("remove");
+    assert!(library.import_excluded(&new).expect("excluded").is_empty());
+    library.restore_removed(&removed).expect("undo");
+    assert_eq!(library.import_excluded(&new).expect("excluded").len(), 1);
 }

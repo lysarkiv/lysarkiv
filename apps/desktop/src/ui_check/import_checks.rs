@@ -17,7 +17,7 @@ use slint::platform::{Key, PointerEventButton};
 use super::{Harness, place_fixture};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
-use crate::{ImportState, install_library};
+use crate::{ImportState, LibraryState, install_library};
 
 /// Drains until `done` holds.
 fn wait_until(
@@ -273,6 +273,11 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     .expect("show the card's folder");
     wait_idle(&mut ui, &library, "the folder's scan");
     assert_eq!(all_count(&library.borrow()), "2", "after a scan");
+    let status = app.global::<LibraryState>().get_status_label();
+    assert!(
+        status.contains("1 photo left out by an earlier import"),
+        "{status}"
+    );
     run(
         "library.folder.sync",
         json!({ "folder": std::fs::canonicalize(&card).expect("card") }),

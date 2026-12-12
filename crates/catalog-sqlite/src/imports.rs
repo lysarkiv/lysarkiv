@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::folders::relative_within;
 use crate::library::{PhotoFilter, ScanId, scan_root, utf8};
-use crate::volumes::{VolumeId, candidates, photo_at, relative_to};
+use crate::relink::subtree_has_photos;
+use crate::volumes::{VolumeId, candidates, photo_at, relative_subtree_bounds, relative_to};
 use crate::{CatalogError, Library, LibraryPhoto, PhotoId, unix_time_ms};
 
 /// How many imports keep their photos; older ones keep only their log row.
@@ -92,7 +94,8 @@ pub struct ImportChoice {
     pub checked: Vec<PathBuf>,
     /// The photos listed and left unchecked (none catalogued).
     pub unchecked: Vec<PathBuf>,
-    /// The folder's own subfolders, when they were not listed.
+    /// The folder's own subfolders, when they were not listed (the
+    /// listing finds them).
     pub unlisted: Vec<PathBuf>,
 }
 
@@ -156,13 +159,46 @@ fn inside(folder: &str, relative: &str) -> bool {
     }
 }
 
+/// The relative paths of the catalogued folders on `scan`'s volume other
+/// than the one it scans.
+fn other_roots(connection: &Connection, scan: ScanId) -> Result<Vec<String>, CatalogError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT r.relative_path FROM library_roots r JOIN scans s ON s.id = ?1
+         JOIN library_roots own ON own.id = s.root_id
+         WHERE r.volume_id = own.volume_id AND r.id != own.id",
+    )?;
+    let rows = statement.query_map([scan.value()], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Deletes `volume`'s exclusion rows at or below `relative`; returns how
+/// many.
+pub(crate) fn delete_exclusions_within(
+    connection: &Connection,
+    volume: VolumeId,
+    relative: &str,
+) -> Result<usize, CatalogError> {
+    if relative.is_empty() {
+        return Ok(connection.execute(
+            "DELETE FROM import_excluded WHERE volume_id = ?1",
+            [volume.0],
+        )?);
+    }
+    let (lower, upper) = relative_subtree_bounds(relative);
+    Ok(connection.execute(
+        "DELETE FROM import_excluded WHERE volume_id = ?1
+           AND (relative_path = ?2 OR (relative_path > ?3 AND relative_path < ?4))",
+        params![volume.0, relative, lower, upper],
+    )?)
+}
+
 /// Whether anything is excluded at all (most catalogs: nothing).
 pub(crate) fn any_excluded(connection: &Connection) -> Result<bool, CatalogError> {
-    Ok(
-        connection.query_row("SELECT EXISTS (SELECT 1 FROM import_excluded)", [], |row| {
-            row.get(0)
-        })?,
-    )
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM import_excluded WHERE excluded)",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 /// Each volume's exclusions, read once.
@@ -185,9 +221,10 @@ impl ExclusionCache {
 impl Library {
     /// Records what an Add import (scanning as `scan`) chose in its
     /// folder: the unchecked photos and, without subfolders, the unlisted
-    /// subfolders are excluded from later scans and syncs; the checked
-    /// ones are not; with subfolders, what was excluded inside the folder
-    /// before is replaced by this choice.
+    /// subfolders (but none with catalogued photos or catalogued folders
+    /// in, at or above it) are excluded from later scans and syncs; the
+    /// checked ones and the folder itself are not; with subfolders, what
+    /// was excluded inside the folder before is replaced by this choice.
     pub fn record_import_choice(
         &mut self,
         scan: ScanId,
@@ -215,20 +252,27 @@ impl Library {
                 params![volume.0, path, subtree, excluded, now],
             )
         };
+        let before = Exclusions::load(&transaction, volume)?;
         if choice.subfolders {
-            // Everything inside was listed: this choice replaces any before.
-            let before = Exclusions::load(&transaction, volume)?;
+            // Everything inside was listed: this choice replaces any before,
+            // and the folder is in whatever a folder above says.
             for path in before.0.keys().filter(|path| inside(&folder, path)) {
                 delete(path)?;
             }
-            delete(&folder)?;
-            if before.folder(parent_of(&folder)) && !folder.is_empty() {
+            put(&folder, true, false)?;
+        } else {
+            if before.folder(&folder) {
                 put(&folder, true, false)?;
             }
-        } else {
-            let before = Exclusions::load(&transaction, volume)?;
+            // A subfolder the catalog already has photos or a catalogued
+            // folder in was not left out by this import.
+            let others = other_roots(&transaction, scan)?;
             for path in choice.unlisted.iter().filter_map(|path| relative(path)) {
-                if !before.0.contains_key(&path) {
+                let catalogued = others
+                    .iter()
+                    .any(|other| relative_within(other, &path) || relative_within(&path, other))
+                    || subtree_has_photos(&transaction, volume, &path)?;
+                if !catalogued && !before.0.contains_key(&path) {
                     put(&path, true, true)?;
                 }
             }
@@ -241,6 +285,30 @@ impl Library {
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Lets what an earlier Add import left out at or below `relative` on
+    /// `volume` in again, as adding or opening that folder explicitly
+    /// does: its exclusions there go, and a folder above that left it out
+    /// no longer does. Returns whether anything changed.
+    pub fn include_left_out(
+        &mut self,
+        volume: VolumeId,
+        relative: &str,
+    ) -> Result<bool, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let removed = delete_exclusions_within(&transaction, volume, relative)?;
+        let lifted = Exclusions::load(&transaction, volume)?.folder(relative);
+        if lifted {
+            transaction.execute(
+                "INSERT OR REPLACE INTO import_excluded
+                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
+                 VALUES (?1, ?2, 1, 0, ?3)",
+                params![volume.0, relative, unix_time_ms()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(removed > 0 || lifted)
     }
 
     /// Of `paths` (canonical files), those an earlier Add import left

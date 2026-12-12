@@ -114,6 +114,16 @@ pub fn list_candidates(
     Ok(skipped)
 }
 
+/// `folder`'s own visible subfolders, by name: what an import without
+/// subfolders leaves unlisted.
+pub fn subfolders_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(read_sorted(folder)?
+        .into_iter()
+        .filter(|(_, metadata)| metadata.is_dir())
+        .map(|(path, _)| path)
+        .collect())
+}
+
 /// A directory's visible, non-link entries, sorted by name.
 fn read_sorted(directory: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
     let mut entries = Vec::new();

@@ -47,7 +47,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             };
             if params.bool("show").unwrap_or(false) {
                 crate::compare::end(library, editor);
-                browse::open_folder(app, library, &path);
+                browse::open_folder(app, library, &path, true);
                 return Ok(());
             }
             library.borrow_mut().add_folder(&path)

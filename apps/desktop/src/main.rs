@@ -417,7 +417,7 @@ fn run_window(
     match start {
         Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
-            if let Err(error) = library.borrow_mut().open_folder(&folder) {
+            if let Err(error) = library.borrow_mut().open_folder_explicitly(&folder) {
                 eprintln!("photo-workflow warning: {error}");
             }
             browse::show_grid(&app, &library);

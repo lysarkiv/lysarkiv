@@ -364,6 +364,9 @@ pub(super) struct Folders {
     /// The status line's "Synchronising …", taken down when that volume's
     /// walks end.
     sync_notice: Option<(VolumeId, String)>,
+    /// What each synchronised folder's walk last found left out by an Add
+    /// import, so the status line says so once, not at every walk.
+    left_out: HashMap<PathBuf, u64>,
 }
 
 impl Default for Folders {
@@ -378,6 +381,7 @@ impl Default for Folders {
             built_in: Duration::ZERO,
             dirty: false,
             sync_notice: None,
+            left_out: HashMap::new(),
         }
     }
 }
@@ -977,6 +981,13 @@ impl LibraryController {
                     );
                     self.folders.walking.remove(&volume);
                     self.folders.dirty = true;
+                    let reported = self
+                        .folders
+                        .left_out
+                        .insert(folder.clone(), progress.left_out);
+                    if progress.left_out > 0 && reported != Some(progress.left_out) {
+                        self.notice = Some(super::left_out_label(progress.left_out));
+                    }
                     self.folders_stale(true);
                     self.recount_photos();
                     self.previews_changed();

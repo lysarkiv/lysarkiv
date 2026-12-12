@@ -154,6 +154,8 @@ pub struct ScanProgress {
     pub failed: u64,
     /// Whether the folder walk has finished.
     pub walk_complete: bool,
+    /// Files found that an Add import left out, so not catalogued.
+    pub left_out: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -437,8 +439,19 @@ impl IndexService {
         ScanGate(Arc::clone(&self.background.gate))
     }
 
-    /// Cancels any running scan and starts scanning `root`.
+    /// Cancels any running scan and starts scanning `root`, leaving out
+    /// what an Add import left out there.
     pub fn scan(&mut self, root: &Path) -> ScanGeneration {
+        self.scan_target(root, false)
+    }
+
+    /// As [`Self::scan`], for a folder opened explicitly (by path or
+    /// picked): what an Add import left out there comes in after all.
+    pub fn scan_explicitly(&mut self, root: &Path) -> ScanGeneration {
+        self.scan_target(root, true)
+    }
+
+    fn scan_target(&mut self, root: &Path, explicit: bool) -> ScanGeneration {
         self.cancel();
         self.threads.retain(|thread| !thread.is_finished());
         let generation = ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
@@ -447,7 +460,10 @@ impl IndexService {
         let queue = Arc::new(WorkQueue::default());
         let context = ScanContext {
             generation,
-            target: Target::Path(root.to_path_buf()),
+            target: Target::Path {
+                path: root.to_path_buf(),
+                explicit,
+            },
             config: self.config.clone(),
             cancel: Arc::clone(&cancel),
             queue: Arc::clone(&queue),
@@ -564,8 +580,15 @@ impl IndexService {
             .spawn(move || {
                 let SyncHandle { config, sender, .. } = &handle;
                 let (resolved, reach) = resolve(&path);
-                let filed = Library::open(&config.catalog_path)
-                    .and_then(|mut library| file_folder(config, &mut library, &resolved, reach));
+                let filed = Library::open(&config.catalog_path).and_then(|mut library| {
+                    let filed = file_folder(config, &mut library, &resolved, reach)?;
+                    // Added explicitly: what an Add import left out there
+                    // comes in.
+                    if reach == Reach::Reachable && filed.undecided.is_none() {
+                        library.include_left_out(filed.root.volume, &filed.relative)?;
+                    }
+                    Ok(filed)
+                });
                 let result = match filed {
                     Ok(filed) if reach == Reach::Reachable && filed.undecided.is_none() => {
                         let volume = filed.root.volume;
@@ -957,7 +980,11 @@ fn now_ms() -> i64 {
 /// folder the catalog already holds (a background synchronisation), or
 /// the files an import feeds it.
 enum Target {
-    Path(PathBuf),
+    Path {
+        path: PathBuf,
+        /// Lets in what an Add import left out there.
+        explicit: bool,
+    },
     Folder {
         root: LibraryRoot,
         relative: String,
@@ -1033,32 +1060,22 @@ impl Files<'_> {
 }
 
 /// `choice` with its paths rebased from the folder as given onto it as
-/// resolved, and, without subfolders, the folder's own subfolders found.
+/// resolved.
 fn resolved_choice(choice: &ImportChoice, given: &Path, resolved: &Path) -> ImportChoice {
     let rebase = |path: &PathBuf| match path.strip_prefix(given) {
         Ok(inside) if given != resolved => resolved.join(inside),
         _ => path.clone(),
-    };
-    let unlisted = if choice.subfolders {
-        Vec::new()
-    } else {
-        std::fs::read_dir(resolved)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                    .map(|entry| entry.path())
-                    .collect()
-            })
-            .unwrap_or_default()
     };
     ImportChoice {
         folder: resolved.to_path_buf(),
         subfolders: choice.subfolders,
         checked: choice.checked.iter().map(rebase).collect(),
         unchecked: choice.unchecked.iter().map(rebase).collect(),
-        unlisted,
+        unlisted: if choice.subfolders {
+            Vec::new()
+        } else {
+            choice.unlisted.iter().map(rebase).collect()
+        },
     }
 }
 
@@ -1374,9 +1391,13 @@ impl ScanContext {
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
         let (filed, reach) = match &self.target {
-            Target::Path(path) => {
+            Target::Path { path, explicit } => {
                 let (path, reach) = resolve(path);
-                (file_folder(&self.config, library, &path, reach)?, reach)
+                let filed = file_folder(&self.config, library, &path, reach)?;
+                if *explicit && reach == Reach::Reachable && filed.undecided.is_none() {
+                    library.include_left_out(filed.root.volume, &filed.relative)?;
+                }
+                (filed, reach)
             }
             Target::Import { import, folder, .. } => {
                 self.emit(IndexEvent::Import {
@@ -1431,14 +1452,6 @@ impl ScanContext {
         }
         let scan = library.begin_scan_at(root.id, &relative)?;
         *scan_id = Some(scan);
-        if let Target::Import {
-            folder: given,
-            choice: Some(choice),
-            ..
-        } = &self.target
-        {
-            library.record_import_choice(scan, &resolved_choice(choice, given, &folder))?;
-        }
         let volume = library
             .volume(root.volume)?
             .ok_or(CatalogError::UnknownVolume(root.volume))?;
@@ -1485,6 +1498,16 @@ impl ScanContext {
                 self.emit_updated(missing, progress);
             }
             return Ok((outcome, Some(message)));
+        }
+        // Only once the folder is known reachable: an import that stops
+        // here leaves no exclusions behind.
+        if let Target::Import {
+            folder: given,
+            choice: Some(choice),
+            ..
+        } = &self.target
+        {
+            library.record_import_choice(scan, &resolved_choice(choice, given, &folder))?;
         }
 
         let store = self.config.thumbnails();
@@ -1613,7 +1636,12 @@ impl ScanContext {
             batch = (batch * 2).min(MAX_BATCH);
             progress.discovered += files.len() as u64;
             let registered = match &files_from {
-                Files::Walk(_) => library.register(scan, &files)?,
+                Files::Walk(_) => {
+                    let registered = library.register(scan, &files)?;
+                    // Only what an Add import left out is not registered.
+                    progress.left_out += (files.len() - registered.len()) as u64;
+                    registered
+                }
                 Files::Feed { .. } => library.register_chosen(scan, &files)?,
             };
             if let Some(import) = self.import() {

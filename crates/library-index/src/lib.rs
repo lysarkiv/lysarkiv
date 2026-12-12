@@ -34,7 +34,7 @@ pub use discover::{
 };
 pub use import::{
     CANDIDATE_THUMBNAIL_EDGE, Candidate, CandidatePreview, Skipped, VIDEO_EXTENSIONS,
-    candidate_preview, is_video, list_candidates,
+    candidate_preview, is_video, list_candidates, subfolders_of,
 };
 pub use listing::{Entry, EntryKind, Method as ListingMethod, list, list_with_read_dir};
 pub use monitor::{

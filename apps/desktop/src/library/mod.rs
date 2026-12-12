@@ -591,7 +591,20 @@ impl LibraryController {
     /// Touches no file system here: the scan resolves the path on its own
     /// thread (a share may not answer), and its snapshot says where the
     /// folder really is.
+    /// What an Add import left out there stays out; see
+    /// [`Self::open_folder_explicitly`].
     pub fn open_folder(&mut self, folder: &Path) -> Result<(), String> {
+        self.open_folder_as(folder, false)
+    }
+
+    /// As [`Self::open_folder`] for a folder the user named (by path, in
+    /// the picker or on the command line): what an Add import left out
+    /// there comes in after all.
+    pub fn open_folder_explicitly(&mut self, folder: &Path) -> Result<(), String> {
+        self.open_folder_as(folder, true)
+    }
+
+    fn open_folder_as(&mut self, folder: &Path, explicit: bool) -> Result<(), String> {
         self.end_survey();
         let folder = folder.to_path_buf();
         let Some(index) = self.index.as_mut() else {
@@ -601,7 +614,11 @@ impl LibraryController {
         eprintln!("library: opening {}", folder.display());
         self.opened_at = Some(Instant::now());
         self.first_thumbnail = None;
-        index.scan(&folder);
+        if explicit {
+            index.scan_explicitly(&folder);
+        } else {
+            index.scan(&folder);
+        }
         // Reopening the folder shown (a rescan) keeps the selection by id
         // and its filter. The scan resolves the path off this thread, so a
         // path given differently is compared as given before and lexically.
@@ -3188,6 +3205,12 @@ impl LibraryController {
             } => parts.push(message.clone()),
             ScanStatus::Finished { .. } | ScanStatus::Idle => {}
         }
+        if matches!(self.status, ScanStatus::Finished { .. })
+            && away.is_none()
+            && self.progress.left_out > 0
+        {
+            parts.push(left_out_label(self.progress.left_out));
+        }
         if offline > 0 {
             parts.push(format!("{} offline", group_digits(offline)));
         }
@@ -3435,6 +3458,15 @@ pub(crate) fn group_digits(count: usize) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+/// "12 photos left out by an earlier import": a scan or synchronisation
+/// found photos an Add import left unchecked or unlisted.
+fn left_out_label(count: u64) -> String {
+    format!(
+        "{} left out by an earlier import",
+        count_label(usize::try_from(count).unwrap_or(usize::MAX), "photo")
+    )
 }
 
 fn count_label(count: usize, noun: &str) -> String {

@@ -5194,13 +5194,27 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   left unchecked (a file row) and, without Include Subfolders, each of
   the folder's subfolders (a subtree row; one with `excluded` 0 lets a
   folder inside an excluded one in again). A file's own row decides for
-  it, else the nearest subtree row above it. `IndexService::import` takes
-  the `ImportChoice` and records it (`Library::record_import_choice`)
-  once the folder is filed: checked photos lose their rows, unchecked
-  ones gain one, and with subfolders every row inside the folder is
-  replaced by this choice. `Library::register` skips an excluded file the
+  it, else the nearest subtree row above it. The listing thread finds
+  the unlisted subfolders (`subfolders_of`) and passes them in the
+  `ImportChoice`; `IndexService::import` records it
+  (`Library::record_import_choice`) once the folder is filed and known
+  reachable (an import that stops there records nothing): checked photos
+  lose their rows, unchecked ones gain one; with subfolders every row
+  inside the folder is replaced by this choice and the folder gets an
+  included subtree row, and without, the folder gets one if a folder
+  above excluded it. An unlisted subfolder is not excluded if photos
+  inside it are catalogued or it is at, inside or above another
+  catalogued folder. `Library::register` skips an excluded file the
   catalog does not have (a catalogued one is always kept, so nothing goes
-  missing); the import's own feed uses `register_chosen`, which does not.
+  missing) and the scan counts it (`ScanProgress::left_out`, shown once
+  as *N photos left out by an earlier import*); the import's own feed
+  uses `register_chosen`, which does not. Showing a folder from FOLDERS,
+  Synchronize Folder and a volume's return respect the exclusions; a
+  folder named explicitly (`IndexService::scan_explicitly` for
+  `library.open_folder` and the command-line folder, `add_folder` for
+  `library.folder.add`) lifts them at and under it
+  (`Library::include_left_out`). Remove from Catalog of a folder or
+  volume deletes the rows under its catalogued folders, undoably.
   `import_excluded` is the sheet's *Skipped before*: such a photo starts
   unchecked.
 - **Listing.** `library_index::list_candidates` walks the source (with or

@@ -142,7 +142,7 @@ pub fn show_source(
 ) -> Result<(), String> {
     crate::compare::end(library, editor);
     if let Source::Folder(folder) = &source {
-        browse::open_folder(app, library, folder);
+        browse::open_folder(app, library, folder, false);
         return Ok(());
     }
     let shown = library.borrow_mut().show_source(source);
