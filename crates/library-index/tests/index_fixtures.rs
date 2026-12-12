@@ -137,7 +137,8 @@ fn collect(service: &IndexService, generation: ScanGeneration) -> ScanResult {
             }
             IndexEvent::Background { .. }
             | IndexEvent::Added { .. }
-            | IndexEvent::SyncIdle { .. } => {}
+            | IndexEvent::SyncIdle { .. }
+            | IndexEvent::Import { .. } => {}
         }
     }
 }

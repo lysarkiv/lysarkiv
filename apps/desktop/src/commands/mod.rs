@@ -19,6 +19,7 @@
 pub mod collections;
 pub mod develop;
 pub mod folders;
+mod import;
 pub mod keywords;
 pub mod library;
 pub mod lightroom;
@@ -413,8 +414,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
 /// `ui/app-window.slint` (the native menu handles them). Listed for
 /// introspection, and checked against the menu by a test.
 const MENU_KEYS: &[KeyBinding] = &[
-    key("menu", "Control + O", "library.open_folder", ""),
-    key("menu", "Control + Shift + O", "library.folder.add", ""),
+    key("menu", "Control + Shift + I", "library.import.open", ""),
     key("menu", "Control + N", "library.collection.new", ""),
     key("menu", "Control + K", "library.keyword.assign", ""),
     key("menu", "Control + Shift + E", "export.open", ""),

@@ -34,11 +34,12 @@ Photo Workflow Lab opens the camera RAW files rawler decodes, such as Canon
 CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
 [Supported cameras and files](../README.md#supported-cameras-and-files)).
 
-- **File ▸ Open Folder…** (Cmd-O) or **File ▸ Open Recent** opens a folder
-  in the Library, and catalogues it. **File ▸ Add Folder to Catalog…**
-  (Shift-Cmd-O) catalogues a folder in the background without showing it;
-  see [Folders](#folders). From a terminal, pass a folder to open it in the
-  Library, or one RAW file to open it straight in Develop:
+- **File ▸ Import Photos…** (Shift-Cmd-I) brings photos from a memory
+  card or a folder into the catalog; see
+  [Importing photos](#importing-photos). The empty Library's **Import…**
+  and **+** on FOLDERS open it too. From a terminal, pass a folder to open
+  it in the Library (and catalogue it), or one RAW file to open it
+  straight in Develop:
 
   ```sh
   photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
@@ -55,6 +56,47 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   `CATALOG_PATH.cache/` with an explicit `--catalog`), never next to the
   originals. Panel layout is kept in `CATALOG_PATH.layout` and imported
   LUTs in `CATALOG_PATH.luts/`.
+
+### Importing photos
+
+**File ▸ Import Photos…** (Shift-Cmd-I) opens the import sheet.
+
+- **FROM** lists connected memory cards first, then other disks and
+  shares, then the folders you imported from before (**RECENT**).
+  **Choose Folder…** picks any folder. A card is listed as soon as the
+  sheet opens if you have not chosen anything else. **Include
+  Subfolders** (on) lists the folders inside the source too.
+- The photos appear as they are found, grouped by the day they were
+  taken, with their thumbnails. Every photo starts checked: click one (or
+  its checkbox) to leave it out, or use **Check All** and **Uncheck
+  All**. The line above says how many photos there are, their size, how
+  many are already in the catalog and what was skipped, for example
+  *214 photos, 5.2 GB, 12 already in the catalog, 3 videos and 2 other
+  files skipped*. Videos and other files are never imported.
+- A photo already in the catalog is dimmed, unchecked and marked
+  *Already in catalog*; it cannot be checked.
+- A photo you left unchecked when you added from this folder before
+  starts unchecked and is marked *Skipped before* (the line above counts
+  them as *left out before*); check it to add it now. What you leave out
+  stays out of the catalog, also when the folder is shown again from
+  FOLDERS, synchronised or its card is connected again; the status line
+  then says, for example, *12 photos left out by an earlier import*.
+  With **Include Subfolders** off, so do the photos in its subfolders
+  until you import them, unless a subfolder already has photos in the
+  catalog. Removing the folder from the catalog forgets what was left
+  out.
+- **Add** catalogues the checked photos where they are: nothing is
+  copied, moved or changed, and the source folder appears in
+  [FOLDERS](#folders). (**Copy**, which copies photos off a card first,
+  is not available yet.)
+- **Add N Photos** (or **Return**) imports and closes the sheet; **Cancel**
+  (or **Esc**) closes it without importing. The Library then shows
+  **CATALOG ▸ Previous Import**, filling in as the photos are read, and a
+  bar at the bottom shows the progress. **Cancel** on the bar stops the
+  import: the photos taken in so far stay. **Dismiss** hides the bar once
+  it has finished.
+- **Previous Import** always shows the last import's photos, also after
+  the app is restarted.
 
 ## Library
 
@@ -97,17 +139,15 @@ FOLDERS lists each volume (*This Mac*, a disk, a share) with the folders
 you have catalogued on it, and their subfolders below them (**▸** opens
 one). The counts include subfolders' photos. A folder you open or add
 inside one already catalogued is shown inside it; a folder added around
-catalogued ones becomes their parent.
+catalogued ones becomes their parent. **+** on the heading opens
+[Import Photos…](#importing-photos), which adds folders to the catalog.
 
-- Click a folder to show it; it is scanned again as **Open Folder…**
-  does. Click a volume to see every catalogued photo on it, straight from
+- Click a folder to show it; it is scanned again for new and removed
+  photos. Click a volume to see every catalogued photo on it, straight from
   the catalog.
 - **Library ▸ Include Subfolders** (also **Subfolders** in the header)
   decides whether a folder shows its subfolders' photos too. It is on
   until you turn it off, for as long as the app runs.
-- **File ▸ Add Folder to Catalog…** (Shift-Cmd-O) adds a folder without
-  leaving what you are looking at: it is read in the background, and
-  appears under its volume with its counts as it goes.
 - **Library ▸ Synchronize Folder** (or **Synchronize** on a row's
   right-click menu) reads a folder, or every catalogued folder of a
   volume, again in the background: new photos are added and removed ones
@@ -1782,8 +1822,7 @@ Everywhere (menu shortcuts):
 
 | Key | Action |
 |---|---|
-| **Cmd-O** | Open Folder… |
-| **Shift-Cmd-O** | Add Folder to Catalog… |
+| **Shift-Cmd-I** | Import Photos… |
 | **Shift-Cmd-E** | Export… |
 | **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (the Library's culling in the grid, Compare and the Loupe; the photo's history in Develop) |
 | **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
@@ -1806,7 +1845,7 @@ text.
 
 | Menu | Items |
 |---|---|
-| **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export…, Export with ▸ *profile* |
+| **File** | Import Photos…, Import Lightroom Catalog…, Export…, Export with ▸ *profile* |
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |

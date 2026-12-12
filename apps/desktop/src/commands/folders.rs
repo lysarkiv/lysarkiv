@@ -1,6 +1,7 @@
-//! Folders and volumes (#227 step 2): `library.folder.add` (File ▸ Add
-//! Folder to Catalog…), `library.folder.sync` (Library ▸ Synchronize
-//! Folder) and the actions on FOLDERS' rows in the Library sidebar.
+//! Folders and volumes (#227 step 2): `library.folder.add` (catalogues a
+//! folder; scripts and checks use it, the menus import, #305),
+//! `library.folder.sync` (Library ▸ Synchronize Folder) and the actions on
+//! FOLDERS' rows in the Library sidebar.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -17,14 +18,14 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.folder.add",
-            "Add Folder to Catalog…",
+            "Add Folder to Catalog",
             "Adds `path` (or a folder chosen in the folder picker) to the catalog and \
-             synchronises it in the background, leaving the source as it is (Shift-Cmd-O); \
-             with `show`, shows it as File ▸ Open Folder… does. A folder inside a catalogued \
-             folder is already catalogued and is only synchronised; one holding catalogued \
-             folders becomes their parent.",
+             synchronises it in the background, leaving the source as it is; with `show`, \
+             shows it as `library.open_folder` does. A folder inside a catalogued folder is \
+             already catalogued and is only synchronised; one holding catalogued folders \
+             becomes their parent. Not in a menu: File ▸ Import Photos… (#305) brings photos \
+             in.",
         )
-        .menu("File")
         .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
@@ -46,7 +47,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             };
             if params.bool("show").unwrap_or(false) {
                 crate::compare::end(library, editor);
-                browse::open_folder(app, library, &path);
+                browse::open_folder(app, library, &path, true);
                 return Ok(());
             }
             library.borrow_mut().add_folder(&path)

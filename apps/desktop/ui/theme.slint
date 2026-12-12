@@ -374,6 +374,15 @@ export global Metrics {
     out property <length> lightroom-choose-width: 104px;
     out property <length> lightroom-choose-popup-width: 280px;
     out property <length> lightroom-report-min-height: 120px;
+    // File ▸ Import Photos… (#305): the sheet, its From column and the
+    // candidates' cells (a fixed width, so Rust lays the grid out).
+    out property <length> import-sheet-width: 900px;
+    out property <length> import-sheet-max-height: 680px;
+    out property <length> import-from-width: 210px;
+    out property <length> import-cell-width: 152px;
+    out property <length> import-cell-height: 150px;
+    out property <length> import-thumb-height: 100px;
+    out property <length> import-header-height: 26px;
     // Import Presets… (#175, #255): the review's columns, as wide as the
     // catalog import's dialog.
     out property <length> preset-import-dialog-width: 760px;
@@ -397,8 +406,6 @@ export global Metrics {
     out property <length> offline-notice-width: 440px;
     // The filter bar's availability menu.
     out property <length> availability-filter-width: 132px;
-    out property <length> recent-folder-width: 420px;
-    out property <length> recent-folder-height: 28px;
 
     // Culling badges (culling.slint).
     out property <length> star-size: 12px;

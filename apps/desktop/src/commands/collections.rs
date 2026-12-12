@@ -142,7 +142,7 @@ pub fn show_source(
 ) -> Result<(), String> {
     crate::compare::end(library, editor);
     if let Source::Folder(folder) = &source {
-        browse::open_folder(app, library, folder);
+        browse::open_folder(app, library, folder, false);
         return Ok(());
     }
     let shown = library.borrow_mut().show_source(source);
@@ -156,17 +156,27 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.source",
             "Show Source",
             "Shows a source in the grid, as a click in the Library sidebar does: `all` (All \
-             Photos), `quick` (the Quick Collection), `missing` (Missing Photos, #227 step 4), `collection` (by `id`; a set shows every \
+             Photos), `quick` (the Quick Collection), `missing` (Missing Photos, #227 step 4), `import` \
+             (Previous Import, #305), `collection` (by `id`; a set shows every \
              photo of its collections), `keyword` (by `id`: the photos with it or a keyword \
              below it), `volume` (by `id`: every photo on it, from the \
              catalog) or `folder` (by `path`, or by the catalog `id` in `ui.inspect`'s \
-             `folders`; scanned as File ▸ Open Folder… does). `subfolders` turns Library ▸ \
+             `folders`; scanned while it shows). `subfolders` turns Library ▸ \
              Include Subfolders on or off for the session (alone, it applies to the source \
              shown). The filter is kept per source for the session.",
         )
         .param(ParamSpec::optional(
             "kind",
-            ParamKind::choice(&["all", "quick", "missing", "collection", "keyword", "volume", "folder"]),
+            ParamKind::choice(&[
+                "all",
+                "quick",
+                "missing",
+                "import",
+                "collection",
+                "keyword",
+                "volume",
+                "folder",
+            ]),
             "The kind of source.",
         ))
         .param(id_param(
@@ -198,6 +208,10 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             let source = match kind {
                 "all" => Source::All,
                 "missing" => Source::Missing,
+                "import" => library
+                    .borrow()
+                    .previous_import()
+                    .ok_or("there is no previous import")?,
                 "quick" => Source::Collection(
                     library
                         .borrow()

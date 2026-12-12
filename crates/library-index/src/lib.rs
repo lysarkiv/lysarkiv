@@ -14,6 +14,7 @@
 
 mod developed;
 mod discover;
+mod import;
 mod listing;
 mod monitor;
 mod mounts;
@@ -30,6 +31,10 @@ pub use developed::{
 };
 pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, file_identity, fingerprint, is_supported,
+};
+pub use import::{
+    CANDIDATE_THUMBNAIL_EDGE, Candidate, CandidatePreview, Skipped, VIDEO_EXTENSIONS,
+    candidate_preview, is_video, list_candidates, subfolders_of,
 };
 pub use listing::{Entry, EntryKind, Method as ListingMethod, list, list_with_read_dir};
 pub use monitor::{
@@ -50,9 +55,9 @@ pub use relink::{
     Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };
 pub use service::{
-    ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService,
-    Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanProgress, SyncChange, VolumeSync,
-    normalize_exif_time, offline_message, photo_metadata, preview_store_dir,
+    ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, ImportHandle, IndexConfig, IndexEvent,
+    IndexService, Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanProgress, SyncChange,
+    VolumeSync, normalize_exif_time, offline_message, photo_metadata, preview_store_dir,
 };
 pub use thumbnail::{
     EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE,

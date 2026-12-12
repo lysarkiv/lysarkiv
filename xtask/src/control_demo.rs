@@ -347,8 +347,9 @@ pub struct Options {
     /// linked into the demo's directory). Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
-    /// Run only this step (`offline`, `relink`, `lightroom-offline`,
-    /// `presets-help`, `nef`, `tiers` or `export-profiles`), in one launch.
+    /// Run only this step (`offline`, `relink`, `import`,
+    /// `lightroom-offline`, `presets-help`, `nef`, `tiers` or
+    /// `export-profiles`), in one launch.
     only: Option<String>,
 }
 
@@ -366,6 +367,7 @@ impl Options {
                         step.as_str(),
                         "offline"
                             | "relink"
+                            | "import"
                             | "lightroom-offline"
                             | "presets-help"
                             | "nef"
@@ -735,6 +737,7 @@ fn demo(
     keywords(&mut client, photos, folder, dir)?;
     smart_collections(&mut client, folder)?;
     relink(&mut client, photos, folder, dir)?;
+    import(&mut client, photos, folder, dir)?;
 
     // 3. Develop.
     client.execute("library.open", json!({}))?;
@@ -8898,7 +8901,181 @@ fn relink(
     Ok(())
 }
 
-/// `--only offline`, `relink`, `presets-help`, `nef`, `tiers` or
+/// File ▸ Import Photos… in Add mode (#305): a card-like folder (DCIM,
+/// photos, a clip) is listed by day with thumbnails, the clip skipped; one
+/// photo is unchecked and the rest are added where they are, shown as
+/// CATALOG ▸ Previous Import; listed again, those are dimmed as already in
+/// the catalog. Remove from Catalog… then takes the folder out again, so
+/// later steps see the catalog as before. The photos are content-unique
+/// copies (a marker appended), like the relink step's, and are never
+/// changed by the import.
+fn import(
+    client: &mut Client,
+    photos: u64,
+    folder: &Path,
+    dir: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let wait = |client: &mut Client,
+                what: &str,
+                done: &dyn Fn(&Value) -> bool|
+     -> Result<(Value, u128), Box<dyn Error>> {
+        let started = Instant::now();
+        loop {
+            let library = client.call("ui.inspect", json!({}))?["library"].clone();
+            if done(&library) {
+                return Ok((library, started.elapsed().as_millis()));
+            }
+            if started.elapsed() > Duration::from_millis(SETTLE_TIMEOUT_MS) {
+                return Err(
+                    format!("timed out waiting for {what}: {:#}", library["import"]).into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let text = |path: &Path| -> Result<String, Box<dyn Error>> {
+        Ok(path.to_str().ok_or("not UTF-8")?.to_owned())
+    };
+
+    // The three smallest photos of the folder on a "card".
+    let mut originals: Vec<(u64, PathBuf)> = fs::read_dir(folder)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| raw_loader::formats::is_raw_path(path))
+        .filter_map(|path| Some((fs::metadata(&path).ok()?.len(), path)))
+        .collect();
+    originals.sort();
+    originals.truncate(3);
+    let count = originals.len() as u64;
+    check(count >= 2, "the folder has two photos to import")?;
+    let _ = fs::remove_dir_all(dir.join("import"));
+    let card = dir.join("import").join("CARD");
+    let dcim = card.join("DCIM").join("100TEST");
+    fs::create_dir_all(&dcim)?;
+    let mut sources = Vec::new();
+    for (_, original) in &originals {
+        let name = original.file_name().ok_or("no file name")?;
+        let copy = dcim.join(name);
+        let mut bytes = fs::read(original)?;
+        bytes.extend_from_slice(b"photo-workflow import demo");
+        fs::write(&copy, bytes)?;
+        sources.push(copy);
+    }
+    fs::write(dcim.join("CLIP0001.MOV"), b"not really a clip")?;
+    let card = card.canonicalize()?;
+    let card_text = text(&card)?;
+    let stamps = |paths: &[PathBuf]| -> Result<Vec<(u64, std::time::SystemTime)>, Box<dyn Error>> {
+        paths
+            .iter()
+            .map(|path| {
+                let metadata = fs::metadata(path)?;
+                Ok((metadata.len(), metadata.modified()?))
+            })
+            .collect()
+    };
+    let before = stamps(&sources)?;
+
+    // The sheet lists the card: every photo checked, the clip skipped.
+    let started = Instant::now();
+    client.execute("library.import.open", json!({ "path": card_text }))?;
+    let (library, _) = wait(client, "the listing", &|library| {
+        library["import"]["sheet"]["listing"] == false
+            && library["import"]["sheet"]["read"] == count
+    })?;
+    let sheet = &library["import"]["sheet"];
+    eprintln!(
+        "import sheet: {} listed in {} ms, previews read in {} ms; {}",
+        sheet["count"],
+        sheet["listed_ms"],
+        started.elapsed().as_millis(),
+        sheet["summary"]
+    );
+    check(
+        sheet["count"] == count
+            && sheet["checked"] == count
+            && sheet["catalogued"] == 0
+            && sheet["skipped"]["videos"] == 1
+            && sheet["mode"] == "add",
+        "the sheet lists the card's photos, all checked, the clip skipped",
+    )?;
+    check(
+        client
+            .execute("library.import.mode", json!({ "mode": "copy" }))
+            .is_err(),
+        "Copy is not available yet",
+    )?;
+    client.screenshot("import-1-sheet")?;
+    client.check_labelled("the import sheet")?;
+
+    // Leave the first one out; Add the rest.
+    let left_out = sheet["candidates"][0]["index"].clone();
+    client.execute(
+        "library.import.check",
+        json!({ "index": left_out, "checked": false }),
+    )?;
+    let started = Instant::now();
+    client.execute("library.import.start", json!({}))?;
+    let (library, took) = wait(client, "the import", &|library| {
+        library["import"]["running"].is_null()
+            && library["import"]["previous_import"]["photos"] == count - 1
+            && library["source"]["kind"] == "import"
+            && library["photos"] == count - 1
+    })?;
+    eprintln!(
+        "import: {} photos added in {} ms ({} ms to settle); {}",
+        count - 1,
+        library["import"]["last"]["ms"],
+        took.max(started.elapsed().as_millis()),
+        library["import"]["status"]["label"]
+    );
+    check(
+        library["import"]["sheet"]["open"] == false
+            && library["import"]["last"]["added"] == count - 1,
+        "Previous Import shows the photos added",
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.screenshot("import-2-previous")?;
+    client.execute("library.import.dismiss", json!({}))?;
+
+    // Listed again: what was added is dimmed and cannot be checked; the
+    // one left out starts unchecked, as skipped before.
+    client.execute("library.import.open", json!({ "path": card_text }))?;
+    let (library, _) = wait(client, "the second listing", &|library| {
+        library["import"]["sheet"]["listing"] == false
+            && library["import"]["sheet"]["read"] == count
+    })?;
+    let sheet = &library["import"]["sheet"];
+    check(
+        sheet["catalogued"] == count - 1 && sheet["checked"] == 0 && sheet["skipped_before"] == 1,
+        "the photos already added are dimmed and the one left out is unchecked",
+    )?;
+    client.screenshot("import-3-again")?;
+    client.execute("library.import.cancel", json!({}))?;
+    check(
+        stamps(&sources)? == before,
+        "the import left the card's files as they were",
+    )?;
+
+    // Remove from Catalog…, so the later steps see the catalog as it was.
+    client.execute(
+        "library.folder.remove",
+        json!({ "folder": card_text, "confirm": true }),
+    )?;
+    client.execute(
+        "library.source",
+        json!({ "kind": "folder", "path": text(folder)? }),
+    )?;
+    let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        back["inspect"]["library"]["source"]["kind"] == "folder"
+            && back["inspect"]["library"]["photos"] == photos,
+        "the folder is the source again",
+    )?;
+    client.execute("library.select", json!({ "index": 0 }))?;
+    Ok(())
+}
+
+/// `--only offline`, `relink`, `import`, `presets-help`, `nef`, `tiers` or
 /// `export-profiles`: that step alone (`export-profiles` then the NEF step,
 /// whose exports follow it in the full demo).
 fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
@@ -8909,6 +9086,12 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
             .as_u64()
             .unwrap_or(0);
         relink(&mut client, photos, folder, dir)?;
+    } else if step == "import" {
+        client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
+        let photos = settled["inspect"]["library"]["photos"]
+            .as_u64()
+            .unwrap_or(0);
+        import(&mut client, photos, folder, dir)?;
     } else if step == "nef" {
         nikon_nef(&mut client, &dir.join("nef"), folder)?;
     } else if step == "tiers" {
@@ -10003,6 +10186,10 @@ mod tests {
         assert_eq!(
             parse(&["--only", "relink"]).map(|options| options.only),
             Ok(Some("relink".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--only", "import"]).map(|options| options.only),
+            Ok(Some("import".to_owned()))
         );
         assert_eq!(
             parse(&["--only", "lightroom-offline"]).map(|options| options.only),

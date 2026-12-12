@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use catalog_sqlite::{
     Collection, CollectionId, CollectionKind, CollectionRules, DeletedCollections, KeywordId,
-    LibraryPhoto, Membership, PhotoFilter, PhotoId, VolumeId,
+    LibraryPhoto, Membership, PhotoFilter, PhotoId, PhotoImportId, VolumeId,
 };
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
@@ -43,9 +43,8 @@ const INFO_COLLECTIONS: usize = 3;
 /// What the grid shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
-    /// A folder (from FOLDERS, File ▸ Open Folder… or Open Recent), with
-    /// its subfolders unless Library ▸ Include Subfolders is off; scanned
-    /// while it shows.
+    /// A folder (from FOLDERS), with its subfolders unless Library ▸
+    /// Include Subfolders is off; scanned while it shows.
     Folder(PathBuf),
     /// Every photo on a volume (#227), read from the catalog.
     Volume(VolumeId),
@@ -54,6 +53,9 @@ pub enum Source {
     /// Every missing photo (#227 step 4); in the sidebar while there are
     /// any.
     Missing,
+    /// CATALOG's Previous Import (#305): the photos of the last File ▸
+    /// Import Photos…, shown as it imports them.
+    Import(PhotoImportId),
     /// A collection's photos, or for a set every photo of the collections
     /// below it; the Quick Collection is one too.
     Collection(CollectionId),
@@ -132,6 +134,8 @@ pub(super) enum RowKey {
     All,
     /// CATALOG's Missing Photos (#227 step 4).
     Missing,
+    /// CATALOG's Previous Import (#305).
+    Import,
     /// FOLDERS' volume row (#227).
     Volume(VolumeId),
     /// A folder of FOLDERS: its volume and path on it.
@@ -148,6 +152,7 @@ impl RowKey {
             Self::Section(name) => format!("section.{name}"),
             Self::All => "all".to_owned(),
             Self::Missing => "missing".to_owned(),
+            Self::Import => "import".to_owned(),
             Self::Volume(id) => format!("volume.{}", id.value()),
             Self::Folder(volume, relative) => {
                 format!(
@@ -590,6 +595,7 @@ impl LibraryController {
                 catalog.photos_on_volume(*volume, &PhotoFilter::default())
             }
             Some(Source::Missing) => catalog.missing_photos(&PhotoFilter::default()),
+            Some(Source::Import(import)) => catalog.import_photos(*import, &PhotoFilter::default()),
             _ => return Ok(Vec::new()),
         };
         rows.map_err(|error| format!("could not read the photos: {error}"))
@@ -603,6 +609,7 @@ impl LibraryController {
             Some(
                 Source::All
                     | Source::Missing
+                    | Source::Import(_)
                     | Source::Collection(_)
                     | Source::Volume(_)
                     | Source::Keyword(_),
@@ -651,6 +658,7 @@ impl LibraryController {
             Some(Source::Volume(volume)) => self.volume_name(*volume),
             Some(Source::All) => "All Photos".to_owned(),
             Some(Source::Missing) => "Missing Photos".to_owned(),
+            Some(Source::Import(_)) => "Previous Import".to_owned(),
             Some(Source::Collection(id)) => self
                 .sidebar
                 .get(*id)
@@ -671,6 +679,7 @@ impl LibraryController {
             Some(Source::Volume(volume)) => self.volume_name(*volume),
             Some(Source::All) => "All Photos".to_owned(),
             Some(Source::Missing) => "Missing Photos".to_owned(),
+            Some(Source::Import(_)) => "Previous Import".to_owned(),
             Some(Source::Collection(id)) => {
                 let path = self.sidebar.path(*id);
                 if path.is_empty() {
@@ -1215,6 +1224,7 @@ impl LibraryController {
         let current = match &self.source {
             Some(Source::All) => Some(RowKey::All),
             Some(Source::Missing) => Some(RowKey::Missing),
+            Some(Source::Import(_)) => Some(RowKey::Import),
             Some(Source::Folder(_) | Source::Volume(_)) => self.current_place_key(),
             Some(Source::Collection(id)) => Some(RowKey::Collection(*id)),
             Some(Source::Keyword(id)) => Some(RowKey::Keyword(*id)),
@@ -1256,6 +1266,12 @@ impl LibraryController {
                 let mut entry = row(&key, "quick", &quick.name, Some(quick.photos), 1);
                 // Its widget id is `sidebar.quick` in every catalog.
                 entry.key = "quick".into();
+                rows.push((key, entry));
+            }
+            // Previous Import (#305), once there has been one.
+            if let Some(last) = &self.importing.last {
+                let key = RowKey::Import;
+                let entry = row(&key, "import", "Previous Import", Some(last.photos), 1);
                 rows.push((key, entry));
             }
             // Missing Photos (#227 step 4), while there are any.
@@ -1390,6 +1406,11 @@ impl LibraryController {
             }
             RowKey::All => Some(Source::All),
             RowKey::Missing => Some(Source::Missing),
+            RowKey::Import => self
+                .importing
+                .last
+                .as_ref()
+                .map(|last| Source::Import(last.id)),
             RowKey::Volume(_) | RowKey::Folder(..) => self.place_source(&key),
             RowKey::Collection(id) => Some(Source::Collection(id)),
             RowKey::Keyword(id) => Some(Source::Keyword(id)),
@@ -2002,6 +2023,11 @@ impl LibraryController {
             }),
             Some(Source::All) => json!({ "kind": "all", "name": "All Photos" }),
             Some(Source::Missing) => json!({ "kind": "missing", "name": "Missing Photos" }),
+            Some(Source::Import(id)) => json!({
+                "kind": "import",
+                "id": id.value(),
+                "name": "Previous Import",
+            }),
             Some(Source::Collection(id)) => json!({
                 "kind": match self.sidebar.get(*id).map(|collection| collection.kind) {
                     _ if Some(*id) == self.sidebar.quick => "quick",

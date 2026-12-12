@@ -1,6 +1,6 @@
 //! FOLDERS (#227 step 2) on the real window, catalog and Library: every
 //! catalogued folder grouped by volume with counts that include
-//! subfolders, Include Subfolders, Add Folder to Catalog… with nesting,
+//! subfolders, Include Subfolders, adding a folder (`library.folder.add`) with nesting,
 //! revealing the source's row, a volume's own name, offline greying and
 //! the background synchronisation when a volume connects. The scheduler's
 //! own logic is checked in `library-index`'s tests.
@@ -145,7 +145,7 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
         );
     }
 
-    // Open Folder… on Rome: This Mac ▸ Rome (2, Day 2's photo included)
+    // Opening Rome (`library.open_folder`): This Mac ▸ Rome (2, Day 2's photo included)
     // ▸ Day 2 (1).
     run("library.open_folder", json!({ "path": rome })).expect("open Rome");
     wait_for_grid(&mut ui, &library, 2);
@@ -234,7 +234,7 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
     wait_for_grid(&mut ui, &library, 2);
     assert_eq!(source(&library)["kind"], "volume");
 
-    // Add Folder to Catalog… catalogues Oslo in the background, leaving
+    // `library.folder.add` catalogues Oslo in the background, leaving
     // the source; the volume's grid takes its photo in.
     run("library.folder.add", json!({ "path": oslo })).expect("add Oslo");
     wait_until(&mut ui, &library, "Oslo catalogued", |library| {

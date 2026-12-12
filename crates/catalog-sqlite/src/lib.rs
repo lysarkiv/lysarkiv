@@ -31,6 +31,9 @@
 //!   keywords, sets and collections are placed in the trees with it
 //!   (#228), and links stored by earlier imports can be applied the same
 //!   way ([`Library::backfill_lightroom`]).
+//! - Photo imports (#305): each File ▸ Import Photos… run and the photos
+//!   it catalogued, for CATALOG's Previous Import ([`Library::begin_import`],
+//!   [`Library::last_import`]).
 //!
 //! Both are handles onto the same file and the same stable [`PhotoId`]s, so
 //! edits attach to the photo a library scan found. Any number of handles may
@@ -47,6 +50,7 @@
 mod collections;
 mod edits;
 mod folders;
+mod imports;
 mod keywords;
 mod library;
 mod lightroom;
@@ -71,6 +75,7 @@ pub use collections::{
 };
 pub use edits::{EditCatalog, GroupMember};
 pub use folders::{CataloguedFolder, FolderCount, relative_within};
+pub use imports::{IMPORTS_KEPT, ImportChoice, PhotoImport, PhotoImportId, PhotoImportMode};
 pub use keywords::{
     Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget, KeywordTree,
     KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR, TYPED_SEPARATOR,

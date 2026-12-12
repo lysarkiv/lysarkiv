@@ -23,7 +23,7 @@ import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
 import { BlackWhiteState, ColourGradingState, ColourMixerState, ControlRow, DetailPreview, DevelopPanel, SectionSpan, DynamicRangeState, HistogramState, LensState, LutState, ProfileState, VignetteState, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
-import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
+import { LibraryFilter, LibraryState, LibraryTile, LibraryView, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState } from "lightroom.slint";
@@ -38,12 +38,13 @@ import { InfoField, InfoRow, InfoState } from "info.slint";
 import { CollectionChip, CollectionDialog, CollectionPicker, CollectionState, PickerRow, SidebarRow } from "collections.slint";
 import { KeywordDialog, KeywordPick, KeywordState } from "keywords.slint";
 import { RelinkRow, RelinkSheet, RelinkState } from "relink.slint";
+import { ImportHeading, ImportSheet, ImportSource, ImportState, ImportStatus, ImportTile } from "import.slint";
 import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -151,27 +152,13 @@ export component AppWindow inherits Window {
     MenuBar {
         Menu {
             title: "File";
+            // Adds photos where they are, or copies them from a card
+            // (#305): the one way photos come into the catalog.
             MenuItem {
-                title: "Open Folder…";
-                enabled: Commands.is-enabled("library.open_folder");
-                shortcut: @keys(Control + O);
-                activated => { Commands.run("library.open_folder", ""); }
-            }
-            // Catalogues a folder without showing it (#227).
-            MenuItem {
-                title: "Add Folder to Catalog…";
-                enabled: Commands.is-enabled("library.folder.add");
-                shortcut: @keys(Control + Shift + O);
-                activated => { Commands.run("library.folder.add", ""); }
-            }
-            Menu {
-                title: "Open Recent";
-                enabled: LibraryState.recent-folders.length > 0;
-                for folder[index] in LibraryState.recent-folders: MenuItem {
-                    title: folder.path;
-                    enabled: Commands.is-enabled("library.open_recent");
-                    activated => { Commands.run("library.open_recent", "{\"index\":" + index + "}"); }
-                }
+                title: "Import Photos…";
+                enabled: Commands.is-enabled("library.import.open");
+                shortcut: @keys(Control + Shift + I);
+                activated => { Commands.run("library.import.open", ""); }
             }
             // Lightroom Classic's metadata, read only (#185).
             MenuItem {
@@ -1040,6 +1027,7 @@ export component AppWindow inherits Window {
             }
         }
         if ExportState.status-visible: ExportStatus { }
+        if ImportState.status-visible: ImportStatus { }
     }
 
     if ExportState.dialog-open: ExportDialog {
@@ -1092,6 +1080,10 @@ export component AppWindow inherits Window {
         height: root.height;
     }
 
+    if ImportState.open: ImportSheet {
+        width: root.width;
+        height: root.height;
+    }
     if RelinkState.open: RelinkSheet {
         width: root.width;
         height: root.height;

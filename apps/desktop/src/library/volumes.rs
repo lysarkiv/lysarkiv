@@ -41,6 +41,14 @@ impl MountSource for DesktopMounts {
     }
 }
 
+/// Whether the volume at `path` is removable media (a memory card in a
+/// reader, a camera), as `NSURL`'s IsRemovable says. An ejectable disk
+/// (USB or Thunderbolt, a disk image) is not, unless its medium is.
+/// Reads the volume: call it off the UI thread, with a deadline.
+pub fn removable_media(path: &Path) -> bool {
+    platform::removable_media(path)
+}
+
 /// Fills in what the mount table cannot say: the file-system UUID, the
 /// system's name for the volume, internal or external, and a share's
 /// remount URL (AFP's table entry names no host).
@@ -112,6 +120,26 @@ mod platform {
         if let Some(resources) = resources {
             apply_resources(mount, identity, resources);
         }
+    }
+
+    pub fn removable_media(path: &std::path::Path) -> bool {
+        let Some(path) = path.to_str() else {
+            return false;
+        };
+        autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
+            // SAFETY: the keys are AppKit's own constants.
+            let keys = unsafe { [NSURLVolumeIsRemovableKey] };
+            let Ok(values) = url.resourceValuesForKeys_error(&NSArray::from_slice(&keys)) else {
+                return false;
+            };
+            keys.iter().any(|key| {
+                values
+                    .objectForKey(key)
+                    .and_then(|value| value.downcast::<NSNumber>().ok())
+                    .is_some_and(|value| value.boolValue())
+            })
+        })
     }
 
     fn read_resources(path: &str) -> Option<Resources> {
@@ -258,6 +286,10 @@ mod platform {
     use library_index::{Mount, VolumeHandle};
 
     pub fn enrich(_mount: &Mount, _identity: &mut VolumeIdentity) {}
+
+    pub fn removable_media(_path: &std::path::Path) -> bool {
+        false
+    }
 
     /// The poll alone notices mounts here.
     pub struct Observer;

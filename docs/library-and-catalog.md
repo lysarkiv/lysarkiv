@@ -627,11 +627,13 @@ Cold throughput is bounded by decoding the cameras' large embedded JPEGs
 The desktop app's Library (`apps/desktop/src/library/`, `ui/library.slint`)
 is the window's starting point when there is no photo to open:
 
-- **Opening a folder.** Use File ▸ Open Folder… (Ctrl+O; a native
-  `NSOpenPanel` on macOS through `objc2-app-kit`), File ▸ Open Recent (the
-  catalog's `recent_roots`), the empty state's button and recent list, or a
-  folder path on the command line. A RAW file path on the command line
-  still opens Develop directly.
+- **Bringing photos in.** File ▸ Import Photos… (Shift-Cmd-I; #305) lists
+  a card or folder (Choose Folder… is a native `NSOpenPanel` on macOS
+  through `objc2-app-kit`) and catalogues the checked photos in place;
+  CATALOG ▸ Previous Import shows them (the catalog's `imports` and
+  `import_photos`). A folder path on the command line opens it in the
+  Library; a RAW file path still opens Develop directly. (File ▸ Open
+  Folder…, Open Recent and Add Folder to Catalog… were removed with #305.)
 - **Indexing.** `IndexService` notifies a coalesced wake-up through
   `slint::invoke_from_event_loop`. The UI thread then drains the events,
   replaces the rows on `Snapshot`, upserts by `PhotoId` on `Updated` (keeping

@@ -67,7 +67,7 @@ ProRAW; cameras outside the reviewed fixtures open with a
 \"Camera not validated\" note, and files that cannot be developed (Sigma
 X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, a source-checkout run opens the
 reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
-(File > Open Folder… and recent folders) and logs to
+(File > Import Photos…) and logs to
 ~/Library/Logs/Photo Workflow Lab/.
 
 The Library indexes a folder in the background and shows a thumbnail grid.
@@ -83,8 +83,10 @@ beside the grid (Tab hides it) lists the sources the grid shows: All
 Photos, the Quick Collection, every catalogued folder grouped by volume
 (FOLDERS; counts include subfolders), your collections and sets, and your
 keywords.
-File > Add Folder to Catalog... (Shift-Cmd-O) catalogues a folder in the
-background without showing it; Library > Include Subfolders shows a
+File > Import Photos... (Shift-Cmd-I) lists a memory card or folder by
+day with thumbnails and adds the checked photos to the catalog where they
+are (photos already catalogued are dimmed; videos and other files are
+skipped); CATALOG > Previous Import shows them. Library > Include Subfolders shows a
 folder's subfolders' photos too; Library > Synchronize Folder rescans it.
 A volume's catalogued folders are synchronised in the background when it
 connects, while a dot spinner turns on its row.
@@ -372,7 +374,7 @@ enum Start {
     Photo(PathBuf),
     /// The Library, indexing this folder.
     Folder(PathBuf),
-    /// The Library's empty state: "Open Folder…" and recent folders.
+    /// The Library's empty state: "Import Photos…".
     Library,
 }
 
@@ -415,7 +417,7 @@ fn run_window(
     match start {
         Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
-            if let Err(error) = library.borrow_mut().open_folder(&folder) {
+            if let Err(error) = library.borrow_mut().open_folder_explicitly(&folder) {
                 eprintln!("photo-workflow warning: {error}");
             }
             browse::show_grid(&app, &library);

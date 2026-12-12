@@ -4716,7 +4716,7 @@ must never block the UI: a dead SMB share can hold a `stat` for minutes.
   request. Removed on drop.
 - **Scans.** `IndexService` asks the monitor which volume holds a folder
   (`VolumeHandle::volume_for`, with a timeout) and canonicalises the path
-  on the scan thread under the same deadline, so Open Folder does no file
+  on the scan thread under the same deadline, so opening a folder does no file
   system work on the UI thread; the scan's snapshot carries the canonical
   path back, and the Library re-keys its folder and filter to it.
   `library.open_folder` still rejects a path that is not a folder, waiting
@@ -4774,8 +4774,7 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   {"reveal": true}`.
 - **Nesting.** Opening or adding a folder inside a catalogued one does not
   catalogue it again; a folder around catalogued ones becomes a new
-  catalogued folder and they show inside it. Open Recent still lists every
-  catalogued folder opened.
+  catalogued folder and they show inside it.
 - **Scans.** A scan covers a subtree (`begin_scan_at`): photos it did not
   see become missing only inside it. `seen_scan` keeps the newest scan
   that saw a photo, so an older scan finishing last cannot mark it
@@ -4792,8 +4791,8 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   Finished}`, `SyncIdle`, `Added`. The volume's row shows three dots
   stepped by a Slint `Timer` every 250 ms while it walks (still under
   Reduce Motion), so nothing animates when idle.
-- **Commands and inspection.** `library.folder.add` (`path`, `show`;
-  Shift-Cmd-O), `library.folder.sync` (`folder` or `volume`, else the
+- **Commands and inspection.** `library.folder.add` (`path`, `show`; no
+  longer on a menu since #305), `library.folder.sync` (`folder` or `volume`, else the
   source's), `library.source` (`kind: volume`, `folder` by `id`,
   `subfolders`), `library.sidebar` (`section: folders`, a row key,
   `reveal`) and `library.volume.connect` without a volume. `ui.inspect`'s
@@ -5090,8 +5089,8 @@ with volumes. No schema change: library v11 already has what it needs.
   the import's transaction) unless one is already there. The volume comes
   from the path: a catalog volume whose mount path contains it, else the
   `/Volumes/<name>` it names, created as a volume of kind `unknown`. These
-  rows are recorded with `last_opened_unix_ms = 0`, and Open Recent leaves
-  them out: they were imported, not opened. `ImportOutcome.roots_added`
+  rows are recorded with `last_opened_unix_ms = 0`, and `recent_roots`
+  leaves them out: they were imported, not opened. `ImportOutcome.roots_added`
   counts them, and a re-import adds only what is missing, so a catalog
   imported before this step gains its roots.
 - **No volume identifier in Lightroom.** Thomas's catalog (a clone, read
@@ -5169,6 +5168,100 @@ with volumes. No schema change: library v11 already has what it needs.
   | Thumbnails | 24,903 in 136.8 s with 2 workers: 182 per second, 47.5 KB each (1.1 GB durable); 1 without a preview |
   | References pinned (picked) | 6,711; 237–247 ms and 741 KB each, so about 27 min and 5.0 GB on one thread |
   | Import again | 11.2–12.0 s; 0 created, 0 roots added, 0 changed |
+
+### Importing photos (#305, Add mode)
+
+File ▸ Import Photos… (Shift-Cmd-I) replaces File ▸ Open Folder…, Open
+Recent and Add Folder to Catalog… (Cmd-O and Shift-Cmd-O are free again).
+The empty state's **Import…** and FOLDERS' **+** open it too.
+`library.open_folder` (the command-line path) and `library.folder.add`
+stay as commands without a menu; `library.open_recent` is gone, and so
+are the empty state's recent folders (`LibraryState.open-recent` is now
+`open-path`).
+
+- **Catalog (library v12).** `imports` logs each import (`mode` add or
+  copy, `source_path`, `destination_path`, start and finish times) and
+  `import_photos` the photos it catalogued, as they are registered. Only
+  the last `IMPORTS_KEPT` (5) imports keep their photos.
+  `Library::last_import` is CATALOG ▸ Previous Import (kind `import`,
+  `Source::Import`), which therefore survives a relaunch;
+  `recent_import_sources` is FROM's RECENT; `catalogued_paths` is the
+  Add duplicate rule (a path already in the catalog).
+- **Exclusions (library v13).** Add catalogues the source folder, so a
+  later scan (showing the folder), sync (Synchronize Folder, the volume
+  coming back) would otherwise catalogue what the import left out.
+  `import_excluded` keeps, by volume and relative path, each listed photo
+  left unchecked (a file row) and, without Include Subfolders, each of
+  the folder's subfolders (a subtree row; one with `excluded` 0 lets a
+  folder inside an excluded one in again). A file's own row decides for
+  it, else the nearest subtree row above it. The listing thread finds
+  the unlisted subfolders (`subfolders_of`) and passes them in the
+  `ImportChoice`; `IndexService::import` records it
+  (`Library::record_import_choice`) once the folder is filed and known
+  reachable (an import that stops there records nothing): checked photos
+  lose their rows, unchecked ones gain one; with subfolders every row
+  inside the folder is replaced by this choice and the folder gets an
+  included subtree row, and without, the folder gets one if a folder
+  above excluded it. An unlisted subfolder is not excluded if photos
+  inside it are catalogued or it is at, inside or above another
+  catalogued folder. `Library::register` skips an excluded file the
+  catalog does not have (a catalogued one is always kept, so nothing goes
+  missing) and the scan counts it (`ScanProgress::left_out`, shown once
+  as *N photos left out by an earlier import*); the import's own feed
+  uses `register_chosen`, which does not. Showing a folder from FOLDERS,
+  Synchronize Folder and a volume's return respect the exclusions; a
+  folder named explicitly (`IndexService::scan_explicitly` for
+  `library.open_folder` and the command-line folder, `add_folder` for
+  `library.folder.add`) lifts them at and under it
+  (`Library::include_left_out`). Remove from Catalog of a folder or
+  volume deletes the rows under its catalogued folders, undoably.
+  `import_excluded` is the sheet's *Skipped before*: such a photo starts
+  unchecked.
+- **Listing.** `library_index::list_candidates` walks the source (with or
+  without subfolders) on its own thread, in batches, with the same RAW
+  test as a scan; videos (`VIDEO_EXTENSIONS`), other files and unreadable
+  folders are counted, not listed. Each batch is checked against the
+  catalog on the listing thread's own connection. Three preview workers
+  read each candidate's capture time and a 160 px embedded-preview
+  thumbnail (`candidate_preview`), visible cells first (a priority queue
+  the grid's viewport reorders). At most 1,200 thumbnails are kept: the
+  furthest from the view are dropped and read again when they come back.
+  A new source, or Include Subfolders, cancels the listing by generation.
+- **The grid.** Rust lays the candidates out (sorted by capture time,
+  else modification time, unknown dates last; a heading per day) and
+  publishes only the cells and headings near the view as
+  `ImportState.tiles` and `headings`, so a card of thousands stays cheap.
+- **Places.** FROM's volumes come from `DesktopMounts` (user volumes only:
+  not the startup disk) on a thread; a volume is a card when `NSURL` says
+  it is removable (IsRemovable: a card reader's medium, a camera) or it
+  has `DCIM` at its root; an ejectable disk (USB, Thunderbolt, a disk
+  image) without `DCIM` is a disk, and only a card is chosen by itself.
+  Each is asked
+  with a 2 s deadline (a volume that does not answer is left out). The
+  sheet looks at the mount table every 2 s and asks again when it
+  changes. A card becomes the source if none was chosen yet.
+- **Adding.** `IndexService::import` catalogues the checked paths, fed in
+  batches of 100, at foreground priority: the source becomes a catalogued
+  folder (or nests under one) and each photo is logged with the import
+  as it is registered, then indexed. The import's scan is recorded as
+  cancelled, so it marks nothing missing and claims no coverage. Events:
+  `IndexEvent::Import {import, folder, Started | Updated | Finished}`;
+  the Library upserts Previous Import's rows as they arrive and shows a
+  bar with the progress. Cancel stops the feed: what was fed is still
+  catalogued.
+- **Commands and inspection.** `library.import.open` (`path`), `.source`
+  (`index` or `path`), `.choose`, `.subfolders` (`on`), `.check`
+  (`index` and `checked`, or `all`), `.mode` (`add`; `copy` is refused
+  until Copy mode lands), `.start`, `.cancel`, `.stop` and `.dismiss`.
+  `ui.inspect`'s `library.import` has `sheet` (source, resolved path,
+  subfolders, mode, listing and `listed_ms`, `sources`, counts (with
+  `skipped_before`), `skipped`, `summary`, `days` and every candidate
+  with `index`, `name`, `path`, `bytes`, `checked`, `catalogued`,
+  `skipped_before`, `read`, `thumbnail`, `time`),
+  `running`, `status`, `last` (the last import's outcome) and
+  `previous_import`. The control demo's `import` step
+  (`cargo xtask control-demo --only import`) lists a card-like folder,
+  imports two of its three photos and lists it again.
 
 ### Crop and rotate (#61)
 
@@ -6829,7 +6922,8 @@ macOS are not allowed them anyway.
   | Where | Ids |
   | --- | --- |
   | Header | `mode.library`, `mode.develop`; while comparing `compare.swap`, `compare.link` (checkable), `compare.pick`, `compare.develop`, `compare.done` |
-  | Library | `grid` (the list), `grid.<n>` (a photo: label the file name, description its culling, e.g. "Picked, 3 stars, Red label"), `library.open_folder`, `library.clear_filter`, `library.recent.<n>` |
+  | Library | `grid` (the list), `grid.<n>` (a photo: label the file name, description its culling, e.g. "Picked, 3 stars, Red label"), `library.import` (the empty state's Import…), `library.clear_filter` |
+  | Import sheet | `import`, `import.title`, `import.source.<n>` (FROM's places), `import.choose`, `import.subfolders`, `import.summary`, `import.check_all`, `import.uncheck_all`, `import.grid`, `import.tile.<n>` (a candidate: checkbox role), `import.error`, `import.mode.add`, `import.mode.copy`, `import.mode.note`, `import.cancel`, `import.start`; the bar: `import.status`, `import.status.label`, `import.status.cancel`, `import.status.dismiss` |
   | Filter bar | `filter.pick`, `filter.unflagged`, `filter.reject`, `filter.rating.<1-5>` (minimum stars), `filter.label.<red\|yellow\|green\|blue>`, `filter.unreviewed`, `filter.clear` |
   | Compare | `compare.select` (the left pane), `compare.candidate` (the right), the zoom bars as in Develop |
   | Develop | `develop.viewport`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.section.<heading>` (e.g. `develop.section.light`: a button whose `expanded` says whether its controls show), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |

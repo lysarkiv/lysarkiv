@@ -1,13 +1,29 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v11 (relinking, #227 step 4) added.
-macro_rules! downgrade_v11 {
+/// Drops what `library` v12 (photo imports, #305) and v13 (import
+/// exclusions) added.
+macro_rules! downgrade_v12 {
     () => {
         "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE import_excluded;
+    DROP TABLE import_photos;
+    DROP TABLE imports;
+"
+    };
+}
+
+/// Drops what `library` v11 (relinking, #227 step 4) and later versions
+/// added.
+macro_rules! downgrade_v11 {
+    () => {
+        concat!(
+            downgrade_v12!(),
+            "
     DROP TABLE move_candidates;
     DROP INDEX photos_move;
 "
+        )
     };
 }
 
@@ -63,6 +79,14 @@ pub const DOWNGRADE_TO_V8: &str = concat!(
     UPDATE photos SET keywords_origin = 'file';
     UPDATE catalog_components SET version = 8 WHERE component = 'library';
 "
+);
+
+/// Turns a current catalog's library tables back into their v11 shape
+/// (before photo imports, #305).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V11: &str = concat!(
+    downgrade_v12!(),
+    "UPDATE catalog_components SET version = 11 WHERE component = 'library';"
 );
 
 /// Turns a current catalog's library tables back into their v10 shape

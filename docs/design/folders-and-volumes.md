@@ -211,7 +211,8 @@ follows the filtered source, so nothing downstream changes.
   scope: "photo on nas ▸ 2024 ▸ Rome · incl. subfolders · 412 photos".
   Clicking it scrolls the sidebar to the row.
 - **Open Recent** keeps working: it lists recent sources, not only
-  folders.
+  folders. (Superseded: #305 removed Open Recent; Import Photos… lists
+  recent import sources.)
 
 ### Behaviour of the tree
 
@@ -293,6 +294,11 @@ needed, and show it. A folder inside an existing catalogued folder is
 already catalogued and is simply shown. A folder that contains catalogued
 folders becomes their parent: the existing ones become ordinary folders
 under it, keeping their photos.
+
+*Superseded by #305:* **File ▸ Import Photos…** (Shift-Cmd-I) replaced
+Open Folder…, Open Recent and Add Folder to Catalog…; its Add mode adds
+the checked photos of a folder or card as described here. See
+[Importing photos](../technical-direction.md#importing-photos-305-add-mode).
 
 ## Volumes
 
@@ -1134,10 +1140,10 @@ collection and keyword items to the same menu.
 
 ```text
 File                          Library
-  Open Folder…        ⌘O        Show Library Sidebar          Tab (grid)
-  Add Folder to Catalog… ⇧⌘O    Include Subfolders
-  Open Recent ▸                 ──────────────
-  …                             Synchronize Folder
+  Import Photos…      ⇧⌘I       Show Library Sidebar          Tab (grid)
+  …                             Include Subfolders
+                                ──────────────
+                                Synchronize Folder
                                 Find Missing Folder…
                                 Review Detected Moves…
                                 Show Missing Photos
@@ -1166,7 +1172,7 @@ Cmd-], Shift-Cmd-C, -V, -S, -N, -R, and Cmd-0, -1, -2.
 | Key | Where | Does | Why it is free and Danish-safe |
 |---|---|---|---|
 | **Tab** | Grid | Show or hide the Library sidebar | Unbound in the grid (inside the search and keyword fields it still takes the first suggestion); it is "side panel" in the Loupe and Develop, so it means the same thing; no modifier |
-| **Shift-Cmd-O** | Menu | Add Folder to Catalog… | No menu item uses it; Shift and Cmd only |
+| **Shift-Cmd-O** | Menu | Add Folder to Catalog… (removed by #305, whose Import Photos… is Shift-Cmd-I) | No menu item uses it; Shift and Cmd only |
 | Up, Down, Left, Right, Return, Esc | Sidebar (focused) | Move, close, open, show, return to the grid | Only while the sidebar has focus |
 
 No key is proposed for Find Missing Folder, Relink or Connect: they are
@@ -1319,7 +1325,9 @@ later (see [Changing the policy](#changing-the-policy) and
 6. **The sidebar's key and place.** *Decided:* **Tab** in the grid, and
    the sidebar shows in the grid only.
 7. **Open Folder and Add Folder.** *Decided:* keep **Open Folder…**
-   (Cmd-O) and add **Add Folder to Catalog…** (Shift-Cmd-O).
+   (Cmd-O) and add **Add Folder to Catalog…** (Shift-Cmd-O). *Superseded
+   by #305:* both, and Open Recent, gave way to **Import Photos…**
+   (Shift-Cmd-I).
 8. **Removing photos.** *Decided:* only by an explicit **Remove from
    Catalog…**, with a confirmation that says what is lost, undoable for
    the session.

@@ -94,8 +94,8 @@ Arguments after `--` go to the app's `cargo build`, for example
 copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
 "$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
 
-Launched from Finder, the app opens the Library: choose **File ▸ Open
-Folder…** or a recent folder. It never reaches back into the source checkout
+Launched from Finder, the app opens the Library: choose **File ▸ Import
+Photos…** to bring in a card or folder. It never reaches back into the source checkout
 for the fixture. To open a RAW file or a folder through the bundle, pass it as
 an argument:
 

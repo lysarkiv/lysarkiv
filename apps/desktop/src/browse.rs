@@ -118,6 +118,17 @@ pub fn install_callbacks(
             .viewport_changed(width, height, scroll);
     });
 
+    // File ▸ Import Photos…'s grid and its look at the mounts (#305).
+    let import = app.global::<crate::ImportState>();
+    let controller = Rc::clone(library);
+    import.on_viewport_changed(move |width, height, scroll| {
+        controller
+            .borrow_mut()
+            .import_viewport_changed(width, height, scroll);
+    });
+    let controller = Rc::clone(library);
+    import.on_poll_volumes(move || controller.borrow_mut().poll_import_volumes());
+
     let controller = Rc::clone(library);
     state.on_tile_clicked(move |index, extend, toggle| {
         if let Ok(index) = usize::try_from(index) {
@@ -174,7 +185,7 @@ pub fn install_callbacks(
         };
         crate::compare::end(&controller, &develop);
         match picker::pick_folder() {
-            Ok(Some(folder)) => open_folder(&app, &controller, &folder),
+            Ok(Some(folder)) => open_folder(&app, &controller, &folder, true),
             Ok(None) => {}
             Err(error) => {
                 eprintln!("photo-workflow warning: {error}");
@@ -185,10 +196,10 @@ pub fn install_callbacks(
     });
 
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    state.on_open_recent(move |path| {
+    state.on_open_path(move |path| {
         if let Some(app) = weak.upgrade() {
             crate::compare::end(&controller, &develop);
-            open_folder(&app, &controller, Path::new(path.as_str()));
+            open_folder(&app, &controller, Path::new(path.as_str()), true);
         }
     });
 }
@@ -394,8 +405,19 @@ pub(crate) fn tell(app: &AppWindow, library: &RefCell<LibraryController>, messag
     }
 }
 
-pub(crate) fn open_folder(app: &AppWindow, library: &RefCell<LibraryController>, folder: &Path) {
-    let opened = library.borrow_mut().open_folder(folder);
+/// Shows `folder` in the grid, scanning it. `explicit` (a folder the user
+/// named, not one clicked in FOLDERS) lets in what an Add import left out.
+pub(crate) fn open_folder(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    folder: &Path,
+    explicit: bool,
+) {
+    let opened = if explicit {
+        library.borrow_mut().open_folder_explicitly(folder)
+    } else {
+        library.borrow_mut().open_folder(folder)
+    };
     if let Err(error) = opened {
         eprintln!("photo-workflow warning: {error}");
         library.borrow_mut().report(error);

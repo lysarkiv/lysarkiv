@@ -16,8 +16,8 @@ use crate::keywords::{
 };
 use crate::schema::{LIBRARY_COMPONENT, component_version, file_name_text, format_of};
 use crate::volumes::{
-    Located, ROOT_COLUMNS, VolumeId, candidates, folder_row, locate_or_create,
-    relative_subtree_bounds, relative_to, root_from_row, upsert_root,
+    Located, ROOT_COLUMNS, VolumeId, candidates, folder_row, join_relative, locate_or_create,
+    photo_at, relative_subtree_bounds, relative_to, root_from_row, upsert_root,
 };
 use crate::{CatalogError, PhotoId, open_connection, unix_time_ms};
 
@@ -700,16 +700,40 @@ impl Library {
     /// even when another volume shares its mount path. A changed file identity resets the photo to
     /// pending; its previous metadata and thumbnail stay visible until the
     /// new results replace them.
+    ///
+    /// A file an Add import left out (see [`Library::record_import_choice`])
+    /// is skipped while the catalog does not have it.
     pub fn register(
         &mut self,
         scan: ScanId,
         files: &[SourceFile],
+    ) -> Result<Vec<Registered>, CatalogError> {
+        self.register_files(scan, files, true)
+    }
+
+    /// [`Library::register`] for the photos an import was asked to
+    /// catalogue: none is skipped as left out.
+    pub fn register_chosen(
+        &mut self,
+        scan: ScanId,
+        files: &[SourceFile],
+    ) -> Result<Vec<Registered>, CatalogError> {
+        self.register_files(scan, files, false)
+    }
+
+    fn register_files(
+        &mut self,
+        scan: ScanId,
+        files: &[SourceFile],
+        skip_excluded: bool,
     ) -> Result<Vec<Registered>, CatalogError> {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
         let root = scan_root(&transaction, scan)?;
         let mut folders = HashMap::new();
         let mut registered = Vec::with_capacity(files.len());
+        let mut exclusions = (skip_excluded && crate::imports::any_excluded(&transaction)?)
+            .then(crate::imports::ExclusionCache::default);
         for file in files {
             let text = utf8(&file.path)?;
             let parent = file
@@ -724,8 +748,16 @@ impl Library {
                 },
                 None => locate_or_create(&transaction, parent, true)?,
             };
-            let folder = folder_row(&transaction, &mut folders, &located)?;
             let name = file_name_text(&file.path);
+            if let Some(cache) = exclusions.as_mut()
+                && cache
+                    .get(&transaction, located.volume)?
+                    .file(&join_relative(&located.relative, name))
+                && photo_at(&transaction, &file.path)?.is_none()
+            {
+                continue;
+            }
+            let folder = folder_row(&transaction, &mut folders, &located)?;
             let existing: Option<(String, Option<FileIdentity>, String)> = transaction
                 .query_row(
                     "SELECT id, byte_size, modified_ns, change_token, index_state
@@ -801,7 +833,7 @@ impl Library {
         }
         transaction.execute(
             "UPDATE scans SET discovered = discovered + ?2 WHERE id = ?1",
-            params![scan.0, i64::try_from(files.len()).unwrap_or(i64::MAX)],
+            params![scan.0, i64::try_from(registered.len()).unwrap_or(i64::MAX)],
         )?;
         let mut result = Vec::with_capacity(registered.len());
         for (id, needs_index) in registered {
@@ -1401,7 +1433,7 @@ pub(crate) fn root_location(
 
 /// The location of the folder subtree `scan` covers: its root, or the
 /// folder below it the scan was started at.
-fn scan_root(connection: &Connection, scan: ScanId) -> Result<Located, CatalogError> {
+pub(crate) fn scan_root(connection: &Connection, scan: ScanId) -> Result<Located, CatalogError> {
     let (root, folder): (i64, Option<String>) = connection
         .query_row(
             "SELECT s.root_id, f.relative_path FROM scans s

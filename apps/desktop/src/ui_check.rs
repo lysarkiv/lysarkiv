@@ -35,6 +35,7 @@ mod colour_mixer_checks;
 mod folder_checks;
 mod help_checks;
 mod icon_checks;
+mod import_checks;
 mod lightroom_checks;
 mod offline_checks;
 mod preset_checks;
@@ -2606,20 +2607,9 @@ fn every_interactive_element_has_a_role_and_a_label() {
     let app = ui.app.clone_strong();
     let state = app.global::<LibraryState>();
 
-    // The empty state: Open Folder… and a recent folder.
-    state.set_recent_folders(
-        Rc::new(slint::VecModel::from(vec![RecentFolder {
-            path: fixtures.to_string_lossy().as_ref().into(),
-            name: "raw".into(),
-        }]))
-        .into(),
-    );
-    let list = check(
-        &mut ui,
-        "empty state",
-        &["library.open_folder", "library.recent.0"],
-    );
-    assert_eq!(json_of(&list, "library.recent.0")["role"], "button");
+    // The empty state: Import Photos….
+    let list = check(&mut ui, "empty state", &["library.import"]);
+    assert_eq!(json_of(&list, "library.import")["role"], "button");
 
     // The grid and the filter bar, with photo 0 picked, 3 stars and red.
     library.borrow_mut().open_folder(&fixtures).expect("open");

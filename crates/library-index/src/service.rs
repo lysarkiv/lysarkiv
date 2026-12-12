@@ -39,6 +39,12 @@
 //! a foreground scan runs, so what the person asked for goes first. A
 //! background scan reports through [`IndexEvent::Background`], whatever
 //! the current foreground scan is.
+//!
+//! An import (#305, [`IndexService::import`]) catalogues only the files it
+//! is fed, as File ▸ Import Photos… checks or copies them, at foreground
+//! priority, logging each photo with the import. It reports through
+//! [`IndexEvent::Import`], is not cancelled by a scan, and proves nothing
+//! missing.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -49,13 +55,14 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use catalog_sqlite::{
-    CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
-    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, PreviewOrigin, ScanId,
-    ScanOutcome, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
+    CatalogError, ExposureTime, FileIdentity, ImportChoice, IndexOutcome, IndexState, IndexedPhoto,
+    Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoImportId, PhotoMetadata,
+    PreviewOrigin, ScanId, ScanOutcome, SourceFile, Storage, ThumbnailKeeping, Volume, VolumeId,
+    VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
-use crate::discover::{Discovery, fingerprint};
+use crate::discover::{Discovery, file_identity, fingerprint};
 use crate::monitor::{Holder, RefreshReason, VolumeHandle};
 use crate::mounts::{Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, with_deadline};
 use crate::offline::IndexPreviews;
@@ -147,6 +154,8 @@ pub struct ScanProgress {
     pub failed: u64,
     /// Whether the folder walk has finished.
     pub walk_complete: bool,
+    /// Files found that an Add import left out, so not catalogued.
+    pub left_out: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -196,6 +205,15 @@ pub enum IndexEvent {
         path: PathBuf,
         result: Result<LibraryRoot, String>,
     },
+    /// An import's progress ([`IndexService::import`]), delivered whatever
+    /// the current foreground scan is. `Updated` carries the photos it
+    /// catalogued (and later indexed).
+    Import {
+        import: PhotoImportId,
+        /// The folder the photos were catalogued under.
+        folder: PathBuf,
+        change: SyncChange,
+    },
 }
 
 /// What happened in a background synchronisation of one folder.
@@ -216,14 +234,15 @@ pub enum SyncChange {
 }
 
 impl IndexEvent {
-    /// The scan that produced the event; none for [`Self::Added`].
+    /// The scan that produced the event; none for [`Self::Added`],
+    /// [`Self::SyncIdle`] and [`Self::Import`].
     pub const fn generation(&self) -> Option<ScanGeneration> {
         match self {
             Self::Snapshot { generation, .. }
             | Self::Updated { generation, .. }
             | Self::Finished { generation, .. }
             | Self::Background { generation, .. } => Some(*generation),
-            Self::Added { .. } | Self::SyncIdle { .. } => None,
+            Self::Added { .. } | Self::SyncIdle { .. } | Self::Import { .. } => None,
         }
     }
 }
@@ -420,8 +439,19 @@ impl IndexService {
         ScanGate(Arc::clone(&self.background.gate))
     }
 
-    /// Cancels any running scan and starts scanning `root`.
+    /// Cancels any running scan and starts scanning `root`, leaving out
+    /// what an Add import left out there.
     pub fn scan(&mut self, root: &Path) -> ScanGeneration {
+        self.scan_target(root, false)
+    }
+
+    /// As [`Self::scan`], for a folder opened explicitly (by path or
+    /// picked): what an Add import left out there comes in after all.
+    pub fn scan_explicitly(&mut self, root: &Path) -> ScanGeneration {
+        self.scan_target(root, true)
+    }
+
+    fn scan_target(&mut self, root: &Path, explicit: bool) -> ScanGeneration {
         self.cancel();
         self.threads.retain(|thread| !thread.is_finished());
         let generation = ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
@@ -430,7 +460,10 @@ impl IndexService {
         let queue = Arc::new(WorkQueue::default());
         let context = ScanContext {
             generation,
-            target: Target::Path(root.to_path_buf()),
+            target: Target::Path {
+                path: root.to_path_buf(),
+                explicit,
+            },
             config: self.config.clone(),
             cancel: Arc::clone(&cancel),
             queue: Arc::clone(&queue),
@@ -510,7 +543,8 @@ impl IndexService {
         match event {
             IndexEvent::Background { .. }
             | IndexEvent::Added { .. }
-            | IndexEvent::SyncIdle { .. } => true,
+            | IndexEvent::SyncIdle { .. }
+            | IndexEvent::Import { .. } => true,
             _ => event
                 .generation()
                 .is_some_and(|generation| generation.0 == self.current.load(Ordering::Acquire)),
@@ -546,8 +580,15 @@ impl IndexService {
             .spawn(move || {
                 let SyncHandle { config, sender, .. } = &handle;
                 let (resolved, reach) = resolve(&path);
-                let filed = Library::open(&config.catalog_path)
-                    .and_then(|mut library| file_folder(config, &mut library, &resolved, reach));
+                let filed = Library::open(&config.catalog_path).and_then(|mut library| {
+                    let filed = file_folder(config, &mut library, &resolved, reach)?;
+                    // Added explicitly: what an Add import left out there
+                    // comes in.
+                    if reach == Reach::Reachable && filed.undecided.is_none() {
+                        library.include_left_out(filed.root.volume, &filed.relative)?;
+                    }
+                    Ok(filed)
+                });
                 let result = match filed {
                     Ok(filed) if reach == Reach::Reachable && filed.undecided.is_none() => {
                         let volume = filed.root.volume;
@@ -591,6 +632,56 @@ impl IndexService {
         let mut threads = self.background.threads.lock().expect("sync threads");
         threads.retain(|thread| !thread.is_finished());
         threads.push(thread);
+    }
+
+    /// Catalogues the files `feed` sends (batches of paths inside
+    /// `folder`, or inside a folder `folder` is in) as `import`, at
+    /// foreground priority on its own thread. `folder` is filed as a scan
+    /// files it (it becomes a catalogued folder unless one holds it). Each
+    /// photo is logged with the import when it is registered, then indexed.
+    /// The import ends when `feed` closes (or [`ImportHandle::stop`] is
+    /// called) and what was fed is indexed; it reports through
+    /// [`IndexEvent::Import`]. Only stopping the service cancels it.
+    ///
+    /// With `choice` (Add), what the import left out of `folder` is
+    /// recorded once it is filed, so later scans and syncs leave it out
+    /// too (see [`Library::record_import_choice`]).
+    pub fn import(
+        &self,
+        import: PhotoImportId,
+        folder: &Path,
+        feed: Receiver<Vec<PathBuf>>,
+        choice: Option<ImportChoice>,
+    ) -> ImportHandle {
+        let stop_feed = Arc::new(AtomicBool::new(false));
+        let context = ScanContext {
+            generation: ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)),
+            target: Target::Import {
+                import,
+                folder: folder.to_path_buf(),
+                feed,
+                stop_feed: Arc::clone(&stop_feed),
+                choice,
+            },
+            config: self.config.clone(),
+            cancel: Arc::clone(&self.background.stop),
+            queue: Arc::new(WorkQueue::default()),
+            sender: self.sender.clone(),
+            background: None,
+            gate: Arc::clone(&self.background.gate),
+        };
+        let foreground = context.gate.enter();
+        let thread = thread::Builder::new()
+            .name(format!("library-import-{}", import.value()))
+            .spawn(move || {
+                context.run();
+                drop(foreground);
+            })
+            .expect("spawn library import thread");
+        let mut threads = self.background.threads.lock().expect("sync threads");
+        threads.retain(|thread| !thread.is_finished());
+        threads.push(thread);
+        ImportHandle { stop_feed }
     }
 
     /// Every volume with background work queued or running.
@@ -667,6 +758,20 @@ impl Drop for IndexService {
         for thread in self.stop_threads() {
             let _ = thread.join();
         }
+    }
+}
+
+/// Ends an [`IndexService::import`] early: what was fed so far is still
+/// catalogued and indexed.
+#[derive(Clone, Debug)]
+pub struct ImportHandle {
+    stop_feed: Arc<AtomicBool>,
+}
+
+impl ImportHandle {
+    /// Takes no more files from the feed.
+    pub fn stop(&self) {
+        self.stop_feed.store(true, Ordering::Release);
     }
 }
 
@@ -871,15 +976,107 @@ fn now_ms() -> i64 {
         })
 }
 
-/// What a scan walks: a path to resolve and file (the foreground), or a
-/// folder the catalog already holds (a background synchronisation).
+/// What a scan walks: a path to resolve and file (the foreground), a
+/// folder the catalog already holds (a background synchronisation), or
+/// the files an import feeds it.
 enum Target {
-    Path(PathBuf),
+    Path {
+        path: PathBuf,
+        /// Lets in what an Add import left out there.
+        explicit: bool,
+    },
     Folder {
         root: LibraryRoot,
         relative: String,
         folder: PathBuf,
     },
+    Import {
+        import: PhotoImportId,
+        /// The folder to file, as given.
+        folder: PathBuf,
+        feed: Receiver<Vec<PathBuf>>,
+        stop_feed: Arc<AtomicBool>,
+        /// What an Add import left out, as given.
+        choice: Option<ImportChoice>,
+    },
+}
+
+/// Where a scan's files come from.
+enum Files<'a> {
+    Walk(Discovery),
+    Feed {
+        feed: &'a Receiver<Vec<PathBuf>>,
+        stop: &'a AtomicBool,
+        /// The folder as fed, and as resolved: fed paths are rebased onto
+        /// the resolved one, so they match what scans record.
+        given: &'a Path,
+        resolved: &'a Path,
+    },
+}
+
+/// The next batch of fed files, or why there is none.
+enum Fed {
+    Files(Vec<SourceFile>),
+    /// Nothing yet: record what the workers finished and ask again.
+    Waiting,
+    Closed,
+}
+
+impl Files<'_> {
+    fn next_fed(&self) -> Fed {
+        let Self::Feed {
+            feed,
+            stop,
+            given,
+            resolved,
+        } = self
+        else {
+            return Fed::Closed;
+        };
+        if stop.load(Ordering::Acquire) {
+            return Fed::Closed;
+        }
+        match feed.recv_timeout(Duration::from_millis(50)) {
+            Ok(paths) => Fed::Files(
+                paths
+                    .into_iter()
+                    .filter_map(|path| {
+                        let path = match path.strip_prefix(given) {
+                            Ok(inside) if given != resolved => resolved.join(inside),
+                            _ => path,
+                        };
+                        let metadata = std::fs::symlink_metadata(&path).ok()?;
+                        metadata.is_file().then(|| SourceFile {
+                            identity: file_identity(&metadata),
+                            path,
+                        })
+                    })
+                    .collect(),
+            ),
+            Err(RecvTimeoutError::Timeout) => Fed::Waiting,
+            Err(RecvTimeoutError::Disconnected) => Fed::Closed,
+        }
+    }
+}
+
+/// `choice` with its paths rebased from the folder as given onto it as
+/// resolved.
+fn resolved_choice(choice: &ImportChoice, given: &Path, resolved: &Path) -> ImportChoice {
+    let rebase = |path: &PathBuf| match path.strip_prefix(given) {
+        Ok(inside) if given != resolved => resolved.join(inside),
+        _ => path.clone(),
+    };
+    ImportChoice {
+        folder: resolved.to_path_buf(),
+        subfolders: choice.subfolders,
+        checked: choice.checked.iter().map(rebase).collect(),
+        unchecked: choice.unchecked.iter().map(rebase).collect(),
+        unlisted: if choice.subfolders {
+            Vec::new()
+        } else {
+            choice.unlisted.iter().map(rebase).collect()
+        },
+    }
 }
 
 /// A folder filed in the catalog: the catalogued folder holding it (made
@@ -1105,6 +1302,26 @@ impl ScanContext {
                     change,
                 }
             }
+            (_, event, Target::Import { import, folder, .. }) => IndexEvent::Import {
+                import: *import,
+                folder: folder.clone(),
+                change: match event {
+                    IndexEvent::Updated {
+                        photos, progress, ..
+                    } => SyncChange::Updated { photos, progress },
+                    IndexEvent::Finished {
+                        outcome,
+                        progress,
+                        message,
+                        ..
+                    } => SyncChange::Finished {
+                        outcome,
+                        progress,
+                        message,
+                    },
+                    _ => SyncChange::Started,
+                },
+            },
             (_, event, _) => event,
         };
         if self.sender.send(event).is_ok()
@@ -1125,6 +1342,23 @@ impl ScanContext {
         self.cancel.load(Ordering::Acquire)
     }
 
+    /// The outcome written to the catalog: an import saw only the files it
+    /// was fed, so it proves nothing missing and covers no folder (it is
+    /// recorded as cancelled).
+    fn recorded(&self, outcome: ScanOutcome) -> ScanOutcome {
+        match self.target {
+            Target::Import { .. } => ScanOutcome::Cancelled,
+            _ => outcome,
+        }
+    }
+
+    fn import(&self) -> Option<PhotoImportId> {
+        match self.target {
+            Target::Import { import, .. } => Some(import),
+            _ => None,
+        }
+    }
+
     fn run(self) {
         let mut progress = ScanProgress::default();
         let mut scan_id = None;
@@ -1136,7 +1370,7 @@ impl ScanContext {
                 if let Some(scan) = scan_id
                     && let Ok(mut library) = Library::open(&self.config.catalog_path)
                 {
-                    let _ = library.finish_scan(scan, ScanOutcome::Failed);
+                    let _ = library.finish_scan(scan, self.recorded(ScanOutcome::Failed));
                 }
                 (ScanOutcome::Failed, Some(error.to_string()))
             }
@@ -1157,8 +1391,21 @@ impl ScanContext {
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
         let (filed, reach) = match &self.target {
-            Target::Path(path) => {
+            Target::Path { path, explicit } => {
                 let (path, reach) = resolve(path);
+                let filed = file_folder(&self.config, library, &path, reach)?;
+                if *explicit && reach == Reach::Reachable && filed.undecided.is_none() {
+                    library.include_left_out(filed.root.volume, &filed.relative)?;
+                }
+                (filed, reach)
+            }
+            Target::Import { import, folder, .. } => {
+                self.emit(IndexEvent::Import {
+                    import: *import,
+                    folder: folder.clone(),
+                    change: SyncChange::Started,
+                });
+                let (path, reach) = resolve(folder);
                 (file_folder(&self.config, library, &path, reach)?, reach)
             }
             Target::Folder {
@@ -1190,7 +1437,7 @@ impl ScanContext {
             folder,
             undecided,
         } = filed;
-        if self.background.is_none() {
+        if self.background.is_none() && self.import().is_none() {
             self.emit(IndexEvent::Snapshot {
                 generation: self.generation,
                 photos: library.photos_in_folder(
@@ -1246,11 +1493,21 @@ impl ScanContext {
         };
         if let Some((outcome, message)) = stopped {
             progress.walk_complete = true;
-            let missing = library.finish_scan(scan, outcome)?;
+            let missing = library.finish_scan(scan, self.recorded(outcome))?;
             if !missing.is_empty() {
                 self.emit_updated(missing, progress);
             }
             return Ok((outcome, Some(message)));
+        }
+        // Only once the folder is known reachable: an import that stops
+        // here leaves no exclusions behind.
+        if let Target::Import {
+            folder: given,
+            choice: Some(choice),
+            ..
+        } = &self.target
+        {
+            library.record_import_choice(scan, &resolved_choice(choice, given, &folder))?;
         }
 
         let store = self.config.thumbnails();
@@ -1303,7 +1560,7 @@ impl ScanContext {
                 volume.display_name()
             ));
         }
-        let missing = library.finish_scan_skipping(scan, outcome, &unlisted)?;
+        let missing = library.finish_scan_skipping(scan, self.recorded(outcome), &unlisted)?;
         if !missing.is_empty() {
             self.emit_updated(missing, progress);
         }
@@ -1339,18 +1596,61 @@ impl ScanContext {
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>, Vec<PathBuf>), CatalogError> {
         let support_epoch = library.support_epoch(SUPPORT_VERSION)?;
-        let mut discovery = Discovery::new(folder);
+        let mut files_from = match &self.target {
+            Target::Import {
+                folder: given,
+                feed,
+                stop_feed,
+                ..
+            } => Files::Feed {
+                feed,
+                stop: stop_feed,
+                given,
+                resolved: folder,
+            },
+            _ => Files::Walk(Discovery::new(folder)),
+        };
         let mut batch = FIRST_BATCH;
         let mut outstanding = 0_u64;
         while !self.cancelled() {
             self.yield_to_foreground();
-            let files = discovery.next_batch(batch);
+            let files = match &mut files_from {
+                Files::Walk(discovery) => discovery.next_batch(batch),
+                feed @ Files::Feed { .. } => match feed.next_fed() {
+                    Fed::Files(files) => files,
+                    Fed::Waiting => {
+                        let ready: Vec<WorkResult> = results.try_iter().take(MAX_BATCH).collect();
+                        outstanding -= ready.len() as u64;
+                        self.record(library, scan, store, ready, progress)?;
+                        continue;
+                    }
+                    Fed::Closed => break,
+                },
+            };
             if files.is_empty() {
-                break;
+                if matches!(files_from, Files::Walk(_)) {
+                    break;
+                }
+                continue;
             }
             batch = (batch * 2).min(MAX_BATCH);
             progress.discovered += files.len() as u64;
-            let registered = library.register(scan, &files)?;
+            let registered = match &files_from {
+                Files::Walk(_) => {
+                    let registered = library.register(scan, &files)?;
+                    // Only what an Add import left out is not registered.
+                    progress.left_out += (files.len() - registered.len()) as u64;
+                    registered
+                }
+                Files::Feed { .. } => library.register_chosen(scan, &files)?,
+            };
+            if let Some(import) = self.import() {
+                let ids: Vec<PhotoId> = registered
+                    .iter()
+                    .map(|entry| entry.photo.id.clone())
+                    .collect();
+                library.add_import_photos(import, &ids)?;
+            }
             let mut photos = Vec::with_capacity(registered.len());
             for entry in registered {
                 let missing_thumbnail = entry
@@ -1416,6 +1716,9 @@ impl ScanContext {
         if self.cancelled() {
             return Ok((ScanOutcome::Cancelled, None, Vec::new()));
         }
+        let Files::Walk(discovery) = &files_from else {
+            return Ok((ScanOutcome::Completed, None, Vec::new()));
+        };
         let unreadable = discovery.unreadable();
         if let Some((_, error)) = unreadable.iter().find(|(path, _)| path == folder) {
             return Ok(match Reach::of_error(error) {

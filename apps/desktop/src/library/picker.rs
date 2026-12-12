@@ -1,6 +1,7 @@
-//! The native pickers: "Open Folder…", the export destination, a LUT
-//! to import (#81), a Lightroom catalog and its moved folders (#185), and
-//! a preset to import or the folder to export one to (#188).
+//! The native pickers: a folder of photos, Import's source (#305), the
+//! export destination, a LUT to import (#81), a Lightroom catalog and its
+//! moved folders (#185), and a preset to import or the folder to export
+//! one to (#188).
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,16 @@ pub fn pick_folder() -> Result<Option<PathBuf>, String> {
         "Choose a folder of RAW photos. Originals are only read.",
         Choose::Folder { can_create: false },
         None,
+    )
+}
+
+/// Asks the user for a folder (or card) to import photos from (#305).
+pub fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose(
+        "Choose",
+        "Choose a folder or memory card to import photos from. Originals are only read.",
+        Choose::Folder { can_create: false },
+        start,
     )
 }
 

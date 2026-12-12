@@ -176,7 +176,8 @@ impl Setup {
                 }
                 IndexEvent::Background { .. }
                 | IndexEvent::Added { .. }
-                | IndexEvent::SyncIdle { .. } => {}
+                | IndexEvent::SyncIdle { .. }
+                | IndexEvent::Import { .. } => {}
             }
         }
     }

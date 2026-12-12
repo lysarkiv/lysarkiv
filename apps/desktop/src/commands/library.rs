@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use catalog_sqlite::{ColorLabel, Flag, KeywordId, VolumeId};
 use photo_metadata::EditField;
-use slint::{ComponentHandle, Model};
+use slint::ComponentHandle;
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::library::culling::{CullCommand, label_name};
@@ -137,6 +137,7 @@ pub fn register(
     register_reference(registry, &context);
     super::collections::register(registry, &context);
     super::folders::register(registry, &context);
+    super::import::register(registry, &context);
     super::keywords::register(registry, &context);
     super::previews::register(registry, &context);
     super::relink::register(registry, &context);
@@ -510,10 +511,11 @@ fn register_grid(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.open_folder",
-            "Open Folder…",
-            "Opens a folder in the Library: `path`, or one chosen in the folder picker.",
+            "Open Folder",
+            "Shows a folder in the Library, scanning it: `path`, or one chosen in the folder \
+             picker. Not in a menu: File ▸ Import Photos… (#305) brings photos in, and FOLDERS \
+             shows the catalogued ones.",
         )
-        .menu("File")
         .param(ParamSpec::optional("path", ParamKind::Text, "Folder path.")),
         context.when(always),
         context.run(|app, _, _, params| {
@@ -525,40 +527,9 @@ fn register_grid(registry: &Registry, context: &Context) {
                 Some(path) if is_folder(Path::new(path)) == Some(false) => {
                     return Err(format!("{path} is not a folder"));
                 }
-                Some(path) => state.invoke_open_recent(path.into()),
+                Some(path) => state.invoke_open_path(path.into()),
                 None => state.invoke_open_folder(),
             }
-            Ok(())
-        }),
-    );
-    registry.register(
-        CommandSpec::new(
-            "library.open_recent",
-            "Open Recent",
-            "Opens the recent folder at `index` (File > Open Recent, newest first).",
-        )
-        .menu("File > Open Recent")
-        .param(ParamSpec::required(
-            "index",
-            ParamKind::Integer {
-                min: 0,
-                max: i64::MAX,
-            },
-            "Index.",
-        )),
-        context.when(|app| {
-            app.global::<LibraryState>()
-                .get_recent_folders()
-                .row_count()
-                > 0
-        }),
-        context.run(|app, _, _, params| {
-            let state = app.global::<LibraryState>();
-            let folder = usize::try_from(params.integer("index").unwrap_or_default())
-                .ok()
-                .and_then(|index| state.get_recent_folders().row_data(index))
-                .ok_or("no such recent folder")?;
-            state.invoke_open_recent(folder.path);
             Ok(())
         }),
     );
