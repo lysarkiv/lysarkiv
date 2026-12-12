@@ -34,6 +34,16 @@ exclude = [
 ]
 resolver = "3"
 
+# `cargo xtask control-demo` (#312): optimised like release, so full-size
+# renders take seconds rather than minutes, but with the debug build's
+# checks (debug assertions, overflow checks) and line-level backtraces.
+[profile.demo]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+incremental = true
+debug = "line-tables-only"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

@@ -286,7 +286,13 @@
 //! Nothing needs the window to be visible: the app renders offscreen when
 //! macOS does not draw it. `cargo xtask control` sends single requests to an
 //! app left running with `--keep-open`.
+//!
+//! The demo builds and runs the `demo` profile (#312): optimised, so
+//! full-size renders do not dominate its time, but with debug assertions
+//! and overflow checks; `--debug` runs the debug build. It logs each step's
+//! time as the step ends ([`Steps`]) and a table of them at the end.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -341,6 +347,9 @@ const DEFAULT_COLLAPSED: [&str; 14] = [
 pub struct Options {
     /// Skip `cargo build`, using the binary already in the target directory.
     no_build: bool,
+    /// Build and run the unoptimised debug build (`target/debug`) instead
+    /// of the `demo` profile (`target/demo`, #312).
+    debug: bool,
     /// Leave the app running at the end instead of quitting it.
     keep_open: bool,
     /// The folder to open instead of the RAW fixtures ([`DEMO_FIXTURES`],
@@ -360,6 +369,7 @@ impl Options {
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--no-build" => options.no_build = true,
+                "--debug" => options.debug = true,
                 "--keep-open" => options.keep_open = true,
                 "--only" => {
                     let step = arguments.next().ok_or("--only needs a step")?;
@@ -411,28 +421,52 @@ pub fn request(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Er
 }
 
 pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
+    let steps = Steps::new();
+    let result = run_steps(options, &steps);
+    eprintln!("{}", steps.summary());
+    result
+}
+
+fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("xtask is not inside the workspace")?;
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"));
+    // Cargo's profile, and the directory under `target` it builds into.
+    let (profile, profile_dir) = if options.debug {
+        ("dev", "debug")
+    } else {
+        ("demo", "demo")
+    };
     if !options.no_build {
-        eprintln!("building {PACKAGE}");
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let status = Command::new(cargo)
-            .current_dir(root)
-            // pwl too, beside the app as in the bundle, for Help ▸
-            // Command Line Tool… (#255).
-            .args(["build", "--locked", "--package", PACKAGE])
-            .args(["--package", "photo-workflow-render-cli"])
-            .status()?;
-        if !status.success() {
-            return Err(format!("cargo build failed: {status}").into());
-        }
+        steps.time("build", || {
+            eprintln!("building {PACKAGE} (profile {profile})");
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let status = Command::new(cargo)
+                .current_dir(root)
+                .args([
+                    "build",
+                    "--locked",
+                    "--profile",
+                    profile,
+                    "--package",
+                    PACKAGE,
+                ])
+                // pwl too, beside the app as in the bundle, for Help ▸
+                // Command Line Tool… (#255).
+                .args(["--package", "photo-workflow-render-cli"])
+                .status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("cargo build failed: {status}").into())
+            }
+        })?;
     }
     let binary = target
-        .join("debug")
+        .join(profile_dir)
         .join(format!("{PACKAGE}{}", std::env::consts::EXE_SUFFIX));
 
     // A fresh directory (and catalog) per run, inside this worktree's
@@ -512,8 +546,10 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     if options.only.as_deref() == Some("lightroom-offline") {
         let log = dir.join("app-lightroom-offline.log");
         let mut app = launch_offline_import(&log)?;
-        let result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES))
-            .and_then(|()| app.stop());
+        let result = steps.time("lightroom-offline", || {
+            lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES))
+                .and_then(|()| app.stop())
+        });
         app.stop()?;
         if result.is_err() {
             eprintln!("app log: {}", log.display());
@@ -524,7 +560,9 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
     if let Some(step) = options.only.as_deref() {
-        let result = only_step(&mut app, &dir, &folder, step).and_then(|()| app.stop());
+        let result = steps.time(step, || {
+            only_step(&mut app, &dir, &folder, step).and_then(|()| app.stop())
+        });
         app.stop()?;
         if result.is_err() {
             eprintln!("app log: {}", log.display());
@@ -532,20 +570,24 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         return result;
     }
     // Each launch's step ends by quitting the app, timed by `stop` (#234).
-    let mut result =
-        demo(&mut app, &dir, &export, &folder, outdated.as_deref()).and_then(|()| app.stop());
+    let mut result = demo(&mut app, &dir, &export, &folder, outdated.as_deref(), steps)
+        .and_then(|()| app.stop());
     if result.is_ok() {
         // The second launch on the same catalog (#160).
         log = dir.join("app-relaunched.log");
         app = launch(&log)?;
-        result = relaunched(&mut app, &dir, &folder).and_then(|()| app.stop());
+        result = steps.time("09 relaunched", || {
+            relaunched(&mut app, &dir, &folder, steps).and_then(|()| app.stop())
+        });
     }
     if let (true, Some(dynamic_range_folder)) = (result.is_ok(), &dynamic_range_folder) {
         // The third launch, on the synthesised DR 200 % copy (#174).
         log = dir.join("app-dynamic-range.log");
         let _ = fs::remove_file(dir.join("control.json"));
         app = launch_on(&log, &dir.join(DYNAMIC_RANGE_CATALOG), dynamic_range_folder)?;
-        result = dynamic_range(&mut app, &dir).and_then(|()| app.stop());
+        result = steps.time("10 dynamic range", || {
+            dynamic_range(&mut app, &dir).and_then(|()| app.stop())
+        });
     }
     if let (true, Some((photos, catalog))) = (result.is_ok(), &reference) {
         // The fourth launch, on a folder imported from a synthetic
@@ -553,17 +595,23 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         log = dir.join("app-lightroom-reference.log");
         let _ = fs::remove_file(dir.join("control.json"));
         app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
-        result = lightroom_reference(&mut app, &dir, catalog).and_then(|()| app.stop());
+        result = steps.time("12 lightroom reference", || {
+            lightroom_reference(&mut app, &dir, catalog).and_then(|()| app.stop())
+        });
     }
     if result.is_ok() {
         // The fifth launch: a Lightroom catalog with a root on a volume
         // that is not connected (#227 step 5).
         log = dir.join("app-lightroom-offline.log");
         app = launch_offline_import(&log)?;
-        result = lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES));
-        if result.is_ok() && !options.keep_open {
-            result = app.stop();
-        }
+        result = steps.time("lightroom-offline", || {
+            lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES))?;
+            if options.keep_open {
+                Ok(())
+            } else {
+                app.stop()
+            }
+        });
     }
     if result.is_ok() {
         eprintln!("control demo passed; screenshots in {}", dir.display());
@@ -579,6 +627,131 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         );
     }
     result
+}
+
+/// Each step's wall time (#312): `step NAME: SECONDS s` as it ends, and a
+/// table, longest first, at the end of the run. A step started inside
+/// another is its sub-step, named `OUTER/INNER`.
+struct Steps {
+    started: Instant,
+    /// The names of the steps under way, outermost first.
+    open: RefCell<Vec<String>>,
+    /// Each step that ended and how long it took, in the order they ended.
+    done: RefCell<Vec<(String, Duration)>>,
+}
+
+/// A step under way; it ends, and is logged, when dropped (also when the
+/// step fails with `?`).
+struct Step<'a> {
+    steps: &'a Steps,
+    /// How many steps were under way when it started.
+    depth: usize,
+    name: String,
+    started: Instant,
+}
+
+impl Steps {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            open: RefCell::new(Vec::new()),
+            done: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn start(&self, name: &str) -> Step<'_> {
+        let mut open = self.open.borrow_mut();
+        let depth = open.len();
+        open.push(name.to_owned());
+        Step {
+            steps: self,
+            depth,
+            name: open.join("/"),
+            started: Instant::now(),
+        }
+    }
+
+    /// Runs `step` as the step `name`.
+    fn time<T>(
+        &self,
+        name: &str,
+        step: impl FnOnce() -> Result<T, Box<dyn Error>>,
+    ) -> Result<T, Box<dyn Error>> {
+        let _step = self.start(name);
+        step()
+    }
+
+    fn summary(&self) -> String {
+        summary_table(&self.done.borrow(), self.started.elapsed())
+    }
+}
+
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        self.steps.open.borrow_mut().truncate(self.depth);
+        eprintln!("step {}: {:.1} s", self.name, took.as_secs_f64());
+        self.steps
+            .done
+            .borrow_mut()
+            .push((std::mem::take(&mut self.name), took));
+    }
+}
+
+/// The steps in `done`, longest first, each followed by its own sub-steps,
+/// longest first, with their share of the run's `total` time.
+fn summary_table(done: &[(String, Duration)], total: Duration) -> String {
+    let sorted = |parent: Option<&str>| {
+        let mut steps: Vec<(&str, Duration)> = done
+            .iter()
+            .filter_map(|(name, took)| {
+                let leaf = match (parent, name.rsplit_once('/')) {
+                    (None, None) => name.as_str(),
+                    (Some(parent), Some((outer, leaf))) if outer == parent => leaf,
+                    _ => return None,
+                };
+                Some((leaf, *took))
+            })
+            .collect();
+        steps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        steps
+    };
+    let mut rows = Vec::new();
+    let mut counted = Duration::ZERO;
+    for (name, took) in sorted(None) {
+        counted += took;
+        rows.push((name.to_owned(), took));
+        for (inner, took) in sorted(Some(name)) {
+            rows.push((format!("  {inner}"), took));
+        }
+    }
+    rows.push((
+        "outside the steps".to_owned(),
+        total.saturating_sub(counted),
+    ));
+    let width = rows
+        .iter()
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let share = |took: Duration| {
+        if total.is_zero() {
+            0.0
+        } else {
+            took.as_secs_f64() / total.as_secs_f64() * 100.0
+        }
+    };
+    let mut table = format!("step times (whole run {:.1} s):", total.as_secs_f64());
+    for (name, took) in rows {
+        let pad = width - name.chars().count();
+        table.push_str(&format!(
+            "\n  {name}{:pad$}  {:>7.1} s  {:>5.1} %",
+            "",
+            took.as_secs_f64(),
+            share(took)
+        ));
+    }
+    table
 }
 
 /// The launched app, killed if the demo fails before quitting it.
@@ -597,18 +770,16 @@ const QUIT_DELAY: Duration = Duration::from_millis(100);
 
 /// How long quitting may take (#234), from `app.quit`'s delay to the
 /// process's exit: 300 ms for a release build, whatever is in flight. The
-/// demo runs a debug build on machines that may be heavily loaded, where
-/// it gets a generous bound that still catches a quit that waits for a
-/// decode or render.
+/// demo runs on machines that may be heavily loaded, where it gets a
+/// generous bound that still catches a quit that waits for a decode or
+/// render: 1 s for the optimised `demo` profile (#312; quits take about
+/// 30 ms), 3 s for a debug build.
 fn quit_budget(binary: &Path) -> Duration {
-    let release = binary
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|profile| profile == "release");
-    if release {
-        Duration::from_millis(300)
-    } else {
-        Duration::from_secs(3)
+    let profile = binary.parent().and_then(Path::file_name);
+    match profile.and_then(|profile| profile.to_str()) {
+        Some("release") => Duration::from_millis(300),
+        Some("demo") => Duration::from_secs(1),
+        _ => Duration::from_secs(3),
     }
 }
 
@@ -674,7 +845,9 @@ fn demo(
     export: &Path,
     folder: &Path,
     outdated: Option<&str>,
+    steps: &Steps,
 ) -> Result<(), Box<dyn Error>> {
+    let library_step = steps.start("01 library");
     let mut client = Client::connect(app, dir)?;
     // A 13" MacBook's window (#106).
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
@@ -708,10 +881,14 @@ fn demo(
     )?;
     client.screenshot("01-library")?;
     client.check_labelled("the Library")?;
-    info(&mut client)?;
-    lightroom(&mut client, &dir.join("lightroom"))?;
+    steps.time("info", || info(&mut client))?;
+    steps.time("lightroom", || {
+        lightroom(&mut client, &dir.join("lightroom"))
+    })?;
+    drop(library_step);
 
     // 2. Culling: pick and rate the first photo, reject the second.
+    let culling_step = steps.start("02 culling");
     if photos >= 2 {
         client.execute("library.select", json!({ "index": 1 }))?;
         client.execute("cull.flag", json!({ "flag": "reject" }))?;
@@ -731,16 +908,23 @@ fn demo(
         culling["flag"] == "pick" && culling["rating"] == 4,
         "the first photo is picked with four stars",
     )?;
-    filter(&mut client, photos)?;
-    collections(&mut client, photos, folder)?;
-    folders(&mut client, photos, folder, dir)?;
-    keywords(&mut client, photos, folder, dir)?;
-    smart_collections(&mut client, folder)?;
-    relink(&mut client, photos, folder, dir)?;
-    import(&mut client, photos, folder, dir)?;
-    import_copy(&mut client, photos, folder, dir)?;
+    steps.time("filter", || filter(&mut client, photos))?;
+    steps.time("collections", || collections(&mut client, photos, folder))?;
+    steps.time("folders", || folders(&mut client, photos, folder, dir))?;
+    steps.time("keywords", || keywords(&mut client, photos, folder, dir))?;
+    steps.time("smart_collections", || {
+        smart_collections(&mut client, folder)
+    })?;
+    drop(culling_step);
+    steps.time("relink", || relink(&mut client, photos, folder, dir))?;
+    steps.time("import", || import(&mut client, photos, folder, dir))?;
+    steps.time("import copy", || {
+        import_copy(&mut client, photos, folder, dir)
+    })?;
 
     // 3. Develop.
+    let develop_step = steps.start("03 develop");
+    let open_step = steps.start("open");
     client.execute("library.open", json!({}))?;
     let opened = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let render = &opened["inspect"]["render"];
@@ -830,10 +1014,12 @@ fn demo(
         number(&shot["settle_ms"]).is_some_and(|ms| ms < SETTLE_TIMEOUT_MS as f64),
         "the screenshot settled within its timeout",
     )?;
-    panels(&mut client)?;
-    panes(&mut client)?;
+    drop(open_step);
+    steps.time("panels", || panels(&mut client))?;
+    steps.time("panes", || panes(&mut client))?;
 
     // The crop tool's controls are labelled too; Cancel leaves no step.
+    let crop_step = steps.start("crop");
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
     let develop_fit =
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();
@@ -850,42 +1036,73 @@ fn demo(
     straighten_ruler(&mut client)?;
     crop_zoomed_ruler(&mut client)?;
     client.execute("crop.cancel", json!({}))?;
-    crop_panel(&mut client)?;
-    guided_perspective(&mut client)?;
-    reset_all(&mut client)?;
-    perspective(&mut client, &dir.join("perspective"))?;
-    lens_profile(&mut client, &dir.join("lens"), folder)?;
-    crop_lens_and_reset_geometry(&mut client)?;
-    sharpening(&mut client, &dir.join("sharpening"))?;
-    presence(&mut client, &dir.join("presence"))?;
-    vignetting(&mut client, &dir.join("vignetting"))?;
-    grain(&mut client, &dir.join("grain"))?;
-    defringe(&mut client, &dir.join("defringe"))?;
-    black_white(&mut client, &dir.join("black-white"))?;
-    colour_mixer(&mut client, &dir.join("colour-mixer"))?;
-    camera_profile(&mut client, &dir.join("camera-profile"))?;
-    lut(&mut client, &dir.join("lut"))?;
-    tone_curve(&mut client, &dir.join("tone-curve"))?;
-    colour_grading(&mut client, &dir.join("colour-grading"))?;
-    presets(&mut client, &dir.join("presets"))?;
-    preset_import(
-        &mut client,
-        &dir.join("preset-import"),
-        &dir.join("presets"),
-    )?;
-    preset_formats(
-        &mut client,
-        &dir.join("preset-formats"),
-        &dir.join("presets"),
-    )?;
-    help_menu(&mut client, &dir.join("help"))?;
-    clipping(&mut client, &dir.join("clipping"))?;
-    spots(&mut client, &dir.join("spots"))?;
-    masks(&mut client, &dir.join("masks"))?;
-    mask_tool(&mut client, &dir.join("mask-tool"))?;
-    appearance(&mut client, &dir.join("appearance"))?;
+    drop(crop_step);
+    steps.time("crop_panel", || crop_panel(&mut client))?;
+    steps.time("guided_perspective", || guided_perspective(&mut client))?;
+    steps.time("reset_all", || reset_all(&mut client))?;
+    steps.time("perspective", || {
+        perspective(&mut client, &dir.join("perspective"))
+    })?;
+    steps.time("lens_profile", || {
+        lens_profile(&mut client, &dir.join("lens"), folder)
+    })?;
+    steps.time("crop_lens_and_reset_geometry", || {
+        crop_lens_and_reset_geometry(&mut client)
+    })?;
+    steps.time("sharpening", || {
+        sharpening(&mut client, &dir.join("sharpening"))
+    })?;
+    steps.time("presence", || presence(&mut client, &dir.join("presence")))?;
+    steps.time("vignetting", || {
+        vignetting(&mut client, &dir.join("vignetting"))
+    })?;
+    steps.time("grain", || grain(&mut client, &dir.join("grain")))?;
+    steps.time("defringe", || defringe(&mut client, &dir.join("defringe")))?;
+    steps.time("black_white", || {
+        black_white(&mut client, &dir.join("black-white"))
+    })?;
+    steps.time("colour_mixer", || {
+        colour_mixer(&mut client, &dir.join("colour-mixer"))
+    })?;
+    steps.time("camera_profile", || {
+        camera_profile(&mut client, &dir.join("camera-profile"))
+    })?;
+    steps.time("lut", || lut(&mut client, &dir.join("lut")))?;
+    steps.time("tone_curve", || {
+        tone_curve(&mut client, &dir.join("tone-curve"))
+    })?;
+    steps.time("colour_grading", || {
+        colour_grading(&mut client, &dir.join("colour-grading"))
+    })?;
+    steps.time("presets", || presets(&mut client, &dir.join("presets")))?;
+    steps.time("preset_import", || {
+        preset_import(
+            &mut client,
+            &dir.join("preset-import"),
+            &dir.join("presets"),
+        )
+    })?;
+    steps.time("preset_formats", || {
+        preset_formats(
+            &mut client,
+            &dir.join("preset-formats"),
+            &dir.join("presets"),
+        )
+    })?;
+    steps.time("help_menu", || help_menu(&mut client, &dir.join("help")))?;
+    steps.time("clipping", || clipping(&mut client, &dir.join("clipping")))?;
+    steps.time("spots", || spots(&mut client, &dir.join("spots")))?;
+    steps.time("masks", || masks(&mut client, &dir.join("masks")))?;
+    steps.time("mask_tool", || {
+        mask_tool(&mut client, &dir.join("mask-tool"))
+    })?;
+    steps.time("appearance", || {
+        appearance(&mut client, &dir.join("appearance"))
+    })?;
+    drop(develop_step);
 
     // 4. Export the open photo to the demo's directory.
+    let export_step = steps.start("04 export");
     client.execute("export.open", json!({}))?;
     client.execute(
         "export.choose_folder",
@@ -917,19 +1134,25 @@ fn demo(
     check_jpeg(&written[0])?;
     check_embedded(&written[0])?;
     eprintln!("wrote {}", written[0].display());
+    drop(export_step);
     // Export profiles and path templates (#298).
-    export_profiles(
-        &mut client,
-        &dir.join("export-profiles"),
-        &dir.join("presets"),
-    )?;
+    steps.time("export-profiles", || {
+        export_profiles(
+            &mut client,
+            &dir.join("export-profiles"),
+            &dir.join("presets"),
+        )
+    })?;
 
     // The Nikon Z 50's NEFs (#274).
-    nikon_nef(&mut client, &dir.join("nef"), folder)?;
+    steps.time("nef", || nikon_nef(&mut client, &dir.join("nef"), folder))?;
     // The support tiers (#275), in a folder of their own.
-    support_tiers(&mut client, &dir.join("tiers"), folder)?;
+    steps.time("tiers", || {
+        support_tiers(&mut client, &dir.join("tiers"), folder)
+    })?;
 
     if let Some(name) = outdated {
+        let _process_step = steps.start("03 process");
         update_process(&mut client, photos, name)?;
         if photos >= 3 {
             presence_on_older_process(&mut client, photos, &dir.join("presence-process-7"))?;
@@ -938,15 +1161,17 @@ fn demo(
 
     // 6. Compare, then the Loupe.
     if photos >= 2 {
-        compare(&mut client)?;
-        loupe(&mut client)?;
+        steps.time("06 compare", || compare(&mut client))?;
+        steps.time("11 loupe", || loupe(&mut client))?;
     }
 
     // 7. Survey's folder; the second launch surveys it.
-    survey_folder(&mut client, folder, dir)?;
+    steps.time("07 survey folder", || {
+        survey_folder(&mut client, folder, dir)
+    })?;
 
     // 8. Offline previews on a disk image standing in for a share.
-    offline_previews(&mut client, folder, dir)?;
+    steps.time("offline", || offline_previews(&mut client, folder, dir))?;
 
     // Leave the panes resized for the next launch to remember (#160).
     client.execute("view.develop", json!({}))?;
@@ -963,12 +1188,17 @@ const REMEMBERED_STRIP: f64 = 160.0;
 
 /// The second launch (#160): Develop shows the panes at the sizes the first
 /// launch left, and Compare its filmstrip at its own default.
-fn relaunched(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+fn relaunched(
+    app: &mut App,
+    dir: &Path,
+    folder: &Path,
+    steps: &Steps,
+) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     // 7. Survey, first, so the peak memory is the survey's.
-    survey(&mut client, folder, dir)?;
+    steps.time("07 survey", || survey(&mut client, folder, dir))?;
     client.execute("library.select", json!({ "index": 0 }))?;
     client.execute("library.open", json!({}))?;
     let shot = client.screenshot("09-panes-relaunched")?;
@@ -2385,7 +2615,15 @@ fn crop_panel(client: &mut Client) -> Result<(), Box<dyn Error>> {
         widget(client, "ui.hint")?.is_null(),
         "a hint waits a moment before it shows",
     )?;
-    std::thread::sleep(Duration::from_millis(700));
+    // The hint's own delay is short; wait for it to show, not for a time.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while widget(client, "ui.hint")?.is_null() {
+        check(
+            Instant::now() < deadline,
+            "hovering Flip shows a hint within 10 s",
+        )?;
+        std::thread::sleep(Duration::from_millis(50));
+    }
     client.screenshot("03-crop-hint-flip")?;
     let hint = widget(client, "ui.hint")?;
     check(
@@ -6226,7 +6464,15 @@ fn presets(client: &mut Client, root: &Path) -> Result<(), Box<dyn Error>> {
         .position(|row| row["name"] == NAME)
         .ok_or("no Demo Look row")?;
     client.call("ui.hover", json!({ "id": format!("preset.row.{index}") }))?;
-    std::thread::sleep(Duration::from_millis(500));
+    // The row's own delay is short; wait for the preview, not for a time.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.call("ui.inspect", json!({}))?["presets"]["panel"]["previewing"]["name"] != NAME {
+        check(
+            Instant::now() < deadline,
+            "resting on a preset previews it within 10 s",
+        )?;
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let hovered = client.screenshot("03-presets-hover")?;
     check(
         hovered["inspect"]["presets"]["panel"]["previewing"]["name"] == NAME
@@ -10597,6 +10843,7 @@ mod tests {
             parse(&["--no-build", "--keep-open", "--folder", "/photos"]),
             Ok(Options {
                 no_build: true,
+                debug: false,
                 keep_open: true,
                 folder: Some(PathBuf::from("/photos")),
                 only: None,
@@ -10637,5 +10884,55 @@ mod tests {
         );
         assert!(parse(&["--folder"]).is_err());
         assert!(parse(&["--release"]).is_err());
+        assert_eq!(parse(&["--debug"]).map(|options| options.debug), Ok(true));
+        assert_eq!(parse(&[]).map(|options| options.debug), Ok(false));
+    }
+
+    #[test]
+    fn step_summary() {
+        let steps = Steps::new();
+        {
+            let _develop = steps.start("03 develop");
+            steps.time("masks", || Ok(())).unwrap();
+            let failed: Result<(), _> = steps.time("lut", || Err("failed".into()));
+            assert!(failed.is_err());
+        }
+        steps.time("01 library", || Ok(())).unwrap();
+        let names: Vec<String> = steps
+            .done
+            .borrow()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "03 develop/masks",
+                "03 develop/lut",
+                "03 develop",
+                "01 library"
+            ]
+        );
+        assert!(steps.open.borrow().is_empty());
+
+        let secs = Duration::from_secs;
+        let done = [
+            ("01 library".to_owned(), secs(5)),
+            ("03 develop/masks".to_owned(), secs(10)),
+            ("03 develop/lut".to_owned(), secs(30)),
+            ("03 develop".to_owned(), secs(50)),
+            ("build".to_owned(), secs(40)),
+        ];
+        let table = summary_table(&done, secs(100));
+        assert_eq!(
+            table,
+            "step times (whole run 100.0 s):\n\
+             \x20 03 develop            50.0 s   50.0 %\n\
+             \x20   lut                 30.0 s   30.0 %\n\
+             \x20   masks               10.0 s   10.0 %\n\
+             \x20 build                 40.0 s   40.0 %\n\
+             \x20 01 library             5.0 s    5.0 %\n\
+             \x20 outside the steps      5.0 s    5.0 %"
+        );
     }
 }
