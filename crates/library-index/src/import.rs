@@ -23,7 +23,7 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 ];
 
 /// The long edge of a candidate's thumbnail, in pixels.
-pub const CANDIDATE_THUMBNAIL_EDGE: u32 = 192;
+pub const CANDIDATE_THUMBNAIL_EDGE: u32 = 160;
 
 /// One supported file Import offers.
 #[derive(Clone, Debug, PartialEq, Eq)]

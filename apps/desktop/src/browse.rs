@@ -118,6 +118,17 @@ pub fn install_callbacks(
             .viewport_changed(width, height, scroll);
     });
 
+    // File ▸ Import Photos…'s grid and its look at the mounts (#305).
+    let import = app.global::<crate::ImportState>();
+    let controller = Rc::clone(library);
+    import.on_viewport_changed(move |width, height, scroll| {
+        controller
+            .borrow_mut()
+            .import_viewport_changed(width, height, scroll);
+    });
+    let controller = Rc::clone(library);
+    import.on_poll_volumes(move || controller.borrow_mut().poll_import_volumes());
+
     let controller = Rc::clone(library);
     state.on_tile_clicked(move |index, extend, toggle| {
         if let Ok(index) = usize::try_from(index) {
@@ -185,7 +196,7 @@ pub fn install_callbacks(
     });
 
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    state.on_open_recent(move |path| {
+    state.on_open_path(move |path| {
         if let Some(app) = weak.upgrade() {
             crate::compare::end(&controller, &develop);
             open_folder(&app, &controller, Path::new(path.as_str()));

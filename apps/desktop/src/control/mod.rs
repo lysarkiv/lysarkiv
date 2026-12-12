@@ -920,6 +920,9 @@ impl Host {
             {
                 report.extend(relink);
             }
+            // File ▸ Import Photos…'s sheet, the running import and
+            // Previous Import (#305).
+            report["import"] = library.inspect_import();
             report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
             report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
             report

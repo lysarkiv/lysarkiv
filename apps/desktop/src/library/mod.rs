@@ -29,6 +29,7 @@ mod filmstrip;
 pub mod filter;
 mod folders;
 pub mod grid;
+mod import;
 pub mod info;
 mod keywords;
 mod looks;
@@ -71,8 +72,7 @@ use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use crate::{
     AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, InfoField,
-    InfoRow, InfoState, LayoutState, LibraryState, LibraryTile, RecentFolder, TileState,
-    VolumeQuestionState,
+    InfoRow, InfoState, LayoutState, LibraryState, LibraryTile, TileState, VolumeQuestionState,
 };
 pub use collections::{SidebarPrefs, Source};
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
@@ -89,7 +89,6 @@ pub use relink::{RemovalPlan, RemoveScope};
 use sequence::{PhotoSequence, SequenceEntry};
 use thumbnails::ThumbnailLoader;
 
-const RECENT_FOLDERS: usize = 8;
 /// Decoded thumbnails kept at least; grows to three screens of tiles.
 const MIN_DECODED_THUMBNAILS: usize = 192;
 const DECODE_WORKERS: usize = 2;
@@ -282,6 +281,9 @@ pub struct LibraryController {
     /// Missing Photos, the detected moves and the relink sheet (#227
     /// step 4).
     relinking: relink::Relinking,
+    /// File ▸ Import Photos…'s sheet, the running import and Previous
+    /// Import (#305).
+    importing: import::Importing,
     /// What the grid shows (#228): a folder, All Photos or a collection.
     source: Option<Source>,
     /// The folder last opened (its canonical path once the scan resolved
@@ -509,6 +511,7 @@ impl LibraryController {
             wake_pending,
             notify: Arc::clone(&notify),
             relinking: relink::Relinking::default(),
+            importing: import::Importing::new(app),
             source: None,
             folder: None,
             folders: folders::Folders::default(),
@@ -577,9 +580,9 @@ impl LibraryController {
         controller.load_keywords(true);
         controller.reload_folders();
         controller.refresh_missing();
+        controller.load_last_import();
         app.global::<crate::CollectionState>()
             .set_reduce_motion(crate::motion::reduced());
-        controller.refresh_recent_folders();
         controller.update_ui();
         controller
     }
@@ -650,7 +653,6 @@ impl LibraryController {
         if let Some(app) = self.app.upgrade() {
             app.global::<LibraryState>().set_viewport_y(-self.scroll);
         }
-        self.refresh_recent_folders();
         self.update_ui();
         Ok(())
     }
@@ -703,6 +705,7 @@ impl LibraryController {
         changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
         changed |= self.drain_relink();
+        changed |= self.drain_import();
         changed |= self.drain_smart();
         // Once per drain, not per event: a scan sends many small batches.
         if indexed {
@@ -763,7 +766,7 @@ impl LibraryController {
             } => {
                 self.progress = progress;
                 match &self.source {
-                    Some(Source::Collection(_) | Source::Keyword(_)) => {
+                    Some(Source::Collection(_) | Source::Keyword(_) | Source::Import(_)) => {
                         photos.retain(|photo| self.row_of.contains_key(&photo.id));
                     }
                     Some(Source::Missing) => {
@@ -806,9 +809,11 @@ impl LibraryController {
                 self.recount_photos();
                 // Photos indexed with keywords count now.
                 self.load_keywords(false);
-                self.refresh_recent_folders();
                 self.folders_stale(true);
                 self.previews_changed();
+            }
+            IndexEvent::Import { import, change, .. } => {
+                return self.apply_import_event(import, change);
             }
             event => return self.apply_folder_event(event),
         }
@@ -946,7 +951,6 @@ impl LibraryController {
                 let renamed = self.reload_folders();
                 self.synchronise_came_online(&came_online);
                 let changed = self.refresh_availability() || renamed;
-                self.refresh_recent_folders();
                 let back = self
                     .root_volume
                     .is_some_and(|root| came_online.contains(&root))
@@ -2414,31 +2418,6 @@ impl LibraryController {
         self.update_ui();
     }
 
-    /// Re-reads the recent folders from the catalog.
-    pub fn refresh_recent_folders(&mut self) {
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        let recent = match &self.catalog {
-            Ok(catalog) => catalog
-                .recent_roots(RECENT_FOLDERS)
-                .unwrap_or_else(|error| {
-                    eprintln!("library: could not read recent folders: {error}");
-                    Vec::new()
-                }),
-            Err(_) => Vec::new(),
-        };
-        let folders: Vec<RecentFolder> = recent
-            .into_iter()
-            .map(|root| RecentFolder {
-                name: folder_name(&root.path).into(),
-                path: root.path.display().to_string().into(),
-            })
-            .collect();
-        app.global::<LibraryState>()
-            .set_recent_folders(Rc::new(VecModel::from(folders)).into());
-    }
-
     /// Pushes labels, layout and the visible tiles to the UI and requests
     /// the thumbnails they need.
     fn update_ui(&mut self) {
@@ -2481,6 +2460,7 @@ impl LibraryController {
         self.publish_offline_view();
         self.publish_offline_sheet();
         self.publish_relink(&app);
+        self.publish_import(&app);
         if !self.drain_survey() {
             self.update_survey();
         }
@@ -3256,6 +3236,13 @@ impl LibraryController {
             }
             (Some(Source::Missing), _) if self.rows.is_empty() => {
                 "No photos are missing".to_owned()
+            }
+            (Some(Source::Import(_)), _) if self.rows.is_empty() => {
+                if self.importing.running() {
+                    "Importing…".to_owned()
+                } else {
+                    "The previous import added no photos".to_owned()
+                }
             }
             (Some(_), _) if self.grid.is_empty() && !self.rows.is_empty() => {
                 "No photos match the filter".to_owned()

@@ -133,6 +133,15 @@ fn only_the_last_imports_keep_their_photos() {
     let last = library.last_import().expect("last").expect("import");
     assert_eq!(last.photos, 1);
     assert_eq!(last.mode, PhotoImportMode::Add);
+    let card = workspace.0.join("card");
+    library
+        .begin_import(PhotoImportMode::Add, &card, None)
+        .expect("begin");
+    assert_eq!(
+        library.recent_import_sources(5).expect("recent"),
+        vec![card, workspace.photos()]
+    );
+    assert_eq!(library.recent_import_sources(1).expect("recent").len(), 1);
 }
 
 #[test]

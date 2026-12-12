@@ -1,0 +1,289 @@
+//! File ▸ Import Photos… (#305) on the real window, catalog and Library:
+//! the sheet lists a card's photos by day with their thumbnails, skips
+//! videos and other files, adds only the checked photos where they are,
+//! shows them as CATALOG ▸ Previous Import, and dims and refuses what is
+//! already catalogued when the card is listed again. The sources are never
+//! touched.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Value, json};
+use slint::ComponentHandle;
+use slint::platform::Key;
+
+use super::{Harness, place_fixture};
+use crate::control::widgets;
+use crate::library::{self, LibraryController};
+use crate::{ImportState, install_library};
+
+/// Drains until `done` holds.
+fn wait_until(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    what: &str,
+    done: impl Fn(&Value) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        let report = library.borrow().inspect_import();
+        if done(&report) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {report:#}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn rows(library: &LibraryController) -> Vec<Value> {
+    library.inspect_collections()["sidebar"]["rows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Every source file's size and modification time.
+fn stamps(paths: &[PathBuf]) -> Vec<(u64, SystemTime)> {
+    paths
+        .iter()
+        .map(|path| {
+            let metadata = std::fs::metadata(path).expect("source");
+            (metadata.len(), metadata.modified().expect("modified"))
+        })
+        .collect()
+}
+
+fn candidate<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["sheet"]["candidates"]
+        .as_array()
+        .expect("candidates")
+        .iter()
+        .find(|candidate| candidate["name"] == name)
+        .unwrap_or_else(|| panic!("no candidate {name}"))
+}
+
+#[test]
+fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace = std::fs::canonicalize(std::env::temp_dir())
+        .expect("temp")
+        .join(format!("pwl305-import-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    // A card: DCIM/100TEST with three photos, a clip and a note.
+    let card = workspace.join("CARD");
+    let dcim = card.join("DCIM/100TEST");
+    std::fs::create_dir_all(&dcim).expect("card");
+    let names = [
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "pentax-k10d-iso100.pef",
+    ];
+    let sources: Vec<PathBuf> = names.iter().map(|name| dcim.join(name)).collect();
+    for (name, path) in names.iter().zip(&sources) {
+        place_fixture(&fixtures.join(name), path).expect("fixture");
+    }
+    std::fs::write(dcim.join("CLIP0001.MOV"), b"not really a clip").expect("clip");
+    std::fs::write(card.join("NOTES.TXT"), b"a note").expect("note");
+    let before = stamps(&sources);
+    let catalog_path = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog_path.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog_path);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+
+    // The menus offer Import Photos… (Shift-Cmd-I) and no longer Open
+    // Folder…, Open Recent or Add Folder to Catalog….
+    let described = commands.describe();
+    let described = described.as_array().expect("commands");
+    let command = |id: &str| described.iter().find(|command| command["id"] == id);
+    assert_eq!(
+        command("library.import.open").expect("import")["menu"],
+        "File"
+    );
+    assert!(command("library.open_recent").is_none());
+    for id in ["library.open_folder", "library.folder.add"] {
+        assert!(
+            command(id).expect(id)["menu"].is_null(),
+            "{id} is not on a menu"
+        );
+    }
+    assert!(library.borrow().previous_import().is_none());
+    assert!(
+        rows(&library.borrow())
+            .iter()
+            .all(|row| row["kind"] != "import")
+    );
+
+    // The card is listed: three photos by day, the clip and the note
+    // skipped, every photo checked.
+    run("library.import.open", json!({ "path": card })).expect("open the sheet");
+    wait_until(&mut ui, &library, "the listing", |report| {
+        report["sheet"]["listing"] == false && report["sheet"]["read"] == 3
+    });
+    let report = library.borrow().inspect_import();
+    let sheet = &report["sheet"];
+    assert_eq!(sheet["count"], 3, "{report:#}");
+    assert_eq!(sheet["checked"], 3);
+    assert_eq!(sheet["catalogued"], 0);
+    assert_eq!(sheet["skipped"]["videos"], 1);
+    assert_eq!(sheet["skipped"]["others"], 1);
+    assert_eq!(sheet["resolved"], card.display().to_string());
+    let chosen = sheet["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["path"] == card.display().to_string())
+        .expect("FROM shows the card");
+    assert_eq!(chosen["kind"], "folder");
+    let summary = sheet["summary"].as_str().expect("summary");
+    assert!(summary.starts_with("3 photos, "), "{summary}");
+    assert!(
+        summary.ends_with("1 video and 1 other file skipped"),
+        "{summary}"
+    );
+    assert!(sheet["thumbnails"].as_u64() >= Some(1), "{report:#}");
+    assert!(!sheet["days"].as_array().expect("days").is_empty());
+    assert_eq!(sheet["mode"], "add");
+    let state = app.global::<ImportState>();
+    assert!(state.get_can_start());
+    assert_eq!(state.get_start_label(), "Add 3 Photos");
+    assert!(!state.get_copy_available());
+    assert!(run("library.import.mode", json!({ "mode": "copy" })).is_err());
+    for id in [
+        "import",
+        "import.title",
+        "import.choose",
+        "import.subfolders",
+        "import.summary",
+        "import.check_all",
+        "import.uncheck_all",
+        "import.grid",
+        "import.tile.0",
+        "import.tile.2",
+        "import.mode.add",
+        "import.mode.copy",
+        "import.cancel",
+        "import.start",
+    ] {
+        widgets::find(&app, id).unwrap_or_else(|error| panic!("{error}"));
+    }
+    let problems = widgets::unlabelled(&app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    ui.snapshot("import-1-sheet");
+
+    // Uncheck All, Check All, then leave the Pentax out.
+    run("library.import.check", json!({ "all": false })).expect("uncheck all");
+    assert!(!app.global::<ImportState>().get_can_start());
+    run("library.import.check", json!({ "all": true })).expect("check all");
+    let pentax = candidate(&library.borrow().inspect_import(), "pentax-k10d-iso100.pef")["index"]
+        .as_u64()
+        .expect("index");
+    run(
+        "library.import.check",
+        json!({ "index": pentax, "checked": false }),
+    )
+    .expect("uncheck the Pentax");
+    assert_eq!(library.borrow().inspect_import()["sheet"]["checked"], 2);
+    assert_eq!(state.get_start_label(), "Add 2 Photos");
+
+    // Add 2 Photos: the sheet closes, the grid shows Previous Import.
+    run("library.import.start", json!({})).expect("import");
+    assert_eq!(library.borrow().inspect_import()["sheet"]["open"], false);
+    wait_until(&mut ui, &library, "the import", |report| {
+        report["running"].is_null() && report["previous_import"]["photos"] == 2
+    });
+    let report = library.borrow().inspect_import();
+    assert_eq!(report["previous_import"]["mode"], "add", "{report:#}");
+    assert_eq!(report["previous_import"]["finished"], true);
+    assert_eq!(report["last"]["added"], 2);
+    let collections = library.borrow().inspect_collections();
+    assert_eq!(collections["source"]["kind"], "import", "{collections:#}");
+    assert_eq!(collections["source"]["photos"], 2);
+    let previous = rows(&library.borrow())
+        .into_iter()
+        .find(|row| row["kind"] == "import")
+        .expect("Previous Import in CATALOG");
+    assert_eq!(previous["name"], "Previous Import");
+    assert_eq!(previous["current"], true);
+    widgets::find(&app, "import.status").expect("the import bar");
+    ui.snapshot("import-2-previous");
+    run("library.import.dismiss", json!({})).expect("dismiss");
+    assert!(widgets::find(&app, "import.status").is_err());
+
+    // The card again: the two are dimmed and cannot be checked; Esc
+    // closes the sheet.
+    run("library.import.open", json!({ "path": card })).expect("open again");
+    wait_until(&mut ui, &library, "the second listing", |report| {
+        report["sheet"]["listing"] == false && report["sheet"]["read"] == 3
+    });
+    let report = library.borrow().inspect_import();
+    assert_eq!(report["sheet"]["catalogued"], 2, "{report:#}");
+    assert_eq!(report["sheet"]["checked"], 1);
+    let gfx = candidate(&report, "fujifilm-gfx-50r-iso100-compressed.raf");
+    assert_eq!(gfx["catalogued"], true);
+    assert_eq!(gfx["checked"], false);
+    let gfx = gfx["index"].as_u64().expect("index");
+    assert!(run("library.import.check", json!({ "index": gfx })).is_err());
+    assert!(
+        report["sheet"]["summary"]
+            .as_str()
+            .expect("summary")
+            .contains("2 already in the catalog"),
+        "{report:#}"
+    );
+    assert_eq!(state.get_start_label(), "Add 1 Photo");
+    let recent = report["sheet"]["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .any(|source| source["kind"] == "recent" && source["path"] == card.display().to_string());
+    assert!(recent, "the card is a recent source: {report:#}");
+    ui.snapshot("import-3-again");
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert_eq!(library.borrow().inspect_import()["sheet"]["open"], false);
+
+    // Again, and Return adds the Pentax: Previous Import is just it.
+    run("library.import.open", json!({ "path": card })).expect("open a third time");
+    wait_until(&mut ui, &library, "the third listing", |report| {
+        report["sheet"]["listing"] == false && report["sheet"]["count"] == 3
+    });
+    ui.press_key(Key::Return);
+    wait_until(&mut ui, &library, "the second import", |report| {
+        report["sheet"]["open"] == false
+            && report["running"].is_null()
+            && report["previous_import"]["photos"] == 1
+    });
+    let collections = library.borrow().inspect_collections();
+    assert_eq!(collections["source"]["kind"], "import");
+    assert_eq!(collections["source"]["photos"], 1);
+    let all = rows(&library.borrow())
+        .into_iter()
+        .find(|row| row["key"] == "all")
+        .expect("All Photographs");
+    assert_eq!(all["count"], "3");
+
+    // The card is as it was.
+    assert_eq!(stamps(&sources), before);
+    assert!(dcim.join("CLIP0001.MOV").is_file());
+
+    drop(_installed);
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

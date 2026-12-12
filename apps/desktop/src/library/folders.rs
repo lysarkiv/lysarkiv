@@ -1,6 +1,6 @@
 //! FOLDERS (#227 step 2): the Library sidebar's section of volumes and
 //! their catalogued folders, the volume and folder sources, Include
-//! Subfolders, Add Folder to Catalog… and background synchronisation.
+//! Subfolders, adding a folder to the catalog and background synchronisation.
 //!
 //! The tree is built from the catalog alone (one grouped count query and
 //! the catalogued folders), never from the file system, so a share that
@@ -688,7 +688,9 @@ impl LibraryController {
                     photo.path.parent() == Some(folder.as_path())
                 }
             }
-            Some(Source::Collection(_) | Source::Keyword(_)) => self.row_of.contains_key(&photo.id),
+            Some(Source::Collection(_) | Source::Keyword(_) | Source::Import(_)) => {
+                self.row_of.contains_key(&photo.id)
+            }
             Some(Source::Missing) => {
                 photo.availability == catalog_sqlite::Availability::Missing
                     || self.row_of.contains_key(&photo.id)
@@ -865,7 +867,7 @@ impl LibraryController {
         }
     }
 
-    /// `library.folder.add` (File ▸ Add Folder to Catalog…): catalogues
+    /// `library.folder.add` (no longer on a menu since #305): catalogues
     /// `folder` and synchronises it in the background, leaving the source
     /// as it is.
     pub fn add_folder(&mut self, folder: &Path) -> Result<(), String> {
@@ -891,12 +893,13 @@ impl LibraryController {
             Some(Source::All) => RowKey::All,
             Some(Source::Collection(id)) => RowKey::Collection(*id),
             Some(Source::Missing) => RowKey::Missing,
+            Some(Source::Import(_)) => RowKey::Import,
             Some(_) => self
                 .current_place_key()
                 .ok_or("the folder is not in the sidebar yet")?,
         };
         let mut opened = vec![RowKey::Section(match key {
-            RowKey::All | RowKey::Missing => "catalog",
+            RowKey::All | RowKey::Missing | RowKey::Import => "catalog",
             RowKey::Collection(_) => "collections",
             _ => "folders",
         })];
@@ -1015,7 +1018,6 @@ impl LibraryController {
                 }
                 self.folders_stale(true);
                 self.folders.dirty = true;
-                self.refresh_recent_folders();
                 false
             }
             _ => false,

@@ -1,0 +1,517 @@
+// File ▸ Import Photos… (#305): the import sheet and the import's status
+// bar. Rust (src/library/import.rs) lists the source on a background
+// thread, lays the candidates out (only the ones near the view are sent)
+// and fills these in; every control runs a `library.import.*` command
+// (src/commands/import.rs).
+import { ScrollView } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+import { Button, ButtonKind, DialogKeys } from "button.slint";
+import { Checkbox } from "toggles.slint";
+import { Icon, Icons } from "icon.slint";
+
+// A place to import from: a connected volume, or a recent source.
+export struct ImportSource {
+    // "card", "disk", "share" or "recent".
+    kind: string,
+    name: string,
+    // Its path, or what is on it ("Memory card").
+    detail: string,
+    current: bool,
+    // The first recent source: RECENT shows above it.
+    first-recent: bool,
+}
+
+// One candidate, positioned in the grid's viewport.
+export struct ImportTile {
+    index: int,
+    x: length,
+    y: length,
+    name: string,
+    // "12 Mar 2024 14:03", or "" until it is read.
+    date: string,
+    checked: bool,
+    // Already in the catalog (Add): dimmed and not checkable.
+    enabled: bool,
+    // "Already in catalog", or "".
+    note: string,
+    has-image: bool,
+    image: image,
+}
+
+// A capture day's heading, positioned in the grid's viewport.
+export struct ImportHeading {
+    y: length,
+    label: string,
+}
+
+export global ImportState {
+    in property <bool> open;
+    in property <[ImportSource]> sources;
+    in property <bool> subfolders: true;
+    // "add" or "copy".
+    in property <string> mode: "add";
+    in property <bool> copy-available;
+    // "214 photos, 5.2 GB, 12 already in the catalog, 3 videos and 2 other
+    // files skipped", or why there are none.
+    in property <string> summary;
+    // "Looking for photos…" while the source is listed.
+    in property <string> progress;
+    in property <string> error;
+    in property <[ImportTile]> tiles;
+    in property <[ImportHeading]> headings;
+    in property <length> content-height;
+    in-out property <length> viewport-y;
+    in property <bool> can-start;
+    // "Add 214 Photos"
+    in property <string> start-label: "Add Photos";
+    in property <string> mode-note;
+
+    // The import's bar along the bottom of the window, while it runs and
+    // until dismissed.
+    in property <bool> status-visible;
+    in property <bool> running;
+    in property <string> status-label;
+    in property <float> status-progress;
+
+    // The grid's visible size and scroll position changed.
+    callback viewport-changed(length, length, length);
+    // While the sheet shows: look for volumes mounted or unmounted.
+    callback poll-volumes();
+}
+
+component Heading inherits Text {
+    color: Palette.muted;
+    font-size: Metrics.font-sm;
+    font-weight: Metrics.weight-strong;
+    vertical-alignment: center;
+}
+
+component SourceRow inherits Rectangle {
+    in property <ImportSource> source;
+    in property <int> index;
+    height: Metrics.list-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.source.current ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.source.name;
+    accessible-description: root.source.detail;
+    accessible-id: "import.source." + root.index;
+    accessible-action-default => { Commands.run("library.import.source", "{\"index\":" + root.index + "}"); }
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                size: Metrics.icon-size;
+                ink: root.source.current ? Palette.on-selected : Palette.muted;
+                icon: root.source.kind == "card" ? Icons.sim-card
+                    : root.source.kind == "share" ? Icons.globe
+                    : root.source.kind == "disk" ? Icons.hard-drive
+                    : Icons.folder-simple;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.source.name;
+            color: root.source.current ? Palette.on-selected : Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => { Commands.run("library.import.source", "{\"index\":" + root.index + "}"); }
+    }
+}
+
+component Cell inherits Rectangle {
+    in property <ImportTile> tile;
+    x: root.tile.x;
+    y: root.tile.y;
+    width: Metrics.import-cell-width;
+    height: Metrics.import-cell-height;
+    accessible-role: checkbox;
+    accessible-label: root.tile.name;
+    accessible-description: root.tile.note != "" ? root.tile.note : root.tile.date;
+    accessible-checkable: root.tile.enabled;
+    accessible-checked: root.tile.checked;
+    accessible-enabled: root.tile.enabled;
+    accessible-id: "import.tile." + root.tile.index;
+    accessible-action-default => { root.toggle(); }
+
+    function toggle() {
+        if root.tile.enabled {
+            Commands.run("library.import.check", "{\"index\":" + root.tile.index + ",\"checked\":" + (root.tile.checked ? "false" : "true") + "}");
+        }
+    }
+
+    Rectangle {
+        x: Metrics.space-xs;
+        y: Metrics.space-xs;
+        width: parent.width - 2 * Metrics.space-xs;
+        height: parent.height - 2 * Metrics.space-xs;
+        border-radius: Metrics.radius-sm;
+        background: root.tile.checked ? Palette.raised : touch.has-hover && root.tile.enabled ? Palette.hover : transparent;
+        border-width: root.tile.checked ? Metrics.outline-width : 0px;
+        border-color: Palette.selected;
+        opacity: root.tile.enabled ? 1 : 0.45;
+
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            spacing: 2px;
+            Rectangle {
+                height: Metrics.import-thumb-height;
+                background: Palette.background;
+                border-radius: Metrics.radius-sm;
+                if root.tile.has-image: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.tile.image;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+                if !root.tile.has-image: Text {
+                    x: Metrics.space-xs;
+                    width: parent.width - 2 * Metrics.space-xs;
+                    height: parent.height;
+                    text: root.tile.name;
+                    color: Palette.faint;
+                    font-size: Metrics.font-sm;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Metrics.checkbox-size;
+                        height: Metrics.checkbox-size;
+                        border-radius: Metrics.radius-sm;
+                        border-width: root.tile.checked ? 0px : Metrics.outline-width;
+                        border-color: Palette.muted;
+                        background: root.tile.checked ? Palette.selected : transparent;
+                        if root.tile.checked: Icon {
+                            icon: Icons.check;
+                            size: Metrics.icon-size-small;
+                            ink: Palette.on-selected;
+                        }
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.tile.name;
+                    color: Palette.text;
+                    font-size: Metrics.font-sm;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Text {
+                text: root.tile.note != "" ? root.tile.note : root.tile.date;
+                color: root.tile.note != "" ? Palette.text : Palette.muted;
+                font-size: Metrics.font-sm;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.toggle(); }
+    }
+}
+
+// The sheet: where from (left), what (the candidates), how (Add or Copy)
+// and the buttons. Covers the window while open; Return imports, Esc
+// cancels.
+export component ImportSheet inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    // Swallow clicks meant for what is underneath.
+    TouchArea { }
+
+    Timer {
+        interval: 2s;
+        running: true;
+        triggered => { ImportState.poll-volumes(); }
+    }
+
+    keys := DialogKeys {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                Commands.run("library.import.cancel", "");
+            } else if (event.text == Key.Return && ImportState.can-start) {
+                Commands.run("library.import.start", "");
+            }
+            accept
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 2);
+            width: min(Metrics.import-sheet-width, root.width - 2 * Metrics.space-lg);
+            height: min(Metrics.import-sheet-max-height, root.height - 2 * Metrics.space-lg);
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: "Import Photos";
+            accessible-id: "import";
+
+            VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: "Import Photos";
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "import.title";
+                }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: Metrics.space-md;
+                    // From.
+                    VerticalLayout {
+                        width: Metrics.import-from-width;
+                        spacing: Metrics.space-xs;
+                        alignment: start;
+                        Heading { text: "FROM"; }
+                        for source[index] in ImportState.sources: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            if source.first-recent: Heading {
+                                text: "RECENT";
+                                height: Metrics.import-header-height;
+                            }
+                            SourceRow {
+                                source: source;
+                                index: index;
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-top: Metrics.space-xs;
+                            alignment: start;
+                            Button {
+                                compact: false;
+                                focusable: true;
+                                text: "Choose Folder…";
+                                accessible-id: "import.choose";
+                                clicked => { Commands.run("library.import.choose", ""); }
+                            }
+                        }
+                        Checkbox {
+                            text: "Include Subfolders";
+                            checked: ImportState.subfolders;
+                            accessible-id: "import.subfolders";
+                            toggled(on) => { Commands.run("library.import.subfolders", on ? "{\"on\":true}" : "{\"on\":false}"); }
+                        }
+                    }
+                    // The candidates.
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Metrics.space-sm;
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ImportState.progress != "" ? ImportState.progress : ImportState.summary;
+                                color: Palette.muted;
+                                font-size: Metrics.font-body;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-label: self.text;
+                                accessible-id: "import.summary";
+                            }
+                            Button {
+                                text: "Check All";
+                                accessible-id: "import.check_all";
+                                clicked => { Commands.run("library.import.check", "{\"all\":true}"); }
+                            }
+                            Button {
+                                text: "Uncheck All";
+                                accessible-id: "import.uncheck_all";
+                                clicked => { Commands.run("library.import.check", "{\"all\":false}"); }
+                            }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Palette.background;
+                            border-radius: Metrics.radius-sm;
+                            grid := ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                accessible-role: list;
+                                accessible-label: "Photos to Import";
+                                accessible-id: "import.grid";
+                                viewport-width: self.visible-width;
+                                viewport-height: max(self.visible-height, ImportState.content-height);
+                                viewport-y <=> ImportState.viewport-y;
+                                changed viewport-y => { root.report-viewport(); }
+                                changed visible-width => { root.report-viewport(); }
+                                changed visible-height => { root.report-viewport(); }
+                                init => { root.report-viewport(); }
+                                for heading in ImportState.headings: Heading {
+                                    x: Metrics.space-sm;
+                                    y: heading.y;
+                                    height: Metrics.import-header-height;
+                                    text: heading.label;
+                                }
+                                for tile in ImportState.tiles: Cell {
+                                    tile: tile;
+                                }
+                            }
+                            if ImportState.error != "": Text {
+                                x: Metrics.space-lg;
+                                width: parent.width - 2 * Metrics.space-lg;
+                                text: ImportState.error;
+                                color: Palette.danger;
+                                font-size: Metrics.font-body;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: text;
+                                accessible-label: self.text;
+                                accessible-id: "import.error";
+                            }
+                        }
+                    }
+                }
+                // How: Add or Copy.
+                HorizontalLayout {
+                    spacing: Metrics.space-md;
+                    HorizontalLayout {
+                        spacing: 0px;
+                        Button {
+                            compact: false;
+                            segment: true;
+                            text: "Add";
+                            checkable: true;
+                            checked: ImportState.mode == "add";
+                            accessible-label: "Add Photos Where They Are";
+                            accessible-id: "import.mode.add";
+                            clicked => { Commands.run("library.import.mode", "{\"mode\":\"add\"}"); }
+                        }
+                        Button {
+                            compact: false;
+                            segment: true;
+                            text: "Copy";
+                            checkable: true;
+                            checked: ImportState.mode == "copy";
+                            enabled: ImportState.copy-available;
+                            accessible-label: "Copy Photos";
+                            accessible-id: "import.mode.copy";
+                            clicked => { Commands.run("library.import.mode", "{\"mode\":\"copy\"}"); }
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: ImportState.mode-note;
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        accessible-id: "import.mode.note";
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    Button {
+                        compact: false;
+                        focusable: true;
+                        text: "Cancel";
+                        accessible-id: "import.cancel";
+                        clicked => { Commands.run("library.import.cancel", ""); }
+                    }
+                    Button {
+                        compact: false;
+                        focusable: true;
+                        text: ImportState.start-label;
+                        kind: ButtonKind.primary;
+                        enabled: ImportState.can-start;
+                        accessible-id: "import.start";
+                        clicked => { Commands.run("library.import.start", ""); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Public so Rust can ask once its callbacks exist (`init` runs before).
+    public function report-viewport() {
+        ImportState.viewport-changed(grid.visible-width, grid.visible-height, -grid.viewport-y);
+    }
+}
+
+// The running or last import, along the bottom of the window: "Importing
+// 37 of 214…" with Cancel, then what it did with Dismiss.
+export component ImportStatus inherits Rectangle {
+    height: Metrics.bar-height;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    accessible-role: groupbox;
+    accessible-label: ImportState.status-label;
+    accessible-id: "import.status";
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-md;
+        Text {
+            text: ImportState.status-label;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "import.status.label";
+        }
+        if ImportState.running: Rectangle {
+            width: Metrics.progress-width;
+            accessible-role: progress-indicator;
+            accessible-label: "Import Progress";
+            accessible-value: round(clamp(ImportState.status-progress, 0, 1) * 100) + "%";
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: Metrics.progress-height;
+                border-radius: Metrics.progress-height / 2;
+                background: Palette.border;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(ImportState.status-progress, 0, 1);
+                    height: parent.height;
+                    border-radius: Metrics.progress-height / 2;
+                    background: Palette.accent;
+                }
+            }
+        }
+        Button {
+            text: ImportState.running ? "Cancel" : "Dismiss";
+            accessible-label: ImportState.running ? "Cancel Import" : "Dismiss";
+            accessible-id: ImportState.running ? "import.status.cancel" : "import.status.dismiss";
+            clicked => {
+                Commands.run(ImportState.running ? "library.import.stop" : "library.import.dismiss", "");
+            }
+        }
+    }
+}

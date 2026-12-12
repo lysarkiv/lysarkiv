@@ -1,4 +1,4 @@
-// The Library: an "Open Folder…" empty state with recent folders, and a
+// The Library: an "Import Photos…" empty state, and a
 // virtualised thumbnail grid. Rust (src/library/) owns the photo list,
 // selection and layout; this file only draws the tiles it is given.
 import { ScrollView } from "std-widgets.slint";
@@ -77,11 +77,6 @@ export struct LibraryFilter {
     availability-label: string,
 }
 
-export struct RecentFolder {
-    path: string,
-    name: string,
-}
-
 export global LibraryState {
     // Whether the grid (rather than Develop or Compare) is showing.
     in-out property <bool> active: true;
@@ -97,7 +92,6 @@ export global LibraryState {
     in property <bool> include-subfolders: true;
     in property <string> status-label: "";
     in property <string> empty-label: "";
-    in property <[RecentFolder]> recent-folders;
     in property <[LibraryTile]> tiles;
     in property <length> cell-width: 168px;
     in property <length> cell-height: 190px;
@@ -116,8 +110,9 @@ export global LibraryState {
     // A click on a tile: index, Shift (extend the range), Cmd/Ctrl (toggle).
     callback tile-clicked(int, bool, bool);
     callback tile-activated(int);
+    // Opens a folder: the picker's choice, or the path given.
     callback open-folder();
-    callback open-recent(string);
+    callback open-path(string);
     // Esc or G in Develop or Compare.
     callback show-grid();
     // Background indexing or decoding has results to apply.
@@ -624,10 +619,11 @@ component EmptyState inherits Rectangle {
             Button {
                 focusable: true;
                 compact: false;
-                text: "Open Folder…";
+                text: "Import…";
                 kind: ButtonKind.primary;
-                accessible-id: "library.open_folder";
-                clicked => { LibraryState.open-folder(); }
+                accessible-label: "Import Photos…";
+                accessible-id: "library.import";
+                clicked => { Commands.run("library.import.open", ""); }
             }
         }
         if LibraryState.filter.active && LibraryState.has-source: HorizontalLayout {
@@ -639,39 +635,6 @@ component EmptyState inherits Rectangle {
                 kind: ButtonKind.primary;
                 accessible-id: "library.clear_filter";
                 clicked => { Commands.run("library.filter", "{\"clear\":true}"); }
-            }
-        }
-        if LibraryState.recent-folders.length > 0 && !(LibraryState.filter.active && LibraryState.has-source): Text {
-            text: "RECENT FOLDERS";
-            color: Palette.muted;
-            font-size: Metrics.font-sm;
-            font-weight: Metrics.weight-strong;
-            horizontal-alignment: center;
-        }
-        for folder[index] in LibraryState.filter.active && LibraryState.has-source ? [] : LibraryState.recent-folders: HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: Metrics.recent-folder-width;
-                height: Metrics.recent-folder-height;
-                accessible-role: button;
-                accessible-label: folder.name;
-                accessible-description: folder.path;
-                accessible-id: "library.recent." + index;
-                accessible-action-default => { LibraryState.open-recent(folder.path); }
-                border-radius: Metrics.radius-sm;
-                background: recent-touch.has-hover ? Palette.hover : Palette.raised;
-                Text {
-                    x: Metrics.space-sm;
-                    width: parent.width - 2 * Metrics.space-sm;
-                    text: folder.name + "  —  " + folder.path;
-                    color: Palette.text;
-                    font-size: Metrics.font-body;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                recent-touch := TouchArea {
-                    clicked => { LibraryState.open-recent(folder.path); }
-                }
             }
         }
     }

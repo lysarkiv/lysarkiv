@@ -131,6 +131,21 @@ impl Library {
         Ok(())
     }
 
+    /// The folders imported from, the most recent first, at most `limit`.
+    pub fn recent_import_sources(&self, limit: usize) -> Result<Vec<PathBuf>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT source_path FROM imports GROUP BY source_path ORDER BY MAX(id) DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut sources = Vec::new();
+        for row in rows {
+            sources.push(PathBuf::from(row?));
+        }
+        Ok(sources)
+    }
+
     /// The most recent import, with its photo count: CATALOG's Previous
     /// Import.
     pub fn last_import(&self) -> Result<Option<PhotoImport>, CatalogError> {

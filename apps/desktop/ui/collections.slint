@@ -13,13 +13,15 @@ import { Icon, Icons } from "icon.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow } from "settings-sync.slint";
 import { Button, ButtonKind } from "button.slint";
+import { Commands } from "commands.slint";
 import { MenuPanel, MenuRow } from "presets.slint";
 import { HoverHint } from "layout.slint";
 import { KeywordCheck, KeywordState } from "keywords.slint";
 
 // One row of the sidebar.
 export struct SidebarRow {
-    // "section", "all", "quick", "missing", "volume-system", "volume-disk",
+    // "section", "all", "quick", "missing", "import" (Previous Import,
+    // #305), "volume-system", "volume-disk",
     // "volume-share", "volume-unknown", "folder", "set", "collection",
     // "smart" (a smart collection, #228 step 5), "keyword" or "filter" (the
     // KEYWORDS filter field).
@@ -240,7 +242,7 @@ component SidebarRowView inherits Rectangle {
                 } else if (root.keyword) {
                     keyword-menu.show();
                 } else if (root.entry.addable) {
-                    add-menu.show();
+                    root.add();
                 }
             }
         }
@@ -411,17 +413,28 @@ component SidebarRowView inherits Rectangle {
             border-radius: Metrics.radius-sm;
             background: add-touch.has-hover ? Palette.hover : transparent;
             accessible-role: button;
-            accessible-label: root.entry.key == "section.keywords" ? "New Keyword" : "New Collection, Smart Collection or Set";
+            accessible-label: root.entry.key == "section.keywords" ? "New Keyword"
+                : root.entry.key == "section.folders" ? "Import Photos…"
+                : "New Collection, Smart Collection or Set";
             accessible-id: "sidebar.add." + root.entry.key;
-            accessible-action-default => { add-menu.show(); }
+            accessible-action-default => { root.add(); }
             Icon {
                 size: Metrics.icon-size;
                 icon: Icons.plus;
                 ink: add-touch.has-hover ? Palette.text : Palette.muted;
             }
             add-touch := TouchArea {
-                clicked => { add-menu.show(); }
+                clicked => { root.add(); }
             }
+        }
+    }
+
+    // FOLDERS' + imports (#305); the others offer what they can make.
+    function add() {
+        if root.entry.key == "section.folders" {
+            Commands.run("library.import.open", "");
+        } else {
+            add-menu.show();
         }
     }
 
