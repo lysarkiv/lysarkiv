@@ -531,21 +531,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let _writing = render_core::writes::WRITES
         .enter()
         .ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "the app is quitting"))?;
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other("cache path has no parent"))?;
-    fs::create_dir_all(directory)?;
-    let temporary = directory.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("entry"),
-        std::process::id()
-    ));
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+    develop_settings::files::write_atomically(path, bytes, develop_settings::files::Flush::Cache)
 }
 
 #[cfg(test)]

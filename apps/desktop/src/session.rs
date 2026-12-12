@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use develop_settings::files::{Flush, write_atomically};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
@@ -29,6 +30,12 @@ pub fn path_for(catalog: &Path) -> PathBuf {
     let mut name = catalog.file_name().unwrap_or_default().to_os_string();
     name.push(".session");
     catalog.with_file_name(name)
+}
+
+/// Replaces the session file whole, so a crash or a forced quit mid-write
+/// leaves the last one (#315).
+fn write(path: &Path, session: &Value) -> std::io::Result<()> {
+    write_atomically(path, format!("{session:#}\n").as_bytes(), Flush::Durable)
 }
 
 /// The view as a session keeps it: `ui.inspect`'s mode.
@@ -161,7 +168,7 @@ impl Keeper {
         if self.written.borrow().as_ref() == Some(&session) {
             return;
         }
-        match std::fs::write(path, format!("{session:#}\n")) {
+        match write(path, &session) {
             Ok(()) => *self.written.borrow_mut() = Some(session),
             Err(error) => eprintln!(
                 "session: could not keep the session in {}: {error}",
@@ -197,5 +204,34 @@ mod tests {
             path_for(Path::new("/data/catalog.sqlite3")),
             PathBuf::from("/data/catalog.sqlite3.session")
         );
+    }
+
+    #[test]
+    fn a_half_written_session_never_replaces_a_whole_one() {
+        let dir = std::env::temp_dir().join(format!("pwl-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = dir.join("catalog.sqlite3");
+        let path = path_for(&catalog);
+        let whole =
+            json!({ "version": 1, "view": "develop", "grid": { "source": { "kind": "all" } } });
+        write(&path, &whole).unwrap();
+        // A write cut short (a crash, a forced quit) leaves its temporary
+        // file half written: the launch still reads the whole session.
+        let temporary = develop_settings::files::temporary_path(&path);
+        let text = format!("{:#}", json!({ "version": 1, "view": "library" }));
+        std::fs::write(&temporary, &text[..text.len() / 2]).unwrap();
+        assert_eq!(read(&catalog), Some(whole.clone()));
+        // A write that fails leaves it too.
+        std::fs::remove_file(&temporary).unwrap();
+        std::fs::create_dir(&temporary).unwrap();
+        assert!(write(&path, &json!({ "version": 1, "view": "loupe" })).is_err());
+        assert_eq!(read(&catalog), Some(whole));
+        // The next write replaces it.
+        std::fs::remove_dir(&temporary).unwrap();
+        let next = json!({ "version": 1, "view": "loupe" });
+        write(&path, &next).unwrap();
+        assert_eq!(read(&catalog), Some(next));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

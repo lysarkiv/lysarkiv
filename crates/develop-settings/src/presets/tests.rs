@@ -933,7 +933,7 @@ fn the_store_saves_lists_renames_and_deletes() {
     // No temporary files are left behind.
     let leftovers: Vec<_> = walk(&root)
         .into_iter()
-        .filter(|path| path.to_string_lossy().contains(".partial"))
+        .filter(|path| path.to_string_lossy().ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
     let _ = fs::remove_dir_all(&root);

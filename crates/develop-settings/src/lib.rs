@@ -16,6 +16,7 @@
 
 mod document;
 mod error;
+pub mod files;
 mod guides;
 mod history;
 pub mod luts;

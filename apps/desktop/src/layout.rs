@@ -32,6 +32,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use develop_settings::files::{Flush, write_atomically};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
@@ -638,7 +639,8 @@ impl Controller {
         let Some(path) = &self.path else {
             return;
         };
-        if let Err(error) = std::fs::write(path, self.layout.to_text()) {
+        let text = self.layout.to_text();
+        if let Err(error) = write_atomically(path, text.as_bytes(), Flush::Durable) {
             eprintln!(
                 "layout: could not remember the panels in {}: {error}",
                 path.display()
