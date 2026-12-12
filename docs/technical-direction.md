@@ -5356,10 +5356,11 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   bytes, cancelled, eject), `status`, `previous_import` and
   `card_offer`. The control demo's `import` step
   (`cargo xtask control-demo --only import`) lists a card-like folder,
-  imports two of its three photos and lists it again; then it attaches a
-  96 MB ExFAT disk image named EOS_DIGITAL (`DCIM/100CANON`, three
-  content-unique photos, a sidecar and a clip) at a mount point under the
-  demo folder, takes the bar's offer, copies by date into a temporary
+  imports eight of its nine photos (the folder's three smallest, plus
+  renamed copies with their capture time moved on, so one day holds five)
+  and lists it again; then it attaches a 192 MB ExFAT disk image named
+  EOS_DIGITAL (`DCIM/100CANON`, the same nine photos made content-unique,
+  a sidecar and a clip) at a mount point under the demo folder, takes the bar's offer, copies by date into a temporary
   destination with Eject after import, checks each copy byte for byte,
   attaches the image again read-only to check the card is unchanged, and
   removes the destination from the catalog.

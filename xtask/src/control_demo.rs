@@ -8902,6 +8902,92 @@ fn relink(
     Ok(())
 }
 
+/// A photo for a card: its name and bytes.
+type CardPhoto = (std::ffi::OsString, Vec<u8>);
+
+/// The photos of the import steps' card (#305): the folder's three
+/// smallest, then four more of the smallest and one more of each of the
+/// others, each with its own name and capture time (minutes on), so the
+/// sheet shows a day of five photos wrapping into a second row and days of
+/// two. Every file gets `marker` and its own number appended, so none
+/// has another's content or the folder's photo's (neither duplicate rule
+/// takes it for one). Names and bytes, to be written to the card.
+fn card_photos(folder: &Path, marker: &str) -> Result<Vec<CardPhoto>, Box<dyn Error>> {
+    let mut originals: Vec<(u64, PathBuf)> = fs::read_dir(folder)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| raw_loader::formats::is_raw_path(path))
+        .filter_map(|path| Some((fs::metadata(&path).ok()?.len(), path)))
+        .collect();
+    originals.sort();
+    originals.truncate(3);
+    let mut photos = Vec::new();
+    for (index, (_, original)) in originals.iter().enumerate() {
+        let name = original.file_name().ok_or("no file name")?;
+        let bytes = fs::read(original)?;
+        let more = if index == 0 { 4 } else { 1 };
+        for copy in 0..=more {
+            let mut bytes = if copy == 0 {
+                bytes.clone()
+            } else {
+                retimed(&bytes, copy)
+            };
+            bytes.extend_from_slice(format!("{marker} {}", photos.len()).as_bytes());
+            let name = if copy == 0 {
+                name.to_owned()
+            } else {
+                let path = Path::new(name);
+                let mut numbered = path.file_stem().ok_or("no stem")?.to_owned();
+                numbered.push(format!("-{}", copy + 1));
+                if let Some(extension) = path.extension() {
+                    numbered.push(".");
+                    numbered.push(extension);
+                }
+                numbered
+            };
+            photos.push((name, bytes));
+        }
+    }
+    Ok(photos)
+}
+
+/// `bytes` with every copy of its first EXIF date and time
+/// (`YYYY:MM:DD HH:MM:SS`, NUL-ended) moved `minutes` on within its hour,
+/// so it stays the same day; unchanged if it has none.
+fn retimed(bytes: &[u8], minutes: u8) -> Vec<u8> {
+    let stamp = |at: &[u8]| {
+        at.len() == 20
+            && at[19] == 0
+            && at
+                .iter()
+                .take(19)
+                .enumerate()
+                .all(|(index, byte)| match index {
+                    4 | 7 => *byte == b':',
+                    10 => *byte == b' ',
+                    13 | 16 => *byte == b':',
+                    _ => byte.is_ascii_digit(),
+                })
+    };
+    let Some(found) = bytes.windows(20).position(stamp) else {
+        return bytes.to_vec();
+    };
+    let old = bytes[found..found + 20].to_vec();
+    let mut new = old.clone();
+    let minute = (old[14] - b'0') * 10 + (old[15] - b'0');
+    let minute = (minute + minutes) % 60;
+    new[14] = b'0' + minute / 10;
+    new[15] = b'0' + minute % 10;
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while let Some(next) = out[at..].windows(20).position(|window| window == old) {
+        let start = at + next;
+        out[start..start + 20].copy_from_slice(&new);
+        at = start + 20;
+    }
+    out
+}
+
 /// File ▸ Import Photos… in Add mode (#305): a card-like folder (DCIM,
 /// photos, a clip) is listed by day with thumbnails, the clip skipped; one
 /// photo is unchecked and the rest are added where they are, shown as
@@ -8938,15 +9024,8 @@ fn import(
         Ok(path.to_str().ok_or("not UTF-8")?.to_owned())
     };
 
-    // The three smallest photos of the folder on a "card".
-    let mut originals: Vec<(u64, PathBuf)> = fs::read_dir(folder)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| raw_loader::formats::is_raw_path(path))
-        .filter_map(|path| Some((fs::metadata(&path).ok()?.len(), path)))
-        .collect();
-    originals.sort();
-    originals.truncate(3);
+    // The folder's photos on a "card", a day of five among them.
+    let originals = card_photos(folder, "photo-workflow import demo")?;
     let count = originals.len() as u64;
     check(count >= 2, "the folder has two photos to import")?;
     let _ = fs::remove_dir_all(dir.join("import"));
@@ -8954,11 +9033,8 @@ fn import(
     let dcim = card.join("DCIM").join("100TEST");
     fs::create_dir_all(&dcim)?;
     let mut sources = Vec::new();
-    for (_, original) in &originals {
-        let name = original.file_name().ok_or("no file name")?;
+    for (name, bytes) in originals {
         let copy = dcim.join(name);
-        let mut bytes = fs::read(original)?;
-        bytes.extend_from_slice(b"photo-workflow import demo");
         fs::write(&copy, bytes)?;
         sources.push(copy);
     }
@@ -9143,8 +9219,8 @@ impl Drop for Card {
 }
 
 /// Import's Copy mode (#305) from a card: an ExFAT disk image named
-/// EOS_DIGITAL with DCIM/100CANON (content-unique copies of the folder's
-/// three smallest photos, one with an XMP sidecar) is attached; the import
+/// EOS_DIGITAL with DCIM/100CANON ([`card_photos`]: nine content-unique
+/// photos over three days, one with an XMP sidecar) is attached; the import
 /// bar offers it; Import… opens the sheet on it in Copy, which copies the
 /// photos by date onto a second ExFAT image (a drive without an exclusive
 /// rename or hard links), verified, catalogues the copies as Previous
@@ -9189,16 +9265,9 @@ fn import_copy(
         Ok(path.to_str().ok_or("not UTF-8")?.to_owned())
     };
 
-    // The card: the three smallest photos, made content-unique.
-    let mut originals: Vec<(u64, PathBuf)> = fs::read_dir(folder)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| raw_loader::formats::is_raw_path(path))
-        .filter_map(|path| Some((fs::metadata(&path).ok()?.len(), path)))
-        .collect();
-    originals.sort();
-    originals.truncate(3);
-    let count = originals.len() as u64;
+    // The card's photos, made content-unique, a day of five among them.
+    let contents = card_photos(folder, "photo-workflow import copy demo")?;
+    let count = contents.len() as u64;
     check(count >= 2, "the folder has photos for the card")?;
     let work = dir.join("import-copy");
     // The images a failed run left attached: only these two, and only
@@ -9225,7 +9294,7 @@ fn import_copy(
         &work.join("copies.dmg"),
         &work.join("PWL_COPIES"),
         "PWL_COPIES",
-        "128m",
+        "256m",
     )?;
     let offered = Instant::now();
     while offered.elapsed() < Duration::from_secs(6) {
@@ -9240,17 +9309,12 @@ fn import_copy(
         &work.join("card.dmg"),
         &work.join("EOS_DIGITAL"),
         "EOS_DIGITAL",
-        "96m",
+        "192m",
     )?;
     let dcim = card.mount.join("DCIM").join("100CANON");
     fs::create_dir_all(&dcim)?;
-    let mut contents = Vec::new();
-    for (_, original) in &originals {
-        let name = original.file_name().ok_or("no file name")?;
-        let mut bytes = fs::read(original)?;
-        bytes.extend_from_slice(b"photo-workflow import copy demo");
-        fs::write(dcim.join(name), &bytes)?;
-        contents.push((name.to_owned(), bytes));
+    for (name, bytes) in &contents {
+        fs::write(dcim.join(name), bytes)?;
     }
     let first_stem = Path::new(&contents[0].0)
         .file_stem()
