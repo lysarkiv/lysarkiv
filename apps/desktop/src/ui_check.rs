@@ -32,6 +32,7 @@ use super::*;
 
 mod colour_grading_checks;
 mod colour_mixer_checks;
+mod flag_toggle_checks;
 mod folder_checks;
 mod help_checks;
 mod icon_checks;
@@ -41,7 +42,9 @@ mod offline_checks;
 mod preset_checks;
 mod profile_checks;
 mod relink_checks;
+mod sidebar_checks;
 mod sliders_sections_checks;
+mod status_chip_checks;
 mod tone_curve_checks;
 mod unsupported_checks;
 mod volume_checks;

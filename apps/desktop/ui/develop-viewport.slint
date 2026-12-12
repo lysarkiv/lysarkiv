@@ -373,6 +373,8 @@ export component DevelopViewport inherits Rectangle {
         y: Metrics.space-md + (Metrics.bar-height - self.height) / 2;
         width: root.status-compact ? min(self.widest, self.chip-width) : self.widest;
         compact: root.status-compact;
+        // Nothing to say (an unedited photo's empty summary, #314): no chip.
+        visible: root.status-label != "" || root.availability-status == AvailabilityStatus.unavailable;
         label: root.status-label;
         availability-status: root.availability-status;
         reason: root.unavailable-reason;

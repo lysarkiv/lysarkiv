@@ -1664,7 +1664,9 @@ impl LibraryController {
         let after = command.apply_to_batch(&before);
         let catalog = self.catalog_mut()?;
         let written = match command {
-            CullCommand::Flag(flag) => catalog.set_flag(targets, flag),
+            CullCommand::Flag(_) | CullCommand::SetFlag(_) => {
+                catalog.set_flag(targets, after[0].1.flag)
+            }
             CullCommand::Rating(rating) => catalog.set_rating(targets, rating),
             CullCommand::Label(_) => catalog.set_color_label(targets, after[0].1.color_label),
         };

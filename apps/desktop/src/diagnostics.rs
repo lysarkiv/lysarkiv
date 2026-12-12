@@ -1,10 +1,12 @@
-//! The diagnostics overlay of the Develop view: level, quality, stage reruns,
-//! tiles pending, cache bytes, prefetch and process memory. Built only with
+//! The diagnostics overlay of the Develop view: the frame shown (image,
+//! revision and sequence), level, quality, stage reruns, tiles pending,
+//! cache bytes, prefetch and process memory. Built only with
 //! the `diagnostics-overlay` feature.
 
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{LevelStorage, LruStats, Quality};
+use image_domain::FrameIdentity;
 use preview_service::develop::{DevelopPool, DevelopStats, DevelopView, OpenedImage, PoolStats};
 
 use crate::AppWindow;
@@ -23,7 +25,14 @@ impl DiagnosticsController {
         *self = Self::default();
     }
 
-    pub fn refresh(&mut self, app: &AppWindow, pool: &DevelopPool) {
+    /// `presented` is the identity of the frame on screen, which the
+    /// status chip leaves out (#314).
+    pub fn refresh(
+        &mut self,
+        app: &AppWindow,
+        pool: &DevelopPool,
+        presented: Option<FrameIdentity>,
+    ) {
         let Some(view) = pool.current() else {
             return;
         };
@@ -37,7 +46,7 @@ impl DiagnosticsController {
         }
         self.last_refresh = Some(now);
         let stats = view.stats();
-        app.set_diagnostics_view(format_view(&stats, view).into());
+        app.set_diagnostics_view(format_view(&stats, view, presented).into());
         app.set_diagnostics_source(format_source(view.opened()).into());
         app.set_diagnostics_stages(format_stages(&stats).into());
         app.set_diagnostics_timings(format_timings(&stats).into());
@@ -62,10 +71,15 @@ fn format_pool(stats: &PoolStats) -> String {
     )
 }
 
-fn format_view(stats: &DevelopStats, view: &DevelopView) -> String {
+fn format_view(
+    stats: &DevelopStats,
+    view: &DevelopView,
+    presented: Option<FrameIdentity>,
+) -> String {
     let Some(report) = stats.report else {
         return "No frame composed yet".to_string();
     };
+    let frame = presented.map_or_else(|| "--".to_string(), |identity| identity.to_string());
     let quality = match report.quality {
         Quality::Draft => "draft",
         Quality::Settled => "settled",
@@ -75,7 +89,7 @@ fn format_view(stats: &DevelopStats, view: &DevelopView) -> String {
         .map(|state| state.viewport())
         .map_or_else(|| "--".to_string(), |(w, h)| format!("{w:.0}x{h:.0}"));
     format!(
-        "level {} | {quality} | zoom {:.1}%\nviewport {viewport} px | view generation {}\ndraws {} | compose (CPU) {}",
+        "frame {frame}\nlevel {} | {quality} | zoom {:.1}%\nviewport {viewport} px | view generation {}\ndraws {} | compose (CPU) {}",
         report.target.label(),
         report.zoom * 100.0,
         stats.view_generation,

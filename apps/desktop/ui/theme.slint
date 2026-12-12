@@ -251,6 +251,15 @@ export global Metrics {
     out property <length> sidebar-indent: 14px;
     out property <length> sidebar-count-width: 52px;
     out property <length> sidebar-add-size: 18px;
+    // Its disclosure caret (#314): a size up from chevron-size, so it reads
+    // beside 13 px names; its column keeps the row's full height as the
+    // click target.
+    out property <length> sidebar-caret-size: 14px;
+    // Above each section heading after the first (CATALOG, FOLDERS,
+    // COLLECTIONS, KEYWORDS; #314), as between Develop's sections: a gap
+    // with a hairline sidebar-rule-inset above the heading's row.
+    out property <length> sidebar-section-gap: 12px;
+    out property <length> sidebar-rule-inset: 4px;
     // FOLDERS (#227): the three dots of a volume's spinner while it is
     // scanned, stepped every spinner-step. (A row's icons are icon-size.)
     out property <length> spinner-dot-size: 4px;

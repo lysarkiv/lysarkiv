@@ -92,6 +92,9 @@ export struct CollectionChip {
 
 export global CollectionState {
     in property <[SidebarRow]> rows;
+    // The index of each section's heading row, in order (#314): the
+    // headings after the first are taller, by Metrics.sidebar-section-gap.
+    in property <[int]> heading-rows;
     // The row the sidebar's keys are on (Up, Down, Left, Right, Return).
     in-out property <int> highlighted: -1;
     // Bumped to scroll the highlighted row into view (a click on the
@@ -196,13 +199,12 @@ component SidebarRowView inherits Rectangle {
         || root.smart || root.place;
     property <color> ink: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.faint : Palette.text;
     property <bool> hint-due: false;
+    // Each section heading after the first has a gap above it, with a
+    // hairline, so CATALOG, FOLDERS, COLLECTIONS and KEYWORDS read apart
+    // (#314); the row itself sits below the gap.
+    property <length> gap-above: root.section && root.index > 0 ? Metrics.sidebar-section-gap : 0px;
 
-    height: Metrics.sidebar-row-height;
-    border-radius: Metrics.radius-sm;
-    border-width: root.focused && CollectionState.highlighted == root.index ? Metrics.outline-width : 0px;
-    border-color: Palette.accent;
-    background: root.entry.current ? Palette.selected
-        : touch.has-hover && !root.section && !root.filter ? Palette.hover : transparent;
+    height: Metrics.sidebar-row-height + root.gap-above;
     accessible-role: list-item;
     accessible-label: root.entry.name;
     accessible-description: (root.entry.count != "" ? root.entry.count + (root.entry.count == "1" ? " photo" : " photos") : "")
@@ -221,7 +223,27 @@ component SidebarRowView inherits Rectangle {
     accessible-expanded: root.entry.expandable && root.entry.expanded;
     accessible-action-default => { root.clicked(); }
 
+    if root.gap-above > 0: Rectangle {
+        x: Metrics.space-sm;
+        y: root.gap-above - Metrics.sidebar-rule-inset - Metrics.divider-width;
+        width: parent.width - 2 * Metrics.space-sm;
+        height: Metrics.divider-width;
+        background: Palette.border;
+    }
+
+    Rectangle {
+        y: root.gap-above;
+        height: Metrics.sidebar-row-height;
+        border-radius: Metrics.radius-sm;
+        border-width: root.focused && CollectionState.highlighted == root.index ? Metrics.outline-width : 0px;
+        border-color: Palette.accent;
+        background: root.entry.current ? Palette.selected
+            : touch.has-hover && !root.section && !root.filter ? Palette.hover : transparent;
+    }
+
     touch := TouchArea {
+        y: root.gap-above;
+        height: Metrics.sidebar-row-height;
         clicked => { root.clicked(); }
         changed has-hover => {
             if (!self.has-hover) {
@@ -249,6 +271,8 @@ component SidebarRowView inherits Rectangle {
     }
 
     if root.filter: HorizontalLayout {
+        y: root.gap-above;
+        height: Metrics.sidebar-row-height;
         padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
         padding-right: Metrics.space-sm;
         padding-top: 1px;
@@ -265,16 +289,21 @@ component SidebarRowView inherits Rectangle {
     }
 
     if !root.filter: HorizontalLayout {
+        y: root.gap-above;
+        height: Metrics.sidebar-row-height;
         padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-xs;
+        // The disclosure caret (#314): on-selected on the current row, as
+        // its name, and the text's ink elsewhere, never the faint muted it
+        // was. Its column is the click target, the row's full height.
         Rectangle {
-            width: Metrics.chevron-size + Metrics.space-xs;
+            width: Metrics.sidebar-caret-size + Metrics.space-xs;
             if root.entry.expandable: Icon {
                 x: 0px;
                 icon: root.entry.expanded ? Icons.caret-down : Icons.caret-right;
-                size: Metrics.chevron-size;
-                ink: Palette.muted;
+                size: Metrics.sidebar-caret-size;
+                ink: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.muted : Palette.text;
             }
             if root.entry.expandable: TouchArea {
                 clicked => { CollectionState.expand(root.index, !root.entry.expanded); }
@@ -682,8 +711,19 @@ export component LibrarySidebar inherits Rectangle {
         }
     }
 
+    // The section gaps above row `index` (#314): one per heading after the
+    // first, up to and including the row.
+    function gaps-above(index: int) -> length {
+        let headings = CollectionState.heading-rows;
+        Metrics.sidebar-section-gap * (
+            (headings.length > 1 && index >= headings[1] ? 1 : 0)
+            + (headings.length > 2 && index >= headings[2] ? 1 : 0)
+            + (headings.length > 3 && index >= headings[3] ? 1 : 0)
+            + (headings.length > 4 && index >= headings[4] ? 1 : 0))
+    }
+
     function reveal() {
-        let top = CollectionState.highlighted * Metrics.sidebar-row-height;
+        let top = CollectionState.highlighted * Metrics.sidebar-row-height + root.gaps-above(CollectionState.highlighted);
         if (top < -list.viewport-y) {
             list.viewport-y = -top;
         } else if (top + Metrics.sidebar-row-height > -list.viewport-y + list.visible-height) {
