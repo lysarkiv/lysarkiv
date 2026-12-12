@@ -5275,8 +5275,16 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   rename (ExFAT, FAT, some SMB) get a hard link where they have them
   (which never replaces), else `place_by_reservation`: `create_new` on
   the name as a reservation, then the `rename` over it only if the name
-  still holds that empty file (same `dev`/`ino`, length 0); anything that
-  took the name meanwhile is left be and the copy moves on. A name taken
+  still holds that empty file (same `dev`/`ino`, length 0). A file seen
+  there instead at that check is not touched and the copy moves on (after
+  three such names the photo fails); the check and the `rename` are not
+  atomic, so a rival that swaps the name in between them could still be
+  replaced, which is as close as these file systems allow. If the name
+  cannot be looked at, the photo fails. A marker
+  `.pwl-import-<pid>-<n>.reserve` holding the name, `dev` and `ino` is
+  written before the reservation and removed once the copy has the name,
+  so `remove_leftovers` removes a reservation a crash left (only while it
+  is still that empty file), with the marker. A name taken
   by a different file, or a sidecar's name taken, moves on to `NAME-1`,
   `NAME-2`…; a byte-identical file already there (same size, same hash)
   is kept (`Placement::Existing`) and catalogued under the name its
@@ -5285,8 +5293,9 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   named after it. Sidecars (`NAME.xmp`, `NAME.EXT.xmp`) are copied the
   same way under the photo's final name, never numbered. Any failure or
   cancel (checked before each chunk written or read back) removes the
-  temporary file; `remove_leftovers` removes ones an interrupted import
-  left, once per folder: ours, or a dead process's that is untouched
+  temporary file; `remove_leftovers` removes ones (and reservation
+  markers) an interrupted import left, once per folder: ours, or a dead
+  process's that is untouched
   (modification and status change) for `LEFTOVER_AGE`, an hour, since on
   a shared destination the pid may be another computer's. Before the run
   reports done (and before Eject), the thread flushes each folder it

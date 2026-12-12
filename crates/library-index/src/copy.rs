@@ -28,6 +28,10 @@ use sha2::{Digest, Sha256};
 pub const TEMP_PREFIX: &str = ".pwl-import-";
 /// How a temporary copy's name ends.
 pub const TEMP_SUFFIX: &str = ".part";
+/// How a reservation's marker ends (`.pwl-import-<pid>-<n>.reserve`): it
+/// names the empty file holding a copy's name on a file system without an
+/// exclusive rename, so an interrupted copy's reservation can be removed.
+pub const RESERVE_SUFFIX: &str = ".reserve";
 /// Sidecar extensions (lower case) copied along with a photo.
 pub const SIDECAR_EXTENSIONS: &[&str] = &["xmp"];
 /// The organise template By date uses.
@@ -37,6 +41,9 @@ pub const BY_DATE: &str = "{YYYY}/{YYYY}-{MM}-{DD}";
 const CHUNK: usize = 1 << 20;
 /// The highest `-n` tried before a copy gives up for want of a name.
 const MAX_NUMBER: u32 = 9999;
+/// How many of a photo's reserved names may be taken by someone else
+/// before its copy gives up.
+const MAX_TAKEN: u32 = 3;
 
 /// How long a dead process's temporary copy is left before it is removed.
 pub const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
@@ -257,6 +264,18 @@ fn copy_numbered(
     progress: &mut dyn FnMut(u64),
     reading_back: &mut dyn FnMut(),
 ) -> Result<Copied, CopyError> {
+    copy_numbered_placing(request, highest, cancel, progress, reading_back, &mut place)
+}
+
+/// [`copy_numbered`], naming each copy with `place` (a test's rival).
+fn copy_numbered_placing(
+    request: &CopyRequest<'_>,
+    highest: u32,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+    reading_back: &mut dyn FnMut(),
+    place: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<Copied, CopyError> {
     let CopyRequest {
         source,
         target,
@@ -275,6 +294,7 @@ fn copy_numbered(
         .parent()
         .ok_or_else(|| CopyError::Failed(format!("{} has no folder", target.display())))?;
     let mut source_hash: Option<[u8; 32]> = None;
+    let mut taken = 0;
     for number in 0..=highest {
         if cancel.load(Ordering::Acquire) {
             return Err(CopyError::Cancelled);
@@ -368,9 +388,20 @@ fn copy_numbered(
                     sidecar_errors: errors,
                 });
             }
-            // Something took the name meanwhile: try the next.
+            // Something took the name meanwhile: try the next, unless
+            // reservations keep being taken.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let _ = fs::remove_file(&temp);
+                if is_taken(&error) {
+                    taken += 1;
+                    if taken >= MAX_TAKEN {
+                        return Err(CopyError::Failed(format!(
+                            "The names for {} in {} kept being taken",
+                            source.display(),
+                            folder.display()
+                        )));
+                    }
+                }
             }
             Err(error) => {
                 let _ = fs::remove_file(&temp);
@@ -474,9 +505,14 @@ fn numbered(path: &Path, number: u32) -> PathBuf {
 
 /// A temporary copy's path in `folder`, unique to this process.
 fn temp_path(folder: &Path) -> PathBuf {
+    own_path(folder, TEMP_SUFFIX)
+}
+
+/// A path in `folder` unique to this process, ending in `suffix`.
+fn own_path(folder: &Path, suffix: &str) -> PathBuf {
     let number = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     folder.join(format!(
-        "{TEMP_PREFIX}{}-{number}{TEMP_SUFFIX}",
+        "{TEMP_PREFIX}{}-{number}{suffix}",
         std::process::id()
     ))
 }
@@ -621,43 +657,154 @@ pub(crate) fn place_without_exclusive_rename(temp: &Path, target: &Path) -> io::
 
 /// Takes `target`'s name with a new empty file (which fails if anything
 /// is there), then renames `temp` over it only if the name still holds
-/// that same empty file: anything that took the name meanwhile is left
-/// be, and the copy moves on to the next name. `meanwhile` runs between
-/// the two (a test's rival).
+/// that same empty file. If something else holds the name by then, it is
+/// not touched and the error is `AlreadyExists` ([`is_taken`]); if the
+/// name cannot be looked at, that error. A marker beside it
+/// ([`RESERVE_SUFFIX`]) names the reservation until the copy has the
+/// name, so [`remove_leftovers`] can remove a reservation an interrupted
+/// copy left. `meanwhile` runs between the two (a test's rival).
 pub(crate) fn place_by_reservation(
     temp: &Path,
     target: &Path,
     meanwhile: &mut dyn FnMut(),
 ) -> io::Result<()> {
+    let folder = target.parent().unwrap_or(Path::new("."));
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a UTF-8 name"))?;
+    let marker = own_path(folder, RESERVE_SUFFIX);
+    let mut note = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)?;
+    let reserved = match reserve(&mut note, name, target) {
+        Ok(reserved) => reserved,
+        Err(error) => {
+            drop(note);
+            let _ = fs::remove_file(&marker);
+            return Err(error);
+        }
+    };
+    drop(note);
+    meanwhile();
+    let ours = |path: &Path| -> io::Result<bool> {
+        let now = fs::symlink_metadata(path)?;
+        Ok(now.is_file() && now.len() == 0 && same_inode(&now, &reserved))
+    };
+    match ours(target) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = fs::remove_file(&marker);
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, Taken));
+        }
+        // The marker stays: a later run removes the reservation if it is
+        // still this empty file.
+        Err(error) => return Err(error),
+    }
+    match fs::rename(temp, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(&marker);
+            Ok(())
+        }
+        Err(error) => {
+            if matches!(ours(target), Ok(true)) {
+                let _ = fs::remove_file(target);
+            }
+            let _ = fs::remove_file(&marker);
+            Err(error)
+        }
+    }
+}
+
+/// Writes the name to the marker `note`, creates the empty reservation at
+/// `target` and adds its identity to the marker. Removes the reservation
+/// again if its identity cannot be had.
+fn reserve(note: &mut File, name: &str, target: &Path) -> io::Result<fs::Metadata> {
+    note.write_all(format!("{name}\n").as_bytes())?;
     let reservation = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)?;
-    let reserved = reservation.metadata()?;
-    drop(reservation);
-    meanwhile();
-    let ours = |path: &Path| {
-        fs::symlink_metadata(path)
-            .is_ok_and(|now| now.is_file() && now.len() == 0 && same_inode(&now, &reserved))
-    };
-    if !ours(target) {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} was taken", target.display()),
-        ));
-    }
-    fs::rename(temp, target).inspect_err(|_| {
-        if ours(target) {
-            let _ = fs::remove_file(target);
+    let reserved = match reservation.metadata() {
+        Ok(reserved) => reserved,
+        Err(error) => {
+            drop(reservation);
+            // Made empty a moment ago with `create_new`; nothing of
+            // anyone's is in it.
+            if fs::symlink_metadata(target).is_ok_and(|now| now.is_file() && now.len() == 0) {
+                let _ = fs::remove_file(target);
+            }
+            return Err(error);
         }
-    })
+    };
+    if let Some((device, inode)) = identity(&reserved) {
+        note.write_all(format!("{device} {inode}\n").as_bytes())?;
+    }
+    Ok(reserved)
+}
+
+/// The error a reservation taken by someone else gives.
+#[derive(Debug)]
+struct Taken;
+
+impl std::fmt::Display for Taken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the name was taken")
+    }
+}
+
+impl std::error::Error for Taken {}
+
+/// Whether `error` is a reservation taken by someone else.
+fn is_taken(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Taken>())
+}
+
+#[cfg(unix)]
+fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// Removes the reservation a marker names if it is still that empty file.
+fn remove_reservation(folder: &Path, marker: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(marker) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    let (Some(name), Some(numbers)) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return false;
+    }
+    let Some((device, inode)) = numbers
+        .split_once(' ')
+        .and_then(|(device, inode)| Some((device.parse().ok()?, inode.parse().ok()?)))
+    else {
+        return false;
+    };
+    let target = folder.join(name);
+    let still = fs::symlink_metadata(&target).is_ok_and(|now| {
+        now.is_file() && now.len() == 0 && identity(&now) == Some((device, inode))
+    });
+    still && fs::remove_file(&target).is_ok()
 }
 
 /// Removes the temporary copies an interrupted import left in `folder`:
 /// only names [`TEMP_PREFIX`]`<pid>-<n>`[`TEMP_SUFFIX`], of this process
 /// (a run tidies a folder before it writes there), or of a process that
 /// is gone and untouched for [`LEFTOVER_AGE`] (on a shared destination
-/// the pid may be another computer's). Returns how many went.
+/// the pid may be another computer's). A reservation marker
+/// ([`RESERVE_SUFFIX`]) by the same rule goes too, with the reservation
+/// it names if that is still the same empty file. Returns how many files
+/// went.
 pub fn remove_leftovers(folder: &Path) -> usize {
     remove_leftovers_older_than(folder, LEFTOVER_AGE)
 }
@@ -680,7 +827,17 @@ fn remove_leftovers_older_than(folder: &Path, age: Duration) -> usize {
             continue;
         }
         let gone = pid == own || (!process_alive(pid) && untouched_for(&metadata) >= age);
-        if gone && fs::remove_file(entry.path()).is_ok() {
+        if !gone {
+            continue;
+        }
+        if name
+            .to_str()
+            .is_some_and(|name| name.ends_with(RESERVE_SUFFIX))
+            && remove_reservation(folder, &entry.path())
+        {
+            removed += 1;
+        }
+        if fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
     }
@@ -723,9 +880,12 @@ pub fn sync_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// The process id in a temporary copy's name.
+/// The process id in a temporary copy's or reservation marker's name.
 fn leftover_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix(TEMP_PREFIX)?.strip_suffix(TEMP_SUFFIX)?;
+    let rest = name.strip_prefix(TEMP_PREFIX)?;
+    let rest = rest
+        .strip_suffix(TEMP_SUFFIX)
+        .or_else(|| rest.strip_suffix(RESERVE_SUFFIX))?;
     let (pid, number) = rest.split_once('-')?;
     if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -1063,6 +1223,7 @@ mod tests {
         })
         .expect_err("taken");
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(is_taken(&error));
         assert_eq!(fs::read(&target).expect("theirs"), b"theirs");
         assert_eq!(fs::read(&temp).expect("temp"), b"ours");
         // Or swaps in an empty file of its own (another inode).
@@ -1076,6 +1237,107 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&other).expect("theirs"), b"");
         assert_eq!(fs::read(&temp).expect("temp"), b"ours");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_reservation_that_cannot_be_looked_at_fails_and_is_tidied_later() {
+        let root = workspace("reserve-gone");
+        let temp = root.join(".temp");
+        write(&temp, b"ours");
+        // The reservation vanishes: not taken, an error, and the marker
+        // stays for the next run.
+        let target = root.join("photo.ARW");
+        let error = place_by_reservation(&temp, &target, &mut || {
+            fs::remove_file(&target).expect("rival removes");
+        })
+        .expect_err("gone");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!is_taken(&error));
+        assert_eq!(fs::read(&temp).expect("temp"), b"ours");
+        let markers = |root: &Path| {
+            names(root)
+                .into_iter()
+                .filter(|name| name.ends_with(RESERVE_SUFFIX))
+                .count()
+        };
+        assert_eq!(markers(&root), 1);
+        assert_eq!(remove_leftovers(&root), 1);
+        assert_eq!(markers(&root), 0);
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reservations_taken_again_and_again_fail_the_photo() {
+        let root = workspace("reserve-taken");
+        let source = root.join("card/DSC_0001.NEF");
+        write(&source, b"the photo");
+        let out = root.join("out");
+        fs::create_dir_all(&out).expect("out");
+        let target = out.join("DSC_0001.NEF");
+        let request = CopyRequest {
+            source: &source,
+            target: &target,
+            sidecars: &[],
+        };
+        let mut rivals = 0;
+        let error = copy_numbered_placing(
+            &request,
+            MAX_NUMBER,
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut || {},
+            &mut |temp, target| {
+                place_by_reservation(temp, target, &mut || {
+                    rivals += 1;
+                    fs::remove_file(target).expect("rival removes");
+                    fs::write(target, b"theirs").expect("rival writes");
+                })
+            },
+        )
+        .expect_err("kept being taken");
+        assert!(matches!(error, CopyError::Failed(_)), "{error:?}");
+        assert_eq!(rivals, MAX_TAKEN);
+        assert_eq!(
+            names(&out),
+            ["DSC_0001-1.NEF", "DSC_0001-2.NEF", "DSC_0001.NEF"]
+        );
+        for name in names(&out) {
+            assert_eq!(fs::read(out.join(name)).expect("theirs"), b"theirs");
+        }
+        assert_eq!(fs::read(&source).expect("source"), b"the photo");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_interrupted_reservation_is_removed_only_while_it_is_still_empty_and_the_same() {
+        let root = workspace("reserve-leftover");
+        let dead =
+            |number: u32| root.join(format!("{TEMP_PREFIX}4000000-{number}{RESERVE_SUFFIX}"));
+        // A copy stopped between reserving and renaming: its empty file
+        // holds the photo's name.
+        let mut note = File::create_new(dead(1)).expect("marker");
+        reserve(&mut note, "IMG_0001.CR3", &root.join("IMG_0001.CR3")).expect("reserved");
+        drop(note);
+        // Another's reservation was since replaced by a real photo.
+        let mut note = File::create_new(dead(2)).expect("marker");
+        reserve(&mut note, "IMG_0002.CR3", &root.join("IMG_0002.CR3")).expect("reserved");
+        drop(note);
+        fs::remove_file(root.join("IMG_0002.CR3")).expect("replaced");
+        write(&root.join("IMG_0002.CR3"), b"a photo");
+        // And one whose marker names a file that was never reserved.
+        fs::write(dead(3), "IMG_0003.CR3\n").expect("marker");
+        write(&root.join("IMG_0003.CR3"), b"");
+        // Within the hour, all stay.
+        assert_eq!(remove_leftovers(&root), 0);
+        assert_eq!(names(&root).len(), 6);
+        assert_eq!(remove_leftovers_older_than(&root, Duration::ZERO), 4);
+        assert_eq!(names(&root), ["IMG_0002.CR3", "IMG_0003.CR3"]);
+        assert_eq!(
+            fs::read(root.join("IMG_0002.CR3")).expect("kept"),
+            b"a photo"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
