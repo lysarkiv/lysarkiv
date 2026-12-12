@@ -5282,9 +5282,13 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   replaced, which is as close as these file systems allow. If the name
   cannot be looked at, the photo fails. A marker
   `.pwl-import-<pid>-<n>.reserve` holding the name, `dev` and `ino` is
-  written before the reservation and removed once the copy has the name,
-  so `remove_leftovers` removes a reservation a crash left (only while it
-  is still that empty file), with the marker. A name taken
+  written before the reservation and removed once the copy has the name
+  (or no reservation is left); an error that leaves the reservation's
+  state unknown keeps the marker. `remove_leftovers` then removes the
+  reservation a crash or error left if it is still a regular empty file
+  with that `ino` (not `dev`, which changes when a drive is connected
+  again), and the marker; a file system that renumbers its files at each
+  mount leaves the empty file be. A name taken
   by a different file, or a sidecar's name taken, moves on to `NAME-1`,
   `NAME-2`…; a byte-identical file already there (same size, same hash)
   is kept (`Placement::Existing`) and catalogued under the name its

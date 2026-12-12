@@ -668,6 +668,17 @@ pub(crate) fn place_by_reservation(
     target: &Path,
     meanwhile: &mut dyn FnMut(),
 ) -> io::Result<()> {
+    place_by_reservation_with(temp, target, meanwhile, &mut || {})
+}
+
+/// [`place_by_reservation`], running `renamed_wrong` after a failed
+/// rename (a test's rival).
+fn place_by_reservation_with(
+    temp: &Path,
+    target: &Path,
+    meanwhile: &mut dyn FnMut(),
+    renamed_wrong: &mut dyn FnMut(),
+) -> io::Result<()> {
     let folder = target.parent().unwrap_or(Path::new("."));
     let name = target
         .file_name()
@@ -678,6 +689,7 @@ pub(crate) fn place_by_reservation(
         .write(true)
         .create_new(true)
         .open(&marker)?;
+    // On an error, `reserve` has left no reservation.
     let reserved = match reserve(&mut note, name, target) {
         Ok(reserved) => reserved,
         Err(error) => {
@@ -708,40 +720,70 @@ pub(crate) fn place_by_reservation(
             Ok(())
         }
         Err(error) => {
-            if matches!(ours(target), Ok(true)) {
-                let _ = fs::remove_file(target);
+            renamed_wrong();
+            match ours(target) {
+                Ok(true) => {
+                    if fs::remove_file(target).is_ok() {
+                        let _ = fs::remove_file(&marker);
+                    }
+                }
+                Ok(false) => {
+                    let _ = fs::remove_file(&marker);
+                }
+                // As above: the marker stays for a later run.
+                Err(_) => {}
             }
-            let _ = fs::remove_file(&marker);
             Err(error)
         }
     }
 }
 
 /// Writes the name to the marker `note`, creates the empty reservation at
-/// `target` and adds its identity to the marker. Removes the reservation
-/// again if its identity cannot be had.
-fn reserve(note: &mut File, name: &str, target: &Path) -> io::Result<fs::Metadata> {
+/// `target` and adds its identity to the marker. On any error after the
+/// reservation was made, removes it again, so an error leaves none.
+fn reserve(note: &mut dyn Write, name: &str, target: &Path) -> io::Result<fs::Metadata> {
     note.write_all(format!("{name}\n").as_bytes())?;
     let reservation = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)?;
-    let reserved = match reservation.metadata() {
-        Ok(reserved) => reserved,
-        Err(error) => {
-            drop(reservation);
-            // Made empty a moment ago with `create_new`; nothing of
-            // anyone's is in it.
-            if fs::symlink_metadata(target).is_ok_and(|now| now.is_file() && now.len() == 0) {
-                let _ = fs::remove_file(target);
-            }
-            return Err(error);
+    let reserved = reservation.metadata();
+    drop(reservation);
+    let noted = match &reserved {
+        Ok(reserved) => match identity(reserved) {
+            Some((device, inode)) => note
+                .write_all(format!("{device} {inode}\n").as_bytes())
+                .and_then(|()| note.flush()),
+            None => Ok(()),
+        },
+        Err(_) => Ok(()),
+    };
+    let error = match (reserved, noted) {
+        (Ok(reserved), Ok(())) => return Ok(reserved),
+        (Ok(reserved), Err(error)) => {
+            remove_if_empty(target, Some(&reserved));
+            error
+        }
+        (Err(error), _) => {
+            remove_if_empty(target, None);
+            error
         }
     };
-    if let Some((device, inode)) = identity(&reserved) {
-        note.write_all(format!("{device} {inode}\n").as_bytes())?;
+    Err(error)
+}
+
+/// Removes the reservation just made at `target` if it is still a regular
+/// file of no bytes (and `reserved`, if known). Made empty a moment ago
+/// with `create_new`, nothing of anyone's is in it.
+fn remove_if_empty(target: &Path, reserved: Option<&fs::Metadata>) {
+    let ours = fs::symlink_metadata(target).is_ok_and(|now| {
+        now.is_file()
+            && now.len() == 0
+            && reserved.is_none_or(|reserved| same_inode(&now, reserved))
+    });
+    if ours {
+        let _ = fs::remove_file(target);
     }
-    Ok(reserved)
 }
 
 /// The error a reservation taken by someone else gives.
@@ -772,7 +814,12 @@ fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
-/// Removes the reservation a marker names if it is still that empty file.
+/// Removes the reservation a marker names if it is still that empty file:
+/// a regular file of no bytes with the inode number the marker noted. Only
+/// the inode is compared: the marker is in the same folder, so on the same
+/// volume, and the device number changes when a drive is connected again,
+/// as it is after a crash or power loss. A file system that numbers its
+/// files afresh at each mount leaves the reservation (an empty file) be.
 fn remove_reservation(folder: &Path, marker: &Path) -> bool {
     let Ok(text) = fs::read_to_string(marker) else {
         return false;
@@ -784,15 +831,15 @@ fn remove_reservation(folder: &Path, marker: &Path) -> bool {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return false;
     }
-    let Some((device, inode)) = numbers
+    let Some(inode) = numbers
         .split_once(' ')
-        .and_then(|(device, inode)| Some((device.parse().ok()?, inode.parse().ok()?)))
+        .and_then(|(_, inode)| inode.parse::<u64>().ok())
     else {
         return false;
     };
     let target = folder.join(name);
     let still = fs::symlink_metadata(&target).is_ok_and(|now| {
-        now.is_file() && now.len() == 0 && identity(&now) == Some((device, inode))
+        now.is_file() && now.len() == 0 && identity(&now).map(|(_, ino)| ino) == Some(inode)
     });
     still && fs::remove_file(&target).is_ok()
 }
@@ -1338,6 +1385,84 @@ mod tests {
             fs::read(root.join("IMG_0002.CR3")).expect("kept"),
             b"a photo"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_crash_s_reservation_is_tidied_after_the_drive_is_connected_again() {
+        let root = workspace("reserve-remount");
+        let target = root.join("IMG_0001.CR3");
+        write(&target, b"");
+        let (device, inode) = identity(&fs::metadata(&target).expect("reserved")).expect("unix");
+        // Connected again, the volume has another device number.
+        fs::write(
+            root.join(format!("{TEMP_PREFIX}4000000-1{RESERVE_SUFFIX}")),
+            format!("IMG_0001.CR3\n{} {inode}\n", device + 1),
+        )
+        .expect("marker");
+        assert_eq!(remove_leftovers_older_than(&root, Duration::ZERO), 2);
+        assert!(names(&root).is_empty(), "{:?}", names(&root));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Takes that many writes, then fails.
+    struct FailsAfter(usize);
+
+    impl Write for FailsAfter {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::other("the marker's disk failed"));
+            }
+            self.0 -= 1;
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_reservation_whose_marker_cannot_be_completed_is_removed() {
+        let root = workspace("reserve-note");
+        let target = root.join("IMG_0001.CR3");
+        let error = reserve(&mut FailsAfter(1), "IMG_0001.CR3", &target).expect_err("failed");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(!target.exists());
+        // Failing before the reservation, it makes none.
+        let error = reserve(&mut FailsAfter(0), "IMG_0001.CR3", &target).expect_err("failed");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(names(&root).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_rename_keeps_either_the_marker_or_no_reservation() {
+        let root = workspace("reserve-rename");
+        let markers = |root: &Path| {
+            names(root)
+                .into_iter()
+                .filter(|name| name.ends_with(RESERVE_SUFFIX))
+                .count()
+        };
+        // The temporary copy is gone, so the rename fails: the reservation
+        // is still ours and goes, and its marker with it.
+        let target = root.join("IMG_0001.CR3");
+        let error = place_by_reservation_with(&root.join(".gone"), &target, &mut || {}, &mut || {})
+            .expect_err("no temporary copy");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(names(&root).is_empty(), "{:?}", names(&root));
+        // The name cannot be looked at after the failed rename: the marker
+        // stays for a later run.
+        let error =
+            place_by_reservation_with(&root.join(".gone"), &target, &mut || {}, &mut || {
+                fs::remove_file(&target).expect("rival removes");
+            })
+            .expect_err("no temporary copy");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(markers(&root), 1);
+        assert_eq!(remove_leftovers(&root), 1);
+        assert!(names(&root).is_empty(), "{:?}", names(&root));
         let _ = fs::remove_dir_all(root);
     }
 
