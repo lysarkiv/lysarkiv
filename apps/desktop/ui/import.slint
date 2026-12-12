@@ -7,6 +7,8 @@ import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind, DialogKeys } from "button.slint";
+import { Dropdown } from "dropdown.slint";
+import { Field } from "field.slint";
 import { Checkbox } from "toggles.slint";
 import { Icon, Icons } from "icon.slint";
 
@@ -33,7 +35,7 @@ export struct ImportTile {
     checked: bool,
     // Already in the catalog (Add): dimmed and not checkable.
     enabled: bool,
-    // "Already in catalog", or "".
+    // "Already in catalog", "Already imported" (Copy), "Checking…", or "".
     note: string,
     has-image: bool,
     image: image,
@@ -67,17 +69,154 @@ export global ImportState {
     in property <string> start-label: "Add Photos";
     in property <string> mode-note;
 
+    // Copy: the destination ("~/Pictures"), Organise (0 by date, 1 into
+    // one folder, 2 the source's folders) with the date template or the
+    // folder's name, Rename (0 original names, 1 a template), where the
+    // first photo would go, and why Copy cannot start.
+    in property <string> destination;
+    in-out property <int> organise;
+    in-out property <string> organise-text;
+    in-out property <int> rename;
+    in-out property <string> rename-text;
+    in property <string> example;
+    in property <string> copy-problem;
+    // The card the source is on ("EOS_DIGITAL"), for Eject after import.
+    in property <string> card;
+    in property <bool> eject;
+
     // The import's bar along the bottom of the window, while it runs and
     // until dismissed.
     in property <bool> status-visible;
     in property <bool> running;
     in property <string> status-label;
     in property <float> status-progress;
+    // A card mounted since ("EOS_DIGITAL connected"): the bar offers it.
+    in property <bool> offer-visible;
+    in property <string> offer;
 
     // The grid's visible size and scroll position changed.
     callback viewport-changed(length, length, length);
-    // While the sheet shows: look for volumes mounted or unmounted.
+    // Every few seconds: look for volumes mounted or unmounted.
     callback poll-volumes();
+    // Copy's Organise or Rename text was edited.
+    callback organise-edited(string);
+    callback rename-edited(string);
+}
+
+global ImportTokens {
+    out property <string> hint: "Tokens: {original} {date} {YYYY} {YY} {MM} {DD} {hh} {mm} {ss} {folder} {camera}. A / makes a subfolder.";
+}
+
+component FieldLabel inherits Text {
+    color: Palette.muted;
+    font-size: Metrics.font-sm;
+    font-weight: Metrics.weight-strong;
+    vertical-alignment: center;
+    width: Metrics.import-label-width;
+}
+
+// Copy's choices: where the copies go and how they are named.
+component CopyPanel inherits VerticalLayout {
+    spacing: Metrics.space-xs;
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        FieldLabel { text: "DESTINATION"; }
+        Text {
+            text: ImportState.destination;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: "Destination: " + self.text;
+            accessible-id: "import.destination";
+        }
+        Button {
+            focusable: true;
+            compact: false;
+            text: "Choose…";
+            accessible-label: "Choose Destination…";
+            accessible-id: "import.destination.choose";
+            clicked => { Commands.run("library.import.destination", ""); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        FieldLabel { text: "ORGANISE"; }
+        Dropdown {
+            focusable: true;
+            compact: false;
+            id-prefix: "import.organise";
+            labels: ["By date", "Into one folder", "Keep the source's folders"];
+            accessible-label: "Organise";
+            accessible-id: "import.organise";
+            current-index <=> ImportState.organise;
+            index-selected(index) => {
+                Commands.run("library.import.organise", index == 0 ? "{\"preset\":\"date\"}" : index == 1 ? "{\"preset\":\"folder\"}" : "{\"preset\":\"keep\"}");
+            }
+            width: Metrics.import-choice-width;
+        }
+        Field {
+            enabled: ImportState.organise != 2;
+            placeholder-text: ImportState.organise == 1 ? "Folder name" : "{YYYY}/{YYYY}-{MM}-{DD}";
+            accessible-label: ImportState.organise == 1 ? "Folder Name" : "Date Folders Template";
+            accessible-description: ImportTokens.hint;
+            accessible-id: "import.organise.text";
+            text <=> ImportState.organise-text;
+            edited(text) => { ImportState.organise-edited(text); }
+            horizontal-stretch: 1;
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        FieldLabel { text: "RENAME"; }
+        Dropdown {
+            focusable: true;
+            compact: false;
+            id-prefix: "import.rename";
+            labels: ["Original names", "Rename"];
+            accessible-label: "Rename";
+            accessible-id: "import.rename";
+            current-index <=> ImportState.rename;
+            index-selected(index) => {
+                Commands.run("library.import.rename", index == 0 ? "{\"preset\":\"original\"}" : "{\"preset\":\"template\"}");
+            }
+            width: Metrics.import-choice-width;
+        }
+        Field {
+            enabled: ImportState.rename == 1;
+            placeholder-text: "{date}-{original}";
+            accessible-label: "File Name Template";
+            accessible-description: ImportTokens.hint;
+            accessible-id: "import.rename.text";
+            text <=> ImportState.rename-text;
+            edited(text) => { ImportState.rename-edited(text); }
+            horizontal-stretch: 1;
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        FieldLabel { text: "PREVIEW"; }
+        Text {
+            horizontal-stretch: 1;
+            text: ImportState.copy-problem != "" ? ImportState.copy-problem
+                : ImportState.example != "" ? ImportState.example : " ";
+            color: ImportState.copy-problem != "" ? Palette.danger : Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: ImportState.copy-problem != "" ? self.text : "Example: " + self.text;
+            accessible-id: "import.example";
+        }
+        if ImportState.card != "": Checkbox {
+            text: "Eject after import";
+            checked: ImportState.eject;
+            accessible-id: "import.eject";
+            toggled(on) => { Commands.run("library.import.eject", on ? "{\"on\":true}" : "{\"on\":false}"); }
+        }
+    }
 }
 
 component Heading inherits Text {
@@ -234,12 +373,6 @@ export component ImportSheet inherits Rectangle {
 
     // Swallow clicks meant for what is underneath.
     TouchArea { }
-
-    Timer {
-        interval: 2s;
-        running: true;
-        triggered => { ImportState.poll-volumes(); }
-    }
 
     keys := DialogKeys {
         init => { self.focus(); }
@@ -428,6 +561,7 @@ export component ImportSheet inherits Rectangle {
                         accessible-id: "import.mode.note";
                     }
                 }
+                if ImportState.mode == "copy": CopyPanel { }
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     alignment: end;
@@ -459,17 +593,49 @@ export component ImportSheet inherits Rectangle {
 }
 
 // The running or last import, along the bottom of the window: "Importing
-// 37 of 214…" with Cancel, then what it did with Dismiss.
+// 37 of 214…" with Cancel, then what it did with Dismiss. Otherwise, a
+// card mounted since: "EOS_DIGITAL connected" with Import… and Dismiss.
 export component ImportStatus inherits Rectangle {
     height: Metrics.bar-height;
     background: Palette.panel;
     border-width: Metrics.divider-width;
     border-color: Palette.border;
     accessible-role: groupbox;
-    accessible-label: ImportState.status-label;
-    accessible-id: "import.status";
+    accessible-label: ImportState.status-visible ? ImportState.status-label : ImportState.offer;
+    accessible-id: ImportState.status-visible ? "import.status" : "import.offer";
 
-    HorizontalLayout {
+    if !ImportState.status-visible: HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-md;
+        Text {
+            text: ImportState.offer;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "import.offer.label";
+        }
+        Button {
+            text: "Import…";
+            accessible-label: "Import Photos From the Card…";
+            accessible-id: "import.offer.import";
+            clicked => { Commands.run("library.import.offer", "{\"action\":\"import\"}"); }
+        }
+        Button {
+            text: "Dismiss";
+            accessible-label: "Dismiss";
+            accessible-id: "import.offer.dismiss";
+            clicked => { Commands.run("library.import.offer", "{\"action\":\"dismiss\"}"); }
+        }
+    }
+
+    if ImportState.status-visible: HorizontalLayout {
         padding-left: Metrics.space-md;
         padding-right: Metrics.space-md;
         padding-top: Metrics.space-xs;

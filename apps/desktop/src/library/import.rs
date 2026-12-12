@@ -13,32 +13,43 @@
 //! service registers and indexes the files the sheet feeds it
 //! ([`library_index::IndexService::import`]), logging each with the import
 //! for CATALOG's Previous Import, which the grid shows as they arrive.
-//! Originals are only ever read.
+//! Copy ([`copy`]) copies them into a destination first, verified, and
+//! feeds the copies instead: the destination becomes the catalogued
+//! folder. Originals are only ever read.
+//!
+//! While no sheet shows, the window still looks at the mount table every
+//! few seconds: a card mounted since is offered in the import bar
+//! ("EOS_DIGITAL connected — Import…").
 
-use std::collections::HashSet;
+mod copy;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use catalog_sqlite::{
-    ImportChoice, Library, PhotoImport, PhotoImportId, PhotoImportMode, ScanOutcome,
+    ImportChoice, ImportTwin, Library, PhotoImport, PhotoImportId, PhotoImportMode, ScanOutcome,
 };
 use library_index::{
     Candidate, ImportHandle, MountSource, ScanProgress, Skipped, SyncChange, candidate_preview,
-    list_candidates, subfolders_of, with_deadline,
+    fingerprint, free_space_for, list_candidates, subfolders_of, suspected_duplicate,
+    with_deadline,
 };
 use raw_loader::RawDecoder;
-use render_core::export::CaptureTime;
+use render_core::export::{CaptureTime, NamingFacts};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
 
 use super::collections::Source;
 use super::previews::format_bytes;
 use super::{LibraryController, count_label, folder_name, group_digits, volumes};
+use crate::help::tilde;
 use crate::{ImportHeading, ImportSource, ImportState, ImportTile};
+use copy::{CopyJob, CopyMessage, CopyPlan, CopyRun, Eject, ImportSettings};
 
 /// Threads reading the candidates' previews.
 const PREVIEW_WORKERS: usize = 3;
@@ -74,16 +85,22 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-/// Add catalogues photos where they are; Copy (next) copies them first.
+/// How long the destination's disk may take to say how much is free.
+const SPACE_CHECK: Duration = Duration::from_secs(3);
+
+/// Add catalogues photos where they are; Copy copies them into the
+/// destination first and catalogues the copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportMode {
     Add,
+    Copy,
 }
 
 impl ImportMode {
     fn as_str(self) -> &'static str {
         match self {
             Self::Add => "add",
+            Self::Copy => "copy",
         }
     }
 }
@@ -130,11 +147,21 @@ struct Entry {
     /// time is read.
     modified: Option<CaptureTime>,
     captured: Option<CaptureTime>,
-    checked: bool,
+    /// The capture time as read, and the camera: what Copy's names use.
+    capture_text: Option<String>,
+    camera: Option<String>,
+    /// Checked or unchecked by the user; `None` follows the mode.
+    choice: Option<bool>,
     /// Already in the catalog: Add leaves it be.
     catalogued: bool,
-    /// An earlier Add left it unchecked: it starts unchecked again.
+    /// An earlier Add left it unchecked: Add starts it unchecked again.
     skipped_before: bool,
+    /// Catalogued photos with its name and size (Copy's duplicate rule).
+    twins: Vec<ImportTwin>,
+    /// Its head-and-tail fingerprint, read when it has twins.
+    fingerprint: Option<String>,
+    /// Copy's rule once read: already imported. `None` until then.
+    duplicate: Option<bool>,
     /// Its preview has been read.
     read: bool,
     thumbnail: Option<Image>,
@@ -149,6 +176,43 @@ impl Entry {
 
     fn name(&self) -> String {
         folder_name(&self.path)
+    }
+
+    /// Possibly already imported (Copy): it has twins, and the rule has
+    /// not cleared it yet.
+    fn suspect(&self) -> bool {
+        !self.twins.is_empty() && self.duplicate != Some(false)
+    }
+
+    /// Whether it can be checked: Add leaves catalogued photos be.
+    fn enabled(&self, mode: ImportMode) -> bool {
+        mode == ImportMode::Copy || !self.catalogued
+    }
+
+    fn is_checked(&self, mode: ImportMode) -> bool {
+        match mode {
+            ImportMode::Add => !self.catalogued && self.choice.unwrap_or(!self.skipped_before),
+            ImportMode::Copy => self.choice.unwrap_or(!self.suspect()),
+        }
+    }
+
+    /// "Already in catalog", "Already imported", "Checking…" or "".
+    fn note(&self, mode: ImportMode) -> &'static str {
+        match mode {
+            ImportMode::Add if self.catalogued => "Already in catalog",
+            ImportMode::Add if self.skipped_before => "Skipped before",
+            ImportMode::Copy if self.duplicate == Some(true) => "Already imported",
+            ImportMode::Copy if self.suspect() => "Checking…",
+            _ => "",
+        }
+    }
+
+    /// Its capture time and camera, once read.
+    fn facts(&self) -> Option<NamingFacts> {
+        self.read.then(|| NamingFacts {
+            capture_time: self.capture_text.clone(),
+            camera: self.camera.clone(),
+        })
     }
 }
 
@@ -177,6 +241,12 @@ struct Sheet {
     unlisted: Vec<PathBuf>,
     subfolders: bool,
     mode: ImportMode,
+    /// The user chose the mode for this source.
+    mode_chosen: bool,
+    /// Eject after import (a card).
+    eject: bool,
+    /// Why Copy cannot start (no space, a bad destination).
+    problem: Option<String>,
     entries: Vec<Entry>,
     skipped: Skipped,
     listing: bool,
@@ -204,9 +274,37 @@ impl Sheet {
     }
 
     fn checked(&self) -> impl Iterator<Item = &Entry> {
+        let mode = self.mode;
         self.entries
             .iter()
-            .filter(|entry| entry.checked && !entry.catalogued)
+            .filter(move |entry| entry.is_checked(mode))
+    }
+
+    /// The kind of place the source is on: the card, share or disk FROM
+    /// lists that holds it, or a folder.
+    fn source_kind(&self) -> PlaceKind {
+        let Some(source) = self.source.as_deref() else {
+            return PlaceKind::Folder;
+        };
+        self.places
+            .iter()
+            .filter(|place| {
+                matches!(
+                    place.kind,
+                    PlaceKind::Card | PlaceKind::Share | PlaceKind::Disk
+                )
+            })
+            .filter(|place| source.starts_with(&place.path))
+            .max_by_key(|place| place.path.components().count())
+            .map_or(PlaceKind::Folder, |place| place.kind)
+    }
+
+    /// The card the source is on, if it is on one.
+    fn card(&self) -> Option<&Place> {
+        let source = self.source.as_deref()?;
+        self.places
+            .iter()
+            .find(|place| place.kind == PlaceKind::Card && source.starts_with(&place.path))
     }
 }
 
@@ -219,6 +317,8 @@ struct Run {
     progress: ScanProgress,
     started: Instant,
     stopped: bool,
+    /// Copy's part.
+    copy: Option<CopyRun>,
 }
 
 /// What the last import did.
@@ -232,6 +332,7 @@ struct Outcome {
     stopped: bool,
     elapsed: Duration,
     message: Option<String>,
+    copy: Option<CopyRun>,
 }
 
 enum Message {
@@ -251,11 +352,25 @@ enum Message {
         generation: u64,
         index: usize,
         capture: Option<String>,
+        camera: Option<String>,
+        fingerprint: Option<String>,
         thumbnail: Option<SharedPixelBuffer<Rgb8Pixel>>,
     },
     Places {
         opened: u64,
         volumes: Vec<Place>,
+    },
+    /// Cards mounted since the mount table was last looked at.
+    Mounted {
+        cards: Vec<Place>,
+    },
+    Copy {
+        import: PhotoImportId,
+        message: CopyMessage,
+    },
+    Ejected {
+        name: String,
+        result: Result<(), String>,
     },
 }
 
@@ -264,6 +379,7 @@ struct Listed {
     candidate: Candidate,
     catalogued: bool,
     skipped_before: bool,
+    twins: Vec<ImportTwin>,
 }
 
 /// The previews to read: the listed paths, those in view first.
@@ -277,17 +393,27 @@ struct Jobs {
 struct JobState {
     paths: Vec<PathBuf>,
     claimed: Vec<bool>,
+    /// Read its fingerprint too (it may be a duplicate).
+    fingerprint: Vec<bool>,
     next: usize,
+    /// Possible duplicates, read before the rest; the last first.
+    urgent: Vec<usize>,
     /// In view and not read; the last is taken first.
     priority: Vec<usize>,
 }
 
 impl Jobs {
-    fn push(&self, paths: impl IntoIterator<Item = PathBuf>) {
+    /// Queues previews; the ones flagged are read first, fingerprint too.
+    fn push(&self, paths: impl IntoIterator<Item = (PathBuf, bool)>) {
         let mut state = self.state.lock().expect("import jobs");
-        for path in paths {
+        for (path, fingerprint) in paths {
+            if fingerprint {
+                let index = state.paths.len();
+                state.urgent.insert(0, index);
+            }
             state.paths.push(path);
             state.claimed.push(false);
+            state.fingerprint.push(fingerprint);
         }
         drop(state);
         self.ready.notify_all();
@@ -309,25 +435,33 @@ impl Jobs {
         }
     }
 
-    /// The next preview to read, waiting for one; `None` once cancelled.
-    fn take(&self, cancel: &AtomicBool) -> Option<(usize, PathBuf)> {
+    /// The next preview to read and whether to read its fingerprint,
+    /// waiting for one; `None` once cancelled.
+    fn take(&self, cancel: &AtomicBool) -> Option<(usize, PathBuf, bool)> {
         let mut state = self.state.lock().expect("import jobs");
         loop {
             if cancel.load(Ordering::Acquire) {
                 return None;
             }
+            let claim = |state: &mut JobState, index: usize| {
+                state.claimed[index] = true;
+                (index, state.paths[index].clone(), state.fingerprint[index])
+            };
+            while let Some(index) = state.urgent.pop() {
+                if !state.claimed[index] {
+                    return Some(claim(&mut state, index));
+                }
+            }
             while let Some(index) = state.priority.pop() {
                 if !state.claimed[index] {
-                    state.claimed[index] = true;
-                    return Some((index, state.paths[index].clone()));
+                    return Some(claim(&mut state, index));
                 }
             }
             while state.next < state.paths.len() {
                 let index = state.next;
                 state.next += 1;
                 if !state.claimed[index] {
-                    state.claimed[index] = true;
-                    return Some((index, state.paths[index].clone()));
+                    return Some(claim(&mut state, index));
                 }
             }
             state = self
@@ -352,6 +486,14 @@ pub(super) struct Importing {
     /// CATALOG's Previous Import.
     pub last: Option<PhotoImport>,
     tiles: Rc<VecModel<ImportTile>>,
+    /// Copy's choices and the mode per kind of source, and their file.
+    settings: ImportSettings,
+    settings_path: Option<PathBuf>,
+    /// The user volumes' mount points when last looked at, for the card
+    /// offer.
+    mounts: Vec<PathBuf>,
+    /// A card mounted since: the import bar offers it.
+    offer: Option<Place>,
 }
 
 impl Importing {
@@ -369,6 +511,10 @@ impl Importing {
             status: false,
             last: None,
             tiles,
+            settings: ImportSettings::default(),
+            settings_path: None,
+            mounts: user_mounts(),
+            offer: None,
         }
     }
 
@@ -397,6 +543,12 @@ impl LibraryController {
         };
     }
 
+    /// Reads Copy's remembered choices from beside the catalog.
+    pub(super) fn load_import_settings(&mut self) {
+        self.importing.settings_path = self.catalog_path.as_deref().map(ImportSettings::path_for);
+        self.importing.settings = ImportSettings::load(self.importing.settings_path.as_deref());
+    }
+
     /// Previous Import as a source, if there has been an import.
     pub fn previous_import(&self) -> Option<Source> {
         self.importing
@@ -422,7 +574,10 @@ impl LibraryController {
                 resolved: None,
                 unlisted: Vec::new(),
                 subfolders: true,
-                mode: ImportMode::Add,
+                mode: self.importing.settings.mode_for(PlaceKind::Folder),
+                mode_chosen: false,
+                eject: false,
+                problem: None,
                 entries: Vec::new(),
                 skipped: Skipped::default(),
                 listing: false,
@@ -440,6 +595,7 @@ impl LibraryController {
             if let Some(app) = self.app.upgrade() {
                 app.global::<ImportState>().set_viewport_y(0.0);
             }
+            self.importing.offer = None;
             self.find_volumes(generation);
         }
         if let Some(source) = source {
@@ -509,19 +665,85 @@ impl LibraryController {
         }
     }
 
-    /// Looks at the mount table (no volume is asked) and for cards again
-    /// if a volume was mounted or unmounted; the sheet asks every few
-    /// seconds while it shows.
+    /// Looks at the mount table (no volume is asked), every few seconds:
+    /// with the sheet open, for cards again if a volume was mounted or
+    /// unmounted; otherwise, whether a card was mounted, to offer it.
     pub fn poll_import_volumes(&mut self) {
-        let Some(sheet) = self.importing.sheet.as_mut() else {
-            return;
-        };
         let mounts = user_mounts();
-        if mounts != sheet.mounts {
-            sheet.mounts = mounts;
-            let opened = sheet.opened;
-            self.find_volumes(opened);
+        if let Some(sheet) = self.importing.sheet.as_mut() {
+            if mounts != sheet.mounts {
+                sheet.mounts = mounts.clone();
+                let opened = sheet.opened;
+                self.find_volumes(opened);
+            }
+            self.importing.mounts = mounts;
+            return;
         }
+        if mounts == self.importing.mounts {
+            return;
+        }
+        let added: Vec<PathBuf> = mounts
+            .iter()
+            .filter(|mount| !self.importing.mounts.contains(mount))
+            .cloned()
+            .collect();
+        let offer_gone = self
+            .importing
+            .offer
+            .as_ref()
+            .is_some_and(|offer| !mounts.contains(&offer.path));
+        self.importing.mounts = mounts;
+        if offer_gone {
+            self.importing.offer = None;
+            self.update_ui();
+        }
+        if !added.is_empty() {
+            self.find_cards(added);
+        }
+    }
+
+    /// Asks the volumes mounted at `added` whether they are cards, on a
+    /// thread (each with a deadline).
+    fn find_cards(&self, added: Vec<PathBuf>) {
+        let sender = self.importing.sender.clone();
+        let notify = Arc::clone(&self.notify);
+        let spawned = thread::Builder::new()
+            .name("import-cards".to_owned())
+            .spawn(move || {
+                let cards: Vec<Place> = added
+                    .into_iter()
+                    .filter(|path| {
+                        let path = path.clone();
+                        with_deadline(CARD_CHECK, move || {
+                            volumes::removable_media(&path) || path.join("DCIM").is_dir()
+                        }) == Some(true)
+                    })
+                    .map(|path| Place {
+                        kind: PlaceKind::Card,
+                        name: folder_name(&path),
+                        path,
+                    })
+                    .collect();
+                if !cards.is_empty() {
+                    let _ = sender.send(Message::Mounted { cards });
+                    notify();
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("library: could not look for cards: {error}");
+        }
+    }
+
+    /// Opens the sheet on the card the import bar offers.
+    pub fn import_offered_card(&mut self) -> Result<(), String> {
+        let offer = self.importing.offer.take().ok_or("no card is offered")?;
+        self.open_import(Some(&offer.path))
+    }
+
+    /// Lets the import bar's card offer go.
+    pub fn dismiss_card_offer(&mut self) {
+        self.importing.offer = None;
+        self.update_ui();
     }
 
     /// Closes the sheet. An import already started goes on.
@@ -556,6 +778,8 @@ impl LibraryController {
             .as_mut()
             .ok_or("the import sheet is not open")?;
         sheet.source = Some(source.to_path_buf());
+        sheet.mode_chosen = false;
+        sheet.problem = None;
         // FROM shows the source: a folder that is none of its places gets
         // a row of its own above RECENT.
         if !sheet.places.iter().any(|place| place.path == source) {
@@ -574,9 +798,22 @@ impl LibraryController {
                 },
             );
         }
+        self.apply_default_mode();
         self.list_import_source();
         self.update_ui();
         Ok(())
+    }
+
+    /// The mode last used for this kind of source (Copy for a card, Add
+    /// otherwise), unless the user chose one for it.
+    fn apply_default_mode(&mut self) {
+        let settings = &self.importing.settings;
+        if let Some(sheet) = self.importing.sheet.as_mut()
+            && !sheet.mode_chosen
+            && sheet.source.is_some()
+        {
+            sheet.mode = settings.mode_for(sheet.source_kind());
+        }
     }
 
     /// The sheet's source, for the folder picker to start in.
@@ -604,7 +841,7 @@ impl LibraryController {
         Ok(())
     }
 
-    /// Add or Copy. Copy is not available yet.
+    /// Add or Copy; remembered for this kind of source.
     pub fn set_import_mode(&mut self, mode: &str) -> Result<(), String> {
         let sheet = self
             .importing
@@ -613,35 +850,51 @@ impl LibraryController {
             .ok_or("the import sheet is not open")?;
         sheet.mode = match mode {
             "add" => ImportMode::Add,
-            "copy" => return Err("Copy is not available yet".to_owned()),
+            "copy" => ImportMode::Copy,
             other => return Err(format!("no import mode `{other}`")),
         };
+        sheet.mode_chosen = true;
+        if sheet.source.is_some() {
+            let kind = sheet.source_kind();
+            self.importing.settings.remember_mode(kind, sheet.mode);
+            self.save_import_settings();
+        }
         self.update_ui();
         Ok(())
     }
 
     /// Checks or unchecks candidate `index` (in listing order), or with
-    /// `None` every one. Photos already in the catalog stay unchecked.
+    /// `None` every one. Add leaves photos already in the catalog
+    /// unchecked; Check All leaves Copy's suspected duplicates unchecked,
+    /// though each can be checked.
     pub fn check_import(&mut self, index: Option<usize>, checked: bool) -> Result<(), String> {
         let sheet = self
             .importing
             .sheet
             .as_mut()
             .ok_or("the import sheet is not open")?;
+        let mode = sheet.mode;
         match index {
             Some(index) => {
                 let entry = sheet
                     .entries
                     .get_mut(index)
                     .ok_or_else(|| format!("no candidate {index}"))?;
-                if entry.catalogued {
+                if !entry.enabled(mode) {
                     return Err(format!("{} is already in the catalog", entry.name()));
                 }
-                entry.checked = checked;
+                entry.choice = Some(checked);
             }
             None => {
                 for entry in &mut sheet.entries {
-                    entry.checked = checked && !entry.catalogued;
+                    let held_back = match mode {
+                        ImportMode::Add => entry.catalogued,
+                        ImportMode::Copy => entry.suspect(),
+                    };
+                    entry.choice = match (checked, held_back) {
+                        (true, true) => None,
+                        _ => Some(checked),
+                    };
                 }
             }
         }
@@ -691,11 +944,12 @@ impl LibraryController {
                 .name(format!("import-preview-{worker}"))
                 .spawn(move || {
                     let decoder = RawDecoder;
-                    while let Some((index, path)) = jobs.take(&cancel) {
+                    while let Some((index, path, wants_fingerprint)) = jobs.take(&cancel) {
                         let preview = candidate_preview(&decoder, &path);
-                        let (capture, thumbnail) = match preview {
+                        let (capture, camera, thumbnail) = match preview {
                             Some(preview) => (
                                 preview.capture_time,
+                                preview.camera,
                                 preview.thumbnail.map(|image| {
                                     SharedPixelBuffer::clone_from_slice(
                                         image.as_raw(),
@@ -704,13 +958,17 @@ impl LibraryController {
                                     )
                                 }),
                             ),
-                            None => (None, None),
+                            None => (None, None, None),
                         };
+                        let fingerprint =
+                            wants_fingerprint.then(|| fingerprint(&path).ok()).flatten();
                         if sender
                             .send(Message::Preview {
                                 generation,
                                 index,
                                 capture,
+                                camera,
+                                fingerprint,
                                 thumbnail,
                             })
                             .is_err()
@@ -755,7 +1013,56 @@ impl LibraryController {
     pub(super) fn drain_import(&mut self) -> bool {
         let mut changed = false;
         let mut relist = false;
+        let mut default_mode = false;
         while let Ok(message) = self.importing.receiver.try_recv() {
+            let message = match message {
+                Message::Copy { import, message } => {
+                    if let Some(copy) = self
+                        .importing
+                        .run
+                        .as_mut()
+                        .filter(|run| run.import == import)
+                        .and_then(|run| run.copy.as_mut())
+                    {
+                        copy.apply(message);
+                        changed = true;
+                    }
+                    continue;
+                }
+                Message::Ejected { name, result } => {
+                    if let Some(copy) = self
+                        .importing
+                        .last_outcome
+                        .as_mut()
+                        .and_then(|outcome| outcome.copy.as_mut())
+                    {
+                        copy.eject = Some(match result {
+                            Ok(()) => {
+                                eprintln!("library: ejected {name} after the import");
+                                Eject::Ejected { name }
+                            }
+                            Err(reason) => {
+                                eprintln!("library: could not eject {name}: {reason}");
+                                Eject::Kept { name, reason }
+                            }
+                        });
+                    }
+                    self.importing.status = true;
+                    changed = true;
+                    continue;
+                }
+                Message::Mounted { cards } => {
+                    if self.importing.sheet.is_none()
+                        && let Some(card) = cards.into_iter().next()
+                    {
+                        eprintln!("library: {} connected; offered for import", card.name);
+                        self.importing.offer = Some(card);
+                        changed = true;
+                    }
+                    continue;
+                }
+                message => message,
+            };
             let Some(sheet) = self.importing.sheet.as_mut() else {
                 continue;
             };
@@ -770,6 +1077,7 @@ impl LibraryController {
                         candidate,
                         catalogued,
                         skipped_before,
+                        twins,
                     } in found
                     {
                         sheet.entries.push(Entry {
@@ -777,9 +1085,14 @@ impl LibraryController {
                             size: candidate.identity.byte_size,
                             path: candidate.path,
                             captured: None,
-                            checked: !catalogued && !skipped_before,
+                            capture_text: None,
+                            camera: None,
+                            choice: None,
                             catalogued,
                             skipped_before,
+                            twins,
+                            fingerprint: None,
+                            duplicate: None,
                             read: false,
                             thumbnail: None,
                             dropped: false,
@@ -813,6 +1126,8 @@ impl LibraryController {
                     generation,
                     index,
                     capture,
+                    camera,
+                    fingerprint,
                     thumbnail,
                 } if generation == sheet.generation => {
                     let Some(entry) = sheet.entries.get_mut(index) else {
@@ -823,6 +1138,18 @@ impl LibraryController {
                         sheet.layout_dirty = true;
                     }
                     entry.captured = captured;
+                    if fingerprint.is_some() {
+                        entry.fingerprint = fingerprint;
+                    }
+                    if !entry.twins.is_empty() && entry.duplicate.is_none() {
+                        entry.duplicate = Some(suspected_duplicate(
+                            &entry.twins,
+                            capture.as_deref(),
+                            entry.fingerprint.as_deref(),
+                        ));
+                    }
+                    entry.capture_text = capture;
+                    entry.camera = camera;
                     entry.read = true;
                     entry.dropped = false;
                     entry.thumbnail = thumbnail.map(Image::from_rgb8);
@@ -849,9 +1176,14 @@ impl LibraryController {
                         sheet.source = Some(card);
                         relist = true;
                     }
+                    // The source's kind may only be known now.
+                    default_mode = true;
                 }
                 _ => {}
             }
+        }
+        if default_mode {
+            self.apply_default_mode();
         }
         if relist {
             self.list_import_source();
@@ -941,6 +1273,9 @@ impl LibraryController {
         if paths.is_empty() {
             return Err("no photos are checked".to_owned());
         }
+        if sheet.mode == ImportMode::Copy {
+            return self.start_copy(source);
+        }
         let choice = ImportChoice {
             folder: source.clone(),
             subfolders: sheet.subfolders,
@@ -948,7 +1283,7 @@ impl LibraryController {
             unchecked: sheet
                 .entries
                 .iter()
-                .filter(|entry| !entry.checked && !entry.catalogued)
+                .filter(|entry| !entry.catalogued && !entry.is_checked(ImportMode::Add))
                 .map(|entry| entry.path.clone())
                 .collect(),
             unlisted: sheet.unlisted.clone(),
@@ -980,7 +1315,150 @@ impl LibraryController {
             progress: ScanProgress::default(),
             started: Instant::now(),
             stopped: false,
+            copy: None,
         });
+        self.importing_started(import)
+    }
+
+    /// Copy: checks the destination and its free space, then copies the
+    /// checked photos on a thread, feeding each verified copy to the
+    /// index service's import of the destination.
+    fn start_copy(&mut self, source: PathBuf) -> Result<(), String> {
+        let problem = |this: &mut Self, problem: String| {
+            if let Some(sheet) = this.importing.sheet.as_mut() {
+                sheet.problem = Some(problem.clone());
+            }
+            this.update_ui();
+            Err(problem)
+        };
+        let naming = match self.importing.settings.naming() {
+            Ok(naming) => naming,
+            Err(error) => return problem(self, error),
+        };
+        let destination = self.importing.settings.destination.clone();
+        if destination.starts_with(&source) {
+            return problem(
+                self,
+                format!(
+                    "{} is inside the source; choose another destination.",
+                    tilde(&destination)
+                ),
+            );
+        }
+        let sheet = self
+            .importing
+            .sheet
+            .as_ref()
+            .ok_or("the import sheet is not open")?;
+        let jobs: Vec<CopyJob> = sheet
+            .checked()
+            .map(|entry| CopyJob {
+                source: entry.path.clone(),
+                facts: entry.facts(),
+            })
+            .collect();
+        let total_bytes: u64 = sheet.checked().map(|entry| entry.size).sum();
+        let eject = sheet
+            .eject
+            .then(|| sheet.card())
+            .flatten()
+            .map(|card| Eject::Wanted {
+                mount: card.path.clone(),
+                name: card.name.clone(),
+            });
+        if let Err(error) = std::fs::create_dir_all(&destination) {
+            return problem(
+                self,
+                format!("Could not make {}: {error}", tilde(&destination)),
+            );
+        }
+        let probe = destination.clone();
+        match with_deadline(SPACE_CHECK, move || free_space_for(&probe)).flatten() {
+            Some(free) if free < total_bytes => {
+                return problem(
+                    self,
+                    format!(
+                        "{} has {} free; the photos need {}.",
+                        tilde(&destination),
+                        format_bytes(free),
+                        format_bytes(total_bytes)
+                    ),
+                );
+            }
+            Some(_) => {}
+            None => eprintln!(
+                "library: could not tell how much space {} has; copying anyway",
+                destination.display()
+            ),
+        }
+        let index = self.index.as_ref().ok_or("the Library is unavailable")?;
+        let catalog = self
+            .catalog
+            .as_mut()
+            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+        let import = catalog
+            .begin_import(PhotoImportMode::Copy, &source, Some(&destination))
+            .map_err(|error| format!("could not start the import: {error}"))?;
+        let (feed, receiver) = mpsc::channel();
+        let handle = index.import(import, &destination, receiver);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bytes = Arc::new(AtomicU64::new(0));
+        let total = jobs.len();
+        let sender = self.importing.sender.clone();
+        let notify = Arc::clone(&self.notify);
+        let spawned = copy::spawn_copy(
+            CopyPlan {
+                jobs,
+                root: source.clone(),
+                destination: destination.clone(),
+                naming,
+                cancel: Arc::clone(&cancel),
+                bytes: Arc::clone(&bytes),
+            },
+            feed,
+            move |message| {
+                let _ = sender.send(Message::Copy { import, message });
+                notify();
+            },
+        );
+        if let Err(error) = spawned {
+            // The feed went with the closure: the import ends empty.
+            return Err(format!("could not start copying: {error}"));
+        }
+        eprintln!(
+            "library: importing {total} photos from {} by copying to {} (copy)",
+            source.display(),
+            destination.display()
+        );
+        self.importing.run = Some(Run {
+            import,
+            handle,
+            source,
+            total,
+            progress: ScanProgress::default(),
+            started: Instant::now(),
+            stopped: false,
+            copy: Some(CopyRun {
+                destination,
+                cancel,
+                bytes,
+                total_bytes,
+                processed: 0,
+                copied: 0,
+                existing: 0,
+                failed: Vec::new(),
+                sidecars: 0,
+                sidecar_errors: Vec::new(),
+                finished: false,
+                cancelled: false,
+                eject,
+            }),
+        });
+        self.importing_started(import)
+    }
+
+    /// Shows Previous Import once an import started, and closes the sheet.
+    fn importing_started(&mut self, import: PhotoImportId) -> Result<(), String> {
         self.importing.status = true;
         self.load_last_import();
         if let Some(sheet) = self.importing.sheet.take() {
@@ -990,10 +1468,14 @@ impl LibraryController {
         self.show_source(Source::Import(import))
     }
 
-    /// Stops the running import after the files fed so far.
+    /// Stops the running import after the files fed so far. Copy stops
+    /// copying at the next chunk; what is verified is still catalogued.
     pub fn stop_import(&mut self) -> Result<(), String> {
         let run = self.importing.run.as_mut().ok_or("no import is running")?;
-        run.handle.stop();
+        match &run.copy {
+            Some(copy) => copy.cancel.store(true, Ordering::Release),
+            None => run.handle.stop(),
+        }
         run.stopped = true;
         self.update_ui();
         Ok(())
@@ -1040,6 +1522,15 @@ impl LibraryController {
                     eprintln!("library: could not record the import's end: {error}");
                 }
                 self.load_last_import();
+                // Every verified copy's message, before the outcome.
+                if self
+                    .importing
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.import == import && run.copy.is_some())
+                {
+                    self.drain_import();
+                }
                 if let Some(run) = self.importing.run.take_if(|run| run.import == import) {
                     let added = self
                         .importing
@@ -1053,6 +1544,29 @@ impl LibraryController {
                         run.total,
                         progress.failed
                     );
+                    let mut copy = run.copy;
+                    let mut eject = false;
+                    if let Some(copy) = copy.as_mut() {
+                        copy.finished = true;
+                        if let Some(Eject::Wanted { name, .. }) = &copy.eject {
+                            if copy.all_verified(run.total) {
+                                eject = true;
+                            } else {
+                                copy.eject = Some(Eject::Kept {
+                                    name: name.clone(),
+                                    reason: "not every photo was copied".to_owned(),
+                                });
+                            }
+                        }
+                        eprintln!(
+                            "library: copy {}: {} copied, {} already there, {} failed, {} sidecars",
+                            if copy.cancelled { "cancelled" } else { "done" },
+                            copy.copied,
+                            copy.existing,
+                            copy.failed.len(),
+                            copy.sidecars
+                        );
+                    }
                     self.importing.last_outcome = Some(Outcome {
                         import,
                         source: run.source,
@@ -1062,7 +1576,11 @@ impl LibraryController {
                         stopped: run.stopped || outcome != ScanOutcome::Completed,
                         elapsed: run.started.elapsed(),
                         message,
+                        copy,
                     });
+                    if eject {
+                        self.eject_after_import();
+                    }
                 }
                 self.recount_photos();
                 self.load_keywords(false);
@@ -1078,6 +1596,22 @@ impl LibraryController {
 
     /// The import bar's text and progress.
     fn import_status(&self) -> (String, f32) {
+        if let Some(run) = &self.importing.run
+            && let Some(copy) = &run.copy
+        {
+            let label = if run.stopped {
+                "Cancelling the import…".to_owned()
+            } else {
+                format!(
+                    "Importing {} of {} from {}…",
+                    group_digits((copy.processed + 1).min(run.total)),
+                    count_label(run.total, "photo"),
+                    folder_name(&run.source)
+                )
+            };
+            let written = copy.bytes.load(Ordering::Relaxed);
+            return (label, written as f32 / copy.total_bytes.max(1) as f32);
+        }
         if let Some(run) = &self.importing.run {
             let done = usize::try_from(run.progress.indexed).unwrap_or(usize::MAX);
             let label = if run.stopped {
@@ -1095,6 +1629,13 @@ impl LibraryController {
         let Some(outcome) = &self.importing.last_outcome else {
             return (String::new(), 0.0);
         };
+        if let Some(copy) = &outcome.copy {
+            let mut label = copy.label(&outcome.source, outcome.total);
+            if let Some(message) = &outcome.message {
+                label.push_str(&format!(" ({message})"));
+            }
+            return (label, 1.0);
+        }
         let added = usize::try_from(outcome.added).unwrap_or(usize::MAX);
         let mut label = if outcome.stopped {
             format!(
@@ -1197,6 +1738,7 @@ impl LibraryController {
         );
         let mut tiles = Vec::new();
         let mut wanted = Vec::new();
+        let mode = sheet.mode;
         for &index in &sheet.layout.order {
             let (x, y) = sheet.layout.cells[index];
             if y + CELL_HEIGHT < top {
@@ -1215,15 +1757,9 @@ impl LibraryController {
                 y,
                 name: entry.name().into(),
                 date: entry.captured.map(time_label).unwrap_or_default().into(),
-                checked: entry.checked && !entry.catalogued,
-                enabled: !entry.catalogued,
-                note: if entry.catalogued {
-                    "Already in catalog".into()
-                } else if entry.skipped_before {
-                    "Skipped before".into()
-                } else {
-                    Default::default()
-                },
+                checked: entry.is_checked(mode),
+                enabled: entry.enabled(mode),
+                note: entry.note(mode).into(),
                 has_image: entry.thumbnail.is_some(),
                 image: entry.thumbnail.clone().unwrap_or_default(),
             });
@@ -1263,6 +1799,18 @@ impl LibraryController {
         state.set_running(self.importing.run.is_some());
         state.set_status_label(label.into());
         state.set_status_progress(progress);
+        let offer = self
+            .importing
+            .offer
+            .as_ref()
+            .filter(|_| self.importing.run.is_none());
+        state.set_offer_visible(offer.is_some());
+        state.set_offer(
+            offer
+                .map(|card| format!("{} connected", card.name))
+                .unwrap_or_default()
+                .into(),
+        );
         let Some(sheet) = &self.importing.sheet else {
             state.set_open(false);
             return;
@@ -1293,15 +1841,41 @@ impl LibraryController {
         state.set_sources(ModelRc::new(VecModel::from(sources)));
         state.set_subfolders(sheet.subfolders);
         state.set_mode(sheet.mode.as_str().into());
-        state.set_copy_available(false);
+        state.set_copy_available(true);
         state.set_mode_note(
             match sheet.mode {
                 ImportMode::Add => {
                     "Add catalogues the photos where they are. Nothing is copied, moved or changed."
                 }
+                ImportMode::Copy => {
+                    "Copy verifies each copy before cataloguing it. The originals are not changed."
+                }
             }
             .into(),
         );
+        let settings = &self.importing.settings;
+        state.set_destination(tilde(&settings.destination).into());
+        state.set_organise(settings.organise.index());
+        state.set_organise_text(settings.organise_text().into());
+        state.set_rename(i32::from(settings.rename));
+        state.set_rename_text(settings.rename_template.clone().into());
+        state.set_example(self.import_example().unwrap_or_default().into());
+        state.set_copy_problem(
+            sheet
+                .problem
+                .clone()
+                .or_else(|| settings.naming().err())
+                .unwrap_or_default()
+                .into(),
+        );
+        state.set_card(
+            sheet
+                .card()
+                .map(|card| card.name.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        state.set_eject(sheet.eject);
         state.set_progress(
             if sheet.listing {
                 format!(
@@ -1316,11 +1890,15 @@ impl LibraryController {
         state.set_summary(import_summary(sheet).into());
         state.set_error(sheet.error.clone().unwrap_or_default().into());
         let checked = sheet.checked().count();
+        let verb = match sheet.mode {
+            ImportMode::Add => "Add",
+            ImportMode::Copy => "Copy",
+        };
         state.set_start_label(
             match checked {
-                0 => "Add Photos".to_owned(),
-                1 => "Add 1 Photo".to_owned(),
-                count => format!("Add {} Photos", group_digits(count)),
+                0 => format!("{verb} Photos"),
+                1 => format!("{verb} 1 Photo"),
+                count => format!("{verb} {} Photos", group_digits(count)),
             }
             .into(),
         );
@@ -1328,9 +1906,32 @@ impl LibraryController {
             !sheet.listing
                 && sheet.resolved.is_some()
                 && checked > 0
-                && self.importing.run.is_none(),
+                && self.importing.run.is_none()
+                && (sheet.mode == ImportMode::Add || settings.naming().is_ok()),
         );
         self.publish_import_tiles(app);
+    }
+
+    /// Where the first checked photo would be copied to, `~`-abbreviated
+    /// (Copy's Preview).
+    fn import_example(&self) -> Option<String> {
+        let sheet = self.importing.sheet.as_ref()?;
+        let settings = &self.importing.settings;
+        let naming = settings.naming().ok()?;
+        let root = sheet.resolved.as_deref().or(sheet.source.as_deref())?;
+        let entry = sheet
+            .layout
+            .order
+            .iter()
+            .map(|&index| &sheet.entries[index])
+            .find(|entry| entry.is_checked(sheet.mode))
+            .or_else(|| sheet.entries.first())?;
+        let facts = entry.facts().unwrap_or_default();
+        Some(tilde(&settings.destination.join(naming.relative(
+            root,
+            &entry.path,
+            &facts,
+        ))))
     }
 
     /// `ui.inspect`'s `library.import`.
@@ -1349,9 +1950,12 @@ impl LibraryController {
                         "name": entry.name(),
                         "path": entry.path.display().to_string(),
                         "bytes": entry.size,
-                        "checked": entry.checked && !entry.catalogued,
+                        "checked": entry.is_checked(sheet.mode),
                         "catalogued": entry.catalogued,
                         "skipped_before": entry.skipped_before,
+                        "twins": entry.twins.len(),
+                        "duplicate": entry.duplicate,
+                        "note": entry.note(sheet.mode),
                         "read": entry.read,
                         "thumbnail": entry.thumbnail.is_some(),
                         "time": entry.time().map(time_label),
@@ -1365,7 +1969,20 @@ impl LibraryController {
                 "resolved": sheet.resolved.as_ref().map(|path| path.display().to_string()),
                 "subfolders": sheet.subfolders,
                 "mode": sheet.mode.as_str(),
-                "copy_available": false,
+                "copy_available": true,
+                "mode_chosen": sheet.mode_chosen,
+                "card": sheet.card().map(|card| card.name.clone()),
+                "eject": sheet.eject,
+                "copy": {
+                    "destination": self.importing.settings.destination.display().to_string(),
+                    "organise": self.importing.settings.organise.as_str(),
+                    "organise_text": self.importing.settings.organise_text(),
+                    "rename": if self.importing.settings.rename { "template" } else { "original" },
+                    "rename_text": self.importing.settings.rename_template,
+                    "example": self.import_example(),
+                    "problem": sheet.problem.clone().or_else(|| self.importing.settings.naming().err()),
+                },
+                "duplicates": sheet.entries.iter().filter(|entry| entry.duplicate == Some(true)).count(),
                 "listing": sheet.listing,
                 "listed_ms": sheet.listed.map(|took| took.as_millis() as u64),
                 "error": sheet.error,
@@ -1401,6 +2018,7 @@ impl LibraryController {
                 "failed": run.progress.failed,
                 "stopped": run.stopped,
                 "elapsed_ms": run.started.elapsed().as_millis() as u64,
+                "copy": run.copy.as_ref().map(CopyRun::inspect),
             })
         });
         let outcome = self.importing.last_outcome.as_ref().map(|outcome| {
@@ -1413,6 +2031,7 @@ impl LibraryController {
                 "stopped": outcome.stopped,
                 "ms": outcome.elapsed.as_millis() as u64,
                 "message": outcome.message,
+                "copy": outcome.copy.as_ref().map(CopyRun::inspect),
             })
         });
         let previous = self.importing.last.as_ref().map(|last| {
@@ -1438,6 +2057,10 @@ impl LibraryController {
             },
             "last": outcome,
             "previous_import": previous,
+            "card_offer": self.importing.offer.as_ref().map(|card| json!({
+                "name": card.name,
+                "path": card.path.display().to_string(),
+            })),
         })
     }
 }
@@ -1504,13 +2127,42 @@ fn list_on_thread(
             .as_ref()
             .and_then(|catalog| catalog.import_excluded(&paths).ok())
             .unwrap_or_default();
+        let keys: Vec<(String, u64)> = found
+            .iter()
+            .map(|candidate| (folder_name(&candidate.path), candidate.identity.byte_size))
+            .collect();
+        let twins: HashMap<(String, u64), Vec<ImportTwin>> = catalog
+            .as_ref()
+            .and_then(|catalog| {
+                catalog
+                    .import_twins(&keys)
+                    .inspect_err(|error| {
+                        eprintln!("library: import cannot look for duplicates: {error}")
+                    })
+                    .ok()
+            })
+            .unwrap_or_default();
         let found: Vec<Listed> = found
             .into_iter()
-            .map(|candidate| Listed {
-                catalogued: catalogued.contains(&candidate.path),
-                skipped_before: excluded.contains(&candidate.path),
-                candidate,
+            .zip(keys)
+            .map(|(candidate, key)| {
+                let known = catalogued.contains(&candidate.path);
+                Listed {
+                    catalogued: known,
+                    skipped_before: excluded.contains(&candidate.path),
+                    // A photo's own catalogue entry is not a twin.
+                    twins: if known {
+                        Vec::new()
+                    } else {
+                        twins.get(&key).cloned().unwrap_or_default()
+                    },
+                    candidate,
+                }
             })
+            .collect();
+        let jobs_wanted: Vec<(PathBuf, bool)> = found
+            .iter()
+            .map(|listed| (listed.candidate.path.clone(), !listed.twins.is_empty()))
             .collect();
         // The entries first, so no preview arrives before its entry.
         send(Message::Listed {
@@ -1518,7 +2170,7 @@ fn list_on_thread(
             found,
             skipped,
         });
-        jobs.push(paths);
+        jobs.push(jobs_wanted);
     });
     let unlisted = if subfolders || cancel.load(Ordering::Acquire) {
         Vec::new()
@@ -1555,6 +2207,14 @@ fn import_summary(sheet: &Sheet) -> String {
         .iter()
         .filter(|entry| entry.catalogued)
         .count();
+    let imported = sheet
+        .entries
+        .iter()
+        .filter(|entry| entry.duplicate == Some(true))
+        .count();
+    if sheet.mode == ImportMode::Copy && imported > 0 {
+        parts.push(format!("{} already imported", group_digits(imported)));
+    }
     if catalogued > 0 {
         parts.push(format!(
             "{} already in the catalog",
@@ -1566,7 +2226,7 @@ fn import_summary(sheet: &Sheet) -> String {
         .iter()
         .filter(|entry| entry.skipped_before && !entry.catalogued)
         .count();
-    if before > 0 {
+    if sheet.mode == ImportMode::Add && before > 0 {
         parts.push(format!("{} left out before", group_digits(before)));
     }
     let skipped = skipped_label(&sheet.skipped);
@@ -1678,16 +2338,20 @@ mod tests {
     fn jobs_give_the_prioritised_ones_first_and_each_once() {
         let jobs = Jobs::default();
         let cancel = AtomicBool::new(false);
-        jobs.push((0..4).map(|index| PathBuf::from(format!("{index}.dng"))));
+        let index = |job: Option<(usize, PathBuf, bool)>| job.map(|(index, _, _)| index);
+        jobs.push((0..4).map(|index| (PathBuf::from(format!("{index}.dng")), false)));
+        // A possible duplicate is read first, fingerprint and all.
+        jobs.push([(PathBuf::from("4.dng"), true)]);
+        assert_eq!(jobs.take(&cancel), Some((4, PathBuf::from("4.dng"), true)));
         jobs.prioritize(vec![2, 3]);
-        assert_eq!(jobs.take(&cancel).map(|(index, _)| index), Some(2));
-        assert_eq!(jobs.take(&cancel).map(|(index, _)| index), Some(3));
-        assert_eq!(jobs.take(&cancel).map(|(index, _)| index), Some(0));
+        assert_eq!(index(jobs.take(&cancel)), Some(2));
+        assert_eq!(index(jobs.take(&cancel)), Some(3));
+        assert_eq!(index(jobs.take(&cancel)), Some(0));
         jobs.release(&[3]);
         jobs.prioritize(vec![3]);
-        assert_eq!(jobs.take(&cancel).map(|(index, _)| index), Some(3));
-        assert_eq!(jobs.take(&cancel).map(|(index, _)| index), Some(1));
+        assert_eq!(index(jobs.take(&cancel)), Some(3));
+        assert_eq!(index(jobs.take(&cancel)), Some(1));
         cancel.store(true, Ordering::Release);
-        assert_eq!(jobs.take(&cancel).map(|(index, _)| index), None);
+        assert_eq!(index(jobs.take(&cancel)), None);
     }
 }
