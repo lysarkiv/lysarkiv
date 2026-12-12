@@ -14,9 +14,20 @@
 //! caption, creator and copyright in one catalog transaction, and links
 //! each photo to its Lightroom image (id and UUID, keyword and collection
 //! paths with Lightroom's item ids). Virtual copies and unsupported formats
-//! are reported and skipped; develop settings are not imported, but
-//! [`develop_settings`] reads an image's through the Lightroom-field
-//! mapping that preset import uses (#175), for comparisons.
+//! are reported and skipped.
+//!
+//! Since #319 the import can also bring each photo's develop settings as a
+//! starting point ([`develop`]): [`Plan::scan_develop`] converts every
+//! matched image's newest `Adobe_imageDevelopSettings` row with the
+//! Lightroom-field mapping that preset import uses (#175), in its per-photo
+//! mode (crop and straighten, lens corrections on or off, custom white
+//! balance, linear and radial masks, spots), and [`Plan::report_with`] and
+//! [`Plan::apply_with`] take a [`DevelopPolicy`]: only photos not yet edited
+//! here, or overwrite. The develops are written in the import's transaction
+//! and undone with it, and each photo keeps a [`PhotoReport`] of what was
+//! carried and what was not (AI masks and AI Denoise never are, by the
+//! no-AI rule; brush masks not yet). [`measure_develop_delta_e`] then
+//! records the mean ΔE of this app's render against Lightroom's preview.
 //!
 //! Since #228 step 4 the import also brings Lightroom's keyword tree (the
 //! keywords applied in Lightroom with their parents, synonyms and export
@@ -36,6 +47,8 @@
 
 mod backfill;
 mod catalog;
+pub mod delta_e;
+pub mod develop;
 mod labels;
 mod plan;
 pub mod previews;
@@ -50,6 +63,11 @@ pub use backfill::{Backfill, BackfillReport, BackfillRun, BackfillSource, backfi
 pub use catalog::{
     Catalog, Collection, CollectionCounts, CollectionKind, ExportFlags, Image, Keyword, ReadError,
     Root, SmartRule, develop_settings, read_only_uri, smart_rules,
+};
+pub use delta_e::{DeltaE, measure_develop_delta_e};
+pub use develop::{
+    DevelopPolicy, DevelopReader, DevelopScan, DevelopSection, DevelopSummary, LightroomDevelop,
+    PhotoReport, sentence,
 };
 pub use labels::{LABEL_NAMES, color_label, color_name};
 pub use plan::{

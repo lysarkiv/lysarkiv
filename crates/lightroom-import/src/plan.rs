@@ -6,15 +6,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{
-    AssignedKeyword, CatalogError, CollectionRules, ColorLabel, Culling, Flag, ImportDecision,
-    ImportOutcome, ImportState, KeywordFlags, KeywordRef, Library, LightroomImage, LightroomImport,
-    LightroomPhoto, LightroomTree, LinkedPath, PhotoId, PhotoState, TreeCollection, TreeCounts,
-    TreeKeyword, VolumeId, name_key,
+    AssignedKeyword, CatalogError, CollectionRules, ColorLabel, Culling, DevelopImport, Flag,
+    ImportDecision, ImportOutcome, ImportState, KeywordFlags, KeywordRef, Library, LightroomImage,
+    LightroomImport, LightroomPhoto, LightroomTree, LinkedPath, PhotoId, PhotoState,
+    TreeCollection, TreeCounts, TreeKeyword, VolumeId, name_key,
 };
 use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
 use serde_json::json;
 
-use crate::catalog::{Catalog, CollectionCounts, CollectionKind, Image};
+use crate::catalog::{Catalog, CollectionCounts, CollectionKind, Image, ReadError};
+use crate::develop::{
+    DevelopPolicy, DevelopReader, DevelopScan, DevelopSection, DevelopSummary, PhotoReport,
+};
 use crate::labels::{color_label, color_name};
 use crate::previews::PreviewState;
 use crate::roots::{self, RootVolume};
@@ -349,6 +352,7 @@ pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> Impor
                 .map(|(index, _)| KeywordRef::Tree(*index))
                 .collect()
         }),
+        develop: None,
     }
 }
 
@@ -426,6 +430,9 @@ pub struct Plan {
     /// What placing the keywords and collections would do: without and
     /// with the unused keywords.
     pub placement: [TreeCounts; 2],
+    /// The importable images' develop settings, once scanned
+    /// ([`Self::scan_develop`]) for "Import develop settings" (#319).
+    pub develop: Option<DevelopScan>,
 }
 
 /// One field's line in the report.
@@ -525,6 +532,8 @@ pub struct Report {
     pub collections: CollectionCounts,
     pub previews: PreviewReport,
     pub tree: TreeReport,
+    /// When develop settings are imported (#319).
+    pub develop: Option<DevelopSection>,
 }
 
 /// The dry run's section on keywords and collections (#228 step 4).
@@ -641,6 +650,7 @@ impl Report {
                 "not_rendered": self.previews.not_rendered,
                 "file_missing": self.previews.file_missing,
             },
+            "develop": self.develop.as_ref().map(DevelopSection::summary_json),
         })
         .to_string()
     }
@@ -706,6 +716,7 @@ impl Plan {
             keyword_paths,
             keyword_used,
             placement: [TreeCounts::default(); 2],
+            develop: None,
         };
         for root in 0..plan.roots.len() {
             plan.match_root(root, library)?;
@@ -917,8 +928,31 @@ impl Plan {
     }
 
     /// The dry-run report under `policy`, without or with the unused
-    /// keywords.
+    /// keywords, without develop settings.
     pub fn report(&self, policy: Policy, unused_keywords: bool) -> Report {
+        self.report_with(policy, unused_keywords, None)
+    }
+
+    /// Every importable image's develop settings, read and converted: what
+    /// [`Self::report_with`] counts once [`Self::develop`] holds it. About
+    /// 0.1 ms an image, so run it off the UI thread.
+    pub fn scan_develop(&self) -> Result<DevelopScan, ReadError> {
+        let images: Vec<usize> = self
+            .roots
+            .iter()
+            .flat_map(|root| root.images.iter().copied())
+            .collect();
+        DevelopScan::read(&self.catalog, &images)
+    }
+
+    /// [`Self::report`], and with `develop` the section on importing
+    /// develop settings under that policy (#319).
+    pub fn report_with(
+        &self,
+        policy: Policy,
+        unused_keywords: bool,
+        develop: Option<DevelopPolicy>,
+    ) -> Report {
         let mut fields: Vec<FieldReport> = Field::ALL
             .into_iter()
             .map(|field| FieldReport {
@@ -1084,6 +1118,21 @@ impl Plan {
             collections: self.catalog.collections.clone(),
             previews,
             tree: self.tree_report(unused_keywords, quick_photos, matched_memberships),
+            develop: develop.map(|policy| {
+                DevelopSection::of(
+                    policy,
+                    self.develop.as_ref(),
+                    self.matches().map(|found| {
+                        (
+                            found.image,
+                            found
+                                .current
+                                .as_ref()
+                                .is_some_and(|(_, state)| state.developed),
+                        )
+                    }),
+                )
+            }),
         }
     }
 
@@ -1171,7 +1220,25 @@ impl Plan {
         unused_keywords: bool,
         library: &mut Library,
     ) -> Result<Applied, CatalogError> {
-        let report = self.report(policy, unused_keywords);
+        self.apply_with(policy, unused_keywords, None, library)
+    }
+
+    /// [`Self::apply`], and with `develop` each photo's Lightroom develop
+    /// settings as its starting point under that policy, one develop
+    /// history step each in the same transaction, with its report (#319).
+    /// The settings are read again here, so [`Self::scan_develop`] is only
+    /// needed for the dry run's counts.
+    pub fn apply_with(
+        &self,
+        policy: Policy,
+        unused_keywords: bool,
+        develop: Option<DevelopPolicy>,
+        library: &mut Library,
+    ) -> Result<Applied, CatalogError> {
+        let report = self.report_with(policy, unused_keywords, develop);
+        // A catalog whose settings cannot be read brings none; the dry run
+        // said so.
+        let reader = develop.and_then(|_| DevelopReader::open(&self.catalog.path).ok());
         let (tree, keyword_index, collection_index) = self.lightroom_tree(unused_keywords);
         let remaps: Vec<(String, String)> = self
             .roots
@@ -1251,10 +1318,65 @@ impl Plan {
                     KeywordRef::Existing(_) => true,
                 });
             }
+            if let (Some(develop), Some(reader)) = (develop, &reader)
+                && develop.takes(current.developed)
+            {
+                let found = matches[index];
+                decision.develop = develop_import(
+                    reader,
+                    self.catalog.images[found.image].id,
+                    &found.path,
+                    current,
+                );
+            }
             decision
         })?;
         Ok(Applied { report, outcome })
     }
+}
+
+/// A photo's Lightroom develop settings to import, with their report;
+/// `None` when it has none to bring.
+fn develop_import(
+    reader: &DevelopReader,
+    image_id: i64,
+    path: &Path,
+    current: &PhotoState,
+) -> Option<DevelopImport> {
+    let develop = reader.get(image_id).ok()??;
+    let exif = current.orientation.or_else(|| {
+        // Lightroom's orientation includes the file's: read the file's own
+        // only when it could differ, and when the file is here.
+        (develop.orientation != 1)
+            .then(|| file_orientation(path))
+            .flatten()
+    });
+    let conversion = develop.convert(exif).ok()?;
+    let adjustments = conversion
+        .preset
+        .apply_to(&develop_settings::Adjustments::default());
+    let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
+    if !summary.edited {
+        return None;
+    }
+    let report_json = PhotoReport::of(&develop, &conversion, &summary).to_json();
+    Some(DevelopImport {
+        adjustments,
+        report_json,
+    })
+}
+
+/// The EXIF orientation of the original at `path`, when it can be read.
+fn file_orientation(path: &Path) -> Option<u8> {
+    let inspection = raw_loader::RawDecoder
+        .inspect(
+            path,
+            raw_loader::InspectOptions {
+                embedded_preview: false,
+            },
+        )
+        .ok()?;
+    u8::try_from(inspection.capture.orientation.exif_value()).ok()
 }
 
 fn absolute(path: &Path) -> PathBuf {

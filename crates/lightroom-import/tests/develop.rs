@@ -1,0 +1,339 @@
+//! "Import develop settings" (#319) on the synthetic catalog: the dry run's
+//! counts, the policy for photos edited here, what is carried and what is
+//! never carried, the per-photo report and the one undo step.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use catalog_sqlite::{
+    DEVELOP_IMPORT_LABEL, EditCatalog, FileIdentity, Library, PhotoId, ScanOutcome, SourceFile,
+};
+use develop_settings::{Adjustments, MaskShape, WhiteBalanceMode};
+use lightroom_import::{
+    Catalog, DevelopPolicy, DevelopSection, PhotoReport, Plan, Policy, synthetic,
+};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "lightroom develop {name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("workspace");
+        Self(fs::canonicalize(&path).expect("canonical"))
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.0.join("pwl.sqlite3")
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const AI_MASKS: &str = "AI masks (never carried: no AI)";
+const NOISE: &str = "Noise reduction (not in PWL yet)";
+
+/// The synthetic catalog, and this catalog with its harbour and beach
+/// photos; the harbour photo edited here when `edit_harbour`.
+fn setup(name: &str, edit_harbour: bool) -> (Workspace, synthetic::Fixture, Library, [PhotoId; 2]) {
+    let workspace = Workspace::new(name);
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = Library::open(&workspace.catalog()).expect("library");
+    let root = library.open_root(&fixture.root).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = ["2024/harbour.raf", "2024/beach.raf"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| SourceFile {
+            path: fixture.root.join(name),
+            identity: FileIdentity {
+                byte_size: 18,
+                modified_ns: index as i64,
+                change_token: format!("t{index}"),
+            },
+        })
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|registered| registered.photo.id)
+        .collect();
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    if edit_harbour {
+        let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+        let mut document = edits.load(&ids[0]).expect("load");
+        let mut mine = document.committed().adjustments.clone();
+        mine.light.exposure_ev = 0.7;
+        assert!(document.apply_adjustments(mine, "Exposure"));
+        edits.save(&ids[0], &document).expect("save");
+    }
+    let ids = [ids[0].clone(), ids[1].clone()];
+    (workspace, fixture, library, ids)
+}
+
+fn adjustments(workspace: &Workspace, photo: &PhotoId) -> Adjustments {
+    EditCatalog::open(&workspace.catalog())
+        .expect("edits")
+        .load(photo)
+        .expect("load")
+        .committed()
+        .adjustments
+        .clone()
+}
+
+fn scanned_plan(fixture: &synthetic::Fixture, library: &Library) -> Plan {
+    let mut plan =
+        Plan::new(Catalog::read(&fixture.catalog).expect("read"), library).expect("plan");
+    plan.develop = Some(plan.scan_develop().expect("scan"));
+    plan
+}
+
+fn section(plan: &Plan, policy: DevelopPolicy) -> DevelopSection {
+    plan.report_with(Policy::FillEmpty, false, Some(policy))
+        .develop
+        .expect("develop section")
+}
+
+#[test]
+fn the_dry_run_counts_what_each_policy_brings() {
+    let (_workspace, fixture, library, _) = setup("dry", true);
+    let mut plan =
+        Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    assert_eq!(plan.report(Policy::FillEmpty, false).develop, None);
+    let unscanned = section(&plan, DevelopPolicy::Unedited);
+    assert!(!unscanned.scanned);
+    assert_eq!(unscanned.will_import, 0);
+
+    plan.develop = Some(plan.scan_develop().expect("scan"));
+    let scan = plan.develop.as_ref().expect("scan");
+    // Harbour, beach and forest; the virtual copy and the missing,
+    // moved and unsupported ones are not importable.
+    assert_eq!(scan.images.len(), 3);
+
+    let unedited = section(&plan, DevelopPolicy::Unedited);
+    assert!(unedited.scanned);
+    assert_eq!(unedited.with_settings, 2, "harbour and beach");
+    assert_eq!(unedited.at_defaults, 1, "forest");
+    assert_eq!(unedited.kept_edited, 1, "harbour is edited here");
+    assert_eq!(unedited.will_import, 1);
+    assert_eq!(unedited.not_carried, [(AI_MASKS.to_owned(), 1)]);
+    assert_eq!((unedited.crops, unedited.masks, unedited.spots), (0, 0, 0));
+
+    let overwrite = section(&plan, DevelopPolicy::Overwrite);
+    assert_eq!(overwrite.kept_edited, 0);
+    assert_eq!(overwrite.overwritten, 1);
+    assert_eq!(overwrite.will_import, 2);
+    assert_eq!(overwrite.crops, 1);
+    assert_eq!((overwrite.with_masks, overwrite.masks), (1, 1));
+    assert_eq!((overwrite.with_spots, overwrite.spots), (1, 2));
+    assert_eq!(
+        overwrite.not_carried,
+        [(AI_MASKS.to_owned(), 1), (NOISE.to_owned(), 1)]
+    );
+}
+
+#[test]
+fn unedited_photos_take_lightroom_s_settings_and_edited_ones_keep_theirs() {
+    let (workspace, fixture, mut library, [harbour, beach]) = setup("unedited", true);
+    let plan = scanned_plan(&fixture, &library);
+    let applied = plan
+        .apply_with(
+            Policy::FillEmpty,
+            false,
+            Some(DevelopPolicy::Unedited),
+            &mut library,
+        )
+        .expect("apply");
+    let [member] = applied.outcome.develop.as_slice() else {
+        panic!("one develop step: {:?}", applied.outcome.develop);
+    };
+    assert_eq!(member.photo, beach);
+    assert_eq!(adjustments(&workspace, &harbour).light.exposure_ev, 0.7);
+    assert!(
+        library
+            .lightroom_develop_report(&harbour)
+            .expect("report")
+            .is_none()
+    );
+
+    let beach_now = adjustments(&workspace, &beach);
+    assert!((beach_now.light.exposure_ev + 0.2).abs() < 1e-6);
+    assert!(beach_now.masks.is_empty(), "the AI mask is never carried");
+    let stored = library
+        .lightroom_develop_report(&beach)
+        .expect("report")
+        .expect("stored");
+    assert_eq!(stored.import, applied.outcome.import);
+    assert_eq!(stored.delta_e, None);
+    let report = PhotoReport::parse(&stored.report_json).expect("parse");
+    assert_eq!(report.lightroom_image, 2);
+    assert_eq!(report.not_carried, [AI_MASKS]);
+    assert!(report.rows.iter().any(|(field, value, outcome, _)| {
+        field.starts_with("MaskGroupBasedCorrections 1")
+            && value.contains("Subject")
+            && outcome == "skipped"
+    }));
+
+    let summary: serde_json::Value = serde_json::from_str(
+        &library.lightroom_imports().expect("imports")[0]
+            .import
+            .summary_json,
+    )
+    .expect("summary");
+    assert_eq!(summary["develop"]["policy"], "unedited");
+    assert_eq!(summary["develop"]["imported"], 1);
+    assert_eq!(summary["develop"]["kept_edited"], 1);
+}
+
+#[test]
+fn overwrite_carries_the_crop_masks_and_spots_in_one_undo_step() {
+    let (workspace, fixture, mut library, [harbour, beach]) = setup("overwrite", true);
+    let plan = scanned_plan(&fixture, &library);
+    let applied = plan
+        .apply_with(
+            Policy::FillEmpty,
+            false,
+            Some(DevelopPolicy::Overwrite),
+            &mut library,
+        )
+        .expect("apply");
+    assert_eq!(applied.outcome.develop.len(), 2);
+
+    let carried = adjustments(&workspace, &harbour);
+    let crop = carried.geometry.crop.expect("crop");
+    assert!(
+        (crop.x - 0.05).abs() < 1e-4 && (crop.width - 0.9).abs() < 1e-4,
+        "{crop:?}"
+    );
+    assert!(
+        (crop.y - 0.1).abs() < 1e-4 && (crop.height - 0.8).abs() < 1e-4,
+        "{crop:?}"
+    );
+    assert!(!carried.geometry.profile_corrections);
+    assert_eq!(carried.white_balance.mode, WhiteBalanceMode::Custom);
+    assert!((carried.light.exposure_ev - 0.35).abs() < 1e-6);
+    let [mask] = carried.masks.as_slice() else {
+        panic!("one mask: {:?}", carried.masks);
+    };
+    assert_eq!(mask.name, "Glow");
+    assert!(matches!(mask.shape, MaskShape::Radial { .. }));
+    assert_eq!(carried.spots.len(), 2);
+    let report = PhotoReport::parse(
+        &library
+            .lightroom_develop_report(&harbour)
+            .expect("report")
+            .expect("stored")
+            .report_json,
+    )
+    .expect("parse");
+    assert_eq!(
+        report.carried,
+        [
+            "crop",
+            "lens corrections off",
+            "white balance",
+            "1 mask",
+            "2 spots",
+            "2 other settings"
+        ]
+    );
+    assert_eq!(report.not_carried, [NOISE]);
+    let history: Vec<String> = EditCatalog::open(&workspace.catalog())
+        .expect("edits")
+        .load(&harbour)
+        .expect("load")
+        .history()
+        .entries()
+        .map(|entry| entry.label.clone())
+        .collect();
+    assert_eq!(history, ["Exposure", DEVELOP_IMPORT_LABEL]);
+
+    // Undo restores both photos' own settings and drops the reports.
+    let before: Vec<_> = applied
+        .outcome
+        .changes
+        .iter()
+        .map(|change| (change.id.clone(), change.before.clone()))
+        .collect();
+    library
+        .restore_lightroom_import(
+            applied.outcome.import,
+            true,
+            &before,
+            &applied.outcome.tree,
+            &applied.outcome.develop,
+        )
+        .expect("undo");
+    assert_eq!(adjustments(&workspace, &harbour).light.exposure_ev, 0.7);
+    assert!(adjustments(&workspace, &harbour).masks.is_empty());
+    assert_eq!(adjustments(&workspace, &beach), Adjustments::default());
+    assert!(
+        library
+            .lightroom_develop_report(&harbour)
+            .expect("report")
+            .is_none()
+    );
+
+    // Redo brings them back.
+    let after: Vec<_> = applied
+        .outcome
+        .changes
+        .iter()
+        .map(|change| (change.id.clone(), change.after.clone()))
+        .collect();
+    library
+        .restore_lightroom_import(
+            applied.outcome.import,
+            false,
+            &after,
+            &applied.outcome.tree,
+            &applied.outcome.develop,
+        )
+        .expect("redo");
+    assert_eq!(adjustments(&workspace, &harbour), carried);
+    assert!(
+        library
+            .lightroom_develop_report(&harbour)
+            .expect("report")
+            .is_some()
+    );
+}
+
+#[test]
+fn without_the_option_no_develop_settings_are_imported() {
+    let (workspace, fixture, mut library, [harbour, beach]) = setup("off", false);
+    let plan = scanned_plan(&fixture, &library);
+    let applied = plan
+        .apply(Policy::FillEmpty, false, &mut library)
+        .expect("apply");
+    assert!(applied.outcome.develop.is_empty());
+    for photo in [&harbour, &beach] {
+        assert_eq!(adjustments(&workspace, photo), Adjustments::default());
+        assert!(
+            library
+                .lightroom_develop_report(photo)
+                .expect("report")
+                .is_none()
+        );
+    }
+    let summary: serde_json::Value = serde_json::from_str(
+        &library.lightroom_imports().expect("imports")[0]
+            .import
+            .summary_json,
+    )
+    .expect("summary");
+    assert!(summary["develop"].is_null());
+}

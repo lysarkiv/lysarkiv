@@ -32,7 +32,9 @@ CREATE TABLE Adobe_variablesTable (id_local INTEGER PRIMARY KEY, id_global UNIQU
 CREATE TABLE AgLibraryRootFolder (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, absolutePath UNIQUE NOT NULL DEFAULT '', name NOT NULL DEFAULT '', relativePathFromCatalog);
 CREATE TABLE AgLibraryFolder (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, parentId INTEGER, pathFromRoot NOT NULL DEFAULT '', rootFolder INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE AgLibraryFile (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, baseName NOT NULL DEFAULT '', extension NOT NULL DEFAULT '', folder INTEGER NOT NULL DEFAULT 0, originalFilename NOT NULL DEFAULT '');
-CREATE TABLE Adobe_images (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, colorLabels NOT NULL DEFAULT '', copyName, masterImage INTEGER, pick NOT NULL DEFAULT 0, rating, rootFile INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE Adobe_images (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, colorLabels NOT NULL DEFAULT '', copyName, masterImage INTEGER, orientation, pick NOT NULL DEFAULT 0, rating, rootFile INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE Adobe_imageDevelopSettings (id_local INTEGER PRIMARY KEY, fileHeight, fileWidth, hasDevelopAdjustmentsEx, image INTEGER, processVersion, text);
+CREATE INDEX index_Adobe_imageDevelopSettings_image ON Adobe_imageDevelopSettings(image);
 CREATE TABLE AgLibraryKeyword (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, includeOnExport INTEGER NOT NULL DEFAULT 1, includeParents INTEGER NOT NULL DEFAULT 1, includeSynonyms INTEGER NOT NULL DEFAULT 1, lc_name, name, parent INTEGER);
 CREATE TABLE AgLibraryKeywordSynonym (id_local INTEGER PRIMARY KEY, keyword INTEGER NOT NULL DEFAULT 0, lc_name, name);
 CREATE TABLE AgLibraryKeywordImage (id_local INTEGER PRIMARY KEY, image INTEGER NOT NULL DEFAULT 0, tag INTEGER NOT NULL DEFAULT 0);
@@ -66,6 +68,13 @@ fn titled_packet(title: &str) -> String {
 /// | 5 `2024/scan.jpg` | on disk | unsupported format, 1★, keyword `A|B` |
 /// | 6 virtual copy of 1 | — | Purple |
 /// | 7 `2023/old.raf` | moved root | picked, 2★, Blue, title (plain-text XMP), caption |
+///
+/// Develop settings (#319, see [`HARBOUR_DEVELOP`] and [`BEACH_DEVELOP`]):
+/// image 1 has a custom white balance, exposure, a crop, a radial mask,
+/// two spots, lens corrections off and noise reduction; image 2 (turned
+/// `BC` in Lightroom) an exposure and an AI Subject mask, never carried;
+/// image 3 Lightroom's defaults only (`hasDevelopAdjustmentsEx` −1, nothing
+/// to bring); image 6, the virtual copy, its own crop (skipped with it).
 ///
 /// The keyword tree also has the unused `Unused` and `Places › Spare`;
 /// `Copenhagen` has the synonym `København` and `Holiday` is not exported.
@@ -191,6 +200,23 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
         "INSERT INTO Adobe_AdditionalMetadata (id_local, id_global, image, xmp) VALUES (72, 'X72', 2, ?1)",
         [crate::xmp::blob(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>")],
     )?;
+    connection.execute("UPDATE Adobe_images SET orientation = 'AB'", [])?;
+    connection.execute(
+        "UPDATE Adobe_images SET orientation = 'BC' WHERE id_local = 2",
+        [],
+    )?;
+    for (image, adjusted, text) in [
+        (1, 1.0, HARBOUR_DEVELOP),
+        (2, 1.0, BEACH_DEVELOP),
+        (3, -1.0, DEFAULT_DEVELOP),
+        (
+            6,
+            1.0,
+            "s = { ProcessVersion = \"11.0\", HasCrop = true, CropLeft = 0.2, CropTop = 0.2, CropRight = 0.8, CropBottom = 0.8 }",
+        ),
+    ] {
+        insert_develop(&connection, image, text, adjusted, Some((6000, 4000)))?;
+    }
     drop(connection);
     let mut previews = vec![
         SyntheticPreview::new(1, ExifOrientation::Normal, "AdobeRGB", 640, 427),
@@ -207,6 +233,139 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
         moved,
         moved_root,
     })
+}
+
+/// Image 1's develop settings in [`create`]: a custom white balance, an
+/// exposure, a crop, a radial mask (brighter inside), two heal spots,
+/// lens profile corrections off and luminance noise reduction (#321, not
+/// carried yet).
+pub const HARBOUR_DEVELOP: &str = "s = {
+	ProcessVersion = \"11.0\",
+	WhiteBalance = \"Custom\",
+	Temperature = 6100,
+	Tint = 8,
+	Exposure2012 = 0.35,
+	Contrast2012 = 12,
+	HasCrop = true,
+	CropLeft = 0.05,
+	CropTop = 0.1,
+	CropRight = 0.95,
+	CropBottom = 0.9,
+	CropAngle = 0,
+	LensProfileEnable = 0,
+	LuminanceSmoothing = 20,
+	CircularGradientBasedCorrections = {
+		{
+			What = \"Correction\",
+			CorrectionName = \"Glow\",
+			CorrectionAmount = 1,
+			CorrectionActive = true,
+			LocalExposure2012 = 0.25,
+			CorrectionMasks = {
+				{
+					What = \"Mask/CircularGradient\",
+					Left = 0.3,
+					Right = 0.7,
+					Top = 0.3,
+					Bottom = 0.7,
+					Angle = 0,
+					Feather = 50,
+					Flipped = true,
+				},
+			},
+		},
+	},
+	RetouchInfo = {
+		\"centerX = 0.25, centerY = 0.5, radius = 0.02, sourceState = sourceSetExplicitly, sourceX = 0.3, sourceY = 0.55, spotType = heal\",
+		\"centerX = 0.75, centerY = 0.4, radius = 0.015, sourceState = sourceSetExplicitly, sourceX = 0.7, sourceY = 0.45, spotType = heal\",
+	},
+}
+";
+
+/// Image 2's develop settings in [`create`]: an exposure, and an AI
+/// Subject mask, which is never carried (no AI).
+pub const BEACH_DEVELOP: &str = "s = {
+	ProcessVersion = \"15.4\",
+	Exposure2012 = -0.2,
+	MaskGroupBasedCorrections = {
+		{
+			What = \"Correction\",
+			CorrectionName = \"Subject\",
+			CorrectionAmount = 1,
+			CorrectionActive = true,
+			LocalExposure2012 = 0.4,
+			CorrectionMasks = {
+				{
+					What = \"Mask/Image\",
+					MaskSubType = 1,
+					MaskName = \"Subject 1\",
+				},
+			},
+		},
+	},
+}
+";
+
+/// Lightroom's defaults: nothing to bring.
+const DEFAULT_DEVELOP: &str = "s = {
+	ProcessVersion = \"11.0\",
+	Exposure2012 = 0,
+	Sharpness = 40,
+	ColorNoiseReduction = 25,
+	WhiteBalance = \"As Shot\",
+}
+";
+
+/// Adds develop settings for `image` (an `Adobe_images.id_local`) to the
+/// synthetic catalog at `catalog`, as [`create`] and [`links_only`]
+/// catalogs hold them: `adjusted` is `hasDevelopAdjustmentsEx` and
+/// `stored` the stored frame in pixels.
+pub fn add_develop(
+    catalog: &Path,
+    image: i64,
+    text: &str,
+    adjusted: bool,
+    stored: Option<(u32, u32)>,
+) -> rusqlite::Result<()> {
+    let connection = Connection::open(catalog)?;
+    insert_develop(
+        &connection,
+        image,
+        text,
+        if adjusted { 1.0 } else { 0.0 },
+        stored,
+    )
+}
+
+/// Sets Lightroom's orientation of `image` in the synthetic catalog at
+/// `catalog` (two letters, as [`crate::previews::orientation_code`]).
+pub fn set_orientation(catalog: &Path, image: i64, code: &str) -> rusqlite::Result<()> {
+    Connection::open(catalog)?.execute(
+        "UPDATE Adobe_images SET orientation = ?1 WHERE id_local = ?2",
+        params![code, image],
+    )?;
+    Ok(())
+}
+
+fn insert_develop(
+    connection: &Connection,
+    image: i64,
+    text: &str,
+    adjusted: f64,
+    stored: Option<(u32, u32)>,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO Adobe_imageDevelopSettings (fileWidth, fileHeight, hasDevelopAdjustmentsEx, image, processVersion, text)
+         VALUES (?1, ?2, ?3, ?4, '11.0', ?5)",
+        params![
+            stored.map(|(width, _)| width),
+            stored.map(|(_, height)| height),
+            adjusted,
+            image,
+            text
+        ],
+    )?;
+    Ok(())
 }
 
 /// How [`write_previews`] stores a preview's levels (see
