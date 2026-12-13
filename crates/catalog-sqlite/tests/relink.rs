@@ -806,6 +806,73 @@ fn opening_the_folder_again_keeps_removed_photos_out() {
     assert!(undone.contains(&ids[1]));
 }
 
+/// A library v13 catalog migrates through v14 (#326's `lightroom_develop`)
+/// to v15, its import exclusions keeping the `import` origin.
+#[test]
+fn a_library_v13_catalog_migrates_through_v14_to_v15() {
+    let workspace = Workspace::new("v13");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let all = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let root = library.open_root(&folder).expect("root");
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(
+            scan_id,
+            &catalog_sqlite::ImportChoice {
+                folder: folder.clone(),
+                unchecked: vec![all[1].path.clone()],
+                ..Default::default()
+            },
+        )
+        .expect("left out");
+    let ids = scan(&mut library, &folder, &all, 1);
+    assert_eq!(ids.len(), 1);
+    drop(library);
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    raw.execute_batch(
+        "DROP INDEX lightroom_develop_import;
+         DROP TABLE lightroom_develop;
+         ALTER TABLE import_excluded DROP COLUMN origin;
+         UPDATE catalog_components SET version = 13 WHERE component = 'library';",
+    )
+    .expect("downgrade to v13");
+    drop(raw);
+
+    let mut library = workspace.library();
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    let backups = catalog_sqlite::catalog_backups(&workspace.catalog()).expect("backups");
+    assert!(
+        backups
+            .iter()
+            .any(|backup| backup.to_str().unwrap().ends_with("-before-library-v14")),
+        "{backups:?}"
+    );
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    let develop: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'lightroom_develop'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("lightroom_develop");
+    assert_eq!(develop, 1);
+    let origins: Vec<String> = raw
+        .prepare("SELECT origin FROM import_excluded")
+        .expect("origins")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(origins, ["import"]);
+    drop(raw);
+    // Still an import's exclusion: b.raf stays out of a scan.
+    assert_eq!(scan(&mut library, &folder, &all, 1), ids);
+}
+
 /// Import checking a removed photo's file lets it in again.
 #[test]
 fn import_checking_a_removed_photo_lets_it_in() {

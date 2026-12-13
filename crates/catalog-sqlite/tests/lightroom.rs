@@ -996,6 +996,28 @@ fn develop_settings_import_as_one_step_with_their_report() {
         Some(3.25)
     );
 
+    // Removing the photo from the catalog takes its report with it, and
+    // undoing the removal brings it back (#316).
+    let removed = library
+        .remove_photos_keeping_files_out(std::slice::from_ref(&fresh_id), &[])
+        .expect("remove");
+    assert!(
+        library
+            .lightroom_develop_report(&fresh_id)
+            .expect("report")
+            .is_none()
+    );
+    let restored = library.restore_removed(&removed).expect("undo the removal");
+    assert!(restored.conflicts.is_empty());
+    assert_eq!(
+        library
+            .lightroom_develop_report(&fresh_id)
+            .expect("report")
+            .expect("report back")
+            .delta_e,
+        Some(3.25)
+    );
+
     // Overwriting an edited photo is one more step of its history.
     let outcome = library
         .import_lightroom(
