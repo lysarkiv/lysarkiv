@@ -413,6 +413,16 @@ pub fn framing(framing: &Framing) -> Value {
     })
 }
 
+fn extend(report: &mut Value, fields: Value) {
+    let Value::Object(fields) = fields else {
+        unreachable!("an inspection area contributes an object");
+    };
+    report
+        .as_object_mut()
+        .expect("inspection object")
+        .extend(fields);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,14 +631,4 @@ mod tests {
             json!({ "flag": "none", "rating": 0, "label": null })
         );
     }
-}
-
-fn extend(report: &mut Value, fields: Value) {
-    let Value::Object(fields) = fields else {
-        unreachable!("an inspection area contributes an object");
-    };
-    report
-        .as_object_mut()
-        .expect("inspection object")
-        .extend(fields);
 }
