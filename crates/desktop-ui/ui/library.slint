@@ -728,7 +728,12 @@ export component LibraryView inherits Rectangle {
                             }
                         }
                     }
-                    if root.info-shown: Rectangle { width: Metrics.panel-width; }
+                    // Reserve Info's width behind other views without keeping
+                    // its hidden rows alive as the current photo changes.
+                    if root.info-shown: Rectangle {
+                        width: Metrics.panel-width;
+                        if LibraryState.active && !SurveyState.active: InfoPanel { height: parent.height; }
+                    }
                 }
             }
         }
@@ -743,10 +748,10 @@ export component LibraryView inherits Rectangle {
             }
 
             // Info stays open in Survey, with no filter bar above it.
-            if LibraryState.active && root.info-shown: InfoPanel {
-                x: parent.width - self.width;
-                y: root.filter-shown && !SurveyState.active ? Metrics.bar-height : 0px;
-                height: parent.height - self.y;
+            if SurveyState.active && root.info-shown: InfoPanel {
+                x: parent.width - Metrics.panel-width;
+                width: Metrics.panel-width;
+                height: parent.height;
             }
             removed(index) => {
                 keys.focus();
