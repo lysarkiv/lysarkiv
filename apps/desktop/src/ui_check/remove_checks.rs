@@ -9,7 +9,9 @@
 //! Photos removed from the catalog stay out when their folder is
 //! synchronised; a file put back by hand (as Finder's Put Back does) still
 //! lets the undo restore its photo; and with many files the moves run on
-//! the worker thread, with progress in the status line. The file handling
+//! the worker thread, with progress in the status line: a flag set while
+//! they move is undone before them, and the Loupe moves off a photo going
+//! to the Trash. The file handling
 //! itself is checked in `library-index` (`trash.rs`).
 
 use std::cell::RefCell;
@@ -219,6 +221,16 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
                 .is_some_and(Vec::is_empty)
     });
     assert_eq!(names(&library), ["d.pef"]);
+    // Nor does opening the folder again, which lets in only what an
+    // import left out.
+    run("library.open_folder", json!({ "path": shoot })).expect("open the shoot again");
+    wait_until(&mut ui, &library, "the scan", |library| {
+        library.is_idle()
+            && library.inspect_folders()["scans"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert_eq!(names(&library), ["d.pef"]);
 
     // One undo puts all three back, culling and all; redo removes them.
     run("library.undo", json!({})).expect("undo");
@@ -419,14 +431,60 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     assert_eq!(status(), "Undid Move to Trash (1 Photo)");
     assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
     assert!(shoot.join("b.pef").exists() && shoot.join("b.pef.xmp").exists());
+    // A flag set while the redo's files move is recorded after it: undo
+    // takes the flag back, then the redo.
     run("library.redo", json!({})).expect("redo on the worker thread");
+    assert!(library.borrow().trash_busy());
+    select(&library, &["d.pef"]);
+    run("cull.flag", json!({ "flag": "pick" })).expect("pick while moving");
     wait_until(&mut ui, &library, "the redo", |library| {
         !library.trash_busy()
     });
     assert_eq!(status(), "Redid Move to Trash (1 Photo)");
     assert_eq!(names(&library), ["c.pef", "d.pef"]);
-    run("library.undo", json!({})).expect("undo once more");
+    run("library.undo", json!({})).expect("undo the pick");
+    ui.render();
+    assert!(!library.borrow().trash_busy(), "{}", status());
+    assert_eq!(
+        catalog
+            .photo(&ids[3])
+            .expect("read")
+            .expect("d")
+            .culling
+            .flag,
+        Flag::Unflagged
+    );
+    run("library.undo", json!({})).expect("undo the redo");
+    assert!(library.borrow().trash_busy(), "{}", status());
     wait_until(&mut ui, &library, "the last move back", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(status(), "Undid Move to Trash (1 Photo)");
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+
+    // Remove Photo… in the Loupe moves it on to the next photo as soon as
+    // the files start moving; the photo moving cannot be opened.
+    select(&library, &["b.pef"]);
+    run("view.loupe", Value::Null).expect("the Loupe");
+    ui.render();
+    assert!(crate::loupe::active(&app));
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    run("library.photos.remove", json!({ "mode": "trash" })).expect("trash the Loupe's photo");
+    assert!(library.borrow().trash_busy());
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    assert!(crate::loupe::active(&app));
+    assert!(library.borrow().trash_blocker(&ids[1]).is_some());
+    let sequence = library.borrow().sequence();
+    let b = sequence.position(&ids[1]).expect("b is in the grid");
+    assert!(!sequence.entries()[b].developable);
+    wait_until(&mut ui, &library, "the Loupe's move", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    run("view.grid", Value::Null).expect("the grid");
+    run("library.undo", json!({})).expect("undo the Loupe's removal");
+    wait_until(&mut ui, &library, "its move back", |library| {
         !library.trash_busy()
     });
     assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);

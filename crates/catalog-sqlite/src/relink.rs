@@ -244,8 +244,8 @@ struct LeftOut {
     photo: PhotoId,
     volume: i64,
     relative: String,
-    /// `(subtree, excluded, recorded_unix_ms)`.
-    before: Option<(bool, bool, i64)>,
+    /// `(subtree, excluded, recorded_unix_ms, origin)`.
+    before: Option<(bool, bool, i64, String)>,
 }
 
 /// What [`Library::restore_removed`] put back.
@@ -1288,8 +1288,9 @@ impl Library {
     /// As [`Self::remove_photos`], for Remove from Catalog: the files of
     /// the photos outside `roots` stay where they are, so each is excluded
     /// from later scans (an exclusion row of its own, as an Add import
-    /// leaves an unchecked photo), until its folder is added again or the
-    /// removal is undone (#316).
+    /// leaves an unchecked photo, but marked as a removal's), until the
+    /// removal is undone or Import checks it (#316). Adding or opening its
+    /// folder again does not let it in.
     pub fn remove_photos_keeping_files_out(
         &mut self,
         ids: &[PhotoId],
@@ -1372,6 +1373,8 @@ impl Library {
                         quoted(&upper)
                     )
                 };
+                // Removed photos' files stay out (their rows stay).
+                let within = format!("{within} AND origin = 'import'");
                 snapshot
                     .tables
                     .push(read_rows(&transaction, "import_excluded", &within, &[])?);
@@ -1392,16 +1395,16 @@ impl Library {
             }
             let before = transaction
                 .query_row(
-                    "SELECT subtree, excluded, recorded_unix_ms FROM import_excluded
+                    "SELECT subtree, excluded, recorded_unix_ms, origin FROM import_excluded
                      WHERE volume_id = ?1 AND relative_path = ?2",
                     params![volume, relative],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
             transaction.execute(
                 "INSERT OR REPLACE INTO import_excluded
-                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
-                 VALUES (?1, ?2, 0, 1, ?3)",
+                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms, origin)
+                 VALUES (?1, ?2, 0, 1, ?3, 'removal')",
                 params![volume, relative, now],
             )?;
             left_out.push(LeftOut {
@@ -1432,12 +1435,19 @@ impl Library {
                 "DELETE FROM import_excluded WHERE volume_id = ?1 AND relative_path = ?2",
                 params![left.volume, left.relative],
             )?;
-            if let Some((subtree, excluded, recorded)) = left.before {
+            if let Some((subtree, excluded, recorded, origin)) = &left.before {
                 transaction.execute(
                     "INSERT INTO import_excluded
-                         (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![left.volume, left.relative, subtree, excluded, recorded],
+                         (volume_id, relative_path, subtree, excluded, recorded_unix_ms, origin)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        left.volume,
+                        left.relative,
+                        subtree,
+                        excluded,
+                        recorded,
+                        origin
+                    ],
                 )?;
             }
         }

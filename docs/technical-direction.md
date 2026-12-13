@@ -5074,9 +5074,13 @@ being touched. Nothing on disk is changed.
   `LibraryStep::Remove` undo step for the session. The app removes with
   `remove_photos_keeping_files_out` (#316): each removed photo outside a
   removed root gets a file-level `import_excluded` row (`subtree = 0`,
-  `excluded = 1`), so the next sync does not catalogue the file again;
-  the rows it replaced are in `RemovedPhotos` and undo puts them back.
-  Adding the folder again (`include_left_out`) lets the files in.
+  `excluded = 1`, `origin = 'removal'`, library v15), so the next sync
+  does not catalogue the file again; the rows it replaced are in
+  `RemovedPhotos` and undo puts them back. Adding or opening the folder
+  again (`include_left_out`) lifts only `origin = 'import'` rows, and
+  removing a catalogued folder keeps a removal's rows, so the files come
+  back only through undo or when Import checks them (an Import listing
+  them unchecked keeps the row's origin).
   `restore_removed` returns `Restored`, with the file names of photos
   that could not come back because another photo is catalogued at their
   place; undo's status line names them.
@@ -5109,9 +5113,16 @@ being touched. Nothing on disk is changed.
   - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
     run on a `library-trash` thread; `drain_trash` shows "k of N files"
     in the status line and, when they are done, applies the catalog
-    change and records (or undoes, or redoes) the step on the UI thread.
-    `SystemTrash` wraps each call in an autorelease pool. Undo, redo and
-    removals refuse while files move, and `is_idle` waits for them.
+    change and records the step on the UI thread. An undo or redo there
+    moves the history cursor when it starts, so a step recorded while the
+    files move (`record` truncates at the cursor) comes after it; if its
+    catalog half fails, `redo_failed` moves the cursor back and
+    `undo_failed` moves it forward, or records the step again when a later
+    step dropped it. `SystemTrash` wraps each call in an autorelease pool.
+    Undo, redo and removals refuse while files move, and `is_idle` waits
+    for them. The photos moving are not developable (`trash_blocker`, the
+    sequence), and `browse::Shown` moves the Loupe off them when the job
+    starts (also after an undo or redo that removed its photo).
   - Delete Rejected acts on every rejected photo of the source, before the
     filter, as Lightroom does; the dialog says how many the filter hides.
   - `library.photos.remove` (`mode`, `rejected`, `ids`, `answer`) runs it;
@@ -5303,7 +5314,12 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `library.open_folder` and the command-line folder, `add_folder` for
   `library.folder.add`) lifts them at and under it
   (`Library::include_left_out`). Remove from Catalog of a folder or
-  volume deletes the rows under its catalogued folders, undoably.
+  volume deletes the rows under its catalogued folders, undoably. Since
+  library v15 (#316) each row has an `origin`: `import` for these, and
+  `removal` for the row Remove from Catalog leaves on a removed photo's
+  file. `include_left_out` and a folder's removal leave the `removal` rows
+  alone; with Include Subfolders, an import replaces only `import` rows
+  and a checked photo loses its row whatever its origin.
   `import_excluded` is the sheet's *Left out before*: such a photo starts
   unchecked.
 - **Listing.** `library_index::list_candidates` walks the source (with or

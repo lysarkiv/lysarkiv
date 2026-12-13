@@ -1,17 +1,15 @@
 //! `library.photos.remove` (#316): Photo ▸ Delete Rejected Photos… and
 //! Remove Photo…, and their dialog's answers.
 
-use std::cell::RefCell;
-
 use catalog_sqlite::PhotoId;
 use slint::ComponentHandle;
 
 use super::collections::{b_photos, finish};
 use super::library::{Context, in_grid_view, in_loupe};
 use super::{CommandSpec, ParamKind, ParamSpec, Registry};
-use crate::library::LibraryController;
+use crate::RemovePhotosState;
+use crate::browse::Shown;
 use crate::library::remove::{PhotosToRemove, RemoveMode};
-use crate::{AppWindow, Editor, RemovePhotosState, browse};
 
 pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
@@ -77,56 +75,4 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             finish(app, library, removed)
         }),
     );
-}
-
-/// The Loupe's photo and the sequence around it, so the Loupe can move on
-/// when its photo is removed.
-struct Shown {
-    photo: Option<PhotoId>,
-    sequence: Vec<PhotoId>,
-}
-
-impl Shown {
-    fn before(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) -> Self {
-        let photo = in_loupe(app)
-            .then(|| editor.edits.borrow().photo_id().cloned())
-            .flatten();
-        let sequence = match photo {
-            Some(_) => library
-                .borrow()
-                .sequence()
-                .entries()
-                .iter()
-                .filter(|entry| entry.developable)
-                .map(|entry| entry.id.clone())
-                .collect(),
-            None => Vec::new(),
-        };
-        Self { photo, sequence }
-    }
-
-    /// The next photo still there, else the one before, else the grid.
-    fn after(self, app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
-        let Some(photo) = self.photo else {
-            return;
-        };
-        if library.borrow().photo(&photo).is_some() {
-            return;
-        }
-        let at = self
-            .sequence
-            .iter()
-            .position(|id| *id == photo)
-            .unwrap_or(0);
-        let (before, after) = self.sequence.split_at(at);
-        let next = after
-            .iter()
-            .chain(before.iter().rev())
-            .find(|id| library.borrow().photo(id).is_some())
-            .cloned();
-        match next {
-            Some(next) => browse::step_to(app, library, editor, &next),
-            None => browse::show_grid(app, library),
-        }
-    }
 }

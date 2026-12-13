@@ -16363,13 +16363,21 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
     library.borrow_mut().drain();
     assert_eq!(grid_ids(&library), ids[..2]);
 
-    // In All Photos Delete does nothing.
+    // In All Photos Delete is Remove Photo… (#316): it asks, and Esc
+    // keeps the photo.
     click_id(&mut ui, "sidebar.all");
     wait_for_grid(&mut ui, &library, 3);
     assert_eq!(report()["source"]["kind"], "all");
     assert!(!commands.is_enabled("library.collection.remove"));
     ui.press_key(Key::Home);
     ui.press_key(Key::Delete);
+    ui.render();
+    let removal = library.borrow().inspect_removal();
+    assert_eq!(removal["open"], true, "{removal}");
+    assert_eq!(removal["dialog"]["title"], "Remove 1 Photo");
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert_eq!(library.borrow().inspect_removal()["open"], false);
     assert_eq!(grid_ids(&library).len(), 3);
     assert_eq!(count(&book_key), "2");
 

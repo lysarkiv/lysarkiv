@@ -295,8 +295,8 @@ memberships. The files stay on disk. The confirmation says what would be
 lost. A folder's or volume's right-click menu removes it with everything
 below it; Missing Photos' menu has **Remove All from Catalog…**. A removed
 photo whose file is still there stays out of the catalog when its folder is
-synchronised; importing it again with **File ▸ Import Photos…** brings it
-back as a new photo. Relinking and removing are each one undo
+synchronised or opened again; to bring it back as a new photo, check it in
+**File ▸ Import Photos…**, where it is marked *Left out before*. Relinking and removing are each one undo
 step; **Edit ▸ Undo** restores a removal while the app is open.
 
 **Selecting**
@@ -671,8 +671,8 @@ offers:
 
 - **Remove from Catalog** (the default, **Return**): the photos leave the
   catalog with their culling, edits, keywords, collection memberships and
-  snapshots. The files stay on disk, and synchronising the folder does not
-  bring them back.
+  snapshots. The files stay on disk, and synchronising or opening the
+  folder again does not bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
   sidecars and, for a RAW+JPEG pair, the JPEG, and the photo leaves the
   catalog. Nothing is ever deleted: empty the Trash yourself when you are
@@ -691,7 +691,10 @@ Library Step**): it puts the photos back in the catalog with everything
 they had and, after Move to Trash, moves their files back from the Trash.
 A file you already put back with Finder's **Put Back** counts as back. With
 many files, moving them (and an undo's moving back) runs in the background,
-with progress in the status line; undo waits until it is done. A photo
+with progress in the status line; undo waits until it is done, and a
+photo on its way to the Trash cannot be opened in Develop (the Loupe moves
+on to the next photo). A flag or other change made meanwhile is a step of
+its own after it. A photo
 whose original is no longer in the Trash (or whose folder is gone, or whose
 name is taken) stays out of the catalog, and the undo's status line says
 so; a sidecar or JPEG that cannot come back is reported the same way. This is the one place the

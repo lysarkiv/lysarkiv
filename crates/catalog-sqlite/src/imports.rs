@@ -7,6 +7,10 @@
 //! everything in it. What an Add import left unchecked, and the subfolders
 //! it did not list, are kept in `import_excluded` (by volume and relative
 //! path), and scans and syncs skip them while they are not catalogued.
+//! Remove from Catalog (#316) leaves the same kind of row on each removed
+//! photo's file (`origin = 'removal'`); adding or opening the folder again
+//! lifts only an import's rows, so those files stay out until the removal
+//! is undone or Import checks them.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -180,8 +184,8 @@ fn other_roots(connection: &Connection, scan: ScanId) -> Result<Vec<String>, Cat
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Deletes `volume`'s exclusion rows at or below `relative`; returns how
-/// many.
+/// Deletes `volume`'s import exclusion rows at or below `relative` (not
+/// those Remove from Catalog left); returns how many.
 pub(crate) fn delete_exclusions_within(
     connection: &Connection,
     volume: VolumeId,
@@ -189,13 +193,13 @@ pub(crate) fn delete_exclusions_within(
 ) -> Result<usize, CatalogError> {
     if relative.is_empty() {
         return Ok(connection.execute(
-            "DELETE FROM import_excluded WHERE volume_id = ?1",
+            "DELETE FROM import_excluded WHERE volume_id = ?1 AND origin = 'import'",
             [volume.0],
         )?);
     }
     let (lower, upper) = relative_subtree_bounds(relative);
     Ok(connection.execute(
-        "DELETE FROM import_excluded WHERE volume_id = ?1
+        "DELETE FROM import_excluded WHERE volume_id = ?1 AND origin = 'import'
            AND (relative_path = ?2 OR (relative_path > ?3 AND relative_path < ?4))",
         params![volume.0, relative, lower, upper],
     )?)
@@ -233,7 +237,8 @@ impl Library {
     /// subfolders (but none with catalogued photos or catalogued folders
     /// in, at or above it) are excluded from later scans and syncs; the
     /// checked ones and the folder itself are not; with subfolders, what
-    /// was excluded inside the folder before is replaced by this choice.
+    /// was excluded inside the folder before is replaced by this choice
+    /// (but a removed photo's file stays out unless it was checked).
     pub fn record_import_choice(
         &mut self,
         scan: ScanId,
@@ -253,11 +258,23 @@ impl Library {
                 params![volume.0, path],
             )
         };
+        let delete_import = |path: &str| {
+            transaction.execute(
+                "DELETE FROM import_excluded
+                 WHERE volume_id = ?1 AND relative_path = ?2 AND origin = 'import'",
+                params![volume.0, path],
+            )
+        };
+        // A row Remove from Catalog left keeps its origin.
         let put = |path: &str, subtree: bool, excluded: bool| {
             transaction.execute(
-                "INSERT OR REPLACE INTO import_excluded
-                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO import_excluded
+                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms, origin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'import')
+                 ON CONFLICT (volume_id, relative_path) DO UPDATE SET
+                     subtree = excluded.subtree,
+                     excluded = excluded.excluded,
+                     recorded_unix_ms = excluded.recorded_unix_ms",
                 params![volume.0, path, subtree, excluded, now],
             )
         };
@@ -266,7 +283,7 @@ impl Library {
             // Everything inside was listed: this choice replaces any before,
             // and the folder is in whatever a folder above says.
             for path in before.0.keys().filter(|path| inside(&folder, path)) {
-                delete(path)?;
+                delete_import(path)?;
             }
             put(&folder, true, false)?;
         } else {
@@ -299,7 +316,8 @@ impl Library {
     /// Lets what an earlier Add import left out at or below `relative` on
     /// `volume` in again, as adding or opening that folder explicitly
     /// does: its exclusions there go, and a folder above that left it out
-    /// no longer does. Returns whether anything changed.
+    /// no longer does. Photos removed from the catalog stay out. Returns
+    /// whether anything changed.
     pub fn include_left_out(
         &mut self,
         volume: VolumeId,

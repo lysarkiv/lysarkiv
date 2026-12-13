@@ -1808,8 +1808,14 @@ impl LibraryController {
                     note = done;
                     Vec::new()
                 }
-                // Undone when the files are back (`drain_trash`).
-                remove::TrashUndo::Started => return Ok(None),
+                // The files move back on the worker thread; the cursor
+                // moves now, so a step recorded meanwhile comes after it
+                // (`drain_trash` puts it back if the undo fails).
+                remove::TrashUndo::Started => {
+                    self.history.undone();
+                    self.update_ui();
+                    return Ok(None);
+                }
             },
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::remove_written(&step.written));
@@ -1877,7 +1883,11 @@ impl LibraryController {
                     note = done;
                     Vec::new()
                 }
-                remove::TrashUndo::Started => return Ok(None),
+                remove::TrashUndo::Started => {
+                    self.history.redone();
+                    self.update_ui();
+                    return Ok(None);
+                }
             },
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::restore_written(&step.written)?);
@@ -2360,7 +2370,7 @@ impl LibraryController {
     /// cannot (or is not there).
     pub fn develop_blocker_at(&self, index: usize) -> Option<String> {
         match self.shown(index) {
-            Some(photo) => Self::develop_blocker(photo),
+            Some(photo) => Self::develop_blocker(photo).or_else(|| self.trash_blocker(&photo.id)),
             None => Some("that photo is no longer in the Library".to_owned()),
         }
     }
@@ -2388,7 +2398,8 @@ impl LibraryController {
             .map(|photo| SequenceEntry {
                 id: photo.id.clone(),
                 path: photo.path.clone(),
-                developable: Self::develop_blocker(photo).is_none(),
+                developable: Self::develop_blocker(photo).is_none()
+                    && !self.moving_to_trash(&photo.id),
                 offline: Self::read_only(photo),
             })
             .collect();

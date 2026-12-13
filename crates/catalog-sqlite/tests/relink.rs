@@ -260,7 +260,7 @@ fn library_v11_adds_move_candidates() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 14);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 15);
     assert!(library.move_proposals().expect("proposals").is_empty());
 }
 
@@ -732,6 +732,111 @@ fn a_photo_removed_from_the_catalog_stays_out_until_undone() {
     // Let in again: the next scan finds it as the same photo.
     assert_eq!(scan(&mut library, &folder, &files, 1), ids);
     assert_eq!(library.photo_count().expect("count"), 2);
+}
+
+/// Opening or adding the folder again lets in what an import left out,
+/// but not the photos removed from the catalog: those come back through
+/// undo, or when Import checks them.
+#[test]
+fn opening_the_folder_again_keeps_removed_photos_out() {
+    let workspace = Workspace::new("reopen");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    let removed = library
+        .remove_photos_keeping_files_out(&ids[1..], &[])
+        .expect("remove");
+    // c.raf was left unchecked by an Add import.
+    let all = [
+        fake(&folder, "a.raf", 101),
+        fake(&folder, "b.raf", 102),
+        fake(&folder, "c.raf", 103),
+    ];
+    let root = library.open_root(&folder).expect("root");
+    let relative: String = Connection::open(workspace.catalog())
+        .expect("raw")
+        .query_row(
+            "SELECT relative_path FROM library_roots WHERE id = ?1",
+            [root.id.value()],
+            |row| row.get(0),
+        )
+        .expect("relative");
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(
+            scan_id,
+            &catalog_sqlite::ImportChoice {
+                folder: folder.clone(),
+                unchecked: vec![all[2].path.clone()],
+                ..Default::default()
+            },
+        )
+        .expect("left out");
+    assert_eq!(scan(&mut library, &folder, &all, 1), ids[..1]);
+
+    assert!(
+        library
+            .include_left_out(root.volume, &relative)
+            .expect("open the folder again")
+    );
+    let again = scan(&mut library, &folder, &all, 1);
+    assert_eq!(again.len(), 2, "c.raf comes in, b.raf stays out");
+    assert_eq!(again[0], ids[0]);
+    let b = all[1].path.clone();
+    assert!(
+        library
+            .import_excluded(std::slice::from_ref(&b))
+            .expect("excluded")
+            .contains(&b),
+        "Import shows b.raf as left out before"
+    );
+    // Removing the whole folder from the catalog keeps b.raf's row; adding
+    // it again still leaves b.raf out.
+    let folder_removed = library.remove_photos(&again, &[root.id]).expect("folder");
+    library
+        .restore_removed(&folder_removed)
+        .expect("folder back");
+    assert_eq!(scan(&mut library, &folder, &all, 1).len(), 2);
+
+    // Undo lets it in as the same photo.
+    library.restore_removed(&removed).expect("undo");
+    let undone = scan(&mut library, &folder, &all, 1);
+    assert_eq!(undone.len(), 3);
+    assert!(undone.contains(&ids[1]));
+}
+
+/// Import checking a removed photo's file lets it in again.
+#[test]
+fn import_checking_a_removed_photo_lets_it_in() {
+    let workspace = Workspace::new("checked");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    library
+        .remove_photos_keeping_files_out(&ids[1..], &[])
+        .expect("remove");
+    let root = library.open_root(&folder).expect("root");
+    // Include Subfolders lists everything, b.raf unchecked: it stays out.
+    let b = files[1].path.clone();
+    let choice = |checked: Vec<PathBuf>, unchecked: Vec<PathBuf>| catalog_sqlite::ImportChoice {
+        folder: folder.clone(),
+        subfolders: true,
+        checked,
+        unchecked,
+        unlisted: Vec::new(),
+    };
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(scan_id, &choice(Vec::new(), vec![b.clone()]))
+        .expect("unchecked");
+    assert_eq!(scan(&mut library, &folder, &files, 1), ids[..1]);
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(scan_id, &choice(vec![b.clone()], Vec::new()))
+        .expect("checked");
+    assert_eq!(scan(&mut library, &folder, &files, 1).len(), 2);
 }
 
 /// A removed photo whose place a scan catalogued again cannot come back;

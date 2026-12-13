@@ -98,6 +98,12 @@
 //!   import carried (and those it did not), the develop history step the
 //!   photo was at once imported (-1 before any), and the mean ΔE of this app's render against Lightroom's
 //!   reference preview once measured. Schema only.
+//! - `library` v15: removal exclusions (#316). `import_excluded.origin`
+//!   tells an import's exclusion (`import`) from the one Remove from
+//!   Catalog leaves on a photo's file (`removal`). Adding or opening a
+//!   folder again lets only the import's in; a removed photo's file comes
+//!   back through Undo, or by checking it in Import. Existing rows are
+//!   `import`. Schema only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -112,7 +118,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 14;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 15;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -217,6 +223,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 14,
         apply: library_v14_lightroom_develop,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 15,
+        apply: library_v15_removal_exclusions,
         rebuilds_tables: false,
     },
 ];
@@ -1304,6 +1316,14 @@ fn library_v14_lightroom_develop(transaction: &Transaction<'_>) -> Result<(), Ca
              PRIMARY KEY (photo_id, import_id)
          ) WITHOUT ROWID;
          CREATE INDEX lightroom_develop_import ON lightroom_develop(import_id);",
+    )?;
+    Ok(())
+}
+
+fn library_v15_removal_exclusions(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "ALTER TABLE import_excluded ADD COLUMN origin TEXT NOT NULL DEFAULT 'import'
+             CHECK (origin IN ('import', 'removal'));",
     )?;
     Ok(())
 }

@@ -18,7 +18,11 @@
 //! on, the moves (and an undo's moves back) run on a worker thread with
 //! their progress in the status line, and the catalog change and the undo
 //! step follow on the UI thread when they are done. Undo, redo and another
-//! removal wait for them.
+//! removal wait for them, and the photos moving cannot be opened in
+//! Develop. An undo (or redo) on the worker thread moves the history's
+//! cursor when it starts, so a step recorded meanwhile (a flag, say) comes
+//! after it; if its catalog half fails, the step is put back to be tried
+//! again.
 //!
 //! Remove from Catalog keeps each photo's file out of later scans (an
 //! exclusion of its own, until its folder is added again or the removal is
@@ -70,6 +74,8 @@ pub(super) struct Removing {
 /// Files moving on the worker thread.
 struct TrashJob {
     work: Work,
+    /// The photos moving to the Trash.
+    moving: HashSet<PhotoId>,
     /// The files to move, and how many have.
     files: usize,
     done: Arc<AtomicUsize>,
@@ -280,6 +286,20 @@ impl LibraryController {
     /// Whether files are moving to or from the Trash.
     pub fn trash_busy(&self) -> bool {
         self.removing.job.is_some()
+    }
+
+    /// Whether `id`'s files are moving to the Trash.
+    pub fn moving_to_trash(&self, id: &PhotoId) -> bool {
+        self.removing
+            .job
+            .as_ref()
+            .is_some_and(|job| job.moving.contains(id))
+    }
+
+    /// Why `id` cannot be opened in Develop now: its files are moving.
+    pub fn trash_blocker(&self, id: &PhotoId) -> Option<String> {
+        self.moving_to_trash(id)
+            .then(|| "that photo is moving to the Trash".to_owned())
     }
 
     /// An error while files are moving: undo, redo and removals wait.
@@ -556,17 +576,18 @@ impl LibraryController {
                 Availability::Missing => unmoved.push((id.clone(), Unmoved::NotFound)),
             }
         }
-        Ok(self.start_trash(TrashWork {
+        self.start_trash(TrashWork {
             targets,
             unmoved,
             asked: photos.len(),
             redo: None,
-        }))
+        })
     }
 
     /// Moves `work`'s photos to the Trash: at once when they are few,
-    /// otherwise on the worker thread. The status line's text.
-    fn start_trash(&mut self, work: TrashWork) -> String {
+    /// otherwise on the worker thread. The status line's text, or why the
+    /// catalog could not follow (a redo that moved nothing fails too).
+    fn start_trash(&mut self, work: TrashWork) -> Result<String, String> {
         let paths: Vec<PathBuf> = work
             .targets
             .iter()
@@ -589,7 +610,12 @@ impl LibraryController {
         }
         let status = moving_status(work.targets.len(), 0, files);
         let notify = Arc::clone(&self.notify);
-        self.spawn_job(Work::Trash(work), files, status, move |done| {
+        let moving = work
+            .targets
+            .iter()
+            .map(|target| target.id.clone())
+            .collect();
+        self.spawn_job(Work::Trash(work), moving, files, status, move |done| {
             let counted = Counted {
                 trash: trash.as_ref(),
                 done,
@@ -606,10 +632,11 @@ impl LibraryController {
     fn spawn_job(
         &mut self,
         work: Work,
+        moving: HashSet<PhotoId>,
         files: usize,
         status: String,
         moves: impl FnOnce(&AtomicUsize) -> Moved + Send + 'static,
-    ) -> String {
+    ) -> Result<String, String> {
         let (sender, receiver) = mpsc::channel();
         let done = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&done);
@@ -621,19 +648,22 @@ impl LibraryController {
                 notify();
             });
         if let Err(error) = spawned {
-            return format!("could not start moving the files: {error}");
+            return Err(format!("could not start moving the files: {error}"));
         }
         self.removing.job = Some(TrashJob {
             work,
+            moving,
             files,
             done,
             shown: 0,
             receiver,
             started: Instant::now(),
         });
+        // The photos moving are not developable while they move.
+        self.invalidate_sequence();
         self.notice = Some(status.clone());
         self.update_ui();
-        status
+        Ok(status)
     }
 
     /// Applies what the worker thread did: progress in the status line
@@ -657,32 +687,39 @@ impl LibraryController {
                 return true;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.removing.job = None;
+                let job = self.removing.job.take().expect("a job");
+                match job.work {
+                    Work::Trash(TrashWork {
+                        redo: Some(step), ..
+                    }) => self.redo_failed(&step),
+                    Work::PutBack(step) => self.undo_failed(step),
+                    Work::Trash(_) => {}
+                }
+                self.invalidate_sequence();
                 self.notice = Some("moving the files stopped unexpectedly".to_owned());
+                self.update_ui();
                 return true;
             }
         };
         let job = self.removing.job.take().expect("a job");
+        self.invalidate_sequence();
         let status = match (job.work, moved) {
             (Work::Trash(work), Moved::Trashed(results)) => {
                 let redo = work.redo.clone();
-                let status = self.trashed(work, results, job.started);
-                match redo {
-                    Some(step) => {
-                        let current = matches!(
-                            self.history.redo_step(),
-                            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
-                        );
-                        if current {
-                            self.history.redone();
-                        }
+                let outcome = self.trashed(work, results, job.started);
+                match (redo, outcome) {
+                    (None, outcome) => outcome.unwrap_or_else(|error| error),
+                    (Some(step), Ok(note)) => {
                         self.previews_changed();
                         format!(
                             "Redid {}",
-                            noted(step.label, (!status.is_empty()).then_some(status))
+                            noted(step.label, (!note.is_empty()).then_some(note))
                         )
                     }
-                    None => status,
+                    (Some(step), Err(error)) => {
+                        self.redo_failed(&step);
+                        format!("Could not redo {}: {error}", step.label)
+                    }
                 }
             }
             (Work::PutBack(step), Moved::PutBack(put_back)) => {
@@ -691,20 +728,15 @@ impl LibraryController {
                     put_back.0.len(),
                     job.started.elapsed().as_millis()
                 );
-                let undone = self.put_back_done(&step, put_back);
-                match undone {
+                match self.put_back_done(&step, put_back) {
                     Ok(note) => {
-                        let current = matches!(
-                            self.history.undo_step(),
-                            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
-                        );
-                        if current {
-                            self.history.undone();
-                        }
                         self.previews_changed();
                         format!("Undid {}", noted(step.label.clone(), note))
                     }
-                    Err(error) => error,
+                    Err(error) => {
+                        self.undo_failed(step);
+                        format!("{error}; Undo can try again")
+                    }
                 }
             }
             _ => unreachable!("each job sends its own result"),
@@ -714,15 +746,46 @@ impl LibraryController {
         true
     }
 
+    /// A redo on the worker thread moved the cursor when it started; it
+    /// did not happen, so the step goes back to being redone, if nothing
+    /// was recorded after it. Otherwise it stays done, with its photos
+    /// back: undoing it does nothing, and redo then tries again.
+    fn redo_failed(&mut self, step: &TrashStep) {
+        let current = matches!(
+            self.history.undo_step(),
+            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
+        );
+        if current {
+            self.history.undone();
+        }
+    }
+
+    /// An undo on the worker thread moved the cursor when it started; its
+    /// photos did not come back, so the step is to be undone again: at the
+    /// cursor, or recorded anew when a step recorded meanwhile dropped it.
+    fn undo_failed(&mut self, step: TrashStep) {
+        let current = matches!(
+            self.history.redo_step(),
+            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
+        );
+        if current {
+            self.history.redone();
+        } else {
+            self.record_step(LibraryStep::Trash(step));
+        }
+    }
+
     /// The catalog half of a Move to Trash (or its redo) once `results`
     /// are in: removes the photos whose originals moved and records (or
-    /// re-arms) the undo step. The status line's text.
+    /// re-arms) the undo step. The status line's text (a redo's note), or
+    /// why the catalog could not follow; a redo that moved nothing fails,
+    /// its step left to be redone.
     fn trashed(
         &mut self,
         work: TrashWork,
         results: Vec<io::Result<TrashedPhoto>>,
         started: Instant,
-    ) -> String {
+    ) -> Result<String, String> {
         let TrashWork {
             targets,
             mut unmoved,
@@ -735,10 +798,7 @@ impl LibraryController {
             asked,
             started.elapsed().as_millis()
         );
-        let mut run = match self.remove_trashed(&targets, results) {
-            Ok(run) => run,
-            Err(error) => return error,
-        };
+        let mut run = self.remove_trashed(&targets, results)?;
         unmoved.append(&mut run.unmoved);
         let moved = run.moved.len();
         let files: usize = run.moved.iter().map(|photo| photo.files.len()).sum();
@@ -768,8 +828,6 @@ impl LibraryController {
                 }
             }
             self.after_removal();
-        } else if let Some(step) = &redo {
-            step.state.borrow_mut().back.clear();
         }
         if redo.is_some() {
             let mut note = Vec::new();
@@ -784,7 +842,14 @@ impl LibraryController {
                 note.push(left_note(&run.left).trim_start_matches("; ").to_owned());
             }
             self.update_ui();
-            return note.join("; ");
+            if moved == 0 {
+                return Err(if note.is_empty() {
+                    "no photo was moved".to_owned()
+                } else {
+                    note.join("; ")
+                });
+            }
+            return Ok(note.join("; "));
         }
         let mut status = match moved {
             0 => "Moved no photo to the Trash".to_owned(),
@@ -810,7 +875,7 @@ impl LibraryController {
             self.offer_catalog_removal(&unmoved);
         }
         self.update_ui();
-        status
+        Ok(status)
     }
 
     /// Removes from the catalog the photos of `targets` whose originals
@@ -886,13 +951,19 @@ impl LibraryController {
         }
         let status = putting_back_status(step, 0, files);
         let notify = Arc::clone(&self.notify);
-        self.spawn_job(Work::PutBack(step.clone()), files, status, move |done| {
-            let progress = || {
-                done.fetch_add(1, Ordering::Relaxed);
-                notify();
-            };
-            Moved::PutBack(put_all_back(&moved, &progress))
-        });
+        self.spawn_job(
+            Work::PutBack(step.clone()),
+            HashSet::new(),
+            files,
+            status,
+            move |done| {
+                let progress = || {
+                    done.fetch_add(1, Ordering::Relaxed);
+                    notify();
+                };
+                Moved::PutBack(put_all_back(&moved, &progress))
+            },
+        )?;
         Ok(TrashUndo::Started)
     }
 
@@ -905,6 +976,11 @@ impl LibraryController {
         (back, problems): PutBack,
     ) -> Result<Option<String>, String> {
         let mut state = step.state.borrow_mut();
+        if state.moved.is_empty() {
+            // A redo that failed after a later step was recorded: its
+            // photos are already here.
+            return Ok(None);
+        }
         let ids: Vec<PhotoId> = back.iter().map(|target| target.id.clone()).collect();
         let mut conflicts = Vec::new();
         if let Some(removed) = &state.removed
@@ -952,7 +1028,7 @@ impl LibraryController {
             unmoved: Vec::new(),
             asked,
             redo: Some(step.clone()),
-        });
+        })?;
         Ok(if self.removing.job.is_some() {
             TrashUndo::Started
         } else {
