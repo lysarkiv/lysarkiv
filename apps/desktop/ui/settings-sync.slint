@@ -23,7 +23,7 @@ export global SettingsSync {
     in property <bool> can-paste: false;
     // Whether Develop shows the as-shot "before" look (\, `view.before`).
     in property <bool> showing-before: false;
-    // Settings ▸ Before / After's check mark, set with `showing-before`.
+    // View ▸ Before / After's check mark, set with `showing-before`.
     // Activating a checkable menu item sets its `checked` itself, which
     // would end a one-way binding to `showing-before` (#111), so the item
     // is bound both ways to this instead.
@@ -32,14 +32,14 @@ export global SettingsSync {
     callback copy();
     callback paste();
     callback sync();
-    // Settings ▸ Reset All Settings (Cmd-Shift-R, #118): the open photo, or
+    // Photo ▸ Reset All Settings (Cmd-Shift-R, #118): the open photo, or
     // the Library selection, back to a never-edited photo's settings.
     callback reset-all();
-    // Settings ▸ Reset Geometry (#169): the crop, angle, guides, Transform
+    // Photo ▸ Reset Geometry (#169): the crop, angle, guides, Transform
     // and Lens of the open photo (in the crop tool while it is open), or of
     // the Library selection, back to as shot, keeping the turns and flip.
     callback reset-geometry();
-    // Settings ▸ Update to Current Process (#140): the open photo, or the
+    // Photo ▸ Update to Current Process (#140): the open photo, or the
     // Library selection, to the latest process, keeping every setting.
     callback update-process();
     callback toggle-group(int);

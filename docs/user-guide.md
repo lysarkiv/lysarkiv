@@ -58,9 +58,10 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   - Develop and the Loupe open the photo as a click would, at Fit (the
     zoom is not kept). Compare and Survey come back as the grid, with
     their photos selected.
-  - **Settings ▸ At Launch ▸ Show the Import Sheet** opens **File ▸
-    Import Photos…** at launch instead; **Reopen Where I Left Off** is the
-    default. The choice is kept with the panel layout.
+  - **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) has an **At Launch**
+    section. **Show the import screen** opens **File ▸ Import Photos…**
+    at launch instead; **Reopen where I left off** is the default.
+    The choice applies to every catalog.
   - Without a session to reopen, the app bundle opens the Library. A
     source-checkout run opens the reviewed Pentax K10D fixture in
     Develop.
@@ -995,7 +996,7 @@ catalog, so it survives a relaunch.
 | **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. |
 | **Light** | **Exposure** (−5 to +5 EV), **Contrast**, **Highlights**, **Shadows**, **Whites**, **Blacks** |
 | **Colour** | **Vibrance**, **Saturation**, and the **Mixer** disclosure: the [Colour Mixer](#colour-mixer-and-calibration) (Hue, Saturation and Luminance for eight colour bands). |
-| **Black & White** | The **Black & White** button (or **Settings ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
+| **Black & White** | The **Black & White** button (or **Photo ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
 | **LUT** | Applies a `.cube` 3D LUT as a look (collapsed until opened). See [LUTs](#luts). |
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
@@ -1138,7 +1139,7 @@ ranges with the sliders.
 edited under, so an improvement to the rendering never changes an edited
 photo by itself. A photo from an older process shows "Process 2 of 13" in
 the panel header, and controls it lacks say "Needs process N" with an
-**Update** button. **Settings ▸ Update to Current Process** (or that
+**Update** button. **Photo ▸ Update to Current Process** (or that
 button) moves the photo, or every selected photo in the Library, to the
 current process, keeping every adjustment, as one undo step. The look may
 change, so this is never done silently. See
@@ -1157,7 +1158,7 @@ heading) to see more controls without scrolling.
 
 ### Before and after
 
-**Y** or **\\** (**Settings ▸ Before / After**) shows the photo's *before*:
+**Y** or **\\** (**View ▸ Before / After**) shows the photo's *before*:
 its as-shot defaults under its own process version, keeping the crop, with
 a **Before** badge. Any edit returns to *after*.
 
@@ -1341,7 +1342,7 @@ rest of the preset still applies).
   and open a group, **Enter** to apply and return to the photo, and
   **Esc** to return without applying (closing the section again if **L**
   opened it).
-- **＋** on the heading (or **Settings ▸ Save Current Settings as
+- **＋** on the heading (or **Photo ▸ Save Current Settings as
   Preset…**, **Shift-Cmd-N**) saves the photo's settings as a preset: a
   name, a group (or **New Group…**) and the groups of settings to save.
   The look (Tone, Colour, Black & White, LUT, Detail, Effects) is ticked;
@@ -1353,13 +1354,13 @@ rest of the preset still applies).
   same groups it had), **Duplicate**, **Export…** and **Delete…**.
 - The heading's **⋯** has **Import Presets…** (below) and **Show Presets
   Folder**.
-- **Settings ▸ Apply Preset** lists every preset by group. In Develop it
+- **Photo ▸ Apply Preset** lists every preset by group. In Develop it
   applies to the photo; in the Library, to every selected photo (one
   Library step, at 100 %).
 
 ### Importing presets
 
-**Import Presets…** (the Presets heading's **⋯**, or the **Settings**
+**Import Presets…** (the Presets heading's **⋯**, or the **Photo**
 menu) imports develop presets: PWL's own (exported from another Mac, say)
 and Lightroom Classic and Camera Raw presets, which become PWL presets.
 Choose a preset file or a folder (read with its subfolders, where files
@@ -1543,7 +1544,7 @@ holds up to 16 masks.
   crisper foreground. On a photo whose own Texture is 0, a mask's Texture
   40 at full strength looks exactly like the panel's Texture 40 there. Like the panel's, they need process 6
   or later: on an older photo they are off and the heading says "Needs
-  process 6" (**Settings ▸ Update to Current Process** moves it on).
+  process 6" (**Photo ▸ Update to Current Process** moves it on).
   Dragging such a mask redraws the detail under it, so it updates a little
   less instantly than the other sliders.
 - **Components** combine a mask with more shapes or with a range of
@@ -1578,7 +1579,7 @@ holds up to 16 masks.
   quickest way to see what a range keeps.
 - **M** or **Enter** closes the tool keeping the masks; **Esc** stops
   drawing, then undoes everything done in the tool. Each change is one
-  undo step. **Settings ▸ Reset Masks** removes them all.
+  undo step. **Photo ▸ Reset Masks** removes them all.
 
 Masks follow the photo as shot, so they stay on the sky through a crop,
 a turn or a flip; so do brush strokes. Copy Settings leaves them out unless you tick
@@ -1586,7 +1587,7 @@ a turn or a flip; so do brush strokes. Copy Settings leaves them out unless you 
 
 ## Copying, pasting and resetting settings
 
-The **Settings** menu:
+The **Photo** menu contains per-photo and selection edits:
 
 - **Copy Settings…** (Shift-Cmd-C) copies the current photo's settings
   after asking which groups to take. Crop & Rotate and Masks are unticked
@@ -1604,8 +1605,9 @@ The **Settings** menu:
   other setting.
 - **Update to Current Process** — see
   [Process versions](#the-develop-panel).
-- **Black & White**, **Lens Profile Corrections** and **Before / After**
-  toggle the photo's conversion, profile corrections and before view.
+- **Black & White** and **Lens Profile Corrections** toggle the photo's
+  conversion and profile corrections. **View ▸ Before / After** (**Y**)
+  changes the preview, not the photo's settings.
 
 Each command is one undo step. A paste, sync, reset or update onto many
 photos is saved atomically and undone with **Cmd-Z** in the Library (or
@@ -1765,17 +1767,25 @@ panel and the filmstrip.
 - Drag the edge of the side panel or the filmstrip to resize it.
 - The Library, Compare, the Loupe and Develop each remember their own
   panels and sizes, next to the catalog.
-- **Settings ▸ Appearance** chooses the theme: **Graphite** (neutral
+- **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) opens a separate window
+  for app-wide preferences. Its **Appearance** section chooses **Graphite** (neutral
   greys, the default) or **Warm** (warm charcoal with an amber accent).
-- **Settings ▸ Appearance ▸ Larger Text** sets the app's text one step
+- **Larger Text**, in the same section, sets the app's text one step
   larger (13 px for labels and values instead of 12), with a wider value
   column beside each slider. Every Develop, crop and mask control still
   fits a 13" MacBook's screen's width (the Develop panel scrolls for its
   lower sections). Like the theme, it applies at once and is
-  remembered next to the catalog.
-- **Settings ▸ At Launch** chooses what a launch without a photo or
-  folder shows: **Reopen Where I Left Off** (the default) or **Show the
-  Import Sheet**. See [Opening photos and the catalog](#opening-photos-and-the-catalog).
+  remembered for every catalog.
+- **At Launch**, in the Settings window, chooses what a launch without a photo or
+  folder shows: **Reopen where I left off** (the default) or **Show the
+  import screen**. See [Opening photos and the catalog](#opening-photos-and-the-catalog).
+- These preferences live in
+  `~/Library/Application Support/Photo Workflow Lab/preferences`, a small
+  versioned `key=value` file. On the first launch without that file, the
+  current catalog's old appearance, text-size and launch choices are adopted
+  once. Later catalogs cannot override them. Layout files keep panel layout
+  only; old preference lines are harmless and disappear when layout is saved.
+  Changes apply and save immediately; close the window or press **Esc** when done.
 - The app's icons are [Phosphor Icons](https://phosphoricons.com) (MIT
   License), drawn in the theme's colours. Each Develop heading has one.
   An icon-only button names what it does to VoiceOver, and Undo, Redo
@@ -1925,7 +1935,7 @@ text.
 | **File** | Import Photos…, Import Lightroom Catalog…, Export…, Export with ▸ *profile* |
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
-| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
-| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance, At Launch |
-| **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
+| **Photo Workflow Lab** | Settings… (Cmd-,): Appearance, Larger Text, At Launch |
+| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step; Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections |
+| **View** | Before / After, Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
 | **Help** | Photo Workflow Lab User Guide, Keyboard Shortcuts, Command Line Tool… |

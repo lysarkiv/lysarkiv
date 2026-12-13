@@ -3,7 +3,7 @@
 //! selection and the scroll) are kept in `CATALOG_PATH.session`, next to
 //! the panel layout: written whenever they change (checked every
 //! [`EVERY`]), so a crash still restores, and at quit. A launch without a
-//! photo or folder shows them again, unless Settings ▸ At Launch asks for
+//! photo or folder shows them again, unless Settings window’s At Launch section asks for
 //! the Import sheet. Nothing heavy starts that the user did not ask for:
 //! Develop and the Loupe open the photo as a click would, at Fit (the
 //! zoom is not kept); Compare and Survey come back as the grid with their
@@ -20,7 +20,7 @@ use slint::ComponentHandle;
 
 use crate::library::LibraryController;
 use crate::library::resume::{GridPlace, SavedSource};
-use crate::{AppWindow, CompareState, Editor, LayoutState, LibraryState, browse};
+use crate::{AppWindow, CompareState, Editor, LibraryState, PreferencesState, browse};
 
 /// How often the session is checked for changes.
 const EVERY: Duration = Duration::from_secs(1);
@@ -69,21 +69,21 @@ pub enum Launched {
     /// The last session, or All Photos with this note when its source is
     /// gone or offline.
     Reopened(Option<String>),
-    /// Settings ▸ At Launch ▸ Show the Import Sheet.
+    /// Settings window’s At Launch: Show the import screen.
     Import,
     /// No session to reopen.
     Nothing,
 }
 
-/// A launch without a photo or folder: the Import sheet if Settings ▸ At
-/// Launch asks for it, else the last session kept next to `catalog`.
+/// A launch without a photo or folder: the Import sheet if the app's
+/// At Launch preference asks for it, else the last session kept next to `catalog`.
 pub fn launch(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
     catalog: Option<&Path>,
 ) -> Launched {
-    if app.global::<LayoutState>().get_launch_import() {
+    if app.global::<PreferencesState>().get_launch_import() {
         browse::show_grid(app, library);
         if let Err(error) = editor.commands.execute("library.import.open", &Value::Null) {
             eprintln!("photo-workflow warning: {error:?}");

@@ -1,0 +1,121 @@
+import { Button, DialogKeys } from "button.slint";
+import { Appearance, Metrics, Palette, Theme } from "theme.slint";
+
+export global PreferencesState {
+    in-out property <bool> launch-import: false;
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    background: Palette.panel;
+    border-radius: Metrics.radius-sm;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        Text {
+            text: root.title;
+            color: Palette.text;
+            font-size: Metrics.font-title;
+            font-weight: 600;
+        }
+        @children
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Settings";
+    preferred-width: 480px;
+    preferred-height: 420px;
+    min-width: 480px;
+    min-height: 420px;
+    background: Palette.background;
+    default-font-family: Metrics.font-family;
+    default-font-size: Metrics.font-body;
+    callback run(string, string);
+    callback dismiss();
+    public function focus-settings() { keys.focus(); }
+
+    MenuBar {
+        Menu {
+            title: "Photo Workflow Lab";
+            MenuItem {
+                title: "Settings…";
+                shortcut: @keys(Control + ",");
+                activated => { root.run("app.settings", ""); }
+            }
+        }
+    }
+
+    keys := DialogKeys {
+        key-pressed(event) => {
+            if event.text == Key.Escape || (event.modifiers.control && event.text == "w") {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+            Section {
+                title: "Appearance";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: "Graphite";
+                        accessible-id: "settings.graphite";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: Appearance.theme == Theme.graphite;
+                        clicked => { root.run("appearance.theme", "{\"name\":\"graphite\"}"); }
+                    }
+                    Button {
+                        text: "Warm";
+                        accessible-id: "settings.warm";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: Appearance.theme == Theme.warm;
+                        clicked => { root.run("appearance.theme", "{\"name\":\"warm\"}"); }
+                    }
+                }
+                Button {
+                    text: "Larger Text";
+                    accessible-id: "settings.larger-text";
+                    focusable: true;
+                    compact: false;
+                    checkable: true;
+                    checked: Appearance.larger-text;
+                    clicked => { root.run("appearance.larger_text", ""); }
+                }
+            }
+            Section {
+                title: "At Launch";
+                Button {
+                    text: "Reopen where I left off";
+                    accessible-id: "settings.reopen";
+                    focusable: true;
+                    compact: false;
+                    checkable: true;
+                    checked: !PreferencesState.launch-import;
+                    clicked => { root.run("app.at_launch", "{\"open\":\"reopen\"}"); }
+                }
+                Button {
+                    text: "Show the import screen";
+                    accessible-id: "settings.import";
+                    focusable: true;
+                    compact: false;
+                    checkable: true;
+                    checked: PreferencesState.launch-import;
+                    clicked => { root.run("app.at_launch", "{\"open\":\"import\"}"); }
+                }
+            }
+            Text {
+                text: "Changes apply immediately to all catalogs.";
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+            }
+        }
+    }
+}

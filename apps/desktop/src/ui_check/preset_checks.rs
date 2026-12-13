@@ -646,7 +646,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     assert!(!root.join("Presets/Light/Cool.json").exists());
     run("develop.preset.reveal", Value::Null).expect("reveal");
 
-    // Settings ▸ Apply Preset runs `develop.preset.apply` with the
+    // Photo ▸ Apply Preset runs `develop.preset.apply` with the
     // preset's own parameters.
     let menu = state.get_menu();
     use slint::Model;

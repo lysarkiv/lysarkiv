@@ -1,6 +1,6 @@
 //! The Develop panel's Presets section (#188, step 2): the rows, the
 //! hover and key previews, the Amount row, the row and heading menus, the
-//! Save / Move / Update / Delete dialog and Settings ▸ Apply Preset.
+//! Save / Move / Update / Delete dialog and Photo ▸ Apply Preset.
 //!
 //! Every action runs a `develop.preset.*` command, so the control channel
 //! and the tests drive the section as a click does. A preview (a preset
@@ -610,7 +610,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
              the current photo's): a name, a group and the setting groups to save \
              (Shift-Cmd-N).",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         ui.when(|app| has_photos(app) && app.global::<PresetState>().get_dialog().is_empty()),
         ui.run(|ui, _| ui.open_dialog(DialogKind::Save)),
     );

@@ -62,7 +62,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
             "Asks which groups of the photo's develop settings to copy (the open photo, \
              or the current grid photo).",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, has_photos),
         on_app(app, |app| app.global::<SettingsSync>().invoke_copy()),
     );
@@ -73,7 +73,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
             "Pastes the copied settings to the photo open in Develop, or to the grid \
              selection as one Library step.",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, |app| {
             app.global::<SettingsSync>().get_can_paste() && has_photos(app)
         }),
@@ -86,7 +86,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
             "Asks which groups of the current photo's settings to sync to the rest of the \
              selection.",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, |app| {
             app.global::<LibraryState>().get_has_source() && !comparing(app)
         }),
@@ -100,7 +100,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
              rotate) to a never-edited photo's, as one undo step: the photo open in \
              Develop, or the grid selection as one Library step.",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, has_photos),
         on_app(app, |app| app.global::<SettingsSync>().invoke_reset_all()),
     );
@@ -115,7 +115,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
              grid selection as one Library step. In the crop tool it is part of the \
              session, which stays open: Done commits it, Cancel takes it back.",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, has_photos),
         on_app(app, |app| {
             app.global::<SettingsSync>().invoke_reset_geometry()
@@ -130,7 +130,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
              setting. One undo step per photo; disabled when they are all on the \
              current process already.",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, |app| {
             has_photos(app)
                 && if app.global::<LibraryState>().get_active() {

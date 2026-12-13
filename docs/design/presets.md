@@ -3,7 +3,7 @@
 **Status:** approved after Thomas's review on 2026-11-21. Step 1 (the
 model, the per-user storage with its LUT shelf, and the `develop.preset.*`
 commands) and step 2 (the Presets section in Develop, the Save dialog and
-Settings ▸ Apply Preset) are implemented, see
+Photo ▸ Apply Preset) are implemented, see
 [Presets](../technical-direction.md#presets-188) in the technical
 direction. Step 3 is not. His answers and three follow-up questions are
 under [Decisions and follow-up questions](#decisions-and-follow-up-questions);
@@ -143,10 +143,10 @@ Develop scope (the masks tool's own L is in the tool's scope).
 **Save Current Settings as Preset…** is **Shift-Cmd-N**, which is free and
 needs no Alt either.
 
-The same presets also appear as **Settings ▸ Apply Preset ▸ (group) ▸
+The same presets also appear as **Photo ▸ Apply Preset ▸ (group) ▸
 (preset)**, which is the route in the Library.
 
-**In the Library**, Settings ▸ Apply Preset applies to the selection as one
+**In the Library**, Photo ▸ Apply Preset applies to the selection as one
 grouped Library step ("Apply Preset ‘X’ (N Photos)"), saved atomically and
 undone with Cmd-Z, exactly like a paste. Amount is 100 % there.
 
@@ -178,14 +178,14 @@ Clarity 0). The preset's chips come from the groups it holds.
 
 For a Fujifilm photo whose maker notes carry a recipe:
 
-- **Make Preset from Camera Recipe…** (in the Presets section's ⋯ and the Settings
+- **Make Preset from Camera Recipe…** (in the Presets section's ⋯ and the Photo
   menu, and as a button beside the recipe in the Info panel, #191) opens the
   Save dialog pre-filled. The name is the film simulation and the photo's
   name (for example "Classic Negative, DSCF1753"), the group is Recipes, and
   the groups are the ones the recipe maps to. Below the checklist, a
   read-only summary lists every recipe field and what it maps to, including
   the fields with no control yet (grain, Colour Chrome, FX Blue, NR).
-- **Apply Camera Recipe** (Settings menu, `develop.preset.apply_camera_recipe`)
+- **Apply Camera Recipe** (Photo menu, `develop.preset.apply_camera_recipe`)
   applies each photo's *own* recipe to itself without saving a preset. In
   Develop it applies to the open photo; in the Library it applies to every
   selected photo, each from its own maker notes, as one grouped step. This is
@@ -591,7 +591,7 @@ flowchart LR
 | Step | Scope | Visible result |
 |---|---|---|
 | 1. Model, storage, commands | `develop_settings::presets`: file format, load, save and migrate; partial apply by registry id and structured parts; Amount interpolation; history amend; `develop.preset.{list, apply, save, rename, delete, import, export}`; tests | Presets saved and applied by command, including on a Library selection |
-| 2. Presets UI | The Presets section with groups, chips, filter, hover and arrow preview, and Amount; the L key; the Save dialog (the section picker with Light split); the row menu; Settings ▸ Apply Preset submenu and Shift-Cmd-N; `ui.inspect` `presets`; user guide | Thomas saves and applies his own looks |
+| 2. Presets UI | The Presets section with groups, chips, filter, hover and arrow preview, and Amount; the L key; the Save dialog (the section picker with Light split); the row menu; Photo ▸ Apply Preset submenu and Shift-Cmd-N; `ui.inspect` `presets`; user guide | Thomas saves and applies his own looks |
 | 3. Recipe model, mapping, calibration | A `Recipe` type from `FujifilmRecipe` (or typed); LUT film-simulation tags in `luts.json`, with guessing; the WB-shift measurement; the calibration harness and mapping v1 recorded with residuals; no new UI beyond the LUT tag menu | `pwl render --recipe-from DSCF1753.RAF` matches the camera's look as measured |
 | 4. Recipe UI | Make Preset from Camera Recipe…, Apply Camera Recipe (Develop and Library), the Info panel button (#191), the recipe form, Re-map with Current Calibration | Classic Cuban Neg as a preset, with sliders |
 | Later | Grain, Colour Chrome and FX Blue, toning (Sepia, monochrome WC/MG), luminance NR, preset thumbnails in the list | Each its own issue |
@@ -635,7 +635,7 @@ questions 10 to 12 are new, raised by the redirections.
 9. **Where presets show.** *Thomas:* more formal than a popup, used a lot,
    separate from the develop settings but not in a second panel on the
    other side, perhaps with a key. *Now:* a collapsible Presets section at
-   the top of the Develop panel, a key that jumps to it, and the Settings
+   the top of the Develop panel, a key that jumps to it, and the Photo
    menu. The panel may scroll (his panel policy).
 10. **The key.** *Recommended:* **L** (for *looks*), since P is Pick: it
     expands and focuses the Presets section; arrows preview, Enter applies,

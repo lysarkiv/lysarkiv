@@ -414,6 +414,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
 /// `ui/app-window.slint` (the native menu handles them). Listed for
 /// introspection, and checked against the menu by a test.
 const MENU_KEYS: &[KeyBinding] = &[
+    key("menu", "Control + \",\"", "app.settings", ""),
     key("menu", "Control + Shift + I", "library.import.open", ""),
     key("menu", "Control + N", "library.collection.new", ""),
     key("menu", "Control + K", "library.keyword.assign", ""),

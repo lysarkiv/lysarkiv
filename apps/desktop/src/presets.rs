@@ -1,6 +1,6 @@
 //! Develop presets (#188): the per-user presets folder, the
 //! `develop.preset.*` commands and (in [`panel`]) the Develop panel's
-//! Presets section, Save dialog and Settings ▸ Apply Preset menu.
+//! Presets section, Save dialog and Photo ▸ Apply Preset menu.
 //! `ui.inspect` reports the presets, the last application and the
 //! section's state.
 //!

@@ -7,6 +7,8 @@ import "../../../assets/fonts/inter/InterNum-Regular.ttf";
 import "../../../assets/fonts/inter/InterNum-Medium.ttf";
 import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
 import { Appearance, Metrics, Palette, Theme } from "theme.slint";
+import { PreferencesState, SettingsWindow } from "preferences.slint";
+export { PreferencesState, SettingsWindow }
 import { Palette as StdPalette } from "std-widgets.slint";
 import { AvailabilityStatus } from "primitives.slint";
 import { AppHeader } from "header.slint";
@@ -150,6 +152,14 @@ export component AppWindow inherits Window {
     // menu shortcut (a bare-letter key equivalent would also fire while
     // typing); the menu titles show them instead.
     MenuBar {
+        Menu {
+            title: "Photo Workflow Lab";
+            MenuItem {
+                title: "Settings…";
+                shortcut: @keys(Control + ",");
+                activated => { Commands.run("app.settings", ""); }
+            }
+        }
         Menu {
             title: "File";
             // Adds photos where they are, or copies them from a card
@@ -311,6 +321,97 @@ export component AppWindow inherits Window {
                 shortcut: @keys(Control + Alt + Shift + Z);
                 activated => { Commands.run("library.redo", ""); }
             }
+            MenuSeparator { }
+            MenuItem {
+                title: "Copy Settings…";
+                enabled: Commands.is-enabled("settings.copy");
+                shortcut: @keys(Control + Shift + C);
+                activated => { Commands.run("settings.copy", ""); }
+            }
+            MenuItem {
+                title: LibraryState.active ? "Paste Settings to Selection" : "Paste Settings";
+                enabled: Commands.is-enabled("settings.paste");
+                shortcut: @keys(Control + Shift + V);
+                activated => { Commands.run("settings.paste", ""); }
+            }
+            MenuItem {
+                title: "Sync Settings to Selection…";
+                enabled: Commands.is-enabled("settings.sync");
+                shortcut: @keys(Control + Shift + S);
+                activated => { Commands.run("settings.sync", ""); }
+            }
+            MenuSeparator { }
+            // Presets (#188): saved from the open (or current) photo, and
+            // applied to it or to the Library selection.
+            MenuItem {
+                title: "Save Current Settings as Preset…";
+                enabled: Commands.is-enabled("develop.preset.new");
+                shortcut: @keys(Control + Shift + N);
+                activated => { Commands.run("develop.preset.new", ""); }
+            }
+            Menu {
+                title: "Apply Preset";
+                enabled: PresetState.menu.length > 0 && Commands.is-enabled("develop.preset.apply");
+                for group in PresetState.menu: Menu {
+                    title: group.name;
+                    for preset in group.presets: MenuItem {
+                        title: preset.name;
+                        activated => { Commands.run("develop.preset.apply", preset.params); }
+                    }
+                }
+            }
+            // PWL, Lightroom and Camera Raw develop presets, each file's
+            // format read from its content, reviewed before anything is
+            // written (#175, #255).
+            MenuItem {
+                title: "Import Presets…";
+                enabled: Commands.is-enabled("preset_import.open");
+                activated => { Commands.run("preset_import.open", ""); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: LibraryState.active ? "Reset All Settings of Selection" : "Reset All Settings";
+                enabled: Commands.is-enabled("develop.reset_all");
+                shortcut: @keys(Control + Shift + R);
+                activated => { Commands.run("develop.reset_all", ""); }
+            }
+            MenuItem {
+                title: "Reset Masks";
+                enabled: Commands.is-enabled("develop.mask.reset");
+                activated => { Commands.run("develop.mask.reset", ""); }
+            }
+            MenuItem {
+                title: LibraryState.active ? "Reset Geometry of Selection" : "Reset Geometry";
+                enabled: Commands.is-enabled("develop.reset_geometry");
+                activated => { Commands.run("develop.reset_geometry", ""); }
+            }
+            MenuItem {
+                title: "Update to Current Process";
+                enabled: Commands.is-enabled("develop.update_process");
+                activated => { Commands.run("develop.update_process", ""); }
+            }
+            MenuItem {
+                title: "Black & White";
+                enabled: Commands.is-enabled("develop.black_white");
+                checkable: true;
+                checked <=> BlackWhiteState.checked;
+                activated => {
+                    Commands.run("develop.black_white", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                    // Undo the item's own toggle if the command did not run.
+                    BlackWhiteState.checked = BlackWhiteState.on;
+                }
+            }
+            MenuItem {
+                title: "Lens Profile Corrections";
+                enabled: Commands.is-enabled("develop.lens.profile");
+                checkable: true;
+                checked <=> LensState.checked;
+                activated => {
+                    Commands.run("develop.lens.profile", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                    // Undo the item's own toggle if the command did not run.
+                    LensState.checked = LensState.on;
+                }
+            }
         }
         // Sources and collections (#228; #227 adds folders and volumes).
         Menu {
@@ -436,98 +537,7 @@ export component AppWindow inherits Window {
             }
         }
         Menu {
-            title: "Settings";
-            MenuItem {
-                title: "Copy Settings…";
-                enabled: Commands.is-enabled("settings.copy");
-                shortcut: @keys(Control + Shift + C);
-                activated => { Commands.run("settings.copy", ""); }
-            }
-            MenuItem {
-                title: LibraryState.active ? "Paste Settings to Selection" : "Paste Settings";
-                enabled: Commands.is-enabled("settings.paste");
-                shortcut: @keys(Control + Shift + V);
-                activated => { Commands.run("settings.paste", ""); }
-            }
-            MenuItem {
-                title: "Sync Settings to Selection…";
-                enabled: Commands.is-enabled("settings.sync");
-                shortcut: @keys(Control + Shift + S);
-                activated => { Commands.run("settings.sync", ""); }
-            }
-            MenuSeparator { }
-            // Presets (#188): saved from the open (or current) photo, and
-            // applied to it or to the Library selection.
-            MenuItem {
-                title: "Save Current Settings as Preset…";
-                enabled: Commands.is-enabled("develop.preset.new");
-                shortcut: @keys(Control + Shift + N);
-                activated => { Commands.run("develop.preset.new", ""); }
-            }
-            Menu {
-                title: "Apply Preset";
-                enabled: PresetState.menu.length > 0 && Commands.is-enabled("develop.preset.apply");
-                for group in PresetState.menu: Menu {
-                    title: group.name;
-                    for preset in group.presets: MenuItem {
-                        title: preset.name;
-                        activated => { Commands.run("develop.preset.apply", preset.params); }
-                    }
-                }
-            }
-            // PWL, Lightroom and Camera Raw develop presets, each file's
-            // format read from its content, reviewed before anything is
-            // written (#175, #255).
-            MenuItem {
-                title: "Import Presets…";
-                enabled: Commands.is-enabled("preset_import.open");
-                activated => { Commands.run("preset_import.open", ""); }
-            }
-            MenuSeparator { }
-            MenuItem {
-                title: LibraryState.active ? "Reset All Settings of Selection" : "Reset All Settings";
-                enabled: Commands.is-enabled("develop.reset_all");
-                shortcut: @keys(Control + Shift + R);
-                activated => { Commands.run("develop.reset_all", ""); }
-            }
-            MenuItem {
-                title: "Reset Masks";
-                enabled: Commands.is-enabled("develop.mask.reset");
-                activated => { Commands.run("develop.mask.reset", ""); }
-            }
-            MenuItem {
-                title: LibraryState.active ? "Reset Geometry of Selection" : "Reset Geometry";
-                enabled: Commands.is-enabled("develop.reset_geometry");
-                activated => { Commands.run("develop.reset_geometry", ""); }
-            }
-            MenuItem {
-                title: "Update to Current Process";
-                enabled: Commands.is-enabled("develop.update_process");
-                activated => { Commands.run("develop.update_process", ""); }
-            }
-            MenuItem {
-                title: "Black & White";
-                enabled: Commands.is-enabled("develop.black_white");
-                checkable: true;
-                checked <=> BlackWhiteState.checked;
-                activated => {
-                    Commands.run("develop.black_white", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
-                    // Undo the item's own toggle if the command did not run.
-                    BlackWhiteState.checked = BlackWhiteState.on;
-                }
-            }
-            MenuItem {
-                title: "Lens Profile Corrections";
-                enabled: Commands.is-enabled("develop.lens.profile");
-                checkable: true;
-                checked <=> LensState.checked;
-                activated => {
-                    Commands.run("develop.lens.profile", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
-                    // Undo the item's own toggle if the command did not run.
-                    LensState.checked = LensState.on;
-                }
-            }
-            MenuSeparator { }
+            title: "View";
             MenuItem {
                 title: "Before / After  (Y)";
                 enabled: Commands.is-enabled("view.before");
@@ -535,70 +545,10 @@ export component AppWindow inherits Window {
                 checked <=> SettingsSync.before-checked;
                 activated => {
                     Commands.run("view.before", "");
-                    // Undo the item's own toggle if the command did not run.
                     SettingsSync.before-checked = SettingsSync.showing-before;
                 }
             }
             MenuSeparator { }
-            Menu {
-                title: "Appearance";
-                MenuItem {
-                    title: "Graphite";
-                    checkable: true;
-                    checked <=> Appearance.graphite-checked;
-                    activated => {
-                        Commands.run("appearance.theme", "{\"name\":\"graphite\"}");
-                        // A checked item stays checked: the theme decides.
-                        Appearance.graphite-checked = Appearance.theme == Theme.graphite;
-                    }
-                }
-                MenuItem {
-                    title: "Warm";
-                    checkable: true;
-                    checked <=> Appearance.warm-checked;
-                    activated => {
-                        Commands.run("appearance.theme", "{\"name\":\"warm\"}");
-                        Appearance.warm-checked = Appearance.theme == Theme.warm;
-                    }
-                }
-                MenuSeparator { }
-                // The type scale one step up (#264).
-                MenuItem {
-                    title: "Larger Text";
-                    checkable: true;
-                    checked <=> Appearance.larger-text-checked;
-                    activated => {
-                        Commands.run("appearance.larger_text", Appearance.larger-text ? "{\"enabled\":false}" : "{\"enabled\":true}");
-                        Appearance.larger-text-checked = Appearance.larger-text;
-                    }
-                }
-            }
-            // What a launch without a photo or folder shows (#315). #171's
-            // Settings window is to take it over.
-            Menu {
-                title: "At Launch";
-                MenuItem {
-                    title: "Reopen Where I Left Off";
-                    checkable: true;
-                    checked <=> LayoutState.reopen-checked;
-                    activated => {
-                        Commands.run("app.at_launch", "{\"open\":\"reopen\"}");
-                        LayoutState.reopen-checked = !LayoutState.launch-import;
-                    }
-                }
-                MenuItem {
-                    title: "Show the Import Sheet";
-                    checkable: true;
-                    checked <=> LayoutState.import-checked;
-                    activated => {
-                        Commands.run("app.at_launch", "{\"open\":\"import\"}");
-                        LayoutState.import-checked = LayoutState.launch-import;
-                    }
-                }
-            }
-        }
-        Menu {
-            title: "View";
             MenuItem {
                 title: "Library Grid  (G)";
                 enabled: Commands.is-enabled("view.grid");

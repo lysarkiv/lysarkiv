@@ -182,7 +182,7 @@
 //!    `ui.theme` switches to Warm live (Develop with the histogram and
 //!    black & white, the crop tool, the Library) and back; the renderer's
 //!    surround beside the photo follows, and the export is byte-identical
-//!    in either theme; `08-larger-text-develop.png`: Settings ▸ Appearance ▸
+//!    in either theme; `08-larger-text-develop.png`: Settings window’s Appearance section ▸
 //!    Larger Text (#264) sets the type one step larger, live, and off again;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG, with the
@@ -385,6 +385,8 @@ impl Options {
                             | "tiers"
                             | "export-profiles"
                             | "relaunch"
+                            | "settings"
+                            | "appearance"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -529,6 +531,7 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
                 .env(camera_profiles::ENV_DIRS, &profile_dir)
                 // Help's pages are recorded, never opened in a browser (#255).
                 .env("PHOTO_WORKFLOW_NO_OPEN", "1")
+                .env("PHOTO_WORKFLOW_PREFERENCES", dir.join("preferences"))
                 .stdout(Stdio::null())
                 .stderr(File::create(log)?)
                 .spawn()?;
@@ -6305,7 +6308,7 @@ fn clipping(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Settings ▸ Appearance (#94): Graphite by default; `ui.theme` switches
+/// Settings window’s Appearance section (#94): Graphite by default; `ui.theme` switches
 /// to Warm live, and the Develop renderer's surround follows. Screenshots
 /// of Develop (histogram and black & white), the crop tool and the Library
 /// in Warm, then back to Graphite. The theme never reaches the photo: the
@@ -6379,7 +6382,7 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the photo is open in Develop again",
     )?;
 
-    // Settings ▸ Appearance ▸ Larger Text (#264): the type one step larger,
+    // Settings window’s Appearance section, Larger Text (#264): the type one step larger,
     // live; the buttons widen with their labels.
     let width = |client: &mut Client, id: &str| -> Result<f64, Box<dyn Error>> {
         let found = client.call("ui.widgets", json!({ "contains": id }))?;
@@ -7485,7 +7488,7 @@ fn export_with(
     Ok(fs::read(&written[0])?)
 }
 
-/// Settings ▸ Reset All Settings (#118): every control back to its default
+/// Photo ▸ Reset All Settings (#118): every control back to its default
 /// as one undo step, and undo restores the edit.
 fn reset_all(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.execute("develop.reset_all", json!({}))?;
@@ -9839,7 +9842,13 @@ fn import_copy(
 fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
-    if step == "relink" {
+    if step == "settings" {
+        app_settings(&mut client)?;
+    } else if step == "appearance" {
+        client.execute("library.open", json!({}))?;
+        client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
+        appearance(&mut client, &dir.join("appearance"))?;
+    } else if step == "relink" {
         let photos = settled["inspect"]["library"]["photos"]
             .as_u64()
             .unwrap_or(0);
@@ -9882,6 +9891,81 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
         offline_previews(&mut client, folder, dir)?;
     }
     app.quit(&mut client)?;
+    Ok(())
+}
+
+fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let commands = client.call("commands.list", json!({}))?;
+    let commands = commands
+        .as_array()
+        .or_else(|| commands["commands"].as_array())
+        .ok_or("commands.list has no commands")?;
+    for (id, menu) in [
+        ("app.settings", "Photo Workflow Lab"),
+        ("settings.copy", "Photo"),
+        ("settings.paste", "Photo"),
+        ("develop.reset_all", "Photo"),
+        ("view.before", "View"),
+    ] {
+        check(
+            commands
+                .iter()
+                .any(|command| command["id"] == id && command["menu"] == menu),
+            &format!("{id} belongs to {menu}"),
+        )?;
+    }
+    check(
+        !commands.iter().any(|command| {
+            command["menu"]
+                .as_str()
+                .is_some_and(|menu| menu.starts_with("Settings"))
+        }),
+        "no former Settings menu remains",
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        let shortcut = client.call("ui.settings_shortcut", json!({}))?;
+        check(shortcut["handled"] == true, "the native menu handles Cmd-,")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if client.call("ui.inspect", json!({}))?["settings"]["visible"] == true {
+                break;
+            }
+            check(Instant::now() < deadline, "Cmd-, opens Settings")?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    client.execute("app.settings", json!({}))?;
+    for theme in ["graphite", "warm"] {
+        client.execute("appearance.theme", json!({"name": theme}))?;
+        let shot = client.call(
+            "ui.screenshot",
+            json!({
+                "name": format!("settings-{theme}"), "window": "settings",
+            }),
+        )?;
+        check(
+            shot["inspect"]["settings"]["visible"] == true
+                && shot["inspect"]["settings"]["theme"] == theme,
+            "Settings follows the live app theme",
+        )?;
+    }
+    #[cfg(target_os = "macos")]
+    check(
+        client.call("ui.settings_shortcut", json!({}))?["handled"] == true,
+        "Cmd-, remains available while Settings is focused",
+    )?;
+    for open in ["import", "reopen"] {
+        client.execute("app.at_launch", json!({"open": open}))?;
+        let inspected = client.call("ui.inspect", json!({}))?;
+        check(
+            inspected["settings"]["launch_import"] == (open == "import"),
+            "At Launch follows the stable command",
+        )?;
+    }
+    client.execute("appearance.theme", json!({"name": "graphite"}))?;
+    client.execute("app.settings", json!({"shown": false}))?;
     Ok(())
 }
 

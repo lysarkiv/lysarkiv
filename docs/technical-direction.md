@@ -203,7 +203,7 @@ documented tolerance, or a pure UI change. When a new process is added:
 - keep every older process's evaluation path and its reference tests;
 - new and fully reset photos use `ProcessVersion::LATEST`; existing photos
   keep their process until the user explicitly updates it with
-  **Settings ▸ Update to Current Process** (`develop.update_process`, #140),
+  **Photo ▸ Update to Current Process** (`develop.update_process`, #140),
   which keeps every adjustment and is one undo step;
 - per-control and per-section resets keep the photo's process;
 - copy/paste, presets, and multi-photo sync transfer adjustments only, never a
@@ -476,7 +476,7 @@ Sharpening) holds a checkable Black & White button
 (`develop.black_white.enabled`) and a filter menu
 (`develop.black_white.filter`); the eight sliders
 (`slider.black_white.red` … `magenta`) show while the photo is black and
-white, so the panel still fits a 13" screen in colour. Settings ▸ Black &
+white, so the panel still fits a 13" screen in colour. Photo ▸ Black &
 White toggles it too. They run `develop.black_white {enabled?}` and
 `develop.black_white_filter {filter}`, one undo step each; `develop.set`
 takes the sliders, and setting one turns black & white on. Off keeps the
@@ -1090,7 +1090,7 @@ in the same step.
   values under `ProcessVersion::LATEST` and renders byte for byte like one.
   It is one step of the open photo's history, or a grouped Library step on
   the selection like a paste; the history is kept, so undo restores.
-- **Reset Geometry (#169)** (`develop.reset_geometry`, Settings menu
+- **Reset Geometry (#169)** (`develop.reset_geometry`, Photo menu
   "Reset Geometry", "Reset Geometry of Selection" in the Library, and the
   crop panel's Crop heading; no shortcut, Shift-Cmd-R being Reset All) returns the
   framing to as shot and keeps everything else
@@ -1106,7 +1106,7 @@ in the same step.
   Transform and Lens, as Reset was) and **Reset Geometry**; both are part
   of the session (Done commits one "Crop" step, Esc takes them back). The
   Transform and Lens section resets stay per-section.
-- **Update to Current Process (#140)** (`develop.update_process`, Settings
+- **Update to Current Process (#140)** (`develop.update_process`, Photo
   menu, no shortcut) moves the photo to `ProcessVersion::LATEST` and keeps
   its adjustments exactly (`EditDocument::update_to_latest_process`, history
   label "Update Process"). In the Library it applies to every selected photo
@@ -1148,7 +1148,7 @@ step and then edited like any other settings
 (`develop_settings::presets`, design in
 [docs/design/presets.md](design/presets.md)). Step 1 is the model, the
 per-user storage and the `develop.preset.*` commands; step 2 is the
-Develop panel's Presets section, the Save dialog and **Settings ▸ Apply
+Develop panel's Presets section, the Save dialog and **Photo ▸ Apply
 Preset** (`apps/desktop/src/presets/panel.rs`, `ui/presets.slint`).
 
 **What a preset holds.** Its values come in two kinds, and neither is a
@@ -3210,7 +3210,7 @@ Step 1 of [the local adjustments design](design/local-adjustments.md): the
 engine and the schema, without the Masks tool (step 2). A mask is a weight
 from 0 to 1 at every point plus five edits that apply in proportion to it.
 Masks are made by command (`develop.mask.add/set/shape/remove`), pasted with
-Copy Settings ▸ Masks, and render everywhere: the Develop view, its CPU
+Copy Photo ▸ Masks, and render everywhere: the Develop view, its CPU
 fallback, `pwl render`, exports and developed thumbnails.
 
 - **Shapes.** `image_domain::mask` generalises #197's radial mask:
@@ -3381,7 +3381,7 @@ and Spot Removal, and leaving Develop finishes it.
   (`Key.Alt`), never needed to type anything.
 - **Commands.** `develop.mask.toggle`, `.done`, `.cancel`, `.draw {kind}`,
   `.disarm`, `.select {index}`, `.invert`, `.visible`, `.duplicate`,
-  `.reset_edits`, `.reset` (Settings ▸ Reset Masks) and `.overlay
+  `.reset_edits`, `.reset` (Photo ▸ Reset Masks) and `.overlay
   {enabled?, held?}`, beside step 1's add/set/shape/remove.
 - **Inspect.** `ui.inspect`'s `mask_tool` (null while closed): `selected`,
   `mode` (the armed kind), `dragging`, `overlay {kept, held, shown}` and
@@ -5742,7 +5742,7 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   settings, but while the crop tool is open (#170) the panel's Vertical,
   Horizontal and Distortion (drag, double-click reset, `develop.set` and
   `develop.reset` with only these ids) and Profile corrections
-  (checkbox, Settings menu, `develop.lens.profile`) change the tool's
+  (checkbox, Photo menu, `develop.lens.profile`) change the tool's
   session instead of closing it (`CropTool::set_perspective`,
   `set_lens_corrections`): the crop view, overlay, ruler and guides
   follow the new warp, the crop refits inside it by the straighten
@@ -5850,11 +5850,11 @@ developed thumbnails all sample through one map.
   label). It is on by default under V7 when the file has data; disabled
   with a tooltip saying why otherwise (the file has no lens profile, only
   Fujifilm RAFs embed one and the manual Distortion slider still applies;
-  or the photo needs process 7 through Settings ▸ Update to Current
+  or the photo needs process 7 through Photo ▸ Update to Current
   Process).
   Toggling is one undo step ("Undo Profile Corrections") and only
   re-frames; in the crop tool it is part of the crop session instead
-  (#170, see [Perspective and lens distortion](#perspective-and-lens-distortion-121)). **Settings ▸ Lens Profile Corrections** is the same switch.
+  (#170, see [Perspective and lens distortion](#perspective-and-lens-distortion-121)). **Photo ▸ Lens Profile Corrections** is the same switch.
   Copy Settings has a new **Lens** section (copied by default) holding
   Distortion and the profile switch.
 - **Overlays.** Guides are kept as shot (#157) and spots in the sensor frame
@@ -6266,7 +6266,7 @@ process 8 we ignored it, so those photos rendered one or two stops dark.
   V8 and `Off` before; `ProcessVersion::LATEST` was V8 (V9 since #172, which
   keeps the baseline). As in #84 and #168,
   new imports and full resets get V8; edited photos keep their process
-  until **Settings ▸ Update to Current Process** (one undo step), and
+  until **Photo ▸ Update to Current Process** (one undo step), and
   copy/paste never carries a process. The baseline is a
   `raw_loader::BaselineExposure`, applied in the develop right after the
   vignetting gain (whole frame, regions and binned draft blocks alike) and
@@ -6807,7 +6807,7 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   check mark or pressed state would stop following changes made elsewhere
   (#111, #113). Bind it with `<=>` to an `in-out` property that Rust sets
   along with the state (View ▸ Show Filmstrip, `FilmstripState.shown`;
-  Photo ▸ Auto Advance, `CullState.auto-advance`; Settings ▸ Before /
+  Photo ▸ Auto Advance, `CullState.auto-advance`; Photo ▸ Before /
   After, `SettingsSync.before-checked`; the White Balance Pick button,
   `WhiteBalanceState.picking`). The headless checks open Slint's fallback
   menu bar and read the check mark after toggling through the menu and
@@ -7518,10 +7518,32 @@ The std widgets that remain draw no accent: `ScrollView` and `ListView`
 scroll with grey bars, and `VerticalBox` is layout only. `StdPalette`'s
 dark colour scheme stays for their bars.
 
-Settings ▸ Appearance ▸ Larger Text is `appearance.larger_text`
+The app Settings window's Appearance section has Larger Text, `appearance.larger_text`
 (`{"enabled": bool}`, toggling without it), saved as
-`appearance.text=larger` in the catalog's layout file, and reported as
+`appearance.text=larger` in the app-wide preferences file, and reported as
 `appearance.larger_text` in `ui.inspect`.
+
+**App preferences (#171).** `preferences.rs` owns the separate, sectioned
+`SettingsWindow` (`ui/preferences.slint`), opened by `app.settings` / Cmd-,.
+Appearance, Larger Text and At Launch keep their existing command IDs.
+They save immediately using `develop_settings::files::write_atomically`
+with `Flush::Durable`, to `preferences` in `presets::user_data_dir()`
+(macOS: `~/Library/Application Support/Photo Workflow Lab`). The file has
+a `preferences=1` header and `appearance=graphite|warm`,
+`appearance.text=normal|larger`, `launch=reopen|import` lines. Only a missing
+file triggers migration from the current catalog's `.layout`; a malformed
+file is left intact and reports a visible warning while using defaults.
+Layout parsing ignores legacy preference lines and no longer writes them.
+Tests isolate preferences per temporary workspace; the control demo uses
+`PHOTO_WORKFLOW_PREFERENCES` to avoid the user's preferences.
+
+Slint 1.17 has no native application-menu role. A macOS menu-change observer
+moves Slint's Settings item into its generated app menu after each rebuild,
+retaining the command target and Cmd-, shortcut. Other backends keep the
+Slint application menu. Former Settings photo-edit items are consolidated
+into the existing Photo menu; Before / After belongs to View.
+`ui.inspect.settings` reports the window; `ui.widgets` and `ui.screenshot`
+accept `window: "settings"` to inspect or capture it.
 
 ## Stage benchmarks (#29)
 

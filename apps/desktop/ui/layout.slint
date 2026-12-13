@@ -30,12 +30,6 @@ export global LayoutState {
     // The Library sidebar's width (#228), the grid's side width kept while
     // another view shows, so the grid behind it never reflows.
     in-out property <length> library-side-width: Metrics.panel-width;
-    // Settings ▸ At Launch (#315), kept with the layout: show the Import
-    // sheet instead of reopening where the last session left off; and its
-    // items' check marks, which Rust keeps in step with it.
-    in property <bool> launch-import: false;
-    in-out property <bool> reopen-checked: true;
-    in-out property <bool> import-checked: false;
     // Rust applies the current view's panels after a view change.
     callback sync();
 }
@@ -182,4 +176,3 @@ export component HoverHint inherits Rectangle {
         }
     }
 }
-

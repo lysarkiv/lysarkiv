@@ -96,7 +96,7 @@ fn text(item: &ItemRc, property: AccessibleStringProperty) -> Option<String> {
 
 /// The window's item tree, then each open popup drawn inside the window
 /// (a dropdown's list, #177), with where its root sits in the window.
-fn roots(app: &AppWindow) -> Vec<(ItemRc, (f32, f32))> {
+fn roots(app: &impl ComponentHandle) -> Vec<(ItemRc, (f32, f32))> {
     let window = WindowInner::from_pub(app.window());
     let mut roots = vec![(ItemRc::new_root(window.component()), (0.0, 0.0))];
     for popup in window.active_popups().iter() {
@@ -113,7 +113,7 @@ fn roots(app: &AppWindow) -> Vec<(ItemRc, (f32, f32))> {
 /// Every visible widget with a size, in tree order, the open popups'
 /// last. This reads the same accessibility properties as the platform
 /// screen reader, so it needs no debug information in the compiled UI.
-pub fn list(app: &AppWindow) -> Vec<Widget> {
+pub fn list(app: &impl ComponentHandle) -> Vec<Widget> {
     let mut items = Vec::new();
     for (root, offset) in roots(app) {
         root.visit_descendants(|item| {
@@ -331,7 +331,7 @@ fn nearby_text(item: &ItemRc) -> String {
 }
 
 /// The widget called `id`.
-pub fn find(app: &AppWindow, id: &str) -> Result<Widget, String> {
+pub fn find(app: &impl ComponentHandle, id: &str) -> Result<Widget, String> {
     list(app)
         .into_iter()
         .find(|widget| widget.id == id)
