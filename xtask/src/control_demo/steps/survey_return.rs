@@ -20,7 +20,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     }
     client.execute("library.open_folder", json!({ "path": folder }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
-    client.execute("view.info", json!({ "shown": false }))?;
+    client.execute("view.info", json!({ "shown": true }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     client.execute("library.select", json!({ "index": 90 }))?;
     client.execute("library.select", json!({ "index": 91, "extend": true }))?;
@@ -30,6 +30,14 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     client.execute("library.survey", json!({}))?;
     let surveying = client.screenshot("01-survey-return-survey")?;
     check(surveying["inspect"]["mode"] == "survey", "Survey is open")?;
+    let survey = widget(client, "survey")?["rect"].clone();
+    let info = widget(client, "info")?["rect"].clone();
+    check(
+        number(&survey["x"]).ok_or("Survey left")?
+            + number(&survey["width"]).ok_or("Survey width")?
+            == number(&info["x"]).ok_or("Info left")?,
+        "Info is beside Survey, not over its tiles",
+    )?;
     client.execute("view.grid", json!({}))?;
     let after = client.screenshot("01-survey-return-after")?;
     check(

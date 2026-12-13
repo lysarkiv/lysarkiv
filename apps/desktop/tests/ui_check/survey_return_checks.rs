@@ -31,6 +31,27 @@ fn survey_return_keeps_grid_position_and_reveals_changed_current() {
             settle_layout(&mut ui);
             assert!(app.global::<SurveyState>().get_active());
             assert_eq!(crate::control::widgets::find(&ui.app, "info").is_ok(), info);
+            if info {
+                let (survey_x, _, survey_width, _) =
+                    crate::control::widgets::find(&ui.app, "survey")
+                        .expect("Survey")
+                        .rect();
+                let (info_x, _, info_width, _) = crate::control::widgets::find(&ui.app, "info")
+                    .expect("Info")
+                    .rect();
+                assert!(
+                    survey_x + survey_width <= info_x,
+                    "Survey {survey_x}..{} and Info {info_x}..{} must not overlap",
+                    survey_x + survey_width,
+                    info_x + info_width
+                );
+                assert_eq!(survey_x + survey_width, info_x, "Info follows Survey");
+                assert_eq!(
+                    info_x + info_width,
+                    ui.app.window().size().width as f32,
+                    "Info fills the reserved right strip"
+                );
+            }
             if let Some(target) = target {
                 library
                     .borrow_mut()

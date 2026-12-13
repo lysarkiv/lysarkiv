@@ -739,6 +739,7 @@ export component LibraryView inherits Rectangle {
         }
 
         survey := SurveyView {
+            x: 0px;
             width: parent.width - (root.info-shown ? Metrics.panel-width : 0px);
             height: parent.height;
             visible: SurveyState.active;
@@ -747,16 +748,17 @@ export component LibraryView inherits Rectangle {
                 Commands.run("survey.activate", "{\"index\":" + index + "}");
             }
 
-            // Info stays open in Survey, with no filter bar above it.
-            if SurveyState.active && root.info-shown: InfoPanel {
-                x: parent.width - Metrics.panel-width;
-                width: Metrics.panel-width;
-                height: parent.height;
-            }
             removed(index) => {
                 keys.focus();
                 Commands.run("survey.remove", "{\"index\":" + index + "}");
             }
+        }
+
+        // Info stays open beside Survey, with no filter bar above it.
+        if SurveyState.active && root.info-shown: InfoPanel {
+            x: parent.width - Metrics.panel-width;
+            width: Metrics.panel-width;
+            height: parent.height;
         }
     }
 
