@@ -95,8 +95,8 @@
 //!   of the folder does not catalogue it after all. Schema only.
 //! - `library` v14: Lightroom develop settings (#319). `lightroom_develop`
 //!   keeps, per photo and import, the report of the develop settings an
-//!   import carried (and those it did not), the develop history step it
-//!   wrote, and the mean ΔE of this app's render against Lightroom's
+//!   import carried (and those it did not), the develop history step the
+//!   photo was at once imported (-1 before any), and the mean ΔE of this app's render against Lightroom's
 //!   reference preview once measured. Schema only.
 
 use std::collections::HashMap;

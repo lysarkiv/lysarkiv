@@ -688,10 +688,13 @@ impl Library {
 
     /// The photos whose develop settings from Lightroom (their latest
     /// import not undone) have no ΔE yet: still to measure, left over when
-    /// a measurement was stopped, or not measurable last time.
+    /// a measurement was stopped, or not measurable last time. Only those
+    /// whose develop is still what the import wrote
+    /// ([`Self::lightroom_develop_is_current`]): one edited or undone since
+    /// would measure the edit, not the import.
     pub fn lightroom_develop_unmeasured(&self) -> Result<Vec<PhotoId>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT d.photo_id
+            "SELECT d.photo_id, d.history_seq
              FROM lightroom_develop d JOIN lightroom_imports i ON i.id = d.import_id
              WHERE i.undone_unix_ms IS NULL AND d.delta_e IS NULL
                AND d.import_id = (
@@ -701,11 +704,32 @@ impl Library {
                )
              ORDER BY d.photo_id",
         )?;
-        let photos = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|id| id.map(PhotoId::from_catalog))
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    PhotoId::from_catalog(row.get::<_, String>(0)?),
+                    row.get::<_, i64>(1)?,
+                ))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut photos = Vec::with_capacity(rows.len());
+        for (photo, seq) in rows {
+            if develop_head(&self.connection, &photo)? == seq {
+                photos.push(photo);
+            }
+        }
         Ok(photos)
+    }
+
+    /// Whether `photo`'s develop is still what `import` wrote: the step it
+    /// wrote is the photo's current history step, not edited past or
+    /// undone. `false` for a pair the import has no settings for.
+    pub fn lightroom_develop_is_current(
+        &self,
+        photo: &PhotoId,
+        import: ImportId,
+    ) -> Result<bool, CatalogError> {
+        develop_is_current(&self.connection, photo, import)
     }
 
     /// An import's develop settings: how many photos it brought them to, how
@@ -730,21 +754,28 @@ impl Library {
     }
 
     /// Records the mean ΔE measured for a photo's imported develop
-    /// settings. Unknown pairs are ignored.
+    /// settings, when they are still the photo's develop
+    /// ([`Self::lightroom_develop_is_current`]): returns whether it was
+    /// stored. A photo edited while it was measured keeps no figure.
     pub fn set_lightroom_develop_delta_e(
         &mut self,
         photo: &PhotoId,
         import: ImportId,
         delta_e: f64,
-    ) -> Result<(), CatalogError> {
+    ) -> Result<bool, CatalogError> {
         if !delta_e.is_finite() || delta_e < 0.0 {
             return Err(CatalogError::InvalidValue("delta E"));
         }
-        self.connection.execute(
+        let transaction = self.connection.transaction()?;
+        if !develop_is_current(&transaction, photo, import)? {
+            return Ok(false);
+        }
+        transaction.execute(
             "UPDATE lightroom_develop SET delta_e = ?3 WHERE photo_id = ?1 AND import_id = ?2",
             params![photo.as_str(), import.0, delta_e],
         )?;
-        Ok(())
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// Every logged import, newest first.
@@ -800,6 +831,47 @@ pub(crate) fn state_of(
     })
 }
 
+/// `lightroom_develop.history_seq` of a photo with no develop history.
+const NO_STEP: i64 = -1;
+
+/// The sequence number of a photo's current develop history step, the one
+/// undo would revert; [`NO_STEP`] before any.
+fn develop_head(connection: &Connection, photo: &PhotoId) -> Result<i64, CatalogError> {
+    let cursor: Option<i64> = connection
+        .prepare_cached("SELECT history_cursor FROM develop_state WHERE photo_id = ?1")?
+        .query_row([photo.as_str()], |row| row.get(0))
+        .optional()?;
+    let Some(cursor) = cursor.filter(|cursor| *cursor > 0) else {
+        return Ok(NO_STEP);
+    };
+    let seq: Option<i64> = connection
+        .prepare_cached(
+            "SELECT seq FROM develop_history WHERE photo_id = ?1
+             ORDER BY seq LIMIT 1 OFFSET ?2",
+        )?
+        .query_row(params![photo.as_str(), cursor - 1], |row| row.get(0))
+        .optional()?;
+    seq.ok_or(CatalogError::Corrupt("history cursor"))
+}
+
+/// See [`Library::lightroom_develop_is_current`].
+fn develop_is_current(
+    connection: &Connection,
+    photo: &PhotoId,
+    import: ImportId,
+) -> Result<bool, CatalogError> {
+    let seq: Option<i64> = connection
+        .prepare_cached(
+            "SELECT history_seq FROM lightroom_develop WHERE photo_id = ?1 AND import_id = ?2",
+        )?
+        .query_row(params![photo.as_str(), import.0], |row| row.get(0))
+        .optional()?;
+    match seq {
+        Some(seq) => Ok(develop_head(connection, photo)? == seq),
+        None => Ok(false),
+    }
+}
+
 /// Whether a photo's committed develop settings are not the neutral ones.
 fn developed(connection: &Connection, photo: &PhotoId) -> Result<bool, CatalogError> {
     let json: Option<String> = connection
@@ -833,6 +905,13 @@ fn import_develop(
     } else {
         None
     };
+    // The step the photo's develop is at once imported: the one written, or
+    // when the settings were the photo's already, the one it was at (-1
+    // before any).
+    let head = match seq.or_else(|| document.history().undo_seq()) {
+        Some(seq) => i64::try_from(seq).map_err(|_| CatalogError::Corrupt("seq"))?,
+        None => NO_STEP,
+    };
     transaction.execute(
         "INSERT INTO lightroom_develop (photo_id, import_id, history_seq, report_json)
          VALUES (?1, ?2, ?3, ?4)
@@ -840,13 +919,7 @@ fn import_develop(
              history_seq = excluded.history_seq,
              report_json = excluded.report_json,
              delta_e = NULL",
-        params![
-            photo.as_str(),
-            import.0,
-            seq.map_or(Ok(-1), i64::try_from)
-                .map_err(|_| CatalogError::Corrupt("seq"))?,
-            develop.report_json
-        ],
+        params![photo.as_str(), import.0, head, develop.report_json],
     )?;
     Ok(seq.map(|seq| GroupMember {
         photo: photo.clone(),

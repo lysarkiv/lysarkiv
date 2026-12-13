@@ -932,7 +932,9 @@ fn develop_settings_import_as_one_step_with_their_report() {
     );
     library
         .set_lightroom_develop_delta_e(&fresh_id, outcome.import, 3.25)
-        .expect("delta E");
+        .expect("delta E")
+        .then_some(())
+        .expect("stored");
     assert_eq!(
         library
             .lightroom_develop_report(&fresh_id)

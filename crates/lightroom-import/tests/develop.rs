@@ -404,3 +404,122 @@ fn the_background_measurement_finishes_and_says_why_it_could_not_measure() {
         None
     );
 }
+
+/// Applies `change` to `photo`'s develop as one step of its history, here.
+fn edit_here(workspace: &Workspace, photo: &PhotoId, change: impl FnOnce(&mut Adjustments)) {
+    let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let mut document = edits.load(photo).expect("load");
+    let mut adjustments = document.committed().adjustments.clone();
+    change(&mut adjustments);
+    assert!(document.apply_adjustments(adjustments, "Edit"));
+    edits.save(photo, &document).expect("save");
+}
+
+#[test]
+fn a_photo_edited_after_an_unmeasured_import_stays_unmeasured() {
+    let (workspace, fixture, mut library, [harbour, beach]) = setup("edited since", true);
+    let first = scanned_plan(&fixture, &library)
+        .apply_with(
+            Policy::FillEmpty,
+            false,
+            Some(DevelopPolicy::Unedited),
+            &mut library,
+        )
+        .expect("first import")
+        .outcome
+        .import;
+    assert_eq!(
+        library.lightroom_develop_unmeasured().expect("unmeasured"),
+        std::slice::from_ref(&beach)
+    );
+
+    // Beach is edited before it is measured, and harbour is back at the
+    // defaults, so the second import brings harbour's settings only.
+    edit_here(&workspace, &beach, |adjustments| {
+        adjustments.light.exposure_ev = 1.5;
+    });
+    edit_here(&workspace, &harbour, |adjustments| {
+        *adjustments = Adjustments::default();
+    });
+    assert!(
+        !library
+            .lightroom_develop_is_current(&beach, first)
+            .expect("current")
+    );
+    let second = scanned_plan(&fixture, &library)
+        .apply_with(
+            Policy::FillEmpty,
+            false,
+            Some(DevelopPolicy::Unedited),
+            &mut library,
+        )
+        .expect("second import")
+        .outcome;
+    assert_eq!(
+        second
+            .develop
+            .iter()
+            .map(|member| &member.photo)
+            .collect::<Vec<_>>(),
+        [&harbour]
+    );
+    assert_eq!(
+        library.lightroom_develop_unmeasured().expect("unmeasured"),
+        std::slice::from_ref(&harbour),
+        "beach's develop is the edit now, not the import"
+    );
+
+    // Measuring it anyway stores nothing, before or after rendering.
+    let edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let measured = lightroom_import::measure_develop_delta_e(
+        &mut library,
+        &edits,
+        &ThumbnailStore::new(&workspace.0.join("cache")),
+        &beach,
+        &render_core::RenderControl::default(),
+    )
+    .expect("measure");
+    assert!(
+        measured
+            .as_ref()
+            .is_err_and(|why| why.contains("changed since the import")),
+        "{measured:?}"
+    );
+    assert!(
+        !library
+            .set_lightroom_develop_delta_e(&beach, first, 2.0)
+            .expect("set")
+    );
+    assert_eq!(
+        library
+            .lightroom_develop_report(&beach)
+            .expect("report")
+            .expect("imported")
+            .delta_e,
+        None
+    );
+
+    // Undoing the edit makes the import's settings the photo's again.
+    let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let mut document = edits.load(&beach).expect("load");
+    assert!(document.undo());
+    edits.save(&beach, &document).expect("save");
+    assert!(
+        library
+            .lightroom_develop_is_current(&beach, first)
+            .expect("current")
+    );
+    assert_eq!(
+        library.lightroom_develop_unmeasured().expect("unmeasured"),
+        [beach.clone(), harbour.clone()]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        library
+            .set_lightroom_develop_delta_e(&beach, first, 2.0)
+            .expect("set")
+    );
+}

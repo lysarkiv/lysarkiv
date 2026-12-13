@@ -78,7 +78,9 @@ pub fn delta_e(
 
 /// Measures `photo`'s ΔE against its Lightroom reference and stores it with
 /// its develop report. `Ok(Err(_))` says why it could not be measured: no
-/// imported settings, no reference, the original is not here…
+/// imported settings, settings edited or undone since the import (so the
+/// render would not be the import's), no reference, the original is not
+/// here…
 pub fn measure_develop_delta_e(
     library: &mut Library,
     edits: &EditCatalog,
@@ -89,6 +91,9 @@ pub fn measure_develop_delta_e(
     let Some(report) = library.lightroom_develop_report(photo)? else {
         return Ok(Err("no develop settings imported".to_owned()));
     };
+    if !library.lightroom_develop_is_current(photo, report.import)? {
+        return Ok(Err(EDITED_SINCE.to_owned()));
+    }
     let Some(original) = edits.photo_source(photo)? else {
         return Ok(Err("unknown photo".to_owned()));
     };
@@ -108,9 +113,13 @@ pub fn measure_develop_delta_e(
         Ok(measured) => measured,
         Err(why) => return Ok(Err(why)),
     };
-    library.set_lightroom_develop_delta_e(photo, report.import, measured.mean)?;
+    if !library.set_lightroom_develop_delta_e(photo, report.import, measured.mean)? {
+        return Ok(Err(EDITED_SINCE.to_owned()));
+    }
     Ok(Ok(measured))
 }
+
+const EDITED_SINCE: &str = "its develop settings changed since the import";
 
 /// The background measurement's progress, for the status and `ui.inspect`.
 #[derive(Clone, Debug, Default, PartialEq)]
