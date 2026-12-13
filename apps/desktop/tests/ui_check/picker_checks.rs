@@ -288,8 +288,10 @@ fn native_pickers_suspend_cancel_and_apply_their_results() {
     std::fs::remove_dir_all(workspace).expect("cleanup");
 }
 
+// Covers the parent `install_library` registers. Test mode never reaches
+// `native_choose`, so the native sheet parent itself is a manual check.
 #[test]
-fn panels_are_sheets_on_the_library_window_even_with_settings_in_front() {
+fn panel_parent_is_the_registered_library_window_with_settings_in_front() {
     crate::assert_test_mode();
     let workspace = std::env::temp_dir().join(format!("pwl334-parent-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -314,7 +316,7 @@ fn panels_are_sheets_on_the_library_window_even_with_settings_in_front() {
     assert!(fake::pending().is_some());
     assert!(
         fake::parent_is(&ui.app),
-        "the result applies to the Library, so the sheet must be on its window"
+        "the registered parent must be the Library window, not Settings"
     );
     fake::complete(Ok(None));
     assert_eq!(poll(future.as_mut()), Poll::Ready(Ok(None)));
