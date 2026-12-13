@@ -20,19 +20,19 @@ pub(crate) mod native_menu;
 thread_local! {
     static WINDOW: RefCell<Option<slint::Weak<SettingsWindow>>> = const { RefCell::new(None) };
     static OPEN_REQUESTS: Cell<u64> = const { Cell::new(0) };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     static TEST_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_test_path(path: PathBuf) {
     TEST_PATH.with(|slot| *slot.borrow_mut() = Some(path));
 }
 
 pub fn path() -> Option<PathBuf> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     return TEST_PATH.with(|slot| slot.borrow().clone());
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     std::env::var_os("PHOTO_WORKFLOW_PREFERENCES")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)

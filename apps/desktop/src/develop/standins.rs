@@ -25,7 +25,7 @@ use preview_service::standin::{
 /// many neighbours in stepping order (ahead first).
 pub const STANDIN_NEIGHBOURS: usize = 5;
 
-pub struct Standins {
+pub(crate) struct Standins {
     loader: Option<StandinLoader>,
     window: Vec<StandinRequest>,
     images: HashMap<PathBuf, (Geometry, slint::Image)>,

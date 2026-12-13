@@ -555,7 +555,7 @@ pub fn show_photo(
     develop(app, library, editor, path, Surroundings::default());
 }
 
-pub(crate) fn develop(
+pub fn develop(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,

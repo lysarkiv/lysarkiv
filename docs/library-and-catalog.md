@@ -764,7 +764,7 @@ never placed next to the originals. Edited photos' developed thumbnails
 settings and trimmed to 512 MiB; see [Developed
 thumbnails](tech/developed-thumbnails.md#developed-thumbnails-108). The headless check
 `library_indexes_navigates_opens_develop_and_returns_by_id` (in
-`apps/desktop/src/ui_check.rs`) indexes `fixtures/raw` into a temp catalog,
+`apps/desktop/tests/ui_check/mod.rs`) indexes `fixtures/raw` into a temp catalog,
 renders the grid with Slint's software renderer, selects a photo with the
 keyboard, opens it in Develop and returns with the selection kept by id.
 

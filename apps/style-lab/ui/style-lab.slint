@@ -1,6 +1,6 @@
 // The style lab (#260): a gallery of candidate component styles for the
 // Develop UI overhaul (#158), A / B / C per component, drawn by Slint from
-// the app's own theme (apps/desktop/ui/theme.slint) and its components.
+// the app's own theme (crates/desktop-ui/ui/theme.slint) and its components.
 // `cargo xtask style-lab` exports each page to PNGs; `--run` opens this
 // window live, every control interactive.
 //
@@ -15,8 +15,8 @@ import "../../../assets/fonts/inter/InterNum-Medium.ttf";
 import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
 
 import { Palette as StdPalette } from "std-widgets.slint";
-import { Appearance, LabMetrics, Metrics, Palette, Theme } from "../../desktop/ui/theme.slint";
-import { DropdownItem } from "../../desktop/ui/dropdown.slint";
+import { Appearance, LabMetrics, Metrics, Palette, Theme } from "../../../crates/desktop-ui/ui/theme.slint";
+import { DropdownItem } from "../../../crates/desktop-ui/ui/dropdown.slint";
 import { LabControl, LabData, LabSectionData, LabState } from "lab-common.slint";
 import { LabButton } from "lab-controls.slint";
 import { LabSection, LabSectionHeading } from "lab-section.slint";

@@ -519,7 +519,7 @@ impl Editor {
     }
 
     /// Publishes the overlay for the current view.
-    pub(crate) fn publish_crop(&self) {
+    pub fn publish_crop(&self) {
         if let Some(view) = self.develop.view_state() {
             self.publish_crop_for(&view);
         }
@@ -552,7 +552,7 @@ impl Editor {
     /// The crop tool's view for `ui.inspect` (#142): its zoom, the bounds
     /// Fit frames (tool pixels) and where they and the photo are on screen
     /// (physical viewport pixels).
-    pub(crate) fn inspect_crop_view(&self) -> Option<serde_json::Value> {
+    pub fn inspect_crop_view(&self) -> Option<serde_json::Value> {
         let view = self.develop.view_state()?;
         let photo = self.crop.borrow().as_ref()?.tool().view_bounds();
         let round = |value: f64| (value * 10.0).round() / 10.0;
@@ -659,7 +659,7 @@ impl Editor {
     }
 
     /// Quarter turns: of the tool's crop while it is open, else one step.
-    pub(crate) fn rotate(&self, clockwise: bool) {
+    pub fn rotate(&self, clockwise: bool) {
         if self.cropping() {
             // The guides are kept as shot: they turn with the photo.
             self.edit_crop(|session| {
@@ -678,7 +678,7 @@ impl Editor {
         }
     }
 
-    pub(crate) fn flip(&self) {
+    pub fn flip(&self) {
         if self.cropping() {
             self.edit_crop(|session| {
                 self.guides.borrow_mut().turned(session.tool_mut());

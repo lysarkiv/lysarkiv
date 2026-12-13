@@ -1,4 +1,18 @@
-## Tentative workspace
+## Desktop crate layout
+
+The desktop executable remains in `apps/desktop`. Its thin `src/main.rs`
+calls the app library in `src/lib.rs`; private unit tests stay with that
+library. Headless UI checks live in the separate integration-test crate
+`apps/desktop/tests/checks.rs`, with area modules in `tests/ui_check/`.
+
+`crates/desktop-ui` owns the Slint sources and build script. The app library
+and checks share its generated Rust instead of compiling it again under
+`cfg(test)`. The UI crate excludes generated code from the empty lib-test
+target that `clippy --all-targets` requests. Rust-only app edits reuse its
+cached output. See [desktop build units](../development.md#desktop-build-units)
+for commands and the test-support feature.
+
+## Tentative wider workspace
 
 ```text
 apps/

@@ -184,7 +184,7 @@ pub struct Params(Map<String, Value>);
 
 impl Params {
     /// Unvalidated parameters, for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn from_object(value: Value) -> Self {
         match value {
             Value::Object(map) => Self(map),
@@ -431,7 +431,7 @@ impl Registry {
             .cloned()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn contains(&self, id: &str) -> bool {
         self.entry(id).is_some()
     }
@@ -483,7 +483,7 @@ impl Registry {
         ))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn bindings(&self) -> &[KeyBinding] {
         &self.bindings
     }
@@ -528,7 +528,7 @@ impl Registry {
     }
 
     /// Checks a binding's parameters against its command.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn check_binding(&self, binding: &KeyBinding) -> Result<(), String> {
         let entry = self
             .entry(binding.command)

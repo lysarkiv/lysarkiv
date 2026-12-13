@@ -3,10 +3,16 @@ name = "photo-workflow-desktop"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-build = "build.rs"
+
+[[bin]]
+name = "photo-workflow-desktop"
+path = "src/main.rs"
+test = false
 
 [features]
 default = []
+# Enabled only by the self dev-dependency for external headless checks.
+test-support = []
 diagnostics-overlay = [
     "preview-service/diagnostics",
 ]
@@ -25,6 +31,7 @@ lightroom-import = { path = "../../crates/lightroom-import" }
 preset-import = { path = "../../crates/preset-import" }
 # The Info panel's metadata and labels (#191).
 photo-metadata = { path = "../../crates/photo-metadata" }
+photo-workflow-desktop-ui = { path = "../../crates/desktop-ui" }
 preview-service = { path = "../../crates/preview-service" }
 # Control-channel screenshots (#30); already in the graph.
 png.workspace = true
@@ -58,6 +65,7 @@ objc2-foundation.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+photo-workflow-desktop = { path = ".", features = ["test-support"] }
 # The compare check's develop pool on a headless GPU adapter (#103); both
 # are already in the graph.
 pollster.workspace = true
@@ -72,6 +80,3 @@ wgpu.workspace = true
 # Process CPU time and the load average for the UI tick stage of
 # `cargo xtask bench` (#29); already a dependency on macOS.
 libc.workspace = true
-
-[build-dependencies]
-slint-build.workspace = true

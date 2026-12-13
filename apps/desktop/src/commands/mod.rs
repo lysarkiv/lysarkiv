@@ -637,7 +637,7 @@ mod tests {
     /// each `@keys(...)` shortcut is listed in [`MENU_KEYS`].
     #[test]
     fn menu_items_run_commands_and_their_shortcuts_are_in_the_keymap() {
-        let slint = include_str!("../../ui/app-window.slint");
+        let slint = include_str!("../../../../crates/desktop-ui/ui/app-window.slint");
         let items = menu_items(slint);
         assert!(items.len() > 30, "found {} menu items", items.len());
         let mut shortcuts = 0;

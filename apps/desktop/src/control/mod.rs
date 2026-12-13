@@ -26,7 +26,7 @@
 //! out of App Nap, which would otherwise throttle a hidden app's UI thread
 //! until requests time out.
 
-pub(crate) mod inspect;
+pub mod inspect;
 mod methods;
 mod server;
 pub mod widgets;
@@ -208,7 +208,7 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 /// aberration profile (#167): whether the file has one (null while it
 /// opens) and whether the open source applies it (the setting, the file
 /// and process 12). `defringe` is Lens ▸ Defringe (#173).
-pub(crate) fn lens_report(editor: &crate::Editor) -> Value {
+pub fn lens_report(editor: &crate::Editor) -> Value {
     let edits = editor.edits.borrow();
     let profiles = editor.develop.lens_profiles();
     let source = editor.develop.lens();
@@ -277,7 +277,7 @@ fn defringe_report(edits: &crate::edits::EditController) -> Value {
 /// exposure the setting implies, whether the photo's process applies it,
 /// and the Light section's note. `applied_ev` is what the open source
 /// actually adds; 0 for DR 100 %, other files and processes before 8.
-pub(crate) fn dynamic_range_report(editor: &crate::Editor) -> Value {
+pub fn dynamic_range_report(editor: &crate::Editor) -> Value {
     let edits = editor.edits.borrow();
     let dynamic_range = editor.develop.dynamic_range();
     let applied = editor.develop.baseline_exposure();
@@ -865,10 +865,7 @@ fn file_name(name: &str) -> Result<String, String> {
     })
 }
 
-pub(crate) fn write_png(
-    path: &Path,
-    frame: &SharedPixelBuffer<Rgba8Pixel>,
-) -> Result<(), Box<dyn Error>> {
+pub fn write_png(path: &Path, frame: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), Box<dyn Error>> {
     let file = BufWriter::new(fs::File::create(path)?);
     let mut encoder = png::Encoder::new(file, frame.width(), frame.height());
     encoder.set_color(png::ColorType::Rgba);

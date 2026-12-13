@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-#[path = "../desktop/build/icons.rs"]
+#[path = "../../crates/desktop-ui/build/icons.rs"]
 mod app_icons;
 
 fn main() {
@@ -64,7 +64,9 @@ fn main() {
     // the app's components use.
     let mut every = app_icons::names_in(&icons.join("regular"));
     every.extend(app_icons::names_in(&icons.join("fill")));
-    every.extend(app_icons::names_used(&manifest.join("../desktop/ui")));
+    every.extend(app_icons::names_used(
+        &manifest.join("../../crates/desktop-ui/ui"),
+    ));
     println!("cargo:rerun-if-changed={}", icons.join("fill").display());
     app_icons::write_if_changed(
         &generated.join("app-icons.slint"),

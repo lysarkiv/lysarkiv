@@ -45,7 +45,7 @@ impl Widget {
 
     /// The element behind it, for checks that focus it or run its
     /// accessible actions.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn item(&self) -> &ItemRc {
         &self.item
     }

@@ -52,7 +52,7 @@ pub fn sync_appearance(app: &AppWindow) {
 
 /// Keeps `Appearance.reduce-motion` as a test sets it on this thread,
 /// whatever the system asks.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn pin_appearance(pinned: bool) {
     PINNED.set(pinned);
 }

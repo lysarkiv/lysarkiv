@@ -617,7 +617,7 @@ impl LibraryController {
     }
 
     /// Whether the counter has answered everything asked of it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn smart_counts_settled(&self) -> bool {
         self.smart.is_idle()
     }
@@ -799,7 +799,7 @@ impl LibraryController {
         items
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn smart_editor_open(&self) -> bool {
         self.smart.editor.is_some()
     }

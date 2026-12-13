@@ -115,7 +115,7 @@ colour.
   256-unit box, `size` square (`icon-size` by default), filled in `ink`
   (`Palette.text` by default), with no accessible role of its own; what
   holds it carries the label. `Icons.<name>` is the icon's path, generated
-  at build time by `apps/desktop/build/icons.rs` from
+  at build time by `crates/desktop-ui/build/icons.rs` from
   `assets/icons/phosphor` into the `@icons` library. The app's build embeds
   only the names its `.slint` files use: `<name>` is from `regular/`,
   `<name>-fill` from `fill/` (Phosphor Fill, kept for state marks: a

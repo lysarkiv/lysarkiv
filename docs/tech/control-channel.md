@@ -65,7 +65,7 @@ macOS are not allowed them anyway.
   as are Slint's own scroll bars and the fallback menu bar it draws when
   there is no native one (its items run registered commands). The
   headless check `every_interactive_element_has_a_role_and_a_label`
-  (`apps/desktop/src/ui_check.rs`) fails on any of these in the Library
+  (`apps/desktop/tests/ui_check/mod.rs`) fails on any of these in the Library
   (empty state, grid, filter bar), Develop with the filmstrip, the crop
   tool, compare and the export and settings dialogs, and
   `cargo xtask control-demo` checks the Library, Develop, crop, export and

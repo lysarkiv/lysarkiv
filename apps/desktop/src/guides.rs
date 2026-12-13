@@ -739,7 +739,7 @@ impl Editor {
     /// Guided perspective for `ui.inspect`: whether it is on, the guides
     /// (oriented pixels and axes, and as shot), what the hint line says
     /// and the values the crop tool has now.
-    pub(crate) fn inspect_guides(&self) -> serde_json::Value {
+    pub fn inspect_guides(&self) -> serde_json::Value {
         let guides = self.guides.borrow();
         let crop = self.crop.borrow();
         let geometry = crop.as_ref().map(|session| session.tool().geometry());

@@ -19,7 +19,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("xtask is not inside the workspace")?;
-    let menu = fs::read_to_string(root.join("apps/desktop/ui/app-window.slint"))?;
+    let menu = fs::read_to_string(root.join("crates/desktop-ui/ui/app-window.slint"))?;
     let develop = fs::read_to_string(root.join("apps/desktop/src/commands/develop.rs"))?;
     let library = fs::read_to_string(root.join("apps/desktop/src/commands/library.rs"))?;
     let tables = [

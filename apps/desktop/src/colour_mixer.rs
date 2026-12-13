@@ -268,7 +268,7 @@ impl Default for MixerUi {
 impl Editor {
     /// Shows a band's sliders, or one slider of every band. Showing a band
     /// ends the target tool, which works across the bands.
-    pub(crate) fn set_mixer_view(&self, view: MixerView) {
+    pub fn set_mixer_view(&self, view: MixerView) {
         let ended = match view {
             MixerView::All(_) => None,
             _ => self.cancel_mixer_drag(),
@@ -306,7 +306,7 @@ impl Editor {
 
     /// Arms or disarms the target adjustment tool. Armed, the panel shows
     /// its channel across the bands, and the white balance eyedropper ends.
-    pub(crate) fn set_mixer_target(&self, on: bool) {
+    pub fn set_mixer_target(&self, on: bool) {
         let on = on && !self.edits.borrow().black_white_enabled();
         let ended = self.cancel_mixer_drag();
         {
@@ -323,7 +323,7 @@ impl Editor {
         self.show_mixer_change(ended);
     }
 
-    pub(crate) fn mixer_targeting(&self) -> bool {
+    pub fn mixer_targeting(&self) -> bool {
         self.mixer.borrow().targeting
     }
 
@@ -396,7 +396,7 @@ impl Editor {
         }
     }
 
-    pub(crate) fn mixer_pointer_move(&self, screen: (f64, f64)) {
+    pub fn mixer_pointer_move(&self, screen: (f64, f64)) {
         let Some(drag) = self.mixer.borrow().drag else {
             return;
         };
@@ -417,7 +417,7 @@ impl Editor {
         self.apply(change);
     }
 
-    pub(crate) fn mixer_pointer_up(&self, screen: (f64, f64)) {
+    pub fn mixer_pointer_up(&self, screen: (f64, f64)) {
         self.mixer_pointer_move(screen);
         let Some(drag) = self.mixer.borrow_mut().drag.take() else {
             return;
@@ -427,7 +427,7 @@ impl Editor {
     }
 
     /// The mixer for `ui.inspect`.
-    pub(crate) fn inspect_mixer(&self) -> serde_json::Value {
+    pub fn inspect_mixer(&self) -> serde_json::Value {
         let edits = self.edits.borrow();
         let adjustments = &edits.document().live().adjustments;
         let mixer = self.mixer.borrow();

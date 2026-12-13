@@ -143,7 +143,7 @@ impl Default for Removing {
     fn default() -> Self {
         // Unit tests and ui_check never reach the user's Trash: they set a
         // folder Trash, or nothing moves.
-        let trash: Arc<dyn Trash> = if cfg!(test) {
+        let trash: Arc<dyn Trash> = if cfg!(any(test, feature = "test-support")) {
             Arc::new(NoTrash)
         } else {
             Arc::new(SystemTrash)
@@ -280,7 +280,7 @@ impl LibraryController {
 
     /// Moves `files` or more on the worker thread ([`BACKGROUND_FROM`]):
     /// ui_check's way to the worker with a few.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_trash_background_from(&mut self, files: usize) {
         self.removing.background_from = files.max(1);
     }

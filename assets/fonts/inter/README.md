@@ -2,7 +2,7 @@
 
 Inter 4.1 by Rasmus Andersson and the Inter Project Authors, under the SIL
 Open Font License 1.1 (OFL.txt). The desktop app embeds all six files
-(`apps/desktop/ui/app-window.slint` imports them; Slint compiles them into
+(`crates/desktop-ui/ui/app-window.slint` imports them; Slint compiles them into
 the binary), and `cargo xtask bundle-mac` puts OFL.txt in the bundle as
 `Contents/Resources/Licenses/Inter-OFL.txt`. The style lab (apps/style-lab)
 uses them too.

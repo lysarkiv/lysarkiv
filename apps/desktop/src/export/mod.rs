@@ -459,7 +459,7 @@ impl ExportController {
 
     /// Runs exports at the normal priority: utility threads can starve on a
     /// machine saturated by other work, which a timed test cannot afford.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run_at_normal_priority(&mut self) {
         self.background = false;
     }
@@ -1085,7 +1085,7 @@ impl ExportController {
     }
 
     /// Cancels a running batch and waits for its thread.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn shutdown(&mut self) {
         crate::quit::join(self.stop_threads());
     }

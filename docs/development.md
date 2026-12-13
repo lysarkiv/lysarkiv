@@ -25,6 +25,46 @@ cargo fmt --check
 cargo test --release --locked -q --workspace --no-fail-fast
 ```
 
+### Desktop build units
+
+The desktop has three Rust compilation boundaries:
+
+- `crates/desktop-ui` (`photo-workflow-desktop-ui`) owns the Slint sources,
+  icon generator and build script. Its generated code is compiled once per
+  profile and dependency feature set, then reused by the app and tests.
+  Rust-only app changes do not rerun the Slint compiler or rebuild this crate.
+- `apps/desktop/src/lib.rs` holds the app logic and its private unit tests.
+  `src/main.rs` only calls the library entry point. The library's unit-test
+  build does not include another copy of the generated UI.
+- `apps/desktop/tests/checks.rs` is an integration-test crate. Its
+  `ui_check/` modules use the app library and the same generated UI.
+  Existing fully qualified test names and filters are unchanged.
+
+The self dev-dependency enables `test-support` only for test builds. This
+exposes the existing headless hooks (synthetic photos and profiles, pinned
+motion, isolated preferences and fake Trash) to integration checks; do not
+enable it for a normal app build. `diagnostics-overlay` stays on
+`photo-workflow-desktop`.
+
+```sh
+cargo test --release --locked -p photo-workflow-desktop --test checks
+cargo test --release --locked -p photo-workflow-desktop white_balance_pick
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p photo-workflow-desktop --all-targets \
+  --features diagnostics-overlay -- -D warnings
+```
+
+For build measurements, use Cargo's `--timings` report to separate generated
+UI work from app logic, and sample the RSS of `rustc` and `clippy-driver`
+processes belonging to this checkout about every two seconds. Report both
+the largest single process and the simultaneous compiler total: they are
+different limits. Warm a profile first, then make a one-line Rust-only
+change in the app library and measure the rebuild, checking that the UI
+crate stays fresh. A generated icon file can cause one extra build-script
+run just after its first creation; a second no-op build should be cached.
+The extracted UI is still a large compilation unit; isolation removes its
+duplicate test compile but does not by itself bring its peak below 3 GB.
+
 The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
 RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer), the Nikon Z 50's 12-
 and 14-bit lossless NEFs (Bayer), and the Canon EOS 5D Mark II's and EOS 5D's
@@ -196,7 +236,7 @@ pixels, and saved as JPEGs at half the Retina resolution. The status
 chip at the top left of the Loupe and Develop viewports, which then also
 showed the frame's identity, has no switch, so for these shots it was
 hidden with a local, uncommitted `visible: false;` on `StatusLine` in
-`apps/desktop/ui/develop-viewport.slint`. It now shows only the edit
+`crates/desktop-ui/ui/develop-viewport.slint`. It now shows only the edit
 summary, and nothing for an unedited photo (#314); the frame's image,
 revision and sequence are in the develop trace, the diagnostics overlay
 and `ui.inspect`'s `render.presented_frame`.

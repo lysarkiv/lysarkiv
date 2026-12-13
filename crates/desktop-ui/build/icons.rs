@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub fn global(phosphor: &Path, names: &BTreeSet<String>) -> String {
     let mut slint = String::from(
         "// Generated from assets/icons/phosphor (Phosphor Icons 2.1.1, MIT) by\n\
-         // apps/desktop/build/icons.rs.\n\
+         // crates/desktop-ui/build/icons.rs.\n\
          export global Icons {\n",
     );
     for name in names {

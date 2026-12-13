@@ -4,7 +4,7 @@ Icons from Phosphor Icons 2.1.1 by Helena Zhang and Tobias Fried, under the
 MIT License (LICENSE). The desktop app draws them as icons B (#264), and the
 style lab (apps/style-lab) shows them as its icon candidates (#260).
 
-`apps/desktop/build/icons.rs` turns each SVG into a Slint `Path` string, one
+`crates/desktop-ui/build/icons.rs` turns each SVG into a Slint `Path` string, one
 property of the generated `Icons` global per icon, in the `@icons` library.
 The desktop app's build embeds only the icons its `.slint` files name
 (`Icons.<name>`); the style lab's embeds them all. Two have no file: the
