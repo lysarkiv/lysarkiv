@@ -259,17 +259,19 @@
 //!    and from process 12 (#167) its lens profile corrects colour fringes:
 //!    Amount 0 and Profile corrections off keep those look changes out of
 //!    the bytes compared.
-//! 9. `12-lightroom-previews.png`, `12-reference.png` and
+//! 9. `12-lightroom-previews.png`, `12-lightroom-develop.png`,
+//!    `12-lightroom-develop-info.png`, `12-reference.png` and
 //!    `12-reference-missing.png`, in a fourth launch on a folder of its own
 //!    beside a synthetic Lightroom catalog whose Previews.lrdata has a
 //!    preview of one photo (the X-Pro2's camera JPEG standing in for
 //!    Lightroom's render) and none of the other: the Lightroom reference
 //!    (#185). The dry run counts the photos with a Lightroom preview and
-//!    names the one without; after the import, Info reports each photo's
-//!    reference; O in Develop shows Lightroom's preview beside our develop
-//!    (both inside the 13" window), extracted once, and for the other photo
-//!    why there is none; back on the first, it comes from our cache. The
-//!    Lightroom catalog and its previews stay byte-identical.
+//!    names the one without, and imports the first photo's develop
+//!    settings (#319) without its AI mask; measuring their ΔE reads its
+//!    preview into our cache once, so Info reports it cached, and O in
+//!    Develop shows it from there beside our develop (both inside the 13"
+//!    window), and for the other photo why there is none. The Lightroom
+//!    catalog and its previews stay byte-identical.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -363,9 +365,10 @@ pub struct Options {
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
     /// Run only this step (`offline`, `relink`, `import`,
-    /// `lightroom-offline`, `presets-help`, `nef`, `tiers` or
-    /// `export-profiles`, `settings` or `appearance`), in one launch, or `relaunch` (step 09: a launch
-    /// that leaves Develop open and one that reopens it, #315).
+    /// `lightroom-offline`, `lightroom-reference`, `presets-help`, `nef`,
+    /// `tiers`, `export-profiles`, `settings` or `appearance`), in one
+    /// launch, or `relaunch` (step 09: a launch that leaves Develop open
+    /// and one that reopens it, #315).
     only: Option<String>,
 }
 
@@ -386,6 +389,7 @@ impl Options {
                             | "relink"
                             | "import"
                             | "lightroom-offline"
+                            | "lightroom-reference"
                             | "presets-help"
                             | "nef"
                             | "tiers"
@@ -566,6 +570,22 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
         let result = steps.time("lightroom-offline", || {
             lightroom_offline(&mut app, &dir, &offline_import, &root.join(FIXTURES))
                 .and_then(|()| app.stop())
+        });
+        app.stop()?;
+        if result.is_err() {
+            eprintln!("app log: {}", log.display());
+        }
+        return result;
+    }
+    if options.only.as_deref() == Some("lightroom-reference") {
+        let (photos, catalog) = reference
+            .as_ref()
+            .ok_or("the Lightroom reference step needs the RAW fixtures, not --folder")?;
+        let log = dir.join("app-lightroom-reference.log");
+        let _ = fs::remove_file(dir.join("control.json"));
+        let mut app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
+        let result = steps.time("12 lightroom reference", || {
+            lightroom_reference(&mut app, &dir, catalog).and_then(|()| app.stop())
         });
         app.stop()?;
         if result.is_err() {
@@ -1523,8 +1543,9 @@ const REFERENCE_CATALOG: &str = "lightroom-reference.sqlite3";
 /// `ferry.raf` and the K10D's PEF as `forest.pef`, and beside it a
 /// synthetic Lightroom catalog of the two, `Old Photos.lrcat`, whose
 /// `Old Photos Previews.lrdata` has a preview of ferry (its camera JPEG,
-/// standing in for Lightroom's render) and none of forest. Returns the
-/// photos' folder and the catalog.
+/// standing in for Lightroom's render) and none of forest, and ferry has
+/// [`REFERENCE_DEVELOP`] (#319). Returns the photos' folder and the
+/// catalog.
 fn seed_lightroom_reference(
     folder: &Path,
     dir: &Path,
@@ -1543,6 +1564,7 @@ fn seed_lightroom_reference(
     )?;
     let catalog = target.join("Old Photos.lrcat");
     synthetic::links_only(&catalog, &photos, &["ferry.raf", "forest.pef"])?;
+    synthetic::add_develop(&catalog, 1, REFERENCE_DEVELOP, true, Some((6000, 4000)))?;
     let mut preview = SyntheticPreview::new(1, raw_loader::ExifOrientation::Normal, "sRGB", 1, 1);
     preview.image = raf_camera_jpeg(&fs::read(&ferry)?)?;
     // One file per level, as recent Lightroom versions write previews.
@@ -1554,6 +1576,58 @@ fn seed_lightroom_reference(
     );
     Ok((photos, catalog))
 }
+
+/// Ferry's Lightroom develop in the reference step (#319): a little
+/// exposure and contrast, a radial mask brightening the middle, a heal
+/// spot, and an AI Sky mask, which is never carried (no AI). No crop, so
+/// the ΔE against the uncropped camera JPEG stays meaningful.
+const REFERENCE_DEVELOP: &str = r#"s = {
+	ProcessVersion = "11.0",
+	Exposure2012 = 0.1,
+	Contrast2012 = 8,
+	Shadows2012 = 15,
+	CircularGradientBasedCorrections = {
+		{
+			What = "Correction",
+			CorrectionName = "Middle",
+			CorrectionAmount = 1,
+			CorrectionActive = true,
+			LocalExposure2012 = 0.1,
+			CorrectionMasks = {
+				{
+					What = "Mask/CircularGradient",
+					Left = 0.25,
+					Right = 0.75,
+					Top = 0.2,
+					Bottom = 0.8,
+					Angle = 0,
+					Feather = 60,
+					Flipped = true,
+				},
+			},
+		},
+	},
+	RetouchInfo = {
+		"centerX = 0.2, centerY = 0.3, radius = 0.01, sourceState = sourceSetExplicitly, sourceX = 0.24, sourceY = 0.3, spotType = heal",
+	},
+	MaskGroupBasedCorrections = {
+		{
+			What = "Correction",
+			CorrectionName = "Sky",
+			CorrectionAmount = 1,
+			CorrectionActive = true,
+			LocalExposure2012 = -0.3,
+			CorrectionMasks = {
+				{
+					What = "Mask/Image",
+					MaskSubType = 2,
+					MaskName = "Sky 1",
+				},
+			},
+		},
+	},
+}
+"#;
 
 /// A RAF's embedded camera JPEG: its offset and length are the big-endian
 /// words at bytes 84 and 88 of the RAF header.
@@ -1595,7 +1669,8 @@ fn tree_bytes(folder: &Path) -> Result<FileBytes, Box<dyn Error>> {
 /// dry run counts the photos Lightroom has a preview of and names forest,
 /// which has none; the import links both. `12-reference.png`: O in Develop
 /// (`view.reference`) shows ferry's Lightroom preview on the left, our
-/// develop on the right, both inside the 13" window, extracted once;
+/// develop on the right, both inside the 13" window, from our cache: the
+/// ΔE of the develop settings imported to ferry (#319) read it once;
 /// `12-reference-missing.png`: forest says Lightroom never rendered it;
 /// back on ferry the reference comes from our cache, and off again the
 /// photo has the stage to itself. The Lightroom catalog and its previews
@@ -1627,29 +1702,120 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
         notes.contains("no preview of 1 photo") && notes.contains("forest.pef"),
         "the dry run names forest.pef, which has no Lightroom preview",
     )?;
+
+    // Import develop settings (#319): ferry's develop, without its AI mask.
+    client.execute("lightroom.develop", json!({ "import": true }))?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while client.call("ui.inspect", json!({}))?["lightroom"]["busy"] == true {
+        check(Instant::now() < deadline, "the develop settings are read")?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let shot = client.screenshot("12-lightroom-develop")?;
+    let develop = &shot["inspect"]["lightroom"]["develop"];
+    let counts = &develop["counts"];
+    eprintln!(
+        "lightroom reference: develop: {}",
+        serde_json::to_string(counts)?
+    );
+    check(
+        counts["With settings"]["value"] == "1" && counts["Will import"]["value"] == "1",
+        "the dry run brings ferry's develop",
+    )?;
+    check(
+        counts["Carried"]["detail"]
+            .as_str()
+            .is_some_and(|carried| carried.contains("1 mask") && carried.contains("1 spot")),
+        "the dry run carries ferry's radial mask and spot",
+    )?;
+    check(
+        counts["Not carried"]["detail"]
+            .as_str()
+            .is_some_and(|line| line.contains("AI masks (never carried: no AI)")),
+        "the dry run lists the AI mask as never carried",
+    )?;
+    check(
+        develop["warning"] == false && develop["policy"] == 0,
+        "by default only photos not edited here, without a warning",
+    )?;
+    let notes = shot["inspect"]["lightroom"]["notes"].to_string();
+    check(
+        notes.contains(
+            "right after the import for a photo given develop settings whose original is \
+             connected, to measure its ΔE",
+        ),
+        &format!("the dry run says the ΔE reads the previews: {notes}"),
+    )?;
+    client.check_labelled("the develop settings option")?;
     client.execute("lightroom.import", json!({}))?;
     let deadline = Instant::now() + Duration::from_secs(60);
     while client.call("ui.inspect", json!({}))?["lightroom"]["dialog_open"] == true {
         check(Instant::now() < deadline, "the import finishes")?;
         std::thread::sleep(Duration::from_millis(100));
     }
+    // ΔE against Lightroom's preview, measured in the background.
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(120);
+    let measured = loop {
+        let inspect = client.call("ui.inspect", json!({}))?;
+        if inspect["lightroom"]["delta_e"].is_null() {
+            break inspect;
+        }
+        check(Instant::now() < deadline, "ΔE is measured")?;
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let status = measured["library"]["status"].as_str().unwrap_or_default();
+    eprintln!(
+        "lightroom reference: {status} ({:.1} s)",
+        started.elapsed().as_secs_f64()
+    );
+    check(
+        status.starts_with("Imported develop settings: mean ΔE ") && status.contains("(1 photo)"),
+        "the status says the mean ΔE against Lightroom's preview",
+    )?;
 
     client.execute("library.select", json!({ "index": 0 }))?;
-    let grid = client.call("ui.inspect", json!({}))?;
-    let reference_row = |inspect: &Value| -> Option<String> {
+    client.execute("view.info", json!({ "shown": true }))?;
+    let shot = client.screenshot("12-lightroom-develop-info")?;
+    let lightroom_row = |inspect: &Value, label: &str| -> Option<String> {
         inspect["info"]["sections"]
             .as_array()?
             .iter()
             .find(|section| section["title"] == "Lightroom")?["rows"]
             .as_array()?
             .iter()
-            .find(|row| row["label"] == "Reference")?["value"]
+            .find(|row| row["label"] == label)?["value"]
             .as_str()
             .map(str::to_owned)
     };
+    let info = &shot["inspect"];
+    eprintln!(
+        "lightroom reference: Info: Develop {:?}; Not carried {:?}; ΔE {:?}",
+        lightroom_row(info, "Develop"),
+        lightroom_row(info, "Not carried"),
+        lightroom_row(info, "ΔE")
+    );
     check(
-        reference_row(&grid).as_deref() == Some("Available (O in Develop)"),
-        "Info reports ferry's Lightroom preview, not read yet",
+        lightroom_row(info, "Develop").is_some_and(|develop| develop.contains("1 mask")),
+        "Info says what came from Lightroom",
+    )?;
+    check(
+        lightroom_row(info, "Not carried").as_deref() == Some("AI masks (never carried: no AI)"),
+        "Info says the AI mask was not carried",
+    )?;
+    check(
+        lightroom_row(info, "ΔE").is_some_and(|row| row.ends_with("against Lightroom's preview")),
+        "Info has ferry's ΔE",
+    )?;
+    client.execute("view.info", json!({ "shown": false }))?;
+
+    // Measuring the ΔE read ferry's Lightroom preview into our cache, once:
+    // O shows it from there.
+    let grid = client.call("ui.inspect", json!({}))?;
+    let reference_row = |inspect: &Value| lightroom_row(inspect, "Reference");
+    let row = reference_row(&grid);
+    check(
+        row.as_deref() == Some("Cached, 1920 × 1280 (O in Develop)"),
+        &format!("Info reports ferry's Lightroom preview, cached by the ΔE: {row:?}"),
     )?;
     check(
         grid["reference"]["shown"] == false,
@@ -1686,9 +1852,13 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
     check(
         reference["visible"] == true
             && reference["status"] == "shown"
-            && reference["source"] == "extracted"
-            && reference["extracted"] == 1,
-        "O shows ferry's Lightroom preview, extracted once",
+            && reference["source"] == "cache"
+            && reference["extracted"] == 0,
+        &format!(
+            "O shows ferry's Lightroom preview from our cache, not read again: \
+             visible {}, status {}, source {}, extracted {}",
+            reference["visible"], reference["status"], reference["source"], reference["extracted"]
+        ),
     )?;
     check(
         reference["width"] == 1920 && reference["height"] == 1280,
@@ -1744,8 +1914,11 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
     let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let reference = &back["inspect"]["reference"];
     check(
-        reference["source"] == "cache" && reference["extracted"] == 1,
-        "back on ferry, the reference comes from our cache",
+        reference["source"] == "cache" && reference["extracted"] == 0,
+        &format!(
+            "back on ferry, the reference comes from our cache: source {}, extracted {}",
+            reference["source"], reference["extracted"]
+        ),
     )?;
     client.execute("view.reference", json!({ "shown": false }))?;
     let off = client.call("ui.inspect", json!({}))?;

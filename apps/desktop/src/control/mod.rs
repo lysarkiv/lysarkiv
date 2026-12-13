@@ -1253,6 +1253,12 @@ impl Host {
                 .ok()
                 .and_then(|library| library.lightroom_thumbnail_progress()),
         );
+        inspected["lightroom"]["delta_e"] = inspect::lightroom_delta_e(
+            self.library
+                .try_borrow()
+                .ok()
+                .and_then(|library| library.lightroom_delta_e_progress()),
+        );
         // Lightroom's preview beside our develop (#185): shown, the
         // source (extracted or the cache), its size, level and profile.
         inspected["reference"] = self

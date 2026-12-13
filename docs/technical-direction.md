@@ -7265,8 +7265,11 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    `Previews.lrdata` (`synthetic::write_previews`) has ferry's camera JPEG
    as its preview (one file per level) and nothing for forest: checks the dry run's
    `Lightroom previews` count and note (`12-lightroom-previews.png`),
-   imports, checks Info's Lightroom section, shows the reference with
-   `view.reference` (`12-reference.png`: extracted once, both panes inside
+   imports with ferry's develop settings (#319, `12-lightroom-develop.png`,
+   `12-lightroom-develop-info.png`: the AI mask not carried, the ΔE
+   measured, which reads ferry's preview into the cache once), checks
+   Info's Lightroom section, shows the reference with `view.reference`
+   (`12-reference.png`: from the cache, not read again, both panes inside
    the window, Lightroom's on the left), steps to forest
    (`12-reference-missing.png`, `not_rendered`) and back (from the cache),
    turns it off, and checks the `.lrcat` and every file of its previews

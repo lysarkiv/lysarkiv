@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use lightroom_import::Policy;
+use lightroom_import::{DevelopPolicy, Policy};
 use slint::{ComponentHandle, Model};
 
 use super::output::{on_app, on_app_with, when};
@@ -174,6 +174,51 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             let state = app.global::<LightroomState>();
             state.set_include_unused(params.bool("include").unwrap_or_default());
             state.invoke_unused_changed();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "lightroom.develop",
+            "Import Develop Settings",
+            "Whether the import also brings each photo's Lightroom develop settings as its \
+             starting point (`import`): crop and straighten, lens corrections on or off, white \
+             balance, linear and radial masks, spots and the other sliders, onto this app's \
+             own tools; AI masks and AI Denoise never (no AI). `policy` says which photos: \
+             `unedited` (the default) only those not edited here, `overwrite` also those \
+             edited here, replacing their edits. The first time, the dialog reads every \
+             photo's settings in the background for the dry run's DEVELOP SETTINGS.",
+        )
+        .param(ParamSpec::optional(
+            "import",
+            ParamKind::Bool,
+            "Import develop settings.",
+        ))
+        .param(ParamSpec::optional(
+            "policy",
+            ParamKind::Choice(
+                DevelopPolicy::ALL
+                    .iter()
+                    .map(|policy| policy.id().to_owned())
+                    .collect(),
+            ),
+            "Which photos take Lightroom's develop.",
+        )),
+        when(app, import_idle),
+        on_app_with(app, |app, params| {
+            let state = app.global::<LightroomState>();
+            if let Some(id) = params.text("policy") {
+                let policy = DevelopPolicy::ALL
+                    .iter()
+                    .position(|policy| policy.id() == id)
+                    .ok_or_else(|| format!("unknown develop policy `{id}`"))?;
+                state.set_develop_policy(policy as i32);
+                state.invoke_develop_policy_changed();
+            }
+            if let Some(import) = params.bool("import") {
+                state.set_import_develop(import);
+                state.invoke_develop_changed();
+            }
             Ok(())
         }),
     );

@@ -225,7 +225,7 @@ pub struct GroupMember {
     pub seq: u64,
 }
 
-fn load_document(
+pub(crate) fn load_document(
     connection: &Connection,
     photo: &PhotoId,
     capacity: usize,
@@ -294,7 +294,7 @@ fn load_document(
     ))
 }
 
-fn save_document(
+pub(crate) fn save_document(
     transaction: &Transaction<'_>,
     photo: &PhotoId,
     document: &EditDocument,

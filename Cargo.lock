@@ -3025,6 +3025,7 @@ dependencies = [
  "photo-metadata",
  "preset-import",
  "raw-loader",
+ "render-core",
  "rusqlite",
  "serde_json",
  "sha2",

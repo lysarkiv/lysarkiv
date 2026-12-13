@@ -468,7 +468,13 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
         .map(|change| (change.id.clone(), change.before.clone()))
         .collect();
     library
-        .restore_lightroom_import(applied.outcome.import, true, &before, &applied.outcome.tree)
+        .restore_lightroom_import(
+            applied.outcome.import,
+            true,
+            &before,
+            &applied.outcome.tree,
+            &applied.outcome.develop,
+        )
         .expect("undo");
     let photo = harbour(&library, &fixture);
     assert_eq!(photo.culling.flag, Flag::Unflagged);
@@ -660,7 +666,13 @@ fn flat_keywords_are_tidied_into_lightroom_paths_and_others_follow_the_policy() 
         .map(|change| (change.id.clone(), change.before.clone()))
         .collect();
     library
-        .restore_lightroom_import(applied.outcome.import, true, &before, &applied.outcome.tree)
+        .restore_lightroom_import(
+            applied.outcome.import,
+            true,
+            &before,
+            &applied.outcome.tree,
+            &applied.outcome.develop,
+        )
         .expect("undo");
     assert_eq!(
         keyword_paths(&library, &fixture, "2024/harbour.raf"),

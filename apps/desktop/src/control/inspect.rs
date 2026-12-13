@@ -322,6 +322,43 @@ pub fn lightroom(state: &LightroomState) -> Value {
         "policy": state.get_policy(),
         "problem": state.get_problem().as_str(),
         "import_label": state.get_import_label().as_str(),
+        // Import develop settings (#319): the option, its policy, the
+        // DEVELOP SETTINGS rows by label, their details and the note.
+        "develop": {
+            "import": state.get_import_develop(),
+            "policy": state.get_develop_policy(),
+            "counts": state
+                .get_develop()
+                .iter()
+                .map(|count| (count.label.to_string(), json!({
+                    "value": count.value.as_str(),
+                    "detail": count.detail.as_str(),
+                })))
+                .collect::<serde_json::Map<String, Value>>(),
+            "details": state
+                .get_develop_details()
+                .iter()
+                .map(|detail| detail.to_string())
+                .collect::<Vec<_>>(),
+            "note": state.get_develop_note().as_str(),
+            "warning": state.get_develop_warning(),
+        },
+    })
+}
+
+/// The background measurement of imported develop settings against
+/// Lightroom's previews (#319); null when none runs.
+pub fn lightroom_delta_e(progress: Option<lightroom_import::DeltaEProgress>) -> Value {
+    progress.map_or(Value::Null, |progress| {
+        json!({
+            "busy": progress.busy,
+            "queued": progress.queued,
+            "measured": progress.measured,
+            "unmeasured": progress.unmeasured,
+            "mean": progress.mean(),
+            "elapsed_ms": progress.elapsed_ms,
+            "last_error": progress.last_error,
+        })
     })
 }
 

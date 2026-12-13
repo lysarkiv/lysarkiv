@@ -84,6 +84,19 @@ export global LightroomState {
     // 0 = fill only empty fields, 1 = take Lightroom's values, 2 = keep ours.
     in-out property <int> policy: 0;
     in property <string> policy-note: "";
+    // "Import develop settings" (#319): each photo's Lightroom develop as
+    // its starting point here, and for which photos (0 = only those not
+    // edited here, 1 = also those edited here, replacing their edits).
+    in-out property <bool> import-develop: false;
+    in-out property <int> develop-policy: 0;
+    // The DEVELOP SETTINGS section: what would land, and behind a
+    // disclosure what is not carried and each field's outcome.
+    in property <[LightroomCount]> develop: [];
+    in property <[string]> develop-details: [];
+    in-out property <bool> develop-details-open: false;
+    // What the policy does, or the overwrite warning (`develop-warning`).
+    in property <string> develop-note: "";
+    in property <bool> develop-warning: false;
     // Why Import is disabled, or "".
     in property <string> problem: "";
     in property <string> import-label: "Import";
@@ -101,6 +114,8 @@ export global LightroomState {
     callback reset-root(int);
     callback policy-changed();
     callback unused-changed();
+    callback develop-changed();
+    callback develop-policy-changed();
     // Opens the dialog for the backfill's dry run.
     callback open-backfill();
     callback start-import();
@@ -379,6 +394,37 @@ export component LightroomDialog inherits Rectangle {
                             }
                         }
 
+                        if LightroomState.develop.length > 0: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            accessible-role: list;
+                            accessible-label: "Develop Settings";
+                            accessible-id: "lightroom.develop.report";
+                            Heading { text: "DEVELOP SETTINGS"; }
+                            for count in LightroomState.develop: CountRow { count: count; }
+                            if LightroomState.develop-details.length > 0: HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    focusable: true;
+                                    compact: false;
+                                    text: LightroomState.develop-details-open ? "Hide Details" : ("Show Details (" + LightroomState.develop-details.length + ")");
+                                    accessible-label: LightroomState.develop-details-open ? "Hide Develop Details" : "Show Develop Details";
+                                    accessible-id: "lightroom.develop.details";
+                                    clicked => { LightroomState.develop-details-open = !LightroomState.develop-details-open; }
+                                }
+                            }
+                            if LightroomState.develop-details-open: VerticalLayout {
+                                accessible-role: list;
+                                accessible-label: "Develop Details";
+                                accessible-id: "lightroom.develop.details.list";
+                                for detail in LightroomState.develop-details: Text {
+                                    text: detail;
+                                    color: Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
                         if LightroomState.labels.length > 0: VerticalLayout {
                             spacing: Metrics.space-xs;
                             Heading { text: "COLOUR LABELS"; }
@@ -444,6 +490,47 @@ export component LightroomDialog inherits Rectangle {
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
+                }
+
+                // Each photo's develop settings (#319).
+                if LightroomState.has-report && !LightroomState.backfill: HorizontalLayout {
+                    vertical-stretch: 0;
+                    max-height: Metrics.control-height;
+                    spacing: Metrics.space-sm;
+                    Checkbox {
+                        text: "Import develop settings";
+                        enabled: !LightroomState.busy;
+                        accessible-description: "Each photo's Lightroom develop as its starting point here: crop, masks, spots and the rest";
+                        accessible-id: "lightroom.develop";
+                        checked: LightroomState.import-develop;
+                        toggled(on) => {
+                            LightroomState.import-develop = on;
+                            LightroomState.develop-changed();
+                        }
+                    }
+                    if LightroomState.import-develop: Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "lightroom.develop.policy";
+                        labels: ["Only photos not edited here", "Also photos edited here"];
+                        enabled: !LightroomState.busy;
+                        accessible-label: "Which Photos Take Lightroom's Develop";
+                        accessible-id: "lightroom.develop.policy";
+                        current-index <=> LightroomState.develop-policy;
+                        index-selected(index) => { LightroomState.develop-policy-changed(); }
+                        horizontal-stretch: 1;
+                    }
+                    if !LightroomState.import-develop: Rectangle { horizontal-stretch: 1; }
+                }
+                if LightroomState.has-report && !LightroomState.backfill && LightroomState.import-develop && LightroomState.develop-note != "": Text {
+                    text: LightroomState.develop-note;
+                    color: LightroomState.develop-warning ? Palette.danger : Palette.muted;
+                    font-size: Metrics.font-sm;
+                    font-weight: LightroomState.develop-warning ? Metrics.weight-strong : Metrics.weight-normal;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lightroom.develop.note";
                 }
 
                 if LightroomState.problem != "": Text {

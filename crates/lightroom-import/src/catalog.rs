@@ -25,6 +25,8 @@
 //! - `Adobe_AdditionalMetadata.xmp`: the image's XMP packet (a 4-byte
 //!   big-endian length and a zlib stream), read only for `dc:title`.
 //! - `Adobe_variablesTable`: `Adobe_DBVersion`, `Adobe_storeProviderID`.
+//! - `Adobe_imageDevelopSettings` and `Adobe_images.orientation`, for
+//!   develop settings: see [`crate::develop`].
 //!
 //! The previews Lightroom keeps beside the catalog are read with it (see
 //! [`crate::previews`]).
@@ -359,7 +361,7 @@ pub fn read_only_uri(path: &Path) -> String {
     uri
 }
 
-fn open_read_only(path: &Path) -> Result<Connection, ReadError> {
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, ReadError> {
     let path = std::path::absolute(path).map_err(ReadError::Io)?;
     let connection = Connection::open_with_flags(
         read_only_uri(&path),
@@ -414,7 +416,7 @@ fn tables(connection: &Connection) -> Result<Vec<String>, ReadError> {
     Ok(names)
 }
 
-fn not_a_database(error: ReadError) -> ReadError {
+pub(crate) fn not_a_database(error: ReadError) -> ReadError {
     match error {
         ReadError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
             if failure.code == rusqlite::ErrorCode::NotADatabase =>
@@ -878,7 +880,7 @@ pub fn smart_rules(content: &str) -> Vec<SmartRule> {
         .unwrap_or_default()
 }
 
-fn columns(connection: &Connection, table: &str) -> Result<Vec<String>, ReadError> {
+pub(crate) fn columns(connection: &Connection, table: &str) -> Result<Vec<String>, ReadError> {
     let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
     let names = statement
         .query_map([], |row| row.get::<_, String>(1))?

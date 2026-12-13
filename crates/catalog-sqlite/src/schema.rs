@@ -93,6 +93,11 @@
 //!   an Add import left unchecked (a file) or did not list (a subfolder,
 //!   without Include Subfolders) under its volume, so a later scan or sync
 //!   of the folder does not catalogue it after all. Schema only.
+//! - `library` v14: Lightroom develop settings (#319). `lightroom_develop`
+//!   keeps, per photo and import, the report of the develop settings an
+//!   import carried (and those it did not), the develop history step the
+//!   photo was at once imported (-1 before any), and the mean ΔE of this app's render against Lightroom's
+//!   reference preview once measured. Schema only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -107,7 +112,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 13;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 14;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -206,6 +211,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 13,
         apply: library_v13_import_exclusions,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 14,
+        apply: library_v14_lightroom_develop,
         rebuilds_tables: false,
     },
 ];
@@ -1278,6 +1289,21 @@ fn library_v13_import_exclusions(transaction: &Transaction<'_>) -> Result<(), Ca
              recorded_unix_ms INTEGER NOT NULL,
              PRIMARY KEY (volume_id, relative_path)
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+fn library_v14_lightroom_develop(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "CREATE TABLE lightroom_develop (
+             photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             import_id INTEGER NOT NULL REFERENCES lightroom_imports(id),
+             history_seq INTEGER NOT NULL,
+             report_json TEXT NOT NULL,
+             delta_e REAL,
+             PRIMARY KEY (photo_id, import_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX lightroom_develop_import ON lightroom_develop(import_id);",
     )?;
     Ok(())
 }

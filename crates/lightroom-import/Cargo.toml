@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 catalog-sqlite = { path = "../catalog-sqlite" }
+develop-settings = { path = "../develop-settings" }
 image.workspace = true
 library-index = { path = "../library-index" }
 # Inflates the zlib-compressed XMP packets the catalog stores (#185).
@@ -16,9 +17,8 @@ photo-metadata = { path = "../photo-metadata" }
 # The one Lightroom develop-field mapping, shared with preset import (#175).
 preset-import = { path = "../preset-import" }
 raw-loader = { path = "../raw-loader" }
+# Renders a photo to compare with its Lightroom preview (ΔE, #319).
+render-core = { path = "../render-core" }
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-
-[dev-dependencies]
-develop-settings = { path = "../develop-settings" }
