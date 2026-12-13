@@ -778,7 +778,7 @@ fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_pa
 }
 
 #[test]
-fn cancelling_a_backfill_mid_transaction_rolls_back_its_tree_and_links() {
+fn cancelling_a_backfill_mid_transaction_rolls_back_its_keyword_tree() {
     use lightroom_import::{ReadObserver, ReadProgress};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
@@ -800,8 +800,9 @@ fn cancelling_a_backfill_mid_transaction_rolls_back_its_tree_and_links() {
             }
         }
     };
-    // Applying, so the cancelled run has written the tree and the first
-    // photo before it stops; the transaction must take them back.
+    // Applying, so the cancelled run has written the keyword tree before it
+    // stops at the first photo, ahead of any link; the transaction must take
+    // the tree back. The links check only shows they stay untouched.
     let result = backfill.run_observed(&mut library, true, &ReadObserver::new(&cancel, &report));
     assert!(
         matches!(result, Err(catalog_sqlite::CatalogError::Io(error))

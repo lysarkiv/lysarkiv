@@ -2133,11 +2133,11 @@ mod tests {
         let (running, release) = stuck(true);
         let cancel = Arc::clone(&running.cancel);
         controller.running = Some(running);
+        let started = std::time::Instant::now();
         let released = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(200));
             drop(release);
         });
-        let started = std::time::Instant::now();
         controller.shutdown();
         assert!(started.elapsed() >= std::time::Duration::from_millis(200));
         assert!(
