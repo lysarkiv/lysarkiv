@@ -260,7 +260,7 @@ fn library_v11_adds_move_candidates() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 14);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 15);
     assert!(library.move_proposals().expect("proposals").is_empty());
 }
 
@@ -659,7 +659,10 @@ fn removing_photos_from_the_catalog_is_undoable() {
         0
     );
 
-    assert_eq!(library.restore_removed(&removed).expect("restore"), 3);
+    assert_eq!(
+        library.restore_removed(&removed).expect("restore").photos,
+        3
+    );
     assert_eq!(library.photo_count().expect("count"), 6);
     assert_eq!(photo(&library, &trip.old[2]).keywords.assigned, vec![rome]);
     assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
@@ -673,6 +676,253 @@ fn removing_photos_from_the_catalog_is_undoable() {
     );
     assert_eq!(library.catalogued_folders().expect("roots").len(), 2);
     assert_eq!(library.move_proposals().expect("proposals").len(), 1);
+}
+
+/// Undoing Move to Trash (#316) restores only the photos whose files came
+/// back from the Trash, each with everything keyed by it.
+#[test]
+fn some_removed_photos_can_be_put_back_without_the_others() {
+    let (trip, mut library) = trip(false);
+    let rome = keyword(&mut library, &trip.old[2]);
+    let removed = library.remove_photos(&trip.old, &[]).expect("remove");
+    assert_eq!(removed.count, 3);
+    let some = removed.only(&[trip.old[0].clone(), trip.old[2].clone()]);
+    assert_eq!(some.count, 2);
+    assert_eq!(some.photos, [trip.old[0].clone(), trip.old[2].clone()]);
+    assert_eq!(library.restore_removed(&some).expect("restore").photos, 2);
+    assert_eq!(library.photo_count().expect("count"), 5);
+    assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
+    assert!(has_settings(&trip.workspace, &trip.old[0]));
+    assert_eq!(photo(&library, &trip.old[2]).keywords.assigned, vec![rome]);
+    assert!(
+        library.photo(&trip.old[1]).expect("read").is_none(),
+        "the other stays removed"
+    );
+    // The rest come back later on their own.
+    let rest = removed.only(&[trip.old[1].clone()]);
+    assert_eq!(library.restore_removed(&rest).expect("restore").photos, 1);
+    assert_eq!(library.photo_count().expect("count"), 6);
+}
+
+/// Remove from Catalog (#316) keeps a photo whose file stays out of later
+/// scans; undo lets it in again with its work.
+#[test]
+fn a_photo_removed_from_the_catalog_stays_out_until_undone() {
+    let workspace = Workspace::new("keep-out");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    library.set_flag(&ids[1..], Flag::Rejected).expect("reject");
+    develop(&workspace, &ids[1]);
+
+    let removed = library
+        .remove_photos_keeping_files_out(&ids[1..], &[])
+        .expect("remove");
+    assert_eq!(removed.count, 1);
+    assert_eq!(scan(&mut library, &folder, &files, 1), ids[..1]);
+    assert_eq!(library.photo_count().expect("count"), 1);
+    assert!(library.photo(&ids[1]).expect("query").is_none());
+
+    let restored = library.restore_removed(&removed).expect("restore");
+    assert_eq!(restored.photos, 1);
+    assert!(restored.conflicts.is_empty());
+    assert_eq!(photo(&library, &ids[1]).culling.flag, Flag::Rejected);
+    assert!(has_settings(&workspace, &ids[1]));
+    // Let in again: the next scan finds it as the same photo.
+    assert_eq!(scan(&mut library, &folder, &files, 1), ids);
+    assert_eq!(library.photo_count().expect("count"), 2);
+}
+
+/// Opening or adding the folder again lets in what an import left out,
+/// but not the photos removed from the catalog: those come back through
+/// undo, or when Import checks them.
+#[test]
+fn opening_the_folder_again_keeps_removed_photos_out() {
+    let workspace = Workspace::new("reopen");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    let removed = library
+        .remove_photos_keeping_files_out(&ids[1..], &[])
+        .expect("remove");
+    // c.raf was left unchecked by an Add import.
+    let all = [
+        fake(&folder, "a.raf", 101),
+        fake(&folder, "b.raf", 102),
+        fake(&folder, "c.raf", 103),
+    ];
+    let root = library.open_root(&folder).expect("root");
+    let relative: String = Connection::open(workspace.catalog())
+        .expect("raw")
+        .query_row(
+            "SELECT relative_path FROM library_roots WHERE id = ?1",
+            [root.id.value()],
+            |row| row.get(0),
+        )
+        .expect("relative");
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(
+            scan_id,
+            &catalog_sqlite::ImportChoice {
+                folder: folder.clone(),
+                unchecked: vec![all[2].path.clone()],
+                ..Default::default()
+            },
+        )
+        .expect("left out");
+    assert_eq!(scan(&mut library, &folder, &all, 1), ids[..1]);
+
+    assert!(
+        library
+            .include_left_out(root.volume, &relative)
+            .expect("open the folder again")
+    );
+    let again = scan(&mut library, &folder, &all, 1);
+    assert_eq!(again.len(), 2, "c.raf comes in, b.raf stays out");
+    assert_eq!(again[0], ids[0]);
+    let b = all[1].path.clone();
+    assert!(
+        library
+            .import_excluded(std::slice::from_ref(&b))
+            .expect("excluded")
+            .contains(&b),
+        "Import shows b.raf as left out before"
+    );
+    // Removing the whole folder from the catalog keeps b.raf's row; adding
+    // it again still leaves b.raf out.
+    let folder_removed = library.remove_photos(&again, &[root.id]).expect("folder");
+    library
+        .restore_removed(&folder_removed)
+        .expect("folder back");
+    assert_eq!(scan(&mut library, &folder, &all, 1).len(), 2);
+
+    // Undo lets it in as the same photo.
+    library.restore_removed(&removed).expect("undo");
+    let undone = scan(&mut library, &folder, &all, 1);
+    assert_eq!(undone.len(), 3);
+    assert!(undone.contains(&ids[1]));
+}
+
+/// A library v13 catalog migrates through v14 (#326's `lightroom_develop`)
+/// to v15, its import exclusions keeping the `import` origin.
+#[test]
+fn a_library_v13_catalog_migrates_through_v14_to_v15() {
+    let workspace = Workspace::new("v13");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let all = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let root = library.open_root(&folder).expect("root");
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(
+            scan_id,
+            &catalog_sqlite::ImportChoice {
+                folder: folder.clone(),
+                unchecked: vec![all[1].path.clone()],
+                ..Default::default()
+            },
+        )
+        .expect("left out");
+    let ids = scan(&mut library, &folder, &all, 1);
+    assert_eq!(ids.len(), 1);
+    drop(library);
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    raw.execute_batch(
+        "DROP INDEX lightroom_develop_import;
+         DROP TABLE lightroom_develop;
+         ALTER TABLE import_excluded DROP COLUMN origin;
+         UPDATE catalog_components SET version = 13 WHERE component = 'library';",
+    )
+    .expect("downgrade to v13");
+    drop(raw);
+
+    let mut library = workspace.library();
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    let backups = catalog_sqlite::catalog_backups(&workspace.catalog()).expect("backups");
+    assert!(
+        backups
+            .iter()
+            .any(|backup| backup.to_str().unwrap().ends_with("-before-library-v14")),
+        "{backups:?}"
+    );
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    let develop: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'lightroom_develop'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("lightroom_develop");
+    assert_eq!(develop, 1);
+    let origins: Vec<String> = raw
+        .prepare("SELECT origin FROM import_excluded")
+        .expect("origins")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(origins, ["import"]);
+    drop(raw);
+    // Still an import's exclusion: b.raf stays out of a scan.
+    assert_eq!(scan(&mut library, &folder, &all, 1), ids);
+}
+
+/// Import checking a removed photo's file lets it in again.
+#[test]
+fn import_checking_a_removed_photo_lets_it_in() {
+    let workspace = Workspace::new("checked");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    library
+        .remove_photos_keeping_files_out(&ids[1..], &[])
+        .expect("remove");
+    let root = library.open_root(&folder).expect("root");
+    // Include Subfolders lists everything, b.raf unchecked: it stays out.
+    let b = files[1].path.clone();
+    let choice = |checked: Vec<PathBuf>, unchecked: Vec<PathBuf>| catalog_sqlite::ImportChoice {
+        folder: folder.clone(),
+        subfolders: true,
+        checked,
+        unchecked,
+        unlisted: Vec::new(),
+    };
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(scan_id, &choice(Vec::new(), vec![b.clone()]))
+        .expect("unchecked");
+    assert_eq!(scan(&mut library, &folder, &files, 1), ids[..1]);
+    let scan_id = library.begin_scan(root.id).expect("scan");
+    library
+        .record_import_choice(scan_id, &choice(vec![b.clone()], Vec::new()))
+        .expect("checked");
+    assert_eq!(scan(&mut library, &folder, &files, 1).len(), 2);
+}
+
+/// A removed photo whose place a scan catalogued again cannot come back;
+/// undo says which.
+#[test]
+fn a_removed_photo_whose_place_is_taken_is_reported() {
+    let workspace = Workspace::new("taken");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    let removed = library.remove_photos(&ids, &[]).expect("remove");
+    let again = scan(&mut library, &folder, &files, 1);
+    assert_ne!(again, ids, "Move to Trash's removal leaves no exclusion");
+
+    let restored = library.restore_removed(&removed).expect("restore");
+    assert_eq!(restored.photos, 0);
+    assert_eq!(restored.conflicts, ["a.raf"]);
+    assert_eq!(library.photo_count().expect("count"), 1);
 }
 
 /// Catalog costs for a 10,000-photo move: detection while recording the

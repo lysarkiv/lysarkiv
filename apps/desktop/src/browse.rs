@@ -382,12 +382,81 @@ pub(crate) fn library_undo(
 ) {
     // An open crop commits first, so a group step skips its photo.
     editor.finish_crop();
+    let current = Shown::before(app, library, editor);
     let (outcome, verb) = if redo {
         (library.borrow_mut().redo(), "Redid")
     } else {
         (library.borrow_mut().undo(), "Undid")
     };
     report_library_step(app, library, editor, outcome, verb);
+    // A step that removed the Loupe's photo (an undone import, a redone
+    // removal) moves the Loupe on.
+    current.after(app, library, editor);
+}
+
+/// The Loupe's photo and the sequence around it, so the Loupe can move on
+/// when its photo is removed (#316), or is moving to the Trash.
+pub(crate) struct Shown {
+    photo: Option<PhotoId>,
+    sequence: Vec<PhotoId>,
+}
+
+impl Shown {
+    pub(crate) fn before(
+        app: &AppWindow,
+        library: &RefCell<LibraryController>,
+        editor: &Editor,
+    ) -> Self {
+        let photo = crate::loupe::active(app)
+            .then(|| editor.edits.borrow().photo_id().cloned())
+            .flatten();
+        let sequence = match photo {
+            Some(_) => library
+                .borrow()
+                .sequence()
+                .entries()
+                .iter()
+                .filter(|entry| entry.developable)
+                .map(|entry| entry.id.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        Self { photo, sequence }
+    }
+
+    /// The next photo still there, else the one before, else the grid.
+    pub(crate) fn after(
+        self,
+        app: &AppWindow,
+        library: &RefCell<LibraryController>,
+        editor: &Editor,
+    ) {
+        let Some(photo) = self.photo else {
+            return;
+        };
+        let there = |id: &PhotoId| {
+            let library = library.borrow();
+            library.photo(id).is_some() && !library.moving_to_trash(id)
+        };
+        if there(&photo) {
+            return;
+        }
+        let at = self
+            .sequence
+            .iter()
+            .position(|id| *id == photo)
+            .unwrap_or(0);
+        let (before, after) = self.sequence.split_at(at);
+        let next = after
+            .iter()
+            .chain(before.iter().rev())
+            .find(|id| there(id))
+            .cloned();
+        match next {
+            Some(next) => step_to(app, library, editor, &next),
+            None => show_grid(app, library),
+        }
+    }
 }
 
 fn report_library_step(
@@ -465,7 +534,9 @@ pub(crate) fn show_selected(
     let Some(photo) = library.borrow().selected_photo().cloned() else {
         return;
     };
-    if let Some(blocker) = LibraryController::develop_blocker(&photo) {
+    let blocker = LibraryController::develop_blocker(&photo)
+        .or_else(|| library.borrow().trash_blocker(&photo.id));
+    if let Some(blocker) = blocker {
         library.borrow_mut().report(blocker);
         return;
     }

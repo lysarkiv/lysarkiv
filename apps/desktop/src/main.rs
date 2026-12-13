@@ -80,7 +80,8 @@ the macOS app bundle opens the Library. The bundle logs to
 The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
 adds, Cmd-A selects all); D or a double-click opens Develop; Esc or G
-returns to the grid. Originals are only read. Photos on a disk or share
+returns to the grid. Originals are only read, except by Photo ▸ Move to
+Trash, which moves them to the Trash (undoably, never deleting). Photos on a disk or share
 that is not connected show OFFLINE (dimmed, with their thumbnails, culling
 and edits) and come back by themselves when it is; a photo whose file was
 not found on a connected volume shows MISSING. A share mounted under
@@ -257,7 +258,9 @@ scripts and agents: JSON lines on a loopback port, written with a token to
 DIR/control.json. It runs commands, lists widgets and clicks or drags them
 by id, reports render status and timings, and saves settled screenshots
 rendered in-process to DIR. It is off unless asked for, and the app bundle
-never opens it. `cargo xtask control-demo` shows it in use.";
+never opens it. `cargo xtask control-demo` shows it in use. With it,
+PHOTO_WORKFLOW_TRASH_DIR=DIR makes Move to Trash move files into DIR
+instead of the Trash.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct LaunchOptions {
@@ -462,6 +465,9 @@ fn run_window(
     let keeper = Rc::new(session::Keeper::new(catalog.as_deref(), &launched));
     let keeping = keeper.start(&app, &library);
 
+    if control_dir.is_some() {
+        use_folder_trash(&library);
+    }
     let control = control_dir
         .map(|dir| control::start(&app, &editor, &library, &dir))
         .transpose()?;
@@ -495,6 +501,27 @@ fn run_window(
     }
     Ok(())
 }
+
+/// With the control channel open, `PHOTO_WORKFLOW_TRASH_DIR` makes Move
+/// to Trash (#316) move files into that folder rather than the user's
+/// Trash, so the control demo never touches it.
+fn use_folder_trash(library: &RefCell<LibraryController>) {
+    let Some(dir) = std::env::var_os(TRASH_DIR_VARIABLE).filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    match library_index::FolderTrash::new(PathBuf::from(&dir)) {
+        Ok(trash) => {
+            eprintln!("trash: {}", trash.folder().display());
+            library.borrow_mut().set_trash(std::sync::Arc::new(trash));
+        }
+        Err(error) => eprintln!(
+            "photo-workflow warning: could not use {} as the Trash: {error}",
+            PathBuf::from(dir).display()
+        ),
+    }
+}
+
+const TRASH_DIR_VARIABLE: &str = "PHOTO_WORKFLOW_TRASH_DIR";
 
 /// Owns the edit controller and connects its changes to the UI and the
 /// revisioned Develop view.

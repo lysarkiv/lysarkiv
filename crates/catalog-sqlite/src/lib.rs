@@ -108,7 +108,7 @@ pub use previews::{
 };
 pub use relink::{
     DestinationRow, MoveAlternative, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject,
-    RelinkTarget, RemovalSummary, RemovedPhotos,
+    RelinkTarget, RemovalSummary, RemovedPhotos, Restored,
 };
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,

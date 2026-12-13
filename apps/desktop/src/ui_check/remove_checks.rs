@@ -1,0 +1,525 @@
+//! Delete Rejected Photos… and Remove Photo… (#316) on the real window,
+//! catalog and Library, with a folder Trash in a temporary workspace (never
+//! the user's Trash, never the fixtures: the photos are copies). Three
+//! rejected photos removed from the catalog with Return, then undone and
+//! redone; Esc cancels; Move to Trash takes a RAW+JPEG pair's JPEG and the
+//! XMP sidecars along and its undo moves them back; a photo whose volume
+//! has no Trash is not moved and Remove from Catalog is offered for it; and
+//! an undo after the Trash was emptied says what could not come back.
+//! Photos removed from the catalog stay out when their folder is
+//! synchronised; a file put back by hand (as Finder's Put Back does) still
+//! lets the undo restore its photo; and with many files the moves run on
+//! the worker thread, with progress in the status line: a flag set while
+//! they move is undone before them, and the Loupe moves off a photo going
+//! to the Trash. The file handling
+//! itself is checked in `library-index` (`trash.rs`).
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use catalog_sqlite::{Flag, Library, PhotoId};
+use library_index::FolderTrash;
+use serde_json::{Value, json};
+use slint::ComponentHandle;
+use slint::platform::Key;
+
+use super::{Harness, click_id};
+use crate::control::widgets;
+use crate::library::{self, LibraryController};
+use crate::{LibraryState, RemovePhotosState, install_library};
+
+fn removal(library: &RefCell<LibraryController>) -> Value {
+    library.borrow().inspect_removal()
+}
+
+fn names(library: &RefCell<LibraryController>) -> Vec<String> {
+    library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.file_name.clone())
+        .collect()
+}
+
+fn id_of(library: &RefCell<LibraryController>, name: &str) -> PhotoId {
+    library
+        .borrow()
+        .photos()
+        .iter()
+        .find(|photo| photo.file_name == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .id
+        .clone()
+}
+
+fn select(library: &RefCell<LibraryController>, wanted: &[&str]) {
+    let ids: Vec<PhotoId> = wanted.iter().map(|name| id_of(library, name)).collect();
+    library.borrow_mut().select_ids(&ids, &ids[0]);
+}
+
+fn wait_until(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    what: &str,
+    done: impl Fn(&LibraryController) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        if done(&library.borrow()) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn files_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn delete_rejected_and_move_to_trash_are_undoable() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+    let workspace = std::fs::canonicalize(std::env::temp_dir())
+        .expect("temp")
+        .join(format!("pwl316-remove-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let shoot = workspace.join("Shoot");
+    std::fs::create_dir_all(&shoot).expect("shoot");
+    // Copies, never links: Move to Trash must not move a fixture.
+    for name in ["a.pef", "b.pef", "c.pef", "d.pef"] {
+        std::fs::copy(&fixture, shoot.join(name)).expect("copy fixture");
+    }
+    // a.pef is a RAW+JPEG pair with a sidecar; b.pef has a NAME.RAW.xmp one.
+    std::fs::write(shoot.join("a.JPG"), b"jpeg").expect("jpeg");
+    std::fs::write(shoot.join("a.xmp"), b"xmp").expect("xmp");
+    std::fs::write(shoot.join("b.pef.xmp"), b"xmp").expect("xmp");
+    let trash_dir = workspace.join("Trash");
+    let trash = Arc::new(FolderTrash::new(&trash_dir).expect("trash"));
+    let catalog_path = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog_path.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog_path);
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    library.borrow_mut().set_trash(trash.clone());
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    let dialog = app.global::<RemovePhotosState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let status = || state.get_status_label().to_string();
+
+    run("library.open_folder", json!({ "path": shoot })).expect("open the shoot");
+    super::wait_for_grid(&mut ui, &library, 4);
+    assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
+    let ids: Vec<PhotoId> = ["a.pef", "b.pef", "c.pef", "d.pef"]
+        .iter()
+        .map(|name| id_of(&library, name))
+        .collect();
+
+    // Reject three; a also gets three stars, to see it come back.
+    select(&library, &["a.pef"]);
+    run("cull.rate", json!({ "stars": 3 })).expect("rate");
+    select(&library, &["a.pef", "b.pef", "c.pef"]);
+    run("cull.flag", json!({ "flag": "reject" })).expect("reject");
+    assert_eq!(removal(&library)["rejected"], 3);
+    assert_eq!(dialog.get_rejected(), 3);
+    assert_eq!(dialog.get_selected(), 3);
+
+    // Delete Rejected acts on the source's rejected photos, the filter
+    // notwithstanding: here it hides all three.
+    run("library.filter", json!({ "flag": "unflagged", "on": true })).expect("filter");
+    ui.render();
+    assert_eq!(names(&library), ["d.pef"]);
+    run("library.photos.remove", json!({ "rejected": true })).expect("Delete Rejected");
+    ui.render();
+    let report = removal(&library);
+    assert!(dialog.get_open(), "{report}");
+    assert_eq!(report["dialog"]["title"], "Delete 3 Rejected Photos");
+    assert_eq!(
+        report["dialog"]["names"],
+        "a.pef, b.pef, c.pef (3 hidden by the filter)"
+    );
+    assert_eq!(report["dialog"]["can_trash"], true);
+    assert_eq!(
+        report["dialog"]["trash_note"],
+        "Move to Trash moves the files, with 2 XMP sidecars and 1 paired JPEG, to the Trash. \
+         Nothing is deleted."
+    );
+    let note = report["dialog"]["note"].as_str().expect("note");
+    assert!(
+        note.starts_with("Remove from Catalog leaves the files on disk.")
+            && note.contains("culling on 3 photos"),
+        "{note}"
+    );
+    for id in [
+        "remove_photos.title",
+        "remove_photos.cancel",
+        "remove_photos.trash",
+        "remove_photos.catalog",
+    ] {
+        widgets::find(&app, id).unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
+    assert!(
+        widgets::unlabelled(&app).is_empty(),
+        "{:?}",
+        widgets::unlabelled(&app)
+    );
+    ui.snapshot("remove-1-delete-rejected");
+
+    // Return is Remove from Catalog: the files stay.
+    ui.press_key(Key::Return);
+    ui.render();
+    assert!(!dialog.get_open());
+    assert_eq!(status(), "Removed 3 photos from the catalog");
+    run("library.filter", json!({ "clear": true })).expect("clear the filter");
+    ui.render();
+    assert_eq!(names(&library), ["d.pef"]);
+    assert_eq!(dialog.get_rejected(), 0);
+    assert_eq!(
+        files_in(&shoot),
+        [
+            "a.JPG",
+            "a.pef",
+            "a.xmp",
+            "b.pef",
+            "b.pef.xmp",
+            "c.pef",
+            "d.pef"
+        ]
+    );
+    let catalog = Library::open(&catalog_path).expect("catalog");
+    assert!(catalog.photo(&ids[0]).expect("read").is_none());
+    // Synchronising the folder does not bring them back: their files are
+    // kept out of scans until the removal is undone.
+    run("library.folder.sync", json!({ "folder": shoot })).expect("sync");
+    assert!(status().contains("Synchronising"), "{}", status());
+    wait_until(&mut ui, &library, "the sync", |library| {
+        library.is_idle()
+            && library.inspect_folders()["scans"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert_eq!(names(&library), ["d.pef"]);
+    // Nor does opening the folder again, which lets in only what an
+    // import left out.
+    run("library.open_folder", json!({ "path": shoot })).expect("open the shoot again");
+    wait_until(&mut ui, &library, "the scan", |library| {
+        library.is_idle()
+            && library.inspect_folders()["scans"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert_eq!(names(&library), ["d.pef"]);
+
+    // One undo puts all three back, culling and all; redo removes them.
+    run("library.undo", json!({})).expect("undo");
+    ui.render();
+    assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
+    assert!(
+        status().contains("Undid Remove from Catalog (3 Photos)"),
+        "{}",
+        status()
+    );
+    let photo = catalog.photo(&ids[0]).expect("read").expect("a is back");
+    assert_eq!(photo.culling.flag, Flag::Rejected);
+    assert_eq!(photo.culling.rating, 3);
+    run("library.redo", json!({})).expect("redo");
+    ui.render();
+    assert_eq!(names(&library), ["d.pef"]);
+    run("library.undo", json!({})).expect("undo again");
+    ui.render();
+    assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
+
+    // Esc cancels Remove Photo… (Delete): nothing changes.
+    select(&library, &["d.pef"]);
+    run("library.photos.remove", json!({})).expect("Remove Photo…");
+    ui.render();
+    assert_eq!(removal(&library)["dialog"]["title"], "Remove 1 Photo");
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(!dialog.get_open());
+    assert_eq!(names(&library).len(), 4);
+
+    // Move to Trash takes a's JPEG and sidecar and b's sidecar along.
+    select(&library, &["a.pef", "b.pef"]);
+    run("library.photos.remove", json!({})).expect("Remove 2 Photos…");
+    ui.render();
+    assert_eq!(removal(&library)["dialog"]["title"], "Remove 2 Photos");
+    click_id(&mut ui, "remove_photos.trash");
+    ui.render();
+    assert!(!dialog.get_open(), "{}", removal(&library));
+    assert_eq!(
+        status(),
+        "Moved 2 photos to the Trash (with 3 files that went with them)"
+    );
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    assert_eq!(files_in(&shoot), ["c.pef", "d.pef"]);
+    assert_eq!(
+        files_in(&trash_dir),
+        ["a.JPG", "a.pef", "a.xmp", "b.pef", "b.pef.xmp"]
+    );
+    assert!(catalog.photo(&ids[0]).expect("read").is_none());
+    // Undo moves them back from the Trash, then puts the rows back.
+    run("library.undo", json!({})).expect("undo the Trash");
+    ui.render();
+    assert!(
+        status().contains("Undid Move to Trash (2 Photos)"),
+        "{}",
+        status()
+    );
+    assert_eq!(
+        files_in(&shoot),
+        [
+            "a.JPG",
+            "a.pef",
+            "a.xmp",
+            "b.pef",
+            "b.pef.xmp",
+            "c.pef",
+            "d.pef"
+        ]
+    );
+    assert!(files_in(&trash_dir).is_empty());
+    assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
+    let photo = catalog.photo(&ids[0]).expect("read").expect("a is back");
+    assert_eq!(photo.culling.rating, 3);
+    // Redo moves them again, and undo brings them back.
+    run("library.redo", json!({})).expect("redo the Trash");
+    ui.render();
+    assert_eq!(files_in(&shoot), ["c.pef", "d.pef"]);
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    run("library.undo", json!({})).expect("undo the Trash again");
+    ui.render();
+    assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
+
+    // d.pef's volume has no Trash: c moves, d stays and Remove from
+    // Catalog is offered for it alone.
+    trash.refuse_below(shoot.join("d.pef"));
+    run(
+        "library.photos.remove",
+        json!({ "mode": "trash", "ids": [ids[2].as_str(), ids[3].as_str()] }),
+    )
+    .expect("Move to Trash");
+    ui.render();
+    assert_eq!(
+        status(),
+        "Moved 1 photo to the Trash; 1 could not be moved (no Trash on its volume)"
+    );
+    assert_eq!(names(&library), ["a.pef", "b.pef", "d.pef"]);
+    assert!(shoot.join("d.pef").exists());
+    let report = removal(&library);
+    assert!(dialog.get_open(), "{report}");
+    assert_eq!(
+        report["dialog"]["title"],
+        "1 Photo Was Not Moved to the Trash"
+    );
+    assert_eq!(report["dialog"]["names"], "d.pef");
+    assert_eq!(report["dialog"]["can_trash"], false);
+    assert_eq!(report["dialog"]["cancel_label"], "Keep");
+    assert!(
+        report["dialog"]["note"]
+            .as_str()
+            .is_some_and(|note| note.starts_with("No Trash on its volume. Remove them")),
+        "{report}"
+    );
+    assert!(widgets::find(&app, "remove_photos.trash").is_err());
+    ui.snapshot("remove-2-not-moved");
+    click_id(&mut ui, "remove_photos.catalog");
+    ui.render();
+    assert_eq!(status(), "Removed 1 photo from the catalog");
+    assert_eq!(names(&library), ["a.pef", "b.pef"]);
+    assert!(shoot.join("d.pef").exists());
+    run("library.undo", json!({})).expect("undo the removal");
+    run("library.undo", json!({})).expect("undo the Trash");
+    ui.render();
+    assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
+    assert!(shoot.join("c.pef").exists());
+
+    // The Trash emptied before the undo: a cannot come back and says so;
+    // its companions still in the Trash come back. (A pick on d follows
+    // the Move to Trash, to redo past it.)
+    select(&library, &["a.pef"]);
+    run(
+        "library.photos.remove",
+        json!({ "mode": "trash", "ids": [ids[0].as_str()] }),
+    )
+    .expect("trash a");
+    ui.render();
+    select(&library, &["d.pef"]);
+    run("cull.flag", json!({ "flag": "pick" })).expect("pick d");
+    std::fs::remove_file(trash_dir.join("a.pef")).expect("empty the Trash of a.pef");
+    run("library.undo", json!({})).expect("undo the pick");
+    run("library.undo", json!({})).expect("undo");
+    ui.render();
+    assert!(
+        status().contains("Undid Move to Trash (1 Photo); 1 photo could not come back")
+            && status().contains("a.pef (no longer in the Trash)"),
+        "{}",
+        status()
+    );
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    assert!(shoot.join("a.JPG").exists() && shoot.join("a.xmp").exists());
+    // Its redo has nothing to move, and says so; the pick after it can
+    // still be redone.
+    run("library.redo", json!({})).expect("redo with nothing to move");
+    ui.render();
+    assert!(
+        status().starts_with("Redid Move to Trash (1 Photo)")
+            && status().contains("nothing was left to move to the Trash"),
+        "{}",
+        status()
+    );
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    run("library.redo", json!({})).expect("redo the pick");
+    ui.render();
+    let flag_of = |id: &PhotoId| {
+        catalog
+            .photo(id)
+            .expect("read")
+            .expect("in the catalog")
+            .culling
+            .flag
+    };
+    assert_eq!(flag_of(&ids[3]), Flag::Picked, "{}", status());
+    run("library.undo", json!({})).expect("undo the pick again");
+    run("library.undo", json!({})).expect("undo the redo with nothing moved");
+    ui.render();
+    assert_eq!(status(), "Undid Move to Trash (1 Photo)");
+    assert_eq!(flag_of(&ids[3]), Flag::Unflagged);
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+
+    // Put back by hand (as Finder's Put Back does): undo finds the file
+    // already back and restores the photo.
+    run(
+        "library.photos.remove",
+        json!({ "mode": "trash", "ids": [ids[2].as_str()] }),
+    )
+    .expect("trash c");
+    ui.render();
+    assert_eq!(names(&library), ["b.pef", "d.pef"]);
+    std::fs::rename(trash_dir.join("c.pef"), shoot.join("c.pef")).expect("put back by hand");
+    run("library.undo", json!({})).expect("undo after Put Back");
+    ui.render();
+    assert_eq!(
+        status(),
+        "Undid Move to Trash (1 Photo)",
+        "nothing is reported missing"
+    );
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+
+    // Many files move on the worker thread, with progress in the status
+    // line; undo and redo wait for them, and the undo's moves back run
+    // there too.
+    library.borrow_mut().set_trash_background_from(1);
+    run(
+        "library.photos.remove",
+        json!({ "mode": "trash", "ids": [ids[1].as_str()] }),
+    )
+    .expect("trash b on the worker thread");
+    assert!(
+        status().starts_with("Moving 1 photo to the Trash…"),
+        "{}",
+        status()
+    );
+    wait_until(&mut ui, &library, "the move", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(
+        status(),
+        "Moved 1 photo to the Trash (with 1 file that went with them)"
+    );
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    assert!(!shoot.join("b.pef").exists() && !shoot.join("b.pef.xmp").exists());
+    run("library.undo", json!({})).expect("undo on the worker thread");
+    assert!(
+        status().starts_with("Putting 1 photo back from the Trash…"),
+        "{}",
+        status()
+    );
+    wait_until(&mut ui, &library, "the move back", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(status(), "Undid Move to Trash (1 Photo)");
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    assert!(shoot.join("b.pef").exists() && shoot.join("b.pef.xmp").exists());
+    // A flag set on the photo the redo is moving, while its files move:
+    // the redo is done when its catalog change is, after the flag, so undo
+    // brings the photo back (picked) and then takes the flag back.
+    run("library.redo", json!({})).expect("redo on the worker thread");
+    assert!(library.borrow().trash_busy());
+    select(&library, &["b.pef"]);
+    run("cull.flag", json!({ "flag": "pick" })).expect("pick b while it moves");
+    wait_until(&mut ui, &library, "the redo", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(status(), "Redid Move to Trash (1 Photo)");
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    run("library.undo", json!({})).expect("undo the redo");
+    assert!(library.borrow().trash_busy(), "{}", status());
+    wait_until(&mut ui, &library, "the last move back", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(status(), "Undid Move to Trash (1 Photo)");
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    assert_eq!(flag_of(&ids[1]), Flag::Picked);
+    run("library.undo", json!({})).expect("undo the pick");
+    ui.render();
+    assert_eq!(flag_of(&ids[1]), Flag::Rejected, "{}", status());
+
+    // Remove Photo… in the Loupe moves it on to the next photo as soon as
+    // the files start moving; the photo moving cannot be opened.
+    select(&library, &["b.pef"]);
+    run("view.loupe", Value::Null).expect("the Loupe");
+    ui.render();
+    assert!(crate::loupe::active(&app));
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    run("library.photos.remove", json!({ "mode": "trash" })).expect("trash the Loupe's photo");
+    assert!(library.borrow().trash_busy());
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    assert!(crate::loupe::active(&app));
+    assert!(library.borrow().trash_blocker(&ids[1]).is_some());
+    let sequence = library.borrow().sequence();
+    let b = sequence.position(&ids[1]).expect("b is in the grid");
+    assert!(!sequence.entries()[b].developable);
+    wait_until(&mut ui, &library, "the Loupe's move", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    run("view.grid", Value::Null).expect("the grid");
+    run("library.undo", json!({})).expect("undo the Loupe's removal");
+    wait_until(&mut ui, &library, "its move back", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+
+    // The fixture is untouched.
+    assert!(fixture.exists());
+    drop(_installed);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

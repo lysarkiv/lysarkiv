@@ -27,6 +27,7 @@ pub mod output;
 pub mod previews;
 mod registry;
 pub mod relink;
+mod remove;
 mod tone_curve;
 
 use std::rc::Rc;
@@ -162,6 +163,9 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
     // With a collection as the source: removes the selection from it.
     key("library", "Delete", "library.collection.remove", ""),
     key("library", "Backspace", "library.collection.remove", ""),
+    // Otherwise: Remove Photo… (#316), which asks first.
+    key("library", "Delete", "library.photos.remove", ""),
+    key("library", "Backspace", "library.photos.remove", ""),
     shifted(
         "library",
         "Left",
@@ -347,7 +351,8 @@ const SURVEY_KEYS: &[KeyBinding] = &[
 ];
 
 /// Keys in the Loupe (#190), in priority order (the culling keys come
-/// last): stepping, zoom and switching views, and nothing that edits.
+/// last): stepping, zoom and switching views, and nothing that edits
+/// without asking.
 /// Space toggles the zoom like Z (#196); Return, Escape and G return to
 /// the grid.
 const LOUPE_KEYS: &[KeyBinding] = &[
@@ -372,6 +377,9 @@ const LOUPE_KEYS: &[KeyBinding] = &[
     // B toggles the photos in the target collection (#228); Shift-B moves
     // on afterwards.
     shifted("loupe", "B", "advance", "library.collection.toggle", ""),
+    // Remove Photo… (#316), which asks first.
+    key("loupe", "Delete", "library.photos.remove", ""),
+    key("loupe", "Backspace", "library.photos.remove", ""),
 ];
 
 /// Keys in Develop, in priority order (the culling keys come last): the
@@ -427,6 +435,12 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + Z", "edit.undo", ""),
     key("menu", "Control + Shift + Z", "edit.redo", ""),
     key("menu", "Control + A", "library.select_all", ""),
+    key(
+        "menu",
+        "Control + Backspace",
+        "library.photos.remove",
+        r#"{"rejected":true}"#,
+    ),
     key(
         "menu",
         "Control + \"[\"",

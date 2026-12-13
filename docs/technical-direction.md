@@ -5071,7 +5071,66 @@ being touched. Nothing on disk is changed.
   `remove_photos` deletes the photos and the catalogued roots at or below
   a removed folder or volume, and returns everything it deleted.
   `restore_removed` puts it back. The snapshot lives in the
-  `LibraryStep::Remove` undo step for the session.
+  `LibraryStep::Remove` undo step for the session. The app removes with
+  `remove_photos_keeping_files_out` (#316): each removed photo outside a
+  removed root gets a file-level `import_excluded` row (`subtree = 0`,
+  `excluded = 1`, `origin = 'removal'`, library v15), so the next sync
+  does not catalogue the file again; the rows it replaced are in
+  `RemovedPhotos` and undo puts them back. Adding or opening the folder
+  again (`include_left_out`) lifts only `origin = 'import'` rows, and
+  removing a catalogued folder keeps a removal's rows, so the files come
+  back only through undo or when Import checks them (an Import listing
+  them unchecked keeps the row's origin).
+  `restore_removed` returns `Restored`, with the file names of photos
+  that could not come back because another photo is catalogued at their
+  place; undo's status line names them.
+- **Delete Rejected Photos… and Move to Trash (#316).** The one place the
+  app changes originals, and only by moving them to the Trash:
+  - `library_index::Trash` is the seam: `SystemTrash` (macOS
+    `NSFileManager trashItemAtURL:resultingItemURL:error:`; Cocoa errors
+    3328 and 642 mean the volume has no Trash) in the app; `FolderTrash`, a
+    folder, in ui_check and the control demo (`PHOTO_WORKFLOW_TRASH_DIR`,
+    honoured only with `--control`); `NoTrash` by default under
+    `cfg(test)`. Nothing ever deletes a file.
+  - `photo_files` gives a photo's companions: its XMP sidecars and, for a
+    RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
+    `trash_photos` checks each original is still a regular file of the
+    catalogued size and moves the originals first, then the companions
+    (worked out again once the originals have moved, so a shared one
+    stays with a photo that stays).
+  - Only the photos whose originals moved leave the catalog, through
+    `remove_photos`; offline, missing or Trash-less photos stay and the
+    dialog then offers Remove from Catalog for them. If the catalog step
+    fails, the files are put back.
+  - `LibraryStep::Trash` holds the trashed URLs (with each file's size,
+    mtime, device and inode) and the removal snapshot. Undo moves each
+    original back (if the same file is still in the Trash and its name is
+    free; the same file already back, after Finder's Put Back or an undo
+    whose catalog half failed, counts as back) and restores just those
+    photos with `RemovedPhotos::only`; what could not come back is in the
+    status line. Redo moves them to the Trash again. Move to Trash
+    removes with `remove_photos` (no exclusion: the files are gone).
+  - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
+    run on a `library-trash` thread; `drain_trash` shows "k of N files"
+    in the status line and, when they are done, applies the catalog
+    change and records the step on the UI thread. A Move to Trash or its
+    redo there is recorded (or redone) only then, so a step recorded while
+    the files move (`record` truncates at the cursor) comes before it, as
+    its catalog change does: undo brings the photos back first, then takes
+    that step back (`now_done` records the redo anew when that step
+    dropped it). An undo there moves the cursor when it starts, so a step
+    recorded meanwhile drops it like any redo branch; if its catalog half
+    fails, `now_done` makes the step done again. A redo whose undo brought
+    nothing back (the Trash was emptied), or that moved nothing, still
+    passes the cursor, with a note. `SystemTrash` wraps each call in an autorelease pool.
+    Undo, redo and removals refuse while files move, and `is_idle` waits
+    for them. The photos moving are not developable (`trash_blocker`, the
+    sequence), and `browse::Shown` moves the Loupe off them when the job
+    starts (also after an undo or redo that removed its photo).
+  - Delete Rejected acts on every rejected photo of the source, before the
+    filter, as Lightroom does; the dialog says how many the filter hides.
+  - `library.photos.remove` (`mode`, `rejected`, `ids`, `answer`) runs it;
+    `ui.inspect`'s `library.remove_photos` reports the dialog.
 - **UI.** `ui/relink.slint`:
   - `RelinkSheet` (Esc cancels, Return confirms) shows From, To, the
     plan's rows, the conflict choice and the note.
@@ -5259,7 +5318,12 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `library.open_folder` and the command-line folder, `add_folder` for
   `library.folder.add`) lifts them at and under it
   (`Library::include_left_out`). Remove from Catalog of a folder or
-  volume deletes the rows under its catalogued folders, undoably.
+  volume deletes the rows under its catalogued folders, undoably. Since
+  library v15 (#316) each row has an `origin`: `import` for these, and
+  `removal` for the row Remove from Catalog leaves on a removed photo's
+  file. `include_left_out` and a folder's removal leave the `removal` rows
+  alone; with Include Subfolders, an import replaces only `import` rows
+  and a checked photo loses its row whatever its origin.
   `import_excluded` is the sheet's *Left out before*: such a photo starts
   unchecked.
 - **Listing.** `library_index::list_candidates` walks the source (with or

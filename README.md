@@ -12,7 +12,10 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 Open a folder of RAW files and the grid shows the first thumbnails within a
 fraction of a second, from the files' embedded previews. Cull from the keyboard, look at photos large in
 the Loupe, develop them on the GPU, and export JPEGs. Originals are only ever
-read: edits, ratings and flags live in a local SQLite catalog.
+read: edits, ratings and flags live in a local SQLite catalog. The one
+exception is **Move to Trash**, which you choose in Photo ▸ Delete Rejected
+Photos… or Remove Photo…: it moves files to the Trash, never deletes them, and
+can be undone.
 
 - **Fast browsing.** Thumbnails come from embedded previews, then are
   replaced by developed ones; folders index in the background.

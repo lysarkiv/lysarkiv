@@ -1,0 +1,125 @@
+// Delete Rejected Photos… and Remove Photo… (#316): Remove from Catalog
+// (the default; Return) or Move to Trash, the one place the app moves
+// originals. Rust (src/library/remove.rs) fills it in; the buttons run
+// `library.photos.remove` and Esc cancels.
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+import { Button, ButtonKind } from "button.slint";
+
+export global RemovePhotosState {
+    in-out property <bool> open: false;
+    // "Delete 3 Rejected Photos" or "Remove 2 Photos".
+    in property <string> title: "";
+    // A few names: "DSCF0001.RAF, DSCF0002.RAF and 1 more".
+    in property <string> names: "";
+    // What Remove from Catalog loses, and that it can be undone.
+    in property <string> note: "";
+    // What Move to Trash moves with the photos, and those it cannot move.
+    in property <string> trash-note: "";
+    // Whether any of them can be moved to the Trash (online). After some
+    // could not be moved, only Remove from Catalog is offered.
+    in property <bool> can-trash: true;
+    in property <string> trash-label: "Move to Trash";
+    in property <string> cancel-label: "Cancel";
+    // The photos Remove Photo… applies to, for the menu's title.
+    in property <int> selected: 0;
+    // The current source's rejected photos, shown or filtered out.
+    in property <int> rejected: 0;
+}
+
+// Covers the window while open.
+export component RemovePhotosDialog inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    function answer(mode: string) {
+        Commands.run("library.photos.remove", "{\"answer\":\"" + mode + "\"}");
+    }
+
+    // Swallow clicks meant for what is underneath.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.answer("cancel");
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.answer("catalog");
+                return accept;
+            }
+            accept
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 3);
+            width: Metrics.export-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+
+            panel := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: RemovePhotosState.title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-id: "remove_photos.title";
+                    accessible-label: self.text;
+                }
+                Text {
+                    text: RemovePhotosState.names;
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: RemovePhotosState.note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if RemovePhotosState.trash-note != "": Text {
+                    text: RemovePhotosState.trash-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    Button {
+                        compact: false;
+                        text: RemovePhotosState.cancel-label;
+                        key: "Esc";
+                        accessible-id: "remove_photos.cancel";
+                        clicked => { root.answer("cancel"); }
+                    }
+                    if RemovePhotosState.can-trash: Button {
+                        compact: false;
+                        text: RemovePhotosState.trash-label;
+                        accessible-id: "remove_photos.trash";
+                        clicked => { root.answer("trash"); }
+                    }
+                    Button {
+                        compact: false;
+                        text: "Remove from Catalog";
+                        key: "Return";
+                        accessible-id: "remove_photos.catalog";
+                        kind: ButtonKind.primary;
+                        clicked => { root.answer("catalog"); }
+                    }
+                }
+            }
+        }
+    }
+}
