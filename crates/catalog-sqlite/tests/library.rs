@@ -78,7 +78,9 @@ fn file_culling_is_optional_first_index_only_and_never_replaces_reviewed_values(
         .into_iter()
         .map(|entry| entry.photo.id)
         .collect();
-    library.set_import_file_culling(&ids[1], false).unwrap();
+    for (index, id) in ids.iter().enumerate() {
+        library.set_import_file_culling(id, index != 1).unwrap();
+    }
     library.set_rating(&ids[2..3], 0).unwrap();
     for (index, id) in ids.iter().enumerate() {
         index_with_details(
@@ -102,7 +104,10 @@ fn file_culling_is_optional_first_index_only_and_never_replaces_reviewed_values(
     }
     let first = library.photo(&ids[0]).unwrap().unwrap();
     assert_eq!(first.culling.rating, 4);
-    assert!(first.culling.reviewed);
+    assert!(
+        !first.culling.reviewed,
+        "file marks are not culling done here"
+    );
     assert_eq!(first.culling.color_label, ColorLabel::Red);
     assert_eq!(
         library.photo(&ids[1]).unwrap().unwrap().culling,

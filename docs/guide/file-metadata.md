@@ -12,6 +12,9 @@ and altitude can come from XMP, including a sidecar, as well as EXIF.
 Import Photos has **Use ratings and colour labels from files**, checked by
 default and remembered with the catalog's import choices. It applies only
 when a photo is first indexed, and never replaces culling done in the app.
+Photos that appear by browsing or rescanning a folder don't take marks from
+their files. Adopted marks don't count as reviewed: the photo stays under
+**Unreviewed** until you cull it here.
 Only 1–5 stars are adopted; zero and reject (-1) are ignored. Standard Red,
 Yellow, Green, Blue and Purple labels are recognised; custom names are not
 guessed. Later sidecar changes are visible as file metadata but do not change

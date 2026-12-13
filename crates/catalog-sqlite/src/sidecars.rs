@@ -13,9 +13,8 @@ pub(crate) fn migrate(transaction: &Transaction<'_>) -> Result<(), CatalogError>
              modified_ns INTEGER NOT NULL,
              PRIMARY KEY(photo_id, file_name)
          ) WITHOUT ROWID;
-         ALTER TABLE photos ADD COLUMN import_file_culling INTEGER NOT NULL DEFAULT 1
-             CHECK(import_file_culling IN (0, 1));
-         UPDATE photos SET import_file_culling = 0;",
+         ALTER TABLE photos ADD COLUMN import_file_culling INTEGER NOT NULL DEFAULT 0
+             CHECK(import_file_culling IN (0, 1));",
     )?;
     Ok(())
 }
@@ -45,6 +44,10 @@ pub(crate) fn record_stamps(
     Ok(())
 }
 
+// Only an import with the option ticked sets `import_file_culling`. Adopted
+// marks leave `culled_unix_ms` unset: they are a starting point, not culling
+// done here, so the photo stays unreviewed and move detection and relink
+// still see it as having no work of its own.
 pub(crate) fn adopt_culling(
     connection: &Connection,
     id: &PhotoId,
@@ -69,10 +72,9 @@ pub(crate) fn adopt_culling(
     };
     connection.execute(
         "UPDATE photos SET rating = CASE WHEN rating = 0 THEN ?2 ELSE rating END,
-             color_label = CASE WHEN color_label = 0 THEN ?3 ELSE color_label END,
-             culled_unix_ms = CASE WHEN ?2 > 0 OR ?3 > 0 THEN ?4 END
+             color_label = CASE WHEN color_label = 0 THEN ?3 ELSE color_label END
          WHERE id = ?1 AND import_file_culling = 1 AND culled_unix_ms IS NULL",
-        params![id.as_str(), rating, label, crate::unix_time_ms()],
+        params![id.as_str(), rating, label],
     )?;
     Ok(())
 }
