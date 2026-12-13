@@ -568,6 +568,18 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
         delta_e.ends_with(" against Lightroom's preview"),
         "{delta_e}"
     );
+    // Scrolled down to the Lightroom section, for the snapshot.
+    let rows = widgets::find(&ui.app, "info.rows")
+        .expect("Info's rows")
+        .point(0.5, 0.5);
+    for _ in 0..30 {
+        for (delay, event) in widgets::scroll(rows, 0.0, -60.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+        ui.wait(1_000);
+        ui.render();
+    }
     ui.snapshot("lightroom-develop-info");
 
     // Undo takes the develop back with the import; redo brings it again.
