@@ -259,17 +259,19 @@
 //!    and from process 12 (#167) its lens profile corrects colour fringes:
 //!    Amount 0 and Profile corrections off keep those look changes out of
 //!    the bytes compared.
-//! 9. `12-lightroom-previews.png`, `12-reference.png` and
+//! 9. `12-lightroom-previews.png`, `12-lightroom-develop.png`,
+//!    `12-lightroom-develop-info.png`, `12-reference.png` and
 //!    `12-reference-missing.png`, in a fourth launch on a folder of its own
 //!    beside a synthetic Lightroom catalog whose Previews.lrdata has a
 //!    preview of one photo (the X-Pro2's camera JPEG standing in for
 //!    Lightroom's render) and none of the other: the Lightroom reference
 //!    (#185). The dry run counts the photos with a Lightroom preview and
-//!    names the one without; after the import, Info reports each photo's
-//!    reference; O in Develop shows Lightroom's preview beside our develop
-//!    (both inside the 13" window), extracted once, and for the other photo
-//!    why there is none; back on the first, it comes from our cache. The
-//!    Lightroom catalog and its previews stay byte-identical.
+//!    names the one without, and imports the first photo's develop
+//!    settings (#319) without its AI mask; measuring their ΔE reads its
+//!    preview into our cache once, so Info reports it cached, and O in
+//!    Develop shows it from there beside our develop (both inside the 13"
+//!    window), and for the other photo why there is none. The Lightroom
+//!    catalog and its previews stay byte-identical.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -1734,6 +1736,11 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
         develop["warning"] == false && develop["policy"] == 0,
         "by default only photos not edited here, without a warning",
     )?;
+    let notes = shot["inspect"]["lightroom"]["notes"].to_string();
+    check(
+        notes.contains("right after the import to measure its ΔE"),
+        &format!("the dry run says the ΔE reads the previews: {notes}"),
+    )?;
     client.check_labelled("the develop settings option")?;
     client.execute("lightroom.import", json!({}))?;
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -1797,11 +1804,14 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
     )?;
     client.execute("view.info", json!({ "shown": false }))?;
 
+    // Measuring the ΔE read ferry's Lightroom preview into our cache, once:
+    // O shows it from there.
     let grid = client.call("ui.inspect", json!({}))?;
     let reference_row = |inspect: &Value| lightroom_row(inspect, "Reference");
+    let row = reference_row(&grid);
     check(
-        reference_row(&grid).as_deref() == Some("Available (O in Develop)"),
-        "Info reports ferry's Lightroom preview, not read yet",
+        row.as_deref() == Some("Cached, 1920 × 1280 (O in Develop)"),
+        &format!("Info reports ferry's Lightroom preview, cached by the ΔE: {row:?}"),
     )?;
     check(
         grid["reference"]["shown"] == false,
@@ -1838,9 +1848,13 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
     check(
         reference["visible"] == true
             && reference["status"] == "shown"
-            && reference["source"] == "extracted"
-            && reference["extracted"] == 1,
-        "O shows ferry's Lightroom preview, extracted once",
+            && reference["source"] == "cache"
+            && reference["extracted"] == 0,
+        &format!(
+            "O shows ferry's Lightroom preview from our cache, not read again: \
+             visible {}, status {}, source {}, extracted {}",
+            reference["visible"], reference["status"], reference["source"], reference["extracted"]
+        ),
     )?;
     check(
         reference["width"] == 1920 && reference["height"] == 1280,
@@ -1896,8 +1910,11 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
     let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let reference = &back["inspect"]["reference"];
     check(
-        reference["source"] == "cache" && reference["extracted"] == 1,
-        "back on ferry, the reference comes from our cache",
+        reference["source"] == "cache" && reference["extracted"] == 0,
+        &format!(
+            "back on ferry, the reference comes from our cache: source {}, extracted {}",
+            reference["source"], reference["extracted"]
+        ),
     )?;
     client.execute("view.reference", json!({ "shown": false }))?;
     let off = client.call("ui.inspect", json!({}))?;

@@ -890,7 +890,8 @@ Each imported photo keeps its report: the **Info** panel's **Lightroom**
 section shows **Develop** (what was carried), **Not carried** (what was
 left out, or **Nothing**) and **ΔE**. After the import, a background task
 renders each photo at preview size and compares it with Lightroom's own
-preview (see *The Lightroom reference*): **ΔE** is the mean CIEDE2000
+preview, which it reads into the reference cache (see *The Lightroom
+reference*): **ΔE** is the mean CIEDE2000
 difference, lower is closer (under about 2 is hard to see; Lightroom's
 Creative profiles and AI masks add to it). The Library status shows the
 mean over the import when it is done. A photo without a Lightroom preview
@@ -966,13 +967,15 @@ reference says what it is, for example **Lightroom · standard preview**.
   final Lightroom develop.
 - The first time a photo's reference shows, it is read from Lightroom's
   folder (read only, like the catalog) and kept in this app's preview
-  cache; after that, Lightroom's files are not read again for it, so the
-  reference stays even if the Lightroom folder is moved or deleted.
+  cache. For a photo given develop settings by the import, that happens
+  right after the import instead, to measure its **ΔE**. After that,
+  Lightroom's files are not read again for it, so the reference stays
+  even if the Lightroom folder is moved or deleted.
 - When there is none, the pane says why: the photo was not imported from
   Lightroom, the `… Previews.lrdata` folder is not beside the catalog,
   Lightroom never rendered a preview of it, or the preview's file is gone.
   The Info panel's **Reference** row says the same: **Cached** with its
-  size, **Available (O in Develop)** before the first view, or **None:**
+  size, **Available (O in Develop)** before it is first read, or **None:**
   and the reason.
 - If a photo was imported from more than one Lightroom catalog, the
   latest import's preview is used.
