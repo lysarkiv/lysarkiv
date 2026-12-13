@@ -76,11 +76,7 @@ fn lightroom_roots_on_a_volume_that_is_not_connected_import_as_offline() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let controller = Rc::clone(&installed.lightroom);
@@ -325,11 +321,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let controller = Rc::clone(&installed.lightroom);
@@ -877,11 +869,7 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let lightroom = Rc::clone(&installed.lightroom);
@@ -1315,11 +1303,7 @@ pub(super) fn lightroom_backfill_dry_runs_applies_and_undoes_as_one_step() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let lightroom = Rc::clone(&installed.lightroom);

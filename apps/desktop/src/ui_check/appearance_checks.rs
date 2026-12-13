@@ -18,11 +18,7 @@ pub(super) fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(
-            &ui.app,
-            Some(paths),
-            crate::ui_check::fake_mounts::fake_mounts(),
-        )));
+        let library = super::test_library(&ui, paths);
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         browse::show_grid(&ui.app, &library);
         ui.render();
@@ -139,11 +135,7 @@ pub(super) fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(
-            &ui.app,
-            Some(paths),
-            crate::ui_check::fake_mounts::fake_mounts(),
-        )));
+        let library = super::test_library(&ui, paths);
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         browse::show_grid(&ui.app, &library);
         ui.render();

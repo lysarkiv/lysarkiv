@@ -27,11 +27,7 @@ pub(super) fn collections_sidebar_target_keys_removal_picker_and_undo() {
         .collect();
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -428,11 +424,7 @@ pub(super) fn smart_collections_counts_editor_and_undo() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");

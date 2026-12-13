@@ -4,7 +4,6 @@
 //! running it; `real_desktop_mounts_describe_the_startup_disk_only` in
 //! `library::volumes` is the one test of the real source.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use serde_json::json;
 
 use super::Harness;
 use crate::install_library;
-use crate::library::{self, LibraryController};
+use crate::library;
 
 /// A fake mount table: the startup disk and what a check adds.
 #[derive(Default)]
@@ -167,11 +166,7 @@ fn the_library_reads_the_mount_table_it_was_given_and_import_reads_no_disk() {
     let source: Arc<dyn MountSource> = mounts.clone();
 
     let mut ui = Harness::start(&catalog_path);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        Arc::clone(&source),
-    )));
+    let library = super::test_library_with_mounts(&ui, Some(paths), Arc::clone(&source));
     assert!(
         Arc::ptr_eq(library.borrow().mount_source(), &source),
         "the controller keeps the source it was given"

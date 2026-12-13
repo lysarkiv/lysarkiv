@@ -146,11 +146,7 @@ pub(super) fn library_bench() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "cold");
@@ -161,11 +157,7 @@ pub(super) fn library_bench() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "warm");
@@ -176,11 +168,7 @@ pub(super) fn library_bench() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "developed");

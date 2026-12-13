@@ -111,11 +111,7 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
 
     let mut ui = Harness::start(&catalog);
     ui.resize(1440, 891);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let _installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();
@@ -209,7 +205,7 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
             let heading = widgets::find(&app, &format!("sidebar.section.{section}"))
                 .unwrap_or_else(|error| panic!("{stage}: {error}"));
             let (left, top, width, _) = heading.rect();
-            let rule_y = top + gap - metrics.get_sidebar_rule_inset() - metrics.get_divider_width();
+            let rule_y = top + gap - metrics.get_sidebar_rule_inset() - divider_width;
             let x = ((left + width / 2.0) * SCALE) as u32;
             let rule = ui.pixel(x, (rule_y * SCALE) as u32);
             let above = ui.pixel(x, ((top + 1.0) * SCALE) as u32);

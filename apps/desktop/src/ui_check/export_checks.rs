@@ -42,11 +42,7 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
     let out = workspace.join("out");
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let export = export::install(&ui.app, &library, &ui.editor);
     export.borrow_mut().run_at_normal_priority();
@@ -246,11 +242,7 @@ pub(super) fn export_profiles_and_export_with() {
 
     let mut ui = Harness::start(&catalog);
     ui.editor.presets.borrow_mut().set_root(Some(&data));
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let export = export::install(&ui.app, &library, &ui.editor);
     export.borrow_mut().run_at_normal_priority();
@@ -801,11 +793,7 @@ pub(super) fn export_writes_keywords_with_their_hierarchy_or_leaves_only() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let export = export::install(&ui.app, &library, &ui.editor);
     export.borrow_mut().run_at_normal_priority();

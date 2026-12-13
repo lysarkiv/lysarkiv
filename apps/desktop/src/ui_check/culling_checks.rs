@@ -13,11 +13,7 @@ pub(super) fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths.clone()),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths.clone());
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -155,11 +151,7 @@ pub(super) fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     // A relaunch reads the same culling back from the catalog.
     library.borrow_mut().shutdown();
     drop(library);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("reopen");
     browse::show_grid(&ui.app, &library);

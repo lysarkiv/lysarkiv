@@ -32,11 +32,7 @@ pub(super) fn library_round_trip_keeps_the_scroll_position_and_selection() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&folder).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -282,11 +278,7 @@ pub(super) fn long_library_session() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -427,11 +419,7 @@ pub(super) fn library_shutdown_during_indexing_joins_promptly_and_keeps_the_cata
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&folder).expect("open");
     browse::show_grid(&ui.app, &library);

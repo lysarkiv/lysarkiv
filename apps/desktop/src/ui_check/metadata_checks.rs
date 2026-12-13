@@ -17,11 +17,7 @@ pub(super) fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_sc
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -224,11 +220,7 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
     };
     let before_files = originals(());
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -530,11 +522,7 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().open_folder(&fixtures).expect("reopen");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !library.borrow().is_idle() || library.borrow().photos().len() < 3 {

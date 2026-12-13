@@ -36,11 +36,7 @@ fn launch_with(
         cache_dir: catalog.with_extension("cache"),
     };
     let ui = Harness::start(catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        mounts,
-    )));
+    let library = super::test_library_with_mounts(&ui, Some(paths), mounts);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     (ui, library)

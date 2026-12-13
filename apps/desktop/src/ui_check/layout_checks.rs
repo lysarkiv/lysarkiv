@@ -20,11 +20,7 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(
-            &ui.app,
-            Some(paths),
-            crate::ui_check::fake_mounts::fake_mounts(),
-        )));
+        let library = super::test_library(&ui, paths);
         library.borrow_mut().set_caps_lock_probe(|| false);
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -486,11 +482,7 @@ pub(super) fn splitters_resize_the_side_panel_and_filmstrip_per_view_and_are_rem
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(
-            &ui.app,
-            Some(paths),
-            crate::ui_check::fake_mounts::fake_mounts(),
-        )));
+        let library = super::test_library(&ui, paths);
         library.borrow_mut().set_caps_lock_probe(|| false);
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -845,11 +837,7 @@ pub(super) fn dragging_a_splitter_refits_the_photo_without_developing_it_again()
     };
     let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");

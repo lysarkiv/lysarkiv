@@ -2,6 +2,21 @@
 
 use super::*;
 
+pub(super) fn test_library(
+    ui: &Harness,
+    paths: library::LibraryPaths,
+) -> Rc<RefCell<LibraryController>> {
+    test_library_with_mounts(ui, Some(paths), super::fake_mounts::fake_mounts())
+}
+
+pub(super) fn test_library_with_mounts(
+    ui: &Harness,
+    paths: Option<library::LibraryPaths>,
+    mounts: Arc<dyn library_index::MountSource>,
+) -> Rc<RefCell<LibraryController>> {
+    Rc::new(RefCell::new(LibraryController::new(&ui.app, paths, mounts)))
+}
+
 pub(super) const WIDTH: u32 = 1120;
 
 pub(super) const HEIGHT: u32 = 760;
@@ -538,11 +553,8 @@ pub(super) fn lens_crop_harness(name: &str) -> (Harness, PathBuf, Rc<RefCell<Lib
         dynamic_range: None,
         chromatic: false,
     });
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        None,
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library =
+        super::test_library_with_mounts(&ui, None, crate::ui_check::fake_mounts::fake_mounts());
     settings_sync::install(&ui.app, &library, &ui.editor);
     ui.editor.sync_ui(&ui.app);
     assert!(ui.app.global::<LensState>().get_available());

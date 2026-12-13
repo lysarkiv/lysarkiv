@@ -2,7 +2,6 @@
 //! Shortcuts (recorded, never opened under the checks) and the Command
 //! Line Tool dialog, labelled and inside a 13" screen.
 
-use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -12,7 +11,7 @@ use slint::platform::Key;
 
 use super::{HEIGHT, Harness, WIDTH, grid_ids, three_fixtures, wait_for_grid};
 use crate::control::widgets;
-use crate::library::{self, LibraryController};
+use crate::library;
 use crate::{HelpState, PresetImportState, install_library};
 
 #[test]
@@ -26,11 +25,7 @@ fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let commands = Rc::clone(&ui.editor.commands);
@@ -113,11 +108,7 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     ui.editor
         .presets

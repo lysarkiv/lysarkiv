@@ -18,11 +18,7 @@ pub(super) fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
     let developed_dir = workspace.join("cache/thumbnails/developed");
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -152,11 +148,7 @@ pub(super) fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);

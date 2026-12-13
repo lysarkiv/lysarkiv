@@ -13,11 +13,7 @@ pub(super) fn compare_keys_swap_pick_cull_and_filmstrip() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -230,11 +226,7 @@ pub(super) fn linked_compare_panes_glide_together() {
     let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
     install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -312,11 +304,7 @@ pub(super) fn compare_swap_and_pick_with_linked_panes_on_the_develop_pool() {
 
     let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
