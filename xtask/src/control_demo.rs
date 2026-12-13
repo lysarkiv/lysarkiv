@@ -242,6 +242,8 @@
 //!    set to always show; `settings-info-overlay.png`: Settings ▸ Info
 //!    Overlay with both sets' templates and previews (`--only
 //!    info-overlay` runs this alone).
+//!    `loupe-info-overlay-small.png`, `-medium.png` and `-large.png`: Info
+//!    1 at each size (#344), with no status chip above it.
 //! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
 //!    hard-linked into `survey/`, one of them edited, in the first launch;
 //!    `--only survey-folder` runs the Loupe, the info overlay and that)

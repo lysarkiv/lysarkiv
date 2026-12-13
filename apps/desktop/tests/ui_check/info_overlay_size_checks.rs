@@ -106,6 +106,15 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
         medium.heights,
         large.heights
     );
+    // Thomas's steps: 11, 14 and 18 px, so clearly bigger each time.
+    let (medium_step, large_step) = (
+        medium.heights.1 / small.heights.1,
+        large.heights.1 / small.heights.1,
+    );
+    assert!(
+        medium_step >= 1.2 && large_step >= 1.5,
+        "Medium and Large are clearly larger: {medium_step:.2}x {large_step:.2}x"
+    );
     assert!(
         large.heights.0 > large.heights.1,
         "Large's first line is larger still: {:?}",
@@ -117,7 +126,7 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
         medium.right - medium.left > small.right - small.left,
         "Medium is wider"
     );
-    assert!(large.right - large.left <= 880.0);
+    assert!(large.right - large.left <= 1130.0);
     for (name, drawn) in [("small", &small), ("medium", &medium), ("large", &large)] {
         eprintln!(
             "{name}: lines {:?}, {:.1} px wide, {:.1} px before the Fit button",
@@ -127,13 +136,13 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
         );
     }
     // The whole card, with its padding: Metrics.space-sm in proportion to
-    // the type (11, 12 and 14 px).
+    // the type (11, 14 and 18 px).
     let card = |drawn: &Drawn, font: f32| drawn.right - drawn.left + 2.0 * 8.0 * font / 11.0;
     assert!(
-        card(&large, 14.0) >= card(&medium, 12.0) - 0.5,
+        card(&large, 18.0) >= card(&medium, 14.0) - 0.5,
         "Large is no narrower: {} {}",
-        card(&large, 14.0),
-        card(&medium, 12.0)
+        card(&large, 18.0),
+        card(&medium, 14.0)
     );
     for (name, drawn) in [("small", &small), ("medium", &medium), ("large", &large)] {
         // The card's padding is beyond the lines' edge.

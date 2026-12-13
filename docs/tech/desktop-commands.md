@@ -126,8 +126,8 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   are written, so better defaults reach everyone else. `overlay.size`
   (#344, `info_overlay.size {size}`: `small`, `medium` by default, or
   `large`) sets `InfoOverlayState.size`; `OverlayStyle` in
-  `ui/info-overlay.slint` gives each size's type (`font-sm`, `font-body`,
-  `font-title` with a larger first line), padding in proportion and widest
+  `ui/info-overlay.slint` gives each size's type (`font-sm` 11 px, `font-title` 14 px,
+  `LibraryMetrics.info-overlay-large-font` 18 px with a larger first line), padding in proportion and widest
   (`LibraryMetrics.info-overlay-*max-width`), and the viewport caps the
   width at the room beside the zoom bar. `ui.inspect`'s
   `info_overlay` reports the mode, lines, both sets, the size and the

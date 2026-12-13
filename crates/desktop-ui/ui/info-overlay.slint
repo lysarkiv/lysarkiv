@@ -15,7 +15,7 @@ export enum OverlaySize { small, medium, large }
 export global OverlayStyle {
     pure public function font(size: OverlaySize) -> length {
         size == OverlaySize.small ? Metrics.font-sm
-            : size == OverlaySize.medium ? Metrics.font-body : Metrics.font-title
+            : size == OverlaySize.medium ? Metrics.font-title : LibraryMetrics.info-overlay-large-font
     }
     // The first line's: larger still at Large.
     pure public function lead-font(size: OverlaySize) -> length {

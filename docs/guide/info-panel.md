@@ -28,9 +28,9 @@ mask tool is open, and in Compare and Survey. The choice of set lasts for
 the session; the grid has no overlay, and its **I** stays the Info panel's.
 
 **Settings ▸ Info Overlay ▸ Size** draws it **Small** (the original small
-type), **Medium** (the default: body-size type, a little more padding) or
-**Large** (heading-size type, with the first line larger still). Each size
-is wider at most (about 480, 640 and 880 points), but never reaches the
+type, 11 points), **Medium** (the default: 14-point type, with padding to
+match) or **Large** (18-point type, with the first line larger still). Each size
+is wider at most (about 480, 750 and 1130 points), but never reaches the
 zoom bar: in a narrow window it shortens its lines instead. The previews in
 Settings show the chosen size.
 
