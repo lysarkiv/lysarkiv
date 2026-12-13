@@ -77,7 +77,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.widgets",
-        "{role?, contains?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists interactive elements without a role or label.",
+        "{role?, contains?, window?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists main-window interactive elements without a role or label. window: settings selects the Settings window.",
     ),
     (
         "ui.click",
@@ -106,11 +106,15 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.screenshot",
-        "{name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png.",
+        "{name?, settle?, timeout_ms?, window?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. window: settings captures Settings immediately.",
+    ),
+    (
+        "ui.settings_shortcut",
+        "Sends Cmd-, through the macOS native menu; returns whether its key equivalent was handled.",
     ),
     (
         "ui.theme",
-        "{name?}: shows the app in a colour theme, graphite or warm, as Settings ▸ Appearance does (the command `appearance.theme`); returns the active theme and surround.",
+        "{name?}: shows the app in a colour theme, graphite or warm, as Settings window’s Appearance section does (the command `appearance.theme`); returns the active theme and surround.",
     ),
     (
         "ui.layout",
@@ -484,6 +488,17 @@ impl Host {
             }
             "ui.widgets" => {
                 let (role, contains) = (text("role"), text("contains"));
+                if text("window") == Some("settings") {
+                    return crate::preferences::with_window(|window| {
+                        let widgets: Vec<Value> = widgets::list(window)
+                            .iter()
+                            .filter(|widget| widgets::matches(widget, role, contains))
+                            .map(widgets::Widget::to_json)
+                            .collect();
+                        Answer::Now(json!({ "widgets": widgets }))
+                    })
+                    .ok_or_else(|| "Settings is not open".into());
+                }
                 let size = app.window().size().to_logical(app.window().scale_factor());
                 let widgets: Vec<Value> = widgets::list(app)
                     .iter()
@@ -566,6 +581,9 @@ impl Host {
                 }
                 Ok(Answer::Now(crate::layout::inspect(app)))
             }
+            "ui.settings_shortcut" => Ok(Answer::Now(json!({
+                "handled": crate::preferences::native_menu::shortcut()?,
+            }))),
             "ui.theme" => {
                 if let Some(name) = text("name") {
                     self.editor
@@ -587,6 +605,15 @@ impl Host {
                     None => format!("screenshot-{count}.png"),
                 };
                 let path = self.dir.join(name);
+                if text("window") == Some("settings") {
+                    let frame =
+                        crate::preferences::with_window(|window| window.window().take_snapshot())
+                            .ok_or("Settings is not open")?
+                            .map_err(|error| error.to_string())?;
+                    return self
+                        .save(app, &frame, &path, Duration::ZERO)
+                        .map(Answer::Now);
+                }
                 if params.get("settle").and_then(Value::as_bool) == Some(false) {
                     let frame = self.capture(app)?;
                     return self
@@ -1069,7 +1096,7 @@ impl Host {
             // Descriptors open, the soft limit (raised at launch) and the
             // budget (#180).
             "open_files": crate::open_files::report(),
-            // The colour theme (Settings ▸ Appearance, #94).
+            // The colour theme (Settings window’s Appearance section, #94).
             "appearance": self.appearance(app),
             // The view, which of its panels show (#106) and their sizes
             // (#160).
@@ -1239,6 +1266,7 @@ impl Host {
         // Command Line Tool dialog and the last page opened; and the
         // problem banner's message, or null.
         inspected["help"] = crate::help::inspect(app);
+        inspected["settings"] = crate::preferences::inspect();
         inspected["problem"] = crate::help::inspect_problem(app);
         // The Tone Curve (#248): the shown channel, the target tool, the
         // edited channels, splits and stored points; null outside Develop.
@@ -1306,7 +1334,10 @@ fn file_name(name: &str) -> Result<String, String> {
     })
 }
 
-fn write_png(path: &Path, frame: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), Box<dyn Error>> {
+pub(crate) fn write_png(
+    path: &Path,
+    frame: &SharedPixelBuffer<Rgba8Pixel>,
+) -> Result<(), Box<dyn Error>> {
     let file = BufWriter::new(fs::File::create(path)?);
     let mut encoder = png::Encoder::new(file, frame.width(), frame.height());
     encoder.set_color(png::ColorType::Rgba);

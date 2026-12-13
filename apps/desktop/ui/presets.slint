@@ -40,7 +40,7 @@ export struct PresetRow {
     applied: bool,
 }
 
-// Settings ▸ Apply Preset ▸ (group) ▸ (preset).
+// Photo ▸ Apply Preset ▸ (group) ▸ (preset).
 export struct PresetMenuItem {
     name: string,
     // `develop.preset.apply`'s parameters (JSON), so names need no escaping here.
@@ -81,7 +81,7 @@ export global PresetState {
     in property <int> focus-request: 0;
     // The groups the layout keeps collapsed (`develop.preset.group`).
     in property <[string]> collapsed-groups;
-    // Settings ▸ Apply Preset: every readable preset, by group.
+    // Photo ▸ Apply Preset: every readable preset, by group.
     in property <[PresetMenuGroup]> menu;
 
     // The dialog: "" (closed), "save", "move", "update" or "delete".

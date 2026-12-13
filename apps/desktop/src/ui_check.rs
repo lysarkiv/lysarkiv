@@ -39,6 +39,7 @@ mod icon_checks;
 mod import_checks;
 mod lightroom_checks;
 mod offline_checks;
+mod preferences_checks;
 mod preset_checks;
 mod profile_checks;
 mod relink_checks;
@@ -64,11 +65,18 @@ const FILMSTRIP_TILE_FROM_BOTTOM: f32 = 33.0;
 struct HeadlessPlatform {
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
+    created: Cell<bool>,
 }
 
 impl Platform for HeadlessPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.window.clone())
+        if !self.created.replace(true) {
+            Ok(self.window.clone())
+        } else {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            window.set_size(PhysicalSize::new(480, 420));
+            Ok(window)
+        }
     }
 
     fn duration_since_start(&self) -> Duration {
@@ -130,6 +138,7 @@ impl Harness {
     /// Develop controller is never installed: the software renderer has no
     /// wgpu device.
     fn start(catalog: &Path) -> Self {
+        crate::preferences::set_test_path(catalog.with_extension("preferences"));
         // As `main` does: the checks run in parallel, and macOS starts
         // processes with a soft limit of 256 descriptors (#180).
         static RAISE: std::sync::Once = std::sync::Once::new();
@@ -141,6 +150,7 @@ impl Harness {
         slint::platform::set_platform(Box::new(HeadlessPlatform {
             window: window.clone(),
             clock: clock.clone(),
+            created: Cell::new(false),
         }))
         .expect("headless platform");
         window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
@@ -998,7 +1008,7 @@ fn white_balance_pick_button_follows_keys_and_clicks() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Black & White (#130): its button, the Settings menu item and the filter
+/// Black & White (#130): its button, the Photo menu item and the filter
 /// menu follow the photo however it changed — a click, the menu, a filter,
 /// a mix slider, undo — and each change is one step that keeps the mix.
 #[test]
@@ -1026,7 +1036,7 @@ fn black_white_button_menu_and_filter_follow_the_photo() {
             .clone()
     };
     let menu_checked = |ui: &mut Harness| {
-        let (_, checked) = menu_item(ui, "Settings", "Black & White");
+        let (_, checked) = menu_item(ui, "Photo", "Black & White");
         WindowInner::from_pub(ui.app.window()).close_all_popups();
         ui.render();
         checked
@@ -1104,7 +1114,7 @@ fn black_white_button_menu_and_filter_follow_the_photo() {
     scroll_panel_to(&mut ui, TOGGLE);
 
     // Off keeps the mix, so on again shows the same black & white.
-    let (at, _) = menu_item(&mut ui, "Settings", "Black & White");
+    let (at, _) = menu_item(&mut ui, "Photo", "Black & White");
     ui.click(at.x, at.y);
     follows(&mut ui, false, "Custom", "the menu item");
     assert_eq!(black_white(&ui).green, green, "the mix is kept");
@@ -1596,7 +1606,7 @@ fn dialogs_take_tab_and_shift_tab_round_their_own_controls() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The Lens panel's "Profile corrections" checkbox and its Settings
+/// The Lens panel's "Profile corrections" checkbox and its Photo
 /// menu item (#92) follow the photo, toggle in one undo step, and are
 /// disabled, with the reason as their hint, while the photo opens, where
 /// its file has no profile, and under an older process until it updates.
@@ -1645,7 +1655,7 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     };
     let inspect = |ui: &Harness| crate::control::lens_report(&ui.editor);
     let menu = |ui: &mut Harness| {
-        let (at, checked) = menu_item(ui, "Settings", "Lens Profile Corrections");
+        let (at, checked) = menu_item(ui, "Photo", "Lens Profile Corrections");
         WindowInner::from_pub(ui.app.window()).close_all_popups();
         ui.render();
         (at, checked)
@@ -1762,7 +1772,7 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     assert_eq!(inspect(&ui)["corner_percent"], serde_json::Value::Null);
     ui.snapshot("lens-2-off");
 
-    let (at, _) = menu_item(&mut ui, "Settings", "Lens Profile Corrections");
+    let (at, _) = menu_item(&mut ui, "Photo", "Lens Profile Corrections");
     ui.click(at.x, at.y);
     follows(&mut ui, true, "the menu item");
     assert_eq!(ui.steps(), (2, 2));
@@ -1806,7 +1816,7 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
             .lens()
             .is_none()
     );
-    // As Settings ▸ Update to Current Process does in Develop.
+    // As Photo ▸ Update to Current Process does in Develop.
     let change = ui.editor.edits.borrow_mut().update_process();
     ui.editor.apply(Ok(change));
     ui.editor.sync_ui(&app);
@@ -2095,7 +2105,7 @@ fn dynamic_range_note_follows_the_photo_and_its_process() {
         "{report}"
     );
     ui.snapshot("dynamic-range-4-needs-process");
-    // As Settings ▸ Update to Current Process does in Develop.
+    // As Photo ▸ Update to Current Process does in Develop.
     let change = ui.editor.edits.borrow_mut().update_process();
     ui.editor.apply(Ok(change));
     ui.editor.sync_ui(&app);
@@ -4962,7 +4972,7 @@ fn crop_guides_are_kept_with_the_edit() {
 }
 
 /// A crop view harness on a GFX 50R stand-in whose file carries a barrel
-/// lens profile (#92), its checkbox live, with the Settings menu's resets.
+/// lens profile (#92), its checkbox live, with the Photo menu's resets.
 fn lens_crop_harness(name: &str) -> (Harness, PathBuf, Rc<RefCell<LibraryController>>) {
     let (ui, workspace, _) = crop_view_harness(name);
     let lens = image_domain::LensDistortion::new(IMAGE, [-0.04, 0.0, 0.006]).expect("barrel");
@@ -5611,7 +5621,7 @@ fn crop_tool_applies_lens_and_transform_live_and_esc_reverts() {
 
 /// Reset Geometry (#169) returns the crop, aspect, angle, ruler line,
 /// guides, Transform and Lens to as shot as one step, keeping the quarter
-/// turn, flip, tone, black & white and spots; from the Settings menu, and
+/// turn, flip, tone, black & white and spots; from the Photo menu, and
 /// in the crop tool, where it stays open, Esc takes it back and Done
 /// commits it.
 #[test]
@@ -5695,8 +5705,8 @@ fn reset_geometry_resets_the_framing_only_as_one_step() {
     assert_eq!(steps, (4, 4));
     assert!(commands.is_enabled("develop.reset_geometry"));
 
-    // Settings ▸ Reset Geometry: one step, the rest kept.
-    let (at, _) = menu_item(&mut ui, "Settings", "Reset Geometry");
+    // Photo ▸ Reset Geometry: one step, the rest kept.
+    let (at, _) = menu_item(&mut ui, "Photo", "Reset Geometry");
     ui.click(at.x, at.y);
     ui.render();
     let after = committed(&ui);
@@ -6935,7 +6945,7 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Settings ▸ Reset Geometry of Selection (#169) resets the framing of
+/// Photo ▸ Reset Geometry of Selection (#169) resets the framing of
 /// every selected photo whose framing is not as shot as one Library step,
 /// keeping their turns and every other setting; undo restores them.
 #[test]
@@ -7002,7 +7012,7 @@ fn reset_geometry_of_the_library_selection_is_one_library_step() {
     ui.shortcut(&[Key::Control], 'a');
     assert_eq!(library.borrow().selection_ids().len(), 3);
     assert!(ui.editor.commands.is_enabled("develop.reset_geometry"));
-    let (at, _) = menu_item(&mut ui, "Settings", "Reset Geometry of Selection");
+    let (at, _) = menu_item(&mut ui, "Photo", "Reset Geometry of Selection");
     ui.click(at.x, at.y);
     ui.render();
     for (index, before) in edited.iter().enumerate() {
@@ -10956,7 +10966,7 @@ fn popup_item(ui: &Harness, title: &str) -> Option<(LogicalPosition, bool)> {
     found
 }
 
-/// Settings ▸ Before / After shows a check mark while the before look
+/// View ▸ Before / After shows a check mark while the before look
 /// shows, whether the menu or the Y key (or its \ alias) toggled it
 /// (#111, #106): activating a checkable item must not leave its check mark
 /// behind.
@@ -10973,14 +10983,14 @@ fn before_after_menu_check_mark_follows_menu_and_key() {
     let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
     const TITLE: &str = "Before / After  (Y)";
     let checked = |ui: &mut Harness| {
-        let (_, checked) = menu_item(ui, "Settings", TITLE);
+        let (_, checked) = menu_item(ui, "View", TITLE);
         WindowInner::from_pub(ui.app.window()).close_all_popups();
         ui.render();
         checked
     };
     let showing = |ui: &Harness| ui.app.global::<SettingsSync>().get_showing_before();
     let choose = |ui: &mut Harness| {
-        let (at, _) = menu_item(ui, "Settings", TITLE);
+        let (at, _) = menu_item(ui, "View", TITLE);
         ui.click(at.x, at.y);
         ui.render();
     };
@@ -11016,14 +11026,13 @@ fn before_after_menu_check_mark_follows_menu_and_key() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Settings ▸ Appearance (#94): Graphite by default; Warm applies live,
-/// with no restart, and is remembered next to the catalog. The check marks
+/// Settings window’s Appearance section (#94): Graphite by default; Warm applies live,
+/// with no restart, and is remembered app-wide. The checked choices
 /// follow the theme however it was chosen, and a checked item stays
 /// checked when chosen again.
 #[test]
 fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
     use crate::appearance::Theme;
-    use i_slint_core::window::WindowInner;
 
     let workspace =
         std::env::temp_dir().join(format!("desktop-appearance-check-{}", std::process::id()));
@@ -11043,17 +11052,20 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
         (ui, library)
     };
     let checks = |ui: &mut Harness| {
-        let marks = ["Graphite", "Warm"].map(|title| {
-            let (_, checked) = submenu_item(ui, "Settings", "Appearance", title);
-            WindowInner::from_pub(ui.app.window()).close_all_popups();
-            ui.render();
-            checked
-        });
-        (marks[0], marks[1])
+        let appearance = ui.app.global::<Appearance>();
+        (
+            appearance.get_theme() == crate::Theme::Graphite,
+            appearance.get_theme() == crate::Theme::Warm,
+        )
     };
     let choose = |ui: &mut Harness, title: &str| {
-        let (at, _) = submenu_item(ui, "Settings", "Appearance", title);
-        ui.click(at.x, at.y);
+        ui.editor
+            .commands
+            .execute(
+                "appearance.theme",
+                &serde_json::json!({"name": title.to_lowercase()}),
+            )
+            .expect("theme");
         ui.render();
     };
     let theme = |ui: &Harness| Theme::of(&ui.app);
@@ -11064,7 +11076,7 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
     };
     // A pixel of the window's own background, below the empty grid.
     let window_pixel = |ui: &Harness| ui.pixel(WIDTH / 2, HEIGHT - 4);
-    let layout_file = || std::fs::read_to_string(layout::Layout::path_for(&catalog));
+    let layout_file = || std::fs::read_to_string(catalog.with_extension("preferences"));
 
     let (mut ui, library) = launch();
     assert_eq!(theme(&ui), Theme::Graphite, "the default");
@@ -11099,7 +11111,11 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
     assert_eq!(theme(&ui), Theme::Graphite);
     assert_eq!(window_pixel(&ui), graphite_pixel);
     assert_eq!(checks(&mut ui), (true, false));
-    assert!(!layout_file().expect("saved").contains("appearance"));
+    assert!(
+        layout_file()
+            .expect("saved")
+            .contains("appearance=graphite\n")
+    );
     assert!(
         ui.editor
             .commands
@@ -11129,13 +11145,12 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Settings ▸ Appearance ▸ Larger Text (#264) sets the type scale one step
+/// Settings window’s Appearance section, Larger Text (#264) sets the type scale one step
 /// larger live, through the menu or `appearance.larger_text`, and a
 /// relaunch remembers it.
 #[test]
 fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {
     use crate::control::widgets;
-    use i_slint_core::window::WindowInner;
 
     let workspace =
         std::env::temp_dir().join(format!("desktop-larger-text-check-{}", std::process::id()));
@@ -11154,15 +11169,12 @@ fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {
         ui.render();
         (ui, library)
     };
-    let checked = |ui: &mut Harness| {
-        let (_, checked) = submenu_item(ui, "Settings", "Appearance", "Larger Text");
-        WindowInner::from_pub(ui.app.window()).close_all_popups();
-        ui.render();
-        checked
-    };
+    let checked = |ui: &mut Harness| ui.app.global::<Appearance>().get_larger_text();
     let choose = |ui: &mut Harness| {
-        let (at, _) = submenu_item(ui, "Settings", "Appearance", "Larger Text");
-        ui.click(at.x, at.y);
+        ui.editor
+            .commands
+            .execute("appearance.larger_text", &serde_json::json!({}))
+            .expect("larger text");
         ui.render();
     };
     let sizes = |ui: &Harness| {
@@ -11173,7 +11185,7 @@ fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {
             metrics.get_font_title(),
         )
     };
-    let layout_file = || std::fs::read_to_string(layout::Layout::path_for(&catalog));
+    let layout_file = || std::fs::read_to_string(catalog.with_extension("preferences"));
     let mode_width = |ui: &Harness| {
         widgets::find(&ui.app, "mode.library")
             .expect("mode")
@@ -11208,7 +11220,11 @@ fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {
     run(&mut ui, serde_json::json!({ "enabled": false }));
     assert_eq!(sizes(&ui), (11.0, 12.0, 14.0));
     assert!(!checked(&mut ui));
-    assert!(!layout_file().expect("saved").contains("appearance.text"));
+    assert!(
+        layout_file()
+            .expect("saved")
+            .contains("appearance.text=normal\n")
+    );
     run(&mut ui, serde_json::json!({}));
     assert_eq!(sizes(&ui), (12.0, 13.0, 15.0), "toggled");
     library.borrow_mut().shutdown();
@@ -12813,7 +12829,7 @@ fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
 /// heading says why with an Update button; Update moves the photo to the
 /// current process as one step, enabling Sharpening and keeping every
 /// adjustment byte for byte; undo restores process 2 and redo the update.
-/// The thumbnail is developed anew. In the Library, Settings ▸ Update to
+/// The thumbnail is developed anew. In the Library, Photo ▸ Update to
 /// Current Process updates the rest of the selection as one Library step,
 /// undone and redone photo by photo.
 #[test]
@@ -12991,7 +13007,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     ui.shortcut(&[Key::Control], 'a');
     assert_eq!(app.global::<LibraryState>().get_selection_outdated(), 2);
     assert!(commands.is_enabled("develop.update_process"));
-    let (at, _) = menu_item(&mut ui, "Settings", "Update to Current Process");
+    let (at, _) = menu_item(&mut ui, "Photo", "Update to Current Process");
     ui.click(at.x, at.y);
     ui.render();
     for index in 0..3 {
@@ -16941,7 +16957,7 @@ fn keyword_tree_sidebar_dialogs_and_undo() {
 
 /// Before/after screenshots for the UI rollout (#264): the Library,
 /// Develop, the crop panel, the Export and Copy Settings dialogs and the
-/// Settings ▸ Appearance menu, in Graphite and Warm, at 13" (1440x891) and
+/// Photo menu, in Graphite and Warm, at 13" (1440x891) and
 /// 27" (2560x1440), both at 2x as on a Retina screen. Drawn by the software
 /// renderer, so Develop's viewport is empty (no GPU). Run with
 /// `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix cargo test --release -p
@@ -17018,7 +17034,7 @@ fn ui_rollout_screenshots() {
             run("settings.copy", Value::Null);
             shot(&mut ui, "5-copy-settings");
             app.global::<SettingsSync>().invoke_cancel();
-            submenu_item(&mut ui, "Settings", "Appearance", "Graphite");
+            menu_item(&mut ui, "Photo", "Copy Settings…");
             shot(&mut ui, "6-settings");
             WindowInner::from_pub(ui.app.window()).close_all_popups();
             if larger {

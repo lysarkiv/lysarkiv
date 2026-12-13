@@ -1,9 +1,9 @@
 //! The colour theme (#94): Graphite, the default, or Warm, chosen in
-//! Settings ▸ Appearance and applied live; and Larger Text (#264), which
+//! the app Settings window and applied live; and Larger Text (#264), which
 //! sets `ui/theme.slint`'s type scale one step up. `ui/theme.slint` holds both
 //! palettes; this sets the `Appearance` global that picks between them and
-//! the menu items' check marks. The choice is kept with the panel layout
-//! next to the catalog ([`crate::layout`]); the Develop renderer's surround
+//! the Settings window. The choice is kept app-wide
+//! ([`crate::preferences`]); the Develop renderer's surround
 //! follows `Palette.surround`.
 
 use slint::ComponentHandle;
@@ -31,7 +31,7 @@ impl Theme {
         Self::ALL.into_iter().find(|theme| theme.name() == name)
     }
 
-    fn to_slint(self) -> crate::Theme {
+    pub(crate) fn to_slint(self) -> crate::Theme {
         match self {
             Self::Graphite => crate::Theme::Graphite,
             Self::Warm => crate::Theme::Warm,
@@ -47,20 +47,16 @@ impl Theme {
     }
 }
 
-/// Shows `theme` and checks its Settings ▸ Appearance item.
+/// Shows `theme` in the main window.
 pub fn apply(app: &AppWindow, theme: Theme) {
     let appearance = app.global::<Appearance>();
     appearance.set_theme(theme.to_slint());
-    appearance.set_graphite_checked(theme == Theme::Graphite);
-    appearance.set_warm_checked(theme == Theme::Warm);
 }
 
-/// Shows the larger type scale, or the default, and checks Settings ▸
-/// Appearance ▸ Larger Text to match.
+/// Shows the larger type scale, or the default.
 pub fn apply_text_size(app: &AppWindow, larger: bool) {
     let appearance = app.global::<Appearance>();
     appearance.set_larger_text(larger);
-    appearance.set_larger_text_checked(larger);
 }
 
 /// The renderer's surround for the window's theme, `Palette.surround`.

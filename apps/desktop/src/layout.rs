@@ -4,8 +4,7 @@
 //! to the catalog. Tab shows or hides the side panel and
 //! Shift+Tab every panel of the view, as in Lightroom; Shift+Tab again
 //! brings back the panels it hid. The Develop panel's collapsed headings
-//! are remembered with them, and so is the colour theme
-//! ([`crate::appearance`], Settings ▸ Appearance).
+//! are remembered with them. App-wide choices live in [`crate::preferences`].
 //!
 //! The side panel and the filmstrip are resizable (#160): dragging the
 //! splitter on their boundary with the photo, its arrow keys and
@@ -38,7 +37,6 @@ use slint::ComponentHandle;
 
 use slint::{Model, VecModel};
 
-use crate::appearance::{self, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::panel_headings;
 use crate::library::SidebarPrefs;
@@ -278,7 +276,7 @@ impl Default for ViewPanels {
 }
 
 /// Every view's panels and their sizes, the Develop panel's collapsed
-/// headings, the colour theme and the text size.
+/// headings and Library sidebar state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     views: [ViewPanels; 4],
@@ -295,13 +293,6 @@ pub struct Layout {
     /// The Library sidebar's closed levels and the target collection
     /// (#228).
     sidebar: SidebarPrefs,
-    pub theme: Theme,
-    /// Settings ▸ Appearance ▸ Larger Text (#264).
-    pub larger_text: bool,
-    /// Settings ▸ At Launch (#315): show the Import sheet instead of
-    /// reopening where the last session left off. #171's Settings window
-    /// is to move it to the app-wide preferences.
-    pub launch_import: bool,
 }
 
 /// The layout file's version: files without a `layout=` line predate the
@@ -372,27 +363,14 @@ impl Layout {
 
     /// `view=panels`, `view.hidden=panels`, `view.side_width=px`,
     /// `view.filmstrip_height=px`, `develop.collapsed=headings`,
-    /// `develop.expanded=headings`, `appearance=theme`,
-    /// `appearance.text=larger` and `launch=import` lines; anything else
+    /// `develop.expanded=headings` lines; anything else, including legacy
+    /// appearance and launch preferences,
     /// keeps the defaults (every panel shown at its default size, every
-    /// heading but [`COLLAPSED_BY_DEFAULT`] expanded, Graphite, the default
-    /// text size, reopening where the last session left off).
+    /// heading but [`COLLAPSED_BY_DEFAULT`] expanded).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         let mut version = 1;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
-            if key.trim() == "appearance" {
-                layout.theme = Theme::from_name(value.trim()).unwrap_or_default();
-                continue;
-            }
-            if key.trim() == "appearance.text" {
-                layout.larger_text = value.trim() == "larger";
-                continue;
-            }
-            if key.trim() == "launch" {
-                layout.launch_import = value.trim() == "import";
-                continue;
-            }
             if key.trim() == "layout" {
                 version = value.trim().parse().unwrap_or(version);
                 continue;
@@ -518,15 +496,6 @@ impl Layout {
         }
         if let Some(target) = self.sidebar.target {
             text.push_str(&format!("library.target={target}\n"));
-        }
-        if self.theme != Theme::default() {
-            text.push_str(&format!("appearance={}\n", self.theme.name()));
-        }
-        if self.larger_text {
-            text.push_str("appearance.text=larger\n");
-        }
-        if self.launch_import {
-            text.push_str("launch=import\n");
         }
         text
     }
@@ -711,14 +680,6 @@ impl Controller {
     }
 }
 
-/// Settings ▸ At Launch's check marks (#315).
-fn show_launch(app: &AppWindow, import: bool) {
-    let state = app.global::<LayoutState>();
-    state.set_launch_import(import);
-    state.set_reopen_checked(!import);
-    state.set_import_checked(import);
-}
-
 /// Applies the current view's panels: call after every view change.
 pub fn sync(app: &AppWindow) {
     app.global::<LayoutState>().invoke_sync();
@@ -755,16 +716,17 @@ impl LayoutHandle {
     }
 }
 
-/// Loads the layout kept next to `catalog`, shows its theme and text size
-/// and registers the panel, theme and text size commands. `theme_changed` is called after the
-/// theme changes (the Develop renderer's surround follows it).
+/// Loads the catalog's layout and installs app-wide preferences before any
+/// layout save can remove legacy preference lines. `theme_changed` keeps
+/// the Develop renderer's surround in step with the app theme.
 pub fn install(
     app: &AppWindow,
     registry: &Registry,
     catalog: Option<&Path>,
     theme_changed: impl Fn() + 'static,
 ) -> LayoutHandle {
-    let path = catalog.map(Layout::path_for);
+    let can_save = crate::preferences::install(app, registry, catalog, theme_changed);
+    let path = catalog.filter(|_| can_save).map(Layout::path_for);
     let layout = catalog.map_or_else(Layout::default, Layout::read);
     let collapsed = Rc::new(VecModel::default());
     app.global::<LayoutState>()
@@ -777,108 +739,6 @@ pub fn install(
         collapsed,
     }));
     controller.borrow().apply(app);
-    appearance::apply(app, controller.borrow().layout.theme);
-    appearance::apply_text_size(app, controller.borrow().layout.larger_text);
-    show_launch(app, controller.borrow().layout.launch_import);
-    theme_changed();
-
-    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
-    let names: Vec<&str> = Theme::ALL.into_iter().map(Theme::name).collect();
-    registry.register(
-        CommandSpec::new(
-            "appearance.theme",
-            "Theme",
-            "Shows the app in a colour theme, live: graphite (neutral greys, the default) or \
-             warm (warm charcoal with an amber accent). Remembered with the panels.",
-        )
-        .menu("Settings > Appearance")
-        .param(ParamSpec::required(
-            "name",
-            ParamKind::choice(&names),
-            "The theme: graphite or warm.",
-        )),
-        || true,
-        move |_, params: &Params| {
-            let Some(app) = weak.upgrade() else {
-                return Ok(());
-            };
-            let theme = params
-                .text("name")
-                .and_then(Theme::from_name)
-                .unwrap_or_default();
-            appearance::apply(&app, theme);
-            let mut handler = handler.borrow_mut();
-            if handler.layout.theme != theme {
-                handler.layout.theme = theme;
-                handler.save();
-            }
-            theme_changed();
-            Ok(())
-        },
-    );
-
-    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
-    registry.register(
-        CommandSpec::new(
-            "appearance.larger_text",
-            "Larger Text",
-            "Sets the app's text one step larger (12, 13 and 15 px for 11, 12 and 14), \
-             live, or back to the default. Remembered with the panels.",
-        )
-        .menu("Settings > Appearance")
-        .param(ParamSpec::optional(
-            "enabled",
-            ParamKind::Bool,
-            "Larger; toggles when left out.",
-        )),
-        || true,
-        move |_, params: &Params| {
-            let Some(app) = weak.upgrade() else {
-                return Ok(());
-            };
-            let mut handler = handler.borrow_mut();
-            let larger = params
-                .bool("enabled")
-                .unwrap_or(!handler.layout.larger_text);
-            appearance::apply_text_size(&app, larger);
-            if handler.layout.larger_text != larger {
-                handler.layout.larger_text = larger;
-                handler.save();
-            }
-            Ok(())
-        },
-    );
-
-    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
-    registry.register(
-        CommandSpec::new(
-            "app.at_launch",
-            "At Launch",
-            "What the app shows when it opens without a photo or folder: reopen (the default) \
-             where the last session left off (the view, source, filter, selection and grid \
-             scroll), or import (the Import Photos sheet). Remembered with the panels.",
-        )
-        .menu("Settings > At Launch")
-        .param(ParamSpec::required(
-            "open",
-            ParamKind::choice(&["reopen", "import"]),
-            "reopen or import.",
-        )),
-        || true,
-        move |_, params: &Params| {
-            let Some(app) = weak.upgrade() else {
-                return Ok(());
-            };
-            let import = params.text("open") == Some("import");
-            show_launch(&app, import);
-            let mut handler = handler.borrow_mut();
-            if handler.layout.launch_import != import {
-                handler.layout.launch_import = import;
-                handler.save();
-            }
-            Ok(())
-        },
-    );
 
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     app.global::<LayoutState>().on_sync(move || {
@@ -1352,17 +1212,13 @@ mod tests {
         layout.set_expanded("lens", true);
         layout.set_expanded("color", false);
         layout.toggle_all(View::Develop);
-        layout.theme = Theme::Warm;
         let text = layout.to_text();
-        assert!(text.contains("appearance=warm\n"), "{text}");
         assert_eq!(Layout::parse(&text), layout, "{text}");
-        layout.larger_text = true;
-        let text = layout.to_text();
-        assert!(text.contains("appearance.text=larger\n"), "{text}");
-        assert_eq!(Layout::parse(&text), layout, "{text}");
-        layout.theme = Theme::Graphite;
-        layout.larger_text = false;
         assert!(!layout.to_text().contains("appearance"), "the default");
+        assert_eq!(
+            Layout::parse("appearance=warm\nappearance.text=larger\nlaunch=import\n"),
+            Layout::default()
+        );
         assert_eq!(Layout::parse("appearance.text=huge\n"), Layout::default());
         assert_eq!(Layout::parse("appearance=nonsense\n"), Layout::default());
         assert_eq!(Layout::parse("nonsense\ndevelop.x=1\n"), Layout::default());

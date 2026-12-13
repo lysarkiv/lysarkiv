@@ -324,7 +324,7 @@ impl Ui {
 
     fn paste(&self) {
         let Some(transfer) = self.clipboard.borrow().copied().cloned() else {
-            return self.report("Copy settings first (Settings ▸ Copy Settings…)".into());
+            return self.report("Copy settings first (Photo ▸ Copy Settings…)".into());
         };
         if self.in_library() {
             let targets = self.library.borrow().selection_ids();

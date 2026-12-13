@@ -360,13 +360,13 @@ pub fn lens_profile_unavailable(
         None
     } else if profiles.distortion {
         Some(
-            "Lens profile corrections need process 7: use Settings ▸ Update to \
+            "Lens profile corrections need process 7: use Photo ▸ Update to \
              Current Process",
         )
     } else if profiles.chromatic {
         Some(
             "This photo's lens profile corrects colour fringes only, which needs \
-             process 12: use Settings ▸ Update to Current Process",
+             process 12: use Photo ▸ Update to Current Process",
         )
     } else {
         Some(
@@ -434,7 +434,7 @@ pub fn dynamic_range_note(
         (
             format!("{setting}: needs process {first}"),
             format!(
-                "{exposed} Process {first} adds +{stops} EV back: use Settings ▸ Update to \
+                "{exposed} Process {first} adds +{stops} EV back: use Photo ▸ Update to \
                  Current Process."
             ),
         )

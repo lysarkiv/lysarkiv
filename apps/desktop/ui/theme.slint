@@ -3,22 +3,18 @@
 //
 // Two themes share the sizes and differ in colour: Graphite, the default,
 // neutral greys with a soft-blue accent kept for primary actions and
-// changed values; and Warm, warm charcoal with an amber accent. Settings ▸
-// Appearance switches them live (src/appearance.rs); the choice is kept
-// with the panel layout. The surround around the photo stays neutral in
+// changed values; and Warm, warm charcoal with an amber accent. The Settings
+// window switches them live (src/appearance.rs); the choice is kept
+// app-wide. The surround around the photo stays neutral in
 // both, so it does not bias colour judgement.
 
 export enum Theme { graphite, warm }
 
-// Which theme shows, set from Rust (src/appearance.rs), and the Settings ▸
-// Appearance items' check marks, which Rust keeps in step with it.
+// Which theme shows, set from Rust (src/appearance.rs).
 // Larger Text (#264) switches the type scale (Metrics.font-*) one step up.
 export global Appearance {
     in-out property <Theme> theme: Theme.graphite;
-    in-out property <bool> graphite-checked: true;
-    in-out property <bool> warm-checked: false;
     in-out property <bool> larger-text: false;
-    in-out property <bool> larger-text-checked: false;
     // The system asks for reduced motion (macOS Accessibility ▸ Display ▸
     // Reduce motion, src/motion.rs): Develop's sections open and close at
     // once (#264). The UI checks set it too, so they read the layout right
@@ -311,7 +307,7 @@ export global Metrics {
     // font, and "Inter Num", its copy with tabular figures, for values
     // that change in place (a slider's value column), so a dragged value
     // keeps still and digits line up. Two scales: the default, and one
-    // step larger for Settings ▸ Appearance ▸ Larger Text; font-sm,
+    // step larger for Settings window’s Appearance section, Larger Text; font-sm,
     // font-body, font-title and control-value-width follow the choice.
     out property <string> font-family: "Inter";
     out property <string> font-numeric: "Inter Num";

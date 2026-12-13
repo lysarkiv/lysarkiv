@@ -1,7 +1,7 @@
 //! Reopening where the last session left off (#315): a relaunch comes back
 //! to the view, source, filter and photo; a source whose volume went
 //! offline, or a folder that is gone, gives way to All Photos with a note;
-//! Settings ▸ At Launch ▸ Show the Import Sheet opens the sheet instead.
+//! Settings window’s At Launch: Show the import screen opens the sheet instead.
 //! Each relaunch runs on a thread of its own: Slint's platform is set once
 //! per thread.
 
@@ -15,10 +15,10 @@ use library_index::VolumeEvent;
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
-use super::{Harness, submenu_item, three_fixtures, wait_for_grid};
+use super::{Harness, three_fixtures, wait_for_grid};
 use crate::library::{self, LibraryController, Source};
 use crate::session::{self, Launched};
-use crate::{LayoutState, LibraryState, browse, layout};
+use crate::{LibraryState, PreferencesState, browse, layout};
 
 /// A window and Library on `catalog`, as `run_window` builds them before
 /// it decides what to show.
@@ -283,18 +283,13 @@ fn a_relaunch_falls_back_to_all_photos_when_the_folder_is_offline_or_gone() {
 
 #[test]
 fn at_launch_show_the_import_sheet_opens_it_instead_and_is_remembered() {
-    use i_slint_core::window::WindowInner;
-
     let workspace = workspace("session-import-check");
     let catalog = workspace.join("catalog.sqlite3");
     let checks = |ui: &mut Harness| {
-        let marks = ["Reopen Where I Left Off", "Show the Import Sheet"]
-            .map(|title| submenu_item(ui, "Settings", "At Launch", title).1);
-        WindowInner::from_pub(ui.app.window()).close_all_popups();
-        ui.render();
-        marks
+        let import = ui.app.global::<PreferencesState>().get_launch_import();
+        [!import, import]
     };
-    let layout_file = || std::fs::read_to_string(layout::Layout::path_for(&catalog));
+    let layout_file = || std::fs::read_to_string(catalog.with_extension("preferences"));
 
     let (mut ui, library) = launch(&catalog);
     library
@@ -304,8 +299,10 @@ fn at_launch_show_the_import_sheet_opens_it_instead_and_is_remembered() {
     browse::show_grid(&ui.app, &library);
     ui.render();
     assert_eq!(checks(&mut ui), [true, false], "reopening is the default");
-    let (at, _) = submenu_item(&mut ui, "Settings", "At Launch", "Show the Import Sheet");
-    ui.click(at.x, at.y);
+    ui.editor
+        .commands
+        .execute("app.at_launch", &json!({"open":"import"}))
+        .expect("at launch");
     ui.render();
     assert_eq!(checks(&mut ui), [false, true], "the menu follows");
     assert!(layout_file().expect("kept").contains("launch=import\n"));
@@ -314,7 +311,7 @@ fn at_launch_show_the_import_sheet_opens_it_instead_and_is_remembered() {
 
     relaunched(|| {
         let (mut ui, library) = launch(&catalog);
-        assert!(ui.app.global::<LayoutState>().get_launch_import());
+        assert!(ui.app.global::<PreferencesState>().get_launch_import());
         let launched = session::launch(&ui.app, &library, &ui.editor, Some(&catalog));
         ui.render();
         assert_eq!(launched, Launched::Import);
@@ -333,7 +330,7 @@ fn at_launch_show_the_import_sheet_opens_it_instead_and_is_remembered() {
             .expect("at launch");
         ui.render();
         assert_eq!(checks(&mut ui), [true, false]);
-        assert!(!layout_file().expect("kept").contains("launch"));
+        assert!(layout_file().expect("kept").contains("launch=reopen\n"));
         library.borrow_mut().shutdown();
     });
     let _ = std::fs::remove_dir_all(&workspace);

@@ -24,6 +24,7 @@ mod masks;
 mod memory;
 mod motion;
 mod open_files;
+mod preferences;
 mod presets;
 mod quit;
 mod ruler;
@@ -69,7 +70,7 @@ ProRAW; cameras outside the reviewed fixtures open with a
 X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, the app
 reopens where the last session left off (the view, the source and its
 filter, the selection and the grid's scroll, kept in CATALOG_PATH.session);
-Settings > At Launch > Show the Import Sheet opens File > Import Photos…
+Photo Workflow Lab > Settings… > At Launch > Show the import screen opens File > Import Photos…
 instead. A source that is gone or offline gives way to All Photos. Without a
 session, a source-checkout run opens the reviewed Pentax K10D PEF fixture;
 the macOS app bundle opens the Library. The bundle logs to
@@ -185,7 +186,9 @@ View > Show Header, Show Side Panel and Show Filmstrip choose them one by
 one. I (View > Show Info) shows or hides the Info panel, the photo's
 read-only metadata: beside the grid (hidden at first), or the Loupe's side
 panel. The Library, Compare, the Loupe and Develop each remember their own
-panels, in CATALOG_PATH.layout, with Settings > At Launch.
+panels, in CATALOG_PATH.layout. Photo Workflow Lab > Settings… (Cmd-,) keeps
+Appearance, Larger Text and At Launch app-wide in Application Support's
+Photo Workflow Lab/preferences file.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS
@@ -379,7 +382,7 @@ enum Start {
     /// The Library, indexing this folder.
     Folder(PathBuf),
     /// Where the last session left off (#315), or the Import sheet if
-    /// Settings ▸ At Launch asks for it. Without a session: Develop on this
+    /// Settings window’s At Launch section asks for it. Without a session: Develop on this
     /// RAW file (a source checkout's fixture), or the Library's empty
     /// state ("Import Photos…").
     Resume(Option<PathBuf>),

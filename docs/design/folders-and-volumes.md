@@ -440,7 +440,7 @@ it is not part of this proposal.
 | Info panel, Edit Metadata, keywords, collections (#228) | Yes | **Yes** | Yes |
 | Loupe, Compare, Survey | Rendered from the original | **The offline preview** if the volume's [preview policy](#the-preview-policy) made one, with an "Original offline" chip, zoom up to its size; otherwise the thumbnail with **"Thumbnail only · original offline"** (see [How an offline photo is shown](#how-an-offline-photo-is-shown)) | The same, with "Original missing" and **Locate…** |
 | Develop | Edit | **Read-only**: shows the offline preview (or the thumbnail) with "The original is on 'photo on nas', which is not connected. Connect it to edit." and **Connect**; sliders disabled (decision 1) | Read-only: "The original is missing" with **Locate…** |
-| Settings ▸ Paste, Sync, Apply Preset, Reset (Library) | Yes | **Yes**: settings are catalog data. The tile gets a small ↻ badge until a developed thumbnail can be rendered; parts of a preset that must be read from the original are skipped and reported | Yes, as offline |
+| Photo ▸ Paste, Sync, Apply Preset, Reset (Library) | Yes | **Yes**: settings are catalog data. The tile gets a small ↻ badge until a developed thumbnail can be rendered; parts of a preset that must be read from the original are skipped and reported | Yes, as offline |
 | Copy Settings from the photo | Yes | Yes (from the catalog) | Yes |
 | Export | Yes | **Skipped and reported**: the dialog says "40 photos will be skipped: the original is offline (photo on nas)" with **Connect**; a volume lost mid-export reports those photos as offline, not as failures | Skipped: "original missing" |
 | Lightroom reference (O) | Yes | Yes, if extracted (it lives in this app's cache) | Yes |

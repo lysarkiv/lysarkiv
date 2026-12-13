@@ -157,7 +157,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Turns the open photo's black & white conversion on or off as one step \
              (toggles without `enabled`), keeping its mix.",
         )
-        .menu("Settings")
+        .menu("Photo")
         .param(ParamSpec::optional(
             "enabled",
             ParamKind::Bool,
@@ -186,7 +186,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
              chromatic aberration (colour fringe) profile, under process 12 and later. \
              Fails for a photo whose file has no profile its process applies.",
         )
-        .menu("Settings")
+        .menu("Photo")
         .param(ParamSpec::optional(
             "enabled",
             ParamKind::Bool,
@@ -548,7 +548,7 @@ fn set_defringe(editor: &Editor, params: &Params) -> Result<(), String> {
             && !spec.applies_to(edits.process_version())
         {
             return Err(format!(
-                "Defringe needs process {}: use Settings ▸ Update to Current Process",
+                "Defringe needs process {}: use Photo ▸ Update to Current Process",
                 spec.minimum_process().number()
             ));
         }
@@ -2502,7 +2502,7 @@ fn register_mask_tool(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>)
             "Deletes every mask of the open photo as one undo step; the other \
              settings are kept.",
         )
-        .menu("Settings"),
+        .menu("Photo"),
         when(app, |app| {
             editing(app) && app.global::<MaskState>().get_has_masks()
         }),
@@ -2659,7 +2659,7 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Before / After",
             "Toggles the open photo's as-shot \"before\" look (Y).",
         )
-        .menu("Settings"),
+        .menu("View"),
         when(app, editing),
         on_editor(editor, |editor, _| {
             editor.toggle_before();
