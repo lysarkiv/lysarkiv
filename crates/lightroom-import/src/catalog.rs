@@ -45,6 +45,7 @@ use crate::xmp;
 /// Why a catalog could not be read.
 #[derive(Debug)]
 pub enum ReadError {
+    Cancelled,
     Io(std::io::Error),
     /// The file is not an SQLite database with Lightroom's tables.
     NotLightroom(String),
@@ -54,6 +55,7 @@ pub enum ReadError {
 impl fmt::Display for ReadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => write!(formatter, "Reading cancelled"),
             Self::Io(error) => write!(formatter, "{error}"),
             Self::NotLightroom(reason) => {
                 write!(formatter, "Not a Lightroom Classic catalog ({reason})")
@@ -250,15 +252,26 @@ impl Catalog {
     /// journal, WAL or shared-memory file, and leaves Lightroom's
     /// `.lrcat.lock` alone.
     pub fn read(path: &Path) -> Result<Self, ReadError> {
+        Self::read_observed(
+            path,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn read_observed(
+        path: &Path,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Self, ReadError> {
+        progress.start("Opening the Lightroom catalog", None)?;
         let metadata = std::fs::metadata(path).map_err(ReadError::Io)?;
         if !metadata.is_file() {
             return Err(ReadError::NotLightroom("not a file".to_owned()));
         }
         let connection = open_read_only(path).map_err(not_a_database)?;
-        let mut catalog = read_tables(&connection).map_err(not_a_database)?;
+        let mut catalog = read_tables(&connection, progress).map_err(not_a_database)?;
         catalog.path = path.to_path_buf();
         catalog.warnings = open_warnings(path);
-        catalog.previews = PreviewIndex::read(path);
+        catalog.previews = PreviewIndex::read_observed(path, progress)?;
         Ok(catalog)
     }
 
@@ -266,6 +279,17 @@ impl Catalog {
     /// read-only as [`Self::read`]: what the backfill needs to tell names
     /// containing `/` or `|` from nesting.
     pub fn read_trees(path: &Path) -> Result<Self, ReadError> {
+        Self::read_trees_observed(
+            path,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn read_trees_observed(
+        path: &Path,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Self, ReadError> {
+        progress.start("Opening the Lightroom catalog", None)?;
         let connection = open_read_only(path).map_err(not_a_database)?;
         let tables = tables(&connection).map_err(not_a_database)?;
         let has = |table: &str| tables.iter().any(|name| name == table);
@@ -278,8 +302,8 @@ impl Catalog {
             path: path.to_path_buf(),
             ..Catalog::default()
         };
-        read_keywords(&connection, &has, &mut catalog, &HashMap::new())?;
-        read_collections(&connection, &has, &mut catalog, &HashMap::new())?;
+        read_keywords(&connection, &has, &mut catalog, &HashMap::new(), progress)?;
+        read_collections(&connection, &has, &mut catalog, &HashMap::new(), progress)?;
         Ok(catalog)
     }
 
@@ -427,7 +451,10 @@ pub(crate) fn not_a_database(error: ReadError) -> ReadError {
     }
 }
 
-fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
+fn read_tables(
+    connection: &Connection,
+    progress: &crate::ReadObserver<'_>,
+) -> Result<Catalog, ReadError> {
     let tables = tables(connection)?;
     let has = |table: &str| tables.iter().any(|name| name == table);
     if let Some(missing) = REQUIRED_TABLES.iter().find(|table| !has(table)) {
@@ -452,6 +479,7 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
         ..Catalog::default()
     };
 
+    progress.start("Reading folders and volumes", None)?;
     let mut root_index = HashMap::new();
     {
         let mut statement = connection.prepare(
@@ -459,6 +487,7 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let id: i64 = row.get(0)?;
             root_index.insert(id, catalog.roots.len());
             catalog.roots.push(Root {
@@ -469,6 +498,12 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
         }
     }
 
+    // Count the same join, including rows whose root is no longer recorded.
+    let total = connection.query_row(
+        "SELECT COUNT(*) FROM Adobe_images i JOIN AgLibraryFile f ON f.id_local = i.rootFile JOIN AgLibraryFolder fo ON fo.id_local = f.folder",
+        [], |row| row.get::<_, i64>(0),
+    )?;
+    progress.start("Reading photos and virtual copies", Some(total as u64))?;
     let mut image_index = HashMap::new();
     {
         let mut statement = connection.prepare(
@@ -481,6 +516,7 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let Some(&root) = root_index.get(&row.get::<_, i64>(10)?) else {
                 continue;
             };
@@ -520,14 +556,16 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
     }
     let image = |id: i64| image_index.get(&id).copied();
 
-    read_keywords(connection, &has, &mut catalog, &image_index)?;
-    read_collections(connection, &has, &mut catalog, &image_index)?;
+    read_keywords(connection, &has, &mut catalog, &image_index, progress)?;
+    read_collections(connection, &has, &mut catalog, &image_index, progress)?;
 
+    progress.start("Reading captions and copyright", None)?;
     if has("AgLibraryIPTC") {
         let mut statement =
             connection.prepare("SELECT image, caption, copyright FROM AgLibraryIPTC")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             if let Some(index) = image(row.get(0)?) {
                 let image = &mut catalog.images[index];
                 image.caption = non_empty(text(row.get_ref(1)?)?);
@@ -536,6 +574,7 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
         }
     }
 
+    progress.start("Reading creators", None)?;
     if has("AgHarvestedIptcMetadata") && has("AgInternedIptcCreator") {
         let mut statement = connection.prepare(
             "SELECT h.image, c.value FROM AgHarvestedIptcMetadata h
@@ -543,17 +582,20 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             if let Some(index) = image(row.get(0)?) {
                 catalog.images[index].creator = non_empty(text(row.get_ref(1)?)?);
             }
         }
     }
 
+    progress.start("Reading photo titles", None)?;
     if has("Adobe_AdditionalMetadata") {
         let mut statement =
             connection.prepare("SELECT image, xmp FROM Adobe_AdditionalMetadata")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let Some(index) = image(row.get(0)?) else {
                 continue;
             };
@@ -647,7 +689,9 @@ fn read_keywords(
     has: &dyn Fn(&str) -> bool,
     catalog: &mut Catalog,
     image_index: &HashMap<i64, usize>,
+    progress: &crate::ReadObserver<'_>,
 ) -> Result<(), ReadError> {
+    progress.start("Reading keywords", None)?;
     if !has("AgLibraryKeyword") {
         return Ok(());
     }
@@ -667,6 +711,7 @@ fn read_keywords(
         let mut statement = connection.prepare(sql)?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let name = non_empty(text(row.get_ref(1)?)?);
             nodes.push((row.get::<_, i64>(0)?, name, row.get::<_, Option<i64>>(2)?));
             let flag = |index: usize| -> rusqlite::Result<Option<bool>> {
@@ -684,6 +729,7 @@ fn read_keywords(
     }
     let mut index_of: HashMap<i64, usize> = HashMap::new();
     for (node, parent) in order_tree(&nodes) {
+        progress.check()?;
         let (id, name, _) = &nodes[node];
         index_of.insert(*id, catalog.keywords.len());
         catalog.keywords.push(Keyword {
@@ -695,11 +741,13 @@ fn read_keywords(
             images: 0,
         });
     }
+    progress.start("Reading keyword synonyms", None)?;
     if has("AgLibraryKeywordSynonym") {
         let mut statement = connection
             .prepare("SELECT keyword, name FROM AgLibraryKeywordSynonym ORDER BY id_local")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             if let (Some(&index), Some(name)) = (
                 row.get::<_, Option<i64>>(0)?
                     .and_then(|id| index_of.get(&id)),
@@ -712,12 +760,14 @@ fn read_keywords(
             }
         }
     }
+    progress.start("Reading photo keywords", None)?;
     if has("AgLibraryKeywordImage") {
         let mut statement =
             connection.prepare("SELECT image, tag FROM AgLibraryKeywordImage ORDER BY id_local")?;
         let mut rows = statement.query([])?;
         let mut seen = std::collections::HashSet::new();
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let (image, tag): (i64, i64) = (row.get(0)?, row.get(1)?);
             let Some(&keyword) = index_of.get(&tag) else {
                 continue;
@@ -742,7 +792,9 @@ fn read_collections(
     has: &dyn Fn(&str) -> bool,
     catalog: &mut Catalog,
     image_index: &HashMap<i64, usize>,
+    progress: &crate::ReadObserver<'_>,
 ) -> Result<(), ReadError> {
+    progress.start("Reading collections and smart collections", None)?;
     if !has("AgLibraryCollection") {
         return Ok(());
     }
@@ -754,6 +806,7 @@ fn read_collections(
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let id: i64 = row.get(0)?;
             let name = non_empty(text(row.get_ref(1)?)?);
             let creation = text(row.get_ref(3)?)?.unwrap_or_default();
@@ -798,6 +851,7 @@ fn read_collections(
     }
     let mut index_of: HashMap<i64, usize> = HashMap::new();
     for (node, parent) in order_tree(&nodes) {
+        progress.check()?;
         let (id, name, _) = &nodes[node];
         // Only sets hold others; anything under something else goes to the
         // top.
@@ -819,6 +873,7 @@ fn read_collections(
             images: 0,
         });
     }
+    progress.start("Reading smart collection rules", None)?;
     if has("AgLibraryCollectionContent") {
         let mut statement = connection.prepare(
             "SELECT collection, content FROM AgLibraryCollectionContent
@@ -826,6 +881,7 @@ fn read_collections(
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             if let (Some(&index), Some(content)) = (
                 row.get::<_, Option<i64>>(0)?
                     .and_then(|id| index_of.get(&id)),
@@ -841,12 +897,14 @@ fn read_collections(
             }
         }
     }
+    progress.start("Reading photo collections", None)?;
     if has("AgLibraryCollectionImage") {
         let mut statement = connection
             .prepare("SELECT image, collection FROM AgLibraryCollectionImage ORDER BY id_local")?;
         let mut rows = statement.query([])?;
         let mut seen = std::collections::HashSet::new();
         while let Some(row) = rows.next()? {
+            progress.advance(None)?;
             let (image, collection): (i64, i64) = (row.get(0)?, row.get(1)?);
             let Some(&index) = index_of.get(&collection) else {
                 continue;

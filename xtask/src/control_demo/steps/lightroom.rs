@@ -19,6 +19,38 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             .ok_or("the fixture path is not UTF-8")?
             .to_owned())
     };
+    let large = lightroom_import::synthetic::create_large(&dir.join("progress"), 142_416)?;
+    let large_before = fs::read(&large.catalog)?;
+    client.execute("lightroom.open", json!({ "path": path(&large.catalog)? }))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let progress = client.call("ui.inspect", json!({}))?;
+        let progress = &progress["lightroom"]["progress"];
+        if progress["step"] == "Matching photos to files on disk"
+            && progress["done"].as_f64().is_some_and(|done| done > 0.0)
+        {
+            break;
+        }
+        check(Instant::now() < deadline, "the reader reports matching progress")?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let progress = client.call("ui.screenshot", json!({
+        "name": "01-lightroom-progress.png",
+        "settle": false,
+    }))?;
+    check(
+        progress["inspect"]["lightroom"]["busy"] == true
+            && progress["inspect"]["lightroom"]["progress"]["cancellable"] == true,
+        "the progress screenshot shows a running, cancellable read",
+    )?;
+    client.execute("lightroom.cancel", json!({}))?;
+    let cancelled = client.call("ui.inspect", json!({}))?;
+    check(
+        cancelled["lightroom"]["dialog_open"] == false
+            && cancelled["library"]["photos"] == photos
+            && fs::read(&large.catalog)? == large_before,
+        "cancelling the read closes it without changing either catalog",
+    )?;
     client.execute("lightroom.open", json!({ "path": path(&fixture.catalog)? }))?;
     let shot = client.screenshot("01-lightroom")?;
     let state = &shot["inspect"]["lightroom"];

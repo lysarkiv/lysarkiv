@@ -93,9 +93,27 @@ impl Backfill {
     /// Reads the links still in the first form. Reads `library` and, when
     /// present, each `.lrcat` (read-only, `immutable`); writes nothing.
     pub fn plan(library: &Library) -> Result<Self, CatalogError> {
-        let links = library.legacy_lightroom_links()?;
+        Self::plan_observed(
+            library,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn plan_observed(
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Self, CatalogError> {
+        progress
+            .start("Reading the links to Lightroom", None)
+            .map_err(crate::progress::read_cancelled)?;
+        let links = library.legacy_lightroom_links_checked(|| {
+            progress
+                .advance(None)
+                .map_err(crate::progress::read_cancelled)
+        })?;
         let mut groups: Vec<(PathBuf, Vec<(PhotoId, catalog_sqlite::LightroomLink)>)> = Vec::new();
         for (photo, link) in links {
+            progress.check_catalog()?;
             match groups.last_mut() {
                 Some((path, group)) if *path == link.catalog_path => group.push((photo, link)),
                 _ => groups.push((link.catalog_path.clone(), vec![(photo, link)])),
@@ -103,16 +121,20 @@ impl Backfill {
         }
         let mut backfill = Self::default();
         for (catalog_path, links) in groups {
+            progress.check_catalog()?;
             let mut source = BackfillSource {
                 catalog_path: catalog_path.clone(),
                 photos: links.len() as u64,
                 ..BackfillSource::default()
             };
             let lightroom = if catalog_path.is_file() {
-                match Catalog::read_trees(&catalog_path) {
+                match Catalog::read_trees_observed(&catalog_path, progress) {
                     Ok(catalog) => {
                         source.read = true;
                         Some(catalog)
+                    }
+                    Err(crate::ReadError::Cancelled) => {
+                        return Err(crate::progress::read_cancelled(crate::ReadError::Cancelled));
                     }
                     Err(error) => {
                         source.problem = Some(error.to_string());
@@ -125,7 +147,13 @@ impl Backfill {
             let mut builder = Builder::new(lightroom.as_ref());
             let mut photos = Vec::with_capacity(links.len());
             let mut stored = Vec::with_capacity(links.len());
+            progress
+                .start("Reading linked photos", Some(links.len() as u64))
+                .map_err(crate::progress::read_cancelled)?;
             for (photo, link) in links {
+                progress
+                    .advance(Some(&catalog_path.to_string_lossy()))
+                    .map_err(crate::progress::read_cancelled)?;
                 let mut keywords = Vec::new();
                 let mut keywords_stored = Vec::new();
                 for linked in &link.image.keywords {
@@ -176,13 +204,43 @@ impl Backfill {
     /// Applies it in one catalog transaction, or with `apply` false only
     /// counts what it would do.
     pub fn run(&self, library: &mut Library, apply: bool) -> Result<BackfillRun, CatalogError> {
+        self.run_observed(
+            library,
+            apply,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn run_observed(
+        &self,
+        library: &mut Library,
+        apply: bool,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<BackfillRun, CatalogError> {
+        progress
+            .start(
+                "Checking the linked photos in this Library",
+                Some(
+                    self.catalogs
+                        .iter()
+                        .map(|catalog| catalog.photos.len() as u64)
+                        .sum(),
+                ),
+            )
+            .map_err(crate::progress::read_cancelled)?;
         let mut not_readded = 0;
-        let change =
-            library.backfill_lightroom(&self.catalogs, apply, |catalog, photo, assigned| {
+        let change = library.backfill_lightroom_checked(
+            &self.catalogs,
+            apply,
+            |catalog, photo, assigned| {
+                progress
+                    .advance(None)
+                    .map_err(crate::progress::read_cancelled)?;
                 let (keywords, missing) = backfill_keywords(assigned, &self.stored[catalog][photo]);
                 not_readded += missing;
-                keywords
-            })?;
+                Ok(keywords)
+            },
+        )?;
         Ok(BackfillRun {
             report: BackfillReport {
                 sources: self.sources.clone(),

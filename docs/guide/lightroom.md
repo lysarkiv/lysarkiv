@@ -7,6 +7,13 @@ only**. It is opened as an immutable SQLite file, so neither it nor its
 lock file is ever changed, and nothing is written to this app's catalog
 until you click **Import**.
 
+While reading, the dialog shows the current step, its count when known,
+a progress bar and elapsed time. Matching also names the folder being
+checked. **Cancel** or **Escape** closes the dialog and stops the read
+without importing anything. A filesystem call already waiting on a slow
+drive must return before the worker can stop. The same progress display
+is used when reading develop settings or older Lightroom links.
+
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
    **dry run**: how many photos Lightroom has, how many are RAW files
    this app opens, how many are other formats or virtual

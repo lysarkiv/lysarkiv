@@ -438,6 +438,14 @@ impl Library {
     /// Every link still in the joined form of the first imports (see
     /// [`LightroomImage::legacy`]), of imports not undone, by photo.
     pub fn legacy_lightroom_links(&self) -> Result<Vec<(PhotoId, LightroomLink)>, CatalogError> {
+        self.legacy_lightroom_links_checked(|| Ok(()))
+    }
+
+    /// Reads the links with a cancellation checkpoint for every row.
+    pub fn legacy_lightroom_links_checked(
+        &self,
+        mut check: impl FnMut() -> Result<(), CatalogError>,
+    ) -> Result<Vec<(PhotoId, LightroomLink)>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT l.photo_id, l.catalog_path, l.import_id, l.image_id, l.image_uuid,
                     l.lightroom_path, l.keyword_paths_json, l.collections_json
@@ -453,6 +461,7 @@ impl Library {
         })?;
         let mut links = Vec::new();
         for row in rows {
+            check()?;
             let (photo, link) = row?;
             if link.image.legacy {
                 links.push((photo, link));
@@ -481,6 +490,19 @@ impl Library {
         tree: &LightroomTree,
         photos: &[(Option<PhotoId>, Vec<usize>)],
     ) -> Result<TreeCounts, CatalogError> {
+        self.preview_lightroom_tree_checked(catalog_path, tree, photos, || Ok(()))
+    }
+
+    /// The dry run with a cancellation checkpoint per photo. An error
+    /// drops the transaction without committing any of its changes.
+    pub fn preview_lightroom_tree_checked(
+        &self,
+        catalog_path: &Path,
+        tree: &LightroomTree,
+        photos: &[(Option<PhotoId>, Vec<usize>)],
+        mut check: impl FnMut() -> Result<(), CatalogError>,
+    ) -> Result<TreeCounts, CatalogError> {
+        check()?;
         let catalog_path = utf8(catalog_path)?;
         // Dropped without commit: rolled back.
         let transaction = self.connection.unchecked_transaction()?;
@@ -488,6 +510,7 @@ impl Library {
         let placed = place_tree(&transaction, catalog_path, tree, &mut change)?;
         let mut counts = change.counts();
         for (photo, collections) in photos {
+            check()?;
             match photo {
                 Some(photo) => {
                     add_memberships(&transaction, photo, collections, &placed, &mut change)?
@@ -520,6 +543,23 @@ impl Library {
         apply: bool,
         mut decide: impl FnMut(usize, usize, &[AssignedKeyword]) -> Option<Vec<KeywordRef>>,
     ) -> Result<TreeChange, CatalogError> {
+        self.backfill_lightroom_checked(catalogs, apply, |catalog, photo, assigned| {
+            Ok(decide(catalog, photo, assigned))
+        })
+    }
+
+    /// Fallible decisions let a read-only backfill stop between photos.
+    /// Errors roll the whole transaction back, including rewritten links.
+    pub fn backfill_lightroom_checked(
+        &mut self,
+        catalogs: &[BackfillCatalog],
+        apply: bool,
+        mut decide: impl FnMut(
+            usize,
+            usize,
+            &[AssignedKeyword],
+        ) -> Result<Option<Vec<KeywordRef>>, CatalogError>,
+    ) -> Result<TreeChange, CatalogError> {
         let transaction = self.connection.transaction()?;
         let mut change = TreeChange::default();
         for (catalog_index, catalog) in catalogs.iter().enumerate() {
@@ -527,7 +567,7 @@ impl Library {
             let placed = place_tree(&transaction, catalog_path, &catalog.tree, &mut change)?;
             for (index, photo) in catalog.photos.iter().enumerate() {
                 let assigned = assigned_keywords(&transaction, &photo.photo)?;
-                if let Some(keywords) = decide(catalog_index, index, &assigned) {
+                if let Some(keywords) = decide(catalog_index, index, &assigned)? {
                     set_photo_keywords(
                         &transaction,
                         &photo.photo,

@@ -7,6 +7,16 @@ use crate::{AppWindow, LightroomState};
 
 pub(in crate::control) fn add(inspected: &mut Value, host: &Host, app: &AppWindow) {
     inspected["lightroom"] = inspect::lightroom(&app.global::<LightroomState>());
+    let state = app.global::<LightroomState>();
+    inspected["lightroom"]["progress"] = serde_json::json!({
+        "step": state.get_progress_step().as_str(),
+        "done": state.get_progress_done(),
+        "total": state.get_progress_total(),
+        "count": state.get_progress_count().as_str(),
+        "detail": state.get_progress_detail().as_str(),
+        "elapsed": state.get_progress_elapsed().as_str(),
+        "cancellable": state.get_cancellable(),
+    });
     inspected["lightroom"]["thumbnails"] = inspect::lightroom_thumbnails(
         host.library
             .try_borrow()

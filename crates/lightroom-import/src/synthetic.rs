@@ -47,6 +47,25 @@ CREATE TABLE AgHarvestedIptcMetadata (id_local INTEGER PRIMARY KEY, image INTEGE
 CREATE TABLE Adobe_AdditionalMetadata (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, image INTEGER, xmp NOT NULL DEFAULT '');
 ";
 
+/// A large row-count fixture without a large photo corpus. Extra image
+/// records point at the same original; no copied RAWs are needed.
+pub fn create_large(directory: &Path, images: usize) -> rusqlite::Result<Fixture> {
+    let fixture = create(directory)?;
+    let mut connection = Connection::open(&fixture.catalog)?;
+    let transaction = connection.transaction()?;
+    {
+        let mut insert = transaction.prepare(
+            "INSERT INTO Adobe_images (id_local, id_global, rootFile, pick, rating)
+             SELECT ?1, ?2, rootFile, 0, 3 FROM Adobe_images WHERE id_local = 1",
+        )?;
+        for id in 8..=images {
+            insert.execute(params![id as i64, format!("synthetic-large-{id}")])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(fixture)
+}
+
 /// An XMP packet with a `dc:title`.
 fn titled_packet(title: &str) -> String {
     format!(
