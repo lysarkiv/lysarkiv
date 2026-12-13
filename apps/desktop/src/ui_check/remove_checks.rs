@@ -118,7 +118,11 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     };
 
     let mut ui = Harness::start(&catalog_path);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     library.borrow_mut().set_trash(trash.clone());
     let _installed = install_library(&ui.app, &library, &ui.editor);
