@@ -117,7 +117,7 @@ impl Editor {
     }
 
     /// Colour Grading for `ui.inspect`.
-    pub(crate) fn inspect_grading(&self) -> serde_json::Value {
+    pub fn inspect_grading(&self) -> serde_json::Value {
         let edits = self.edits.borrow();
         let adjustments = &edits.document().live().adjustments;
         serde_json::json!({

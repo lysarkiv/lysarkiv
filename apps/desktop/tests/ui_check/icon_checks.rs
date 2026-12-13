@@ -13,7 +13,7 @@ use crate::appearance::Theme;
 use crate::control::widgets;
 use crate::{HeadingIcons, Palette};
 
-#[path = "../../build/icons.rs"]
+#[path = "../../../../crates/desktop-ui/build/icons.rs"]
 mod build_icons;
 
 fn workspace(name: &str) -> (std::path::PathBuf, Harness) {
@@ -139,10 +139,8 @@ fn icons_take_their_buttons_ink_in_both_themes() {
 fn the_build_embeds_only_the_icons_the_ui_names() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let phosphor = manifest.join("../../assets/icons/phosphor");
-    let used = build_icons::names_used(&manifest.join("ui"));
-    let generated = std::fs::read_to_string(Path::new(env!("OUT_DIR")).join("icons/icons.slint"))
-        .expect("icons");
-    let embedded: BTreeSet<String> = generated
+    let used = build_icons::names_used(&manifest.join("../../crates/desktop-ui/ui"));
+    let embedded: BTreeSet<String> = photo_workflow_desktop_ui::ICONS_SOURCE
         .lines()
         .filter_map(|line| line.trim().strip_prefix("out property <string> "))
         .map(|line| line.split(':').next().unwrap().to_owned())

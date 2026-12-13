@@ -40,6 +40,7 @@ macro_rules! legacy_checks {
                     #[test]
                     $(#[$attr])*
                     fn $name() {
+                        crate::assert_test_mode();
                         crate::ui_check::$area::$name();
                     }
                 )+

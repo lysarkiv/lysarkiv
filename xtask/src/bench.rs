@@ -215,8 +215,8 @@ fn measure(
             "-q",
             "-p",
             "photo-workflow-desktop",
-            "--bin",
-            "photo-workflow-desktop",
+            "--test",
+            "checks",
             "ui_check::stage_bench_ui_tick",
             "--",
             "--ignored",
@@ -232,6 +232,13 @@ fn measure(
         return Err(format!("bench: the UI tick stage failed ({status})").into());
     }
     let mut records = read_records(&ui_out)?;
+    if !has_stage(&records, "ui_tick") {
+        return Err(format!(
+            "bench: the UI tick stage wrote no ui_tick record to {}",
+            ui_out.display()
+        )
+        .into());
+    }
 
     eprintln!("bench: decode, Develop view, readback and export (stage_bench, release)");
     let output = Command::new(&cargo)
@@ -376,6 +383,13 @@ fn parse_records(text: &str) -> Result<Vec<Value>, Box<dyn Error>> {
             }
         })
         .collect()
+}
+
+/// Whether any of `records` is for `stage`.
+fn has_stage(records: &[Value], stage: &str) -> bool {
+    records
+        .iter()
+        .any(|record| record.get("stage").and_then(Value::as_str) == Some(stage))
 }
 
 /// The records of a JSONL file; none when it does not exist.
@@ -856,6 +870,13 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_missing_ui_tick_record_is_noticed() {
+        assert!(!has_stage(&[], "ui_tick"));
+        assert!(!has_stage(&[record("decode_warm", None, 1.0)], "ui_tick"));
+        assert!(has_stage(&[record("ui_tick", None, 1.0)], "ui_tick"));
     }
 
     #[test]

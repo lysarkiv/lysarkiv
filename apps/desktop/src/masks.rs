@@ -310,7 +310,7 @@ pub(crate) fn colour_component(
 
 /// `mask`'s component `component` set to the colour of `rgb` (working
 /// RGB; its gain does not matter): its hue and saturation.
-pub(crate) fn picked(mask: &mut Mask, component: usize, rgb: [f32; 3]) -> bool {
+pub fn picked(mask: &mut Mask, component: usize, rgb: [f32; 3]) -> bool {
     let (hue, saturation) = image_domain::hue_saturation(rgb);
     let Some(shape) = mask.component(component) else {
         return false;
@@ -1081,7 +1081,7 @@ impl Editor {
     /// The Masks tool for `ui.inspect`: the selection, the drawing mode,
     /// whether a drag is in flight and the tint shows, and each mask's
     /// marks on screen (physical viewport pixels).
-    pub(crate) fn inspect_mask_tool(&self) -> Option<serde_json::Value> {
+    pub fn inspect_mask_tool(&self) -> Option<serde_json::Value> {
         let session = self.masks.borrow();
         let session = session.as_ref()?;
         let shapes = self.mask_shapes();
@@ -1302,7 +1302,7 @@ fn inspect_shape(shape: &MaskShape, json: &mut serde_json::Value) {
 /// [`inspect_shape`]; a combined mask's `components`, each but the first
 /// with its `mode`), amount, inversion, visibility and edits, and whether
 /// it renders.
-pub(crate) fn inspect_masks(masks: &[Mask]) -> Vec<serde_json::Value> {
+pub fn inspect_masks(masks: &[Mask]) -> Vec<serde_json::Value> {
     masks
         .iter()
         .map(|mask| {

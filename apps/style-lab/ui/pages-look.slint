@@ -3,17 +3,17 @@
 // real Develop labels and values from the control registry.
 
 import { Button as StdButton } from "std-widgets.slint";
-import { DevelopMetrics, LabMetrics, Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { DevelopMetrics, LabMetrics, Metrics, Palette } from "../../../crates/desktop-ui/ui/theme.slint";
 // C (buttons, std widgets) and B (focus) as the app draws them (#264), so
 // the lab and the app cannot drift.
-import { Button, ButtonKind } from "../../desktop/ui/button.slint";
-import { Switch } from "../../desktop/ui/toggles.slint";
+import { Button, ButtonKind } from "../../../crates/desktop-ui/ui/button.slint";
+import { Switch } from "../../../crates/desktop-ui/ui/toggles.slint";
 import { Caption, Group, LabControl, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
 import { LabButton, LabSwitch } from "lab-controls.slint";
 import { LabSectionHeading } from "lab-section.slint";
 import { LabSliderRow } from "lab-slider.slint";
 import { PhosphorRegular } from "@lab-icons";
-import { Icons } from "../../desktop/ui/icon.slint";
+import { Icons } from "../../../crates/desktop-ui/ui/icon.slint";
 
 // A strip of the Develop panel, as wide as its controls.
 export component PanelSample inherits Rectangle {

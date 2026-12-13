@@ -118,7 +118,7 @@ pub struct CullStep {
 /// A bounded session undo/redo stack of Library steps: culling, and
 /// multi-photo settings changes (paste and sync, #58).
 #[derive(Debug)]
-pub struct LibraryHistory<T> {
+pub(crate) struct LibraryHistory<T> {
     steps: Vec<T>,
     /// Steps before the cursor are done; after it, undone (redoable).
     cursor: usize,

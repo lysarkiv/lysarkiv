@@ -221,7 +221,6 @@ impl Trace {
 }
 
 /// A headless check's stand-in for a developed photo.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub struct TestPhoto {
     pub stored: (u32, u32),
@@ -238,7 +237,6 @@ pub struct TestPhoto {
     pub chromatic: bool,
 }
 
-#[cfg(test)]
 impl DevelopController {
     pub fn set_test_photo(&self, photo: TestPhoto) {
         self.test_photo.set(Some(photo));
@@ -713,10 +711,8 @@ pub struct DevelopController {
     /// Headless checks have no GPU and so no pool: a stand-in photo
     /// (stored size, orientation, in-camera crop, viewport) whose Fit view
     /// is derived from the edits like the real one.
-    #[cfg(test)]
     test_photo: Cell<Option<TestPhoto>>,
     /// The stand-in photo's view, which input zooms and pans.
-    #[cfg(test)]
     test_view: Cell<Option<ViewState>>,
     white_balance_listener: RefCell<Option<WhiteBalanceListener>>,
     #[cfg(feature = "diagnostics-overlay")]
@@ -775,9 +771,7 @@ impl DevelopController {
             held_histogram: Cell::new(None),
             view_listener: RefCell::new(None),
             decoded_listener: RefCell::new(None),
-            #[cfg(test)]
             test_photo: Cell::new(None),
-            #[cfg(test)]
             test_view: Cell::new(None),
             white_balance_listener: RefCell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
@@ -1094,7 +1088,6 @@ impl DevelopController {
     /// The open photo's stored size, EXIF orientation and in-camera aspect
     /// crop, once it is open: what the crop tool frames.
     pub fn crop_source(&self) -> Option<((u32, u32), Orientation, Option<LevelRect>)> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             return Some((photo.stored, photo.orientation, photo.default_crop));
         }
@@ -1110,7 +1103,6 @@ impl DevelopController {
     /// The open photo's lens distortion profile, where the process it was
     /// opened for corrects it (#92), whether or not the edits apply it.
     pub fn lens(&self) -> Option<image_domain::LensDistortion> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             return photo
                 .lens
@@ -1124,7 +1116,6 @@ impl DevelopController {
     /// (#92) and lateral chromatic aberration (#167), whatever its process;
     /// `None` until it is open.
     pub fn lens_profiles(&self) -> Option<crate::edits::LensProfiles> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             return Some(crate::edits::LensProfiles {
                 distortion: photo.lens.is_some(),
@@ -1142,7 +1133,6 @@ impl DevelopController {
     /// Whether the open source corrects lateral chromatic aberration
     /// (#167): process 12, Profile corrections and the file's profile.
     pub fn corrects_chromatic_aberration(&self) -> bool {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             let edits = self.edits.get();
             return photo.chromatic
@@ -1185,7 +1175,6 @@ impl DevelopController {
     /// The open photo's dynamic range setting (#174), whatever its process;
     /// `None` until it is open and for files that record none.
     pub fn dynamic_range(&self) -> Option<raw_loader::AsShotDynamicRange> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             return photo.dynamic_range;
         }
@@ -1197,7 +1186,6 @@ impl DevelopController {
     /// dynamic range setting (#174): process 8 and later, at DR 200 % or
     /// 400 %.
     pub fn baseline_exposure(&self) -> Option<raw_loader::BaselineExposure> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             return raw_loader::DynamicRangeCompensation::for_process(self.edits.get().process)
                 .baseline(photo.dynamic_range.as_ref());
@@ -1209,7 +1197,6 @@ impl DevelopController {
     /// Shows the crop tool's whole-frame view, or the cropped output.
     pub fn set_crop_mode(&self, on: bool) {
         self.crop_mode.set(on);
-        #[cfg(test)]
         self.test_view.set(None);
         if on {
             // The crop tool owns clicks on the photo.
@@ -1474,7 +1461,6 @@ impl DevelopController {
 
     /// The open photo's current view.
     pub fn view_state(&self) -> Option<ViewState> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             let framing = develop_pyramid::Framing::with_lens(
                 photo.stored,
@@ -1511,7 +1497,6 @@ impl DevelopController {
 
     /// The open photo's framing as the view shows it (the live edits).
     pub fn framing(&self) -> Option<Framing> {
-        #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
             return Some(Framing::with_lens(
                 photo.stored,
@@ -1573,7 +1558,6 @@ impl DevelopController {
             .upgrade()
             .map_or(1.0, |app| f64::from(app.window().scale_factor()));
         let margin = crate::crop::FIT_MARGIN * scale;
-        #[cfg(test)]
         if self.test_photo.get().is_some() {
             if let Some(mut view) = self.view_state() {
                 view.set_bounds(bounds, margin);
@@ -1969,7 +1953,6 @@ impl DevelopController {
 
     /// Each pane's zoom glide, if one is under way: where to, its start
     /// and its length (#71).
-    #[cfg(test)]
     pub fn zoom_eases(&self) -> [Option<(ViewState, Instant, Duration)>; 2] {
         let pool = self.pool.borrow();
         let ease = |view: Option<&DevelopView>| view.and_then(DevelopView::zoom_ease);
@@ -2046,7 +2029,6 @@ impl InputHost for DevelopController {
         } else {
             0
         };
-        #[cfg(test)]
         if self.test_photo.get().is_some() {
             let Some(mut view) = self.view_state() else {
                 return;
