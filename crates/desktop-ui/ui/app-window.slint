@@ -1044,7 +1044,11 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 // The shared header belongs to the showing view; the
                 // hidden grid keeps the space its own header would leave.
-                height: content.height - (LibraryState.header-shown ? Metrics.header-height : 0px);
+                // The status bars below the stage take theirs.
+                height: content.height
+                    - (LibraryState.header-shown ? Metrics.header-height : 0px)
+                    - (ExportState.status-visible ? Metrics.bar-height : 0px)
+                    - (ImportState.status-visible || ImportState.offer-visible ? Metrics.bar-height : 0px);
                 sidebar-width: root.library-sidebar-width;
                 sidebar-max: root.side-panel-max;
                 visible: LibraryState.active;

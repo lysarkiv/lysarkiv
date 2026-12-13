@@ -32,10 +32,8 @@ fn assert_current_info(ui: &Harness, index: usize) {
     );
 }
 
-#[test]
-fn grid_return_keeps_position_and_reveals_the_current_photo() {
-    let workspace =
-        std::env::temp_dir().join(format!("desktop-grid-return-{}", std::process::id()));
+fn open_grid(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryController>>) {
+    let workspace = std::env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("photos");
@@ -66,6 +64,19 @@ fn grid_return_keeps_position_and_reveals_the_current_photo() {
         assert!(Instant::now() < deadline, "indexing timed out");
         std::thread::sleep(Duration::from_millis(10));
     }
+    (workspace, ui, library)
+}
+
+fn close(workspace: PathBuf, ui: Harness, library: Rc<RefCell<LibraryController>>) {
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn grid_return_keeps_position_and_reveals_the_current_photo() {
+    let (workspace, mut ui, library) = open_grid("grid-return");
     let app = ui.app.clone_strong();
     let state = app.global::<LibraryState>();
     for (info, header) in [(false, true), (true, true), (true, false)] {
@@ -157,8 +168,66 @@ fn grid_return_keeps_position_and_reveals_the_current_photo() {
         "Compare also keeps position"
     );
     assert_current_visible(&ui, 90);
-    library.borrow_mut().shutdown();
-    drop(library);
-    drop(ui);
-    let _ = std::fs::remove_dir_all(&workspace);
+    close(workspace, ui, library);
+}
+
+fn bottom_of(ui: &Harness, id: &str) -> f32 {
+    let (_, y, _, height) = crate::control::widgets::find(&ui.app, id)
+        .unwrap_or_else(|error| panic!("{id}: {error}"))
+        .rect();
+    y + height
+}
+
+// Export's and Import's status bars sit below the stage; the grid, its
+// last row and the current photo stay fully above them.
+#[test]
+fn grid_stays_above_the_status_bars() {
+    let (workspace, mut ui, library) = open_grid("grid-status-bars");
+    let app = ui.app.clone_strong();
+    app.global::<ExportState>().set_status_visible(true);
+    settle_layout(&mut ui);
+    let (_, bars_top, _, _) = crate::control::widgets::find(&ui.app, "export.dismiss")
+        .expect("export status")
+        .rect();
+    let bars_top = bars_top - 4.0;
+    assert_eq!(bars_top + 30.0, ui.app.window().size().height as f32);
+    let above = |ui: &Harness, id: &str, top: f32| {
+        let bottom = bottom_of(ui, id);
+        assert!(bottom <= top + 0.5, "{id} ends at {bottom}, bars at {top}");
+    };
+    above(&ui, "grid", bars_top);
+    library.borrow_mut().select_index(119);
+    settle_layout(&mut ui);
+    above(&ui, "grid.119", bars_top);
+
+    library.borrow_mut().select_index(60);
+    settle_layout(&mut ui);
+    for _ in 0..12 {
+        ui.press_key(Key::DownArrow);
+        settle_layout(&mut ui);
+        let index = library.borrow().selected_index().expect("current");
+        above(&ui, &format!("grid.{index}"), bars_top);
+    }
+
+    let scroll = app.global::<LibraryState>().get_viewport_y();
+    ui.key('d');
+    settle_layout(&mut ui);
+    ui.press_key(Key::Escape);
+    settle_layout(&mut ui);
+    assert_eq!(app.global::<LibraryState>().get_viewport_y(), scroll);
+    let index = library.borrow().selected_index().expect("current");
+    above(&ui, &format!("grid.{index}"), bars_top);
+
+    // Import's bar stacks below Export's. The import sync hides it again
+    // on the next timer when nothing imports, so read the layout at once.
+    let import = app.global::<ImportState>();
+    import.set_status_label("Importing 3 of 10".into());
+    import.set_status_visible(true);
+    let (_, import_top, _, _) = crate::control::widgets::find(&ui.app, "import.status")
+        .expect("import status")
+        .rect();
+    assert_eq!(import_top, bars_top);
+    let bars_top = bars_top - 30.0;
+    above(&ui, "grid", bars_top);
+    close(workspace, ui, library);
 }
