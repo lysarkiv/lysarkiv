@@ -2,6 +2,15 @@ use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
+    // Later steps expect the catalog, source, selection, Info and window
+    // as this step found them.
+    let start = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]
+        .clone();
+    let scale = number(&start["window"]["scale_factor"]).unwrap_or(1.0);
+    let size = (
+        number(&start["window"]["width"]).ok_or("no window width")? / scale,
+        number(&start["window"]["height"]).ok_or("no window height")? / scale,
+    );
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
     let source = fs::read_dir(demo.folder)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -47,9 +56,42 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "the filmstrip's photo stays current on return",
     )?;
     check_visible(client, 10)?;
-    client.execute("view.info", json!({ "shown": false }))?;
-    client.execute("library.open_folder", json!({ "path": demo.folder }))?;
+
+    client.execute("view.info", json!({ "shown": start["layout"]["info"] }))?;
+    // Remove from Catalog… never touches the files; delete them after.
+    client.execute(
+        "library.folder.remove",
+        json!({ "folder": folder.to_str().ok_or("not UTF-8")?, "confirm": true }),
+    )?;
+    fs::remove_dir_all(&folder)?;
+    let source = &start["library"]["source"];
+    let mut params = json!({ "kind": source["kind"] });
+    for key in ["path", "id"] {
+        if !source[key].is_null() && (key == "path" || source["kind"] != "folder") {
+            params[key] = source[key].clone();
+        }
+    }
+    client.execute("library.source", params)?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    if let Some(index) = start["library"]["selected"].as_u64() {
+        client.execute("library.select", json!({ "index": index }))?;
+    }
+    client.call(
+        "window.resize",
+        json!({ "width": size.0, "height": size.1 }),
+    )?;
+    let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]
+        .clone();
+    for key in ["source", "photos", "selected"] {
+        check(
+            back["library"][key] == start["library"][key],
+            &format!("the Library's {key} is as before the Grid return step"),
+        )?;
+    }
+    check(
+        back["layout"]["info"] == start["layout"]["info"] && back["window"] == start["window"],
+        "Info and the window are as before the Grid return step",
+    )?;
     Ok(())
 }
 
