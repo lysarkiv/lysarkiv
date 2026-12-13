@@ -157,6 +157,7 @@ registry! {
     primary {
         library: ("", Library, []);
         info: ("info", Library, []);
+        grid_return: ("grid return", Library, ["grid-return"]);
         lightroom: ("lightroom", Library, []);
         culling: ("", Culling, []);
         filter: ("filter", Culling, []);

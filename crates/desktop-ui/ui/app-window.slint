@@ -812,7 +812,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    VerticalLayout {
+    content := VerticalLayout {
         spacing: 0px;
         if LayoutState.header: AppHeader {
             file-name: root.file-name;
@@ -1042,7 +1042,9 @@ export component AppWindow inherits Window {
             }
             library := LibraryView {
                 width: parent.width;
-                height: parent.height;
+                // The shared header belongs to the showing view; the
+                // hidden grid keeps the space its own header would leave.
+                height: content.height - (LibraryState.header-shown ? Metrics.header-height : 0px);
                 sidebar-width: root.library-sidebar-width;
                 sidebar-max: root.side-panel-max;
                 visible: LibraryState.active;

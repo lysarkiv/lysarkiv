@@ -144,8 +144,11 @@ step; **Edit ▸ Undo** restores a removal while the app is open.
   settings.
 - **C** [compares](compare.md#compare) two photos and **N** [surveys](survey.md#survey) the
   selection.
-- **G** or **Esc** in any other view returns to the grid, with the same
-  scroll position and selection.
+- **G** or **Esc** in any other view returns to the grid. Returning from
+  Develop or the Loupe keeps the scroll position and selection when the
+  source, sort order and filter have not changed. If you choose another
+  photo there (with the arrows or filmstrip), the grid scrolls just enough
+  to show that photo on return.
 
 **Filtering**
 

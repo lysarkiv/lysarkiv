@@ -83,6 +83,9 @@ export global LibraryState {
     in property <bool> has-source: false;
     // Library ▸ Show Library Sidebar's check mark (the grid's side panel).
     in property <bool> sidebar-shown: true;
+    // Keep the hidden grid's geometry independent of the current view.
+    in property <bool> header-shown: true;
+    in property <bool> info-shown: false;
     in property <string> source-label: "";
     // The source is a folder (#227): the header offers Subfolders, and a
     // folder or volume: a click on the label finds its sidebar row.
@@ -668,7 +671,7 @@ export component LibraryView inherits Rectangle {
         // The folder and its counts are in the header (header.slint).
         VerticalLayout {
             // Shift+Tab hides it with the header; Survey fills its place.
-            if LibraryState.has-source && LayoutState.header && !SurveyState.active: FilterBar {
+            if LibraryState.has-source && LibraryState.header-shown && !SurveyState.active: FilterBar {
                 done => { keys.focus(); }
             }
 
@@ -735,9 +738,12 @@ export component LibraryView inherits Rectangle {
                         }
                     }
                 }
-                // The current photo's metadata (#191); hidden, it takes no
-                // width, so the grid reflows to the space it leaves.
-                if LayoutState.info && LibraryState.active && LibraryState.has-source: InfoPanel { }
+                // Reserve Info's width behind other views without keeping
+                // its hidden rows alive as the current photo changes.
+                if LibraryState.info-shown && LibraryState.has-source: Rectangle {
+                    width: Metrics.panel-width;
+                    if LibraryState.active: InfoPanel { height: parent.height; }
+                }
             }
         }
     }
@@ -748,7 +754,7 @@ export component LibraryView inherits Rectangle {
         vertical: true;
         leading: true;
         x: root.sidebar-width - self.width / 2;
-        y: LibraryState.has-source && LayoutState.header ? Metrics.bar-height : 0px;
+        y: LibraryState.has-source && LibraryState.header-shown ? Metrics.bar-height : 0px;
         width: Metrics.splitter-hit-size;
         height: root.height - self.y;
         label: "Library Sidebar Width";

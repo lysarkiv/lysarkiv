@@ -625,8 +625,10 @@ impl Controller {
         state.set_view(view.name().into());
         state.set_header(self.layout.shows(view, Panel::Header));
         state.set_side_panel(self.layout.shows(view, Panel::Side));
-        app.global::<LibraryState>()
-            .set_sidebar_shown(self.layout.shows(View::Library, Panel::Side));
+        let library = app.global::<LibraryState>();
+        library.set_sidebar_shown(self.layout.shows(View::Library, Panel::Side));
+        library.set_header_shown(self.layout.shows(View::Library, Panel::Header));
+        library.set_info_shown(self.layout.shows(View::Library, Panel::Info));
         state.set_info(self.layout.shows(view, Panel::Info));
         state.set_all_hidden(self.layout.all_hidden(view));
         app.global::<FilmstripState>()
