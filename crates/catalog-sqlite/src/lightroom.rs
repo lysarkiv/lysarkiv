@@ -686,6 +686,28 @@ impl Library {
         Ok(photos)
     }
 
+    /// The photos whose develop settings from Lightroom (their latest
+    /// import not undone) have no ΔE yet: still to measure, left over when
+    /// a measurement was stopped, or not measurable last time.
+    pub fn lightroom_develop_unmeasured(&self) -> Result<Vec<PhotoId>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT d.photo_id
+             FROM lightroom_develop d JOIN lightroom_imports i ON i.id = d.import_id
+             WHERE i.undone_unix_ms IS NULL AND d.delta_e IS NULL
+               AND d.import_id = (
+                   SELECT MAX(l.import_id)
+                   FROM lightroom_develop l JOIN lightroom_imports n ON n.id = l.import_id
+                   WHERE l.photo_id = d.photo_id AND n.undone_unix_ms IS NULL
+               )
+             ORDER BY d.photo_id",
+        )?;
+        let photos = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|id| id.map(PhotoId::from_catalog))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(photos)
+    }
+
     /// An import's develop settings: how many photos it brought them to, how
     /// many of those are measured, and their mean ΔE.
     pub fn lightroom_develop_delta_e(

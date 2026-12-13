@@ -450,6 +450,9 @@ pub struct LibraryController {
     /// Measures how close imported develop settings come to Lightroom's
     /// previews (#319), in the background after an import.
     lightroom_delta_e: Option<DeltaETask>,
+    /// The threads of measurements stopped for a newer one, still finishing
+    /// a photo: handed over on quit rather than waited for here.
+    lightroom_delta_e_stopped: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl LibraryController {
@@ -626,6 +629,7 @@ impl LibraryController {
             lightroom_thumbnails,
             resume_top: None,
             lightroom_delta_e: None,
+            lightroom_delta_e_stopped: Vec::new(),
         };
         controller.offline_view_init(app);
         controller.load_collections();
@@ -1992,17 +1996,32 @@ impl LibraryController {
     /// Measures, in the background, how close the develop settings just
     /// imported to `photos` come to Lightroom's previews (#319); each
     /// figure is stored with the photo's report, and the mean is reported
-    /// when all are done.
+    /// when all are done. Every other photo whose imported settings have no
+    /// figure yet is measured too: those an earlier measurement had not
+    /// reached when it was stopped for this one or by quitting, and those
+    /// that could not be measured then (an original offline, say).
     fn measure_delta_e(&mut self, photos: Vec<PhotoId>) {
         let (Some(catalog), Some(index)) = (self.catalog_path(), self.index.as_ref()) else {
             return;
         };
         let (catalog, store) = (catalog.to_path_buf(), index.thumbnails());
         let mut photos = photos;
-        // Photos still queued from an earlier import are measured too.
+        // The earlier measurement stops without being waited for: its
+        // render is cancelled, and a photo it was still reading the
+        // reference of is not stored, so it is among the unmeasured.
+        self.lightroom_delta_e_stopped
+            .retain(|thread| !thread.is_finished());
         if let Some(mut task) = self.lightroom_delta_e.take() {
-            task.shutdown();
-            let _ = task.try_measured();
+            self.lightroom_delta_e_stopped.extend(task.stop_threads());
+            self.info_lightroom = None;
+        }
+        if let Ok(catalog) = &self.catalog {
+            match catalog.lightroom_develop_unmeasured() {
+                Ok(unmeasured) => photos.extend(unmeasured),
+                Err(error) => {
+                    eprintln!("library: could not read the photos still to measure: {error}");
+                }
+            }
         }
         photos.sort();
         photos.dedup();
@@ -2403,6 +2422,7 @@ impl LibraryController {
         if let Some(mut task) = self.lightroom_delta_e.take() {
             threads.extend(task.stop_threads());
         }
+        threads.append(&mut self.lightroom_delta_e_stopped);
         threads.extend(self.survey.stop_threads());
         if let Some(mut renderer) = self.renderer.take() {
             threads.extend(renderer.stop_threads());

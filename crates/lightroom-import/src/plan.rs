@@ -1253,6 +1253,30 @@ impl Plan {
             })
             .collect();
         let matches: Vec<&Match> = self.matches().collect();
+        // Each photo's develop settings are read, converted and (for a
+        // photo not indexed yet) its file's orientation read here, before
+        // the catalog's write transaction: on a large catalog or a slow
+        // disk that takes far longer than other writers wait for the lock.
+        // The photos the dry run saw edited here are skipped under the
+        // default policy, and one edited since stays as it is.
+        let mut developed: Vec<Option<DevelopImport>> = match (develop, &reader) {
+            (Some(develop), Some(reader)) => matches
+                .iter()
+                .map(|found| {
+                    let current = found.current.as_ref().map(|(_, state)| state);
+                    if !develop.takes(current.is_some_and(|state| state.developed)) {
+                        return None;
+                    }
+                    develop_import(
+                        reader,
+                        self.catalog.images[found.image].id,
+                        &found.path,
+                        current.and_then(|state| state.orientation),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let values: Vec<Values> = matches
             .iter()
             .map(|found| Values::of(&self.catalog.images[found.image], &self.keyword_paths))
@@ -1318,16 +1342,10 @@ impl Plan {
                     KeywordRef::Existing(_) => true,
                 });
             }
-            if let (Some(develop), Some(reader)) = (develop, &reader)
+            if let Some(develop) = develop
                 && develop.takes(current.developed)
             {
-                let found = matches[index];
-                decision.develop = develop_import(
-                    reader,
-                    self.catalog.images[found.image].id,
-                    &found.path,
-                    current,
-                );
+                decision.develop = developed.get_mut(index).and_then(Option::take);
             }
             decision
         })?;
@@ -1341,10 +1359,10 @@ fn develop_import(
     reader: &DevelopReader,
     image_id: i64,
     path: &Path,
-    current: &PhotoState,
+    indexed_orientation: Option<u8>,
 ) -> Option<DevelopImport> {
     let develop = reader.get(image_id).ok()??;
-    let exif = current.orientation.or_else(|| {
+    let exif = indexed_orientation.or_else(|| {
         // Lightroom's orientation includes the file's: read the file's own
         // only when it could differ, and when the file is here.
         (develop.orientation != 1)

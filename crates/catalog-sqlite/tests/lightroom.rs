@@ -919,6 +919,11 @@ fn develop_settings_import_as_one_step_with_their_report() {
     assert_eq!(report.report_json, "{\"photo\":1}");
     assert_eq!(report.import, outcome.import);
     assert_eq!(report.delta_e, None);
+    assert_eq!(
+        library.lightroom_develop_unmeasured().expect("unmeasured"),
+        std::slice::from_ref(&fresh_id),
+        "still to measure"
+    );
     assert!(
         library
             .lightroom_develop_report(&edited_id)
@@ -935,6 +940,12 @@ fn develop_settings_import_as_one_step_with_their_report() {
             .expect("report")
             .delta_e,
         Some(3.25)
+    );
+    assert!(
+        library
+            .lightroom_develop_unmeasured()
+            .expect("unmeasured")
+            .is_empty()
     );
     assert_eq!(
         library
@@ -1004,6 +1015,11 @@ fn develop_settings_import_as_one_step_with_their_report() {
         .expect("overwrite");
     assert_eq!(outcome.develop.len(), 1);
     assert_eq!(
+        library.lightroom_develop_unmeasured().expect("unmeasured"),
+        std::slice::from_ref(&edited_id),
+        "the measured photo stays measured"
+    );
+    assert_eq!(
         edits
             .load(&edited_id)
             .expect("load")
@@ -1014,6 +1030,13 @@ fn develop_settings_import_as_one_step_with_their_report() {
     library
         .restore_lightroom_import(outcome.import, true, &[], &outcome.tree, &outcome.develop)
         .expect("undo overwrite");
+    assert!(
+        library
+            .lightroom_develop_unmeasured()
+            .expect("unmeasured")
+            .is_empty(),
+        "an undone import has nothing to measure"
+    );
     assert_eq!(
         edits
             .load(&edited_id)
