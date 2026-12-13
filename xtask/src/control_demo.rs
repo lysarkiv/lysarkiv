@@ -184,6 +184,13 @@
 //!    surround beside the photo follows, and the export is byte-identical
 //!    in either theme; `08-larger-text-develop.png`: Settings window’s Appearance section ▸
 //!    Larger Text (#264) sets the type one step larger, live, and off again;
+//!    `settings-accent.png`, `settings-accent-custom.png`,
+//!    `settings-accent-library.png` and `settings-accent-develop.png`: a
+//!    click on Settings ▸ Appearance ▸ Accent's Lime swatch (#94) restyles
+//!    Settings, the Library and Develop live, while Develop's surround
+//!    stays neutral; a custom colour too dark to read is refused and a
+//!    light one taken; then back to the theme's accent (`--only settings`
+//!    or `--only appearance`);
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG, with the
 //!    title, keywords and city from step 1 embedded as XMP and IPTC (#191);

@@ -18,7 +18,18 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const EDGE: &str = "1024";
     const GRAPHITE: &str = "#1c1c1c";
     const WARM: &str = "#171717";
-    let theme = |name: &str, surround: &str| json!({ "theme": name, "surround": surround, "renderer_surround": surround, "larger_text": false });
+    // The theme's own accent (#94): Graphite's blue, Warm's amber.
+    let theme = |name: &str, surround: &str| {
+        let accent = if name == "warm" { "#f2a64a" } else { "#8fb4ff" };
+        json!({
+            "theme": name,
+            "accent": "theme",
+            "accent_color": accent,
+            "surround": surround,
+            "renderer_surround": surround,
+            "larger_text": false,
+        })
+    };
     let shot = client.screenshot("08-graphite-develop")?;
     check(
         shot["inspect"]["appearance"] == theme("graphite", GRAPHITE),

@@ -232,6 +232,7 @@ fn newer_preferences_are_read_but_controller_changes_cannot_overwrite_them() {
     for (id, params) in [
         ("appearance.theme", json!({"name":"graphite"})),
         ("appearance.larger_text", json!({"enabled":false})),
+        ("appearance.accent", json!({"name":"lime"})),
         ("app.at_launch", json!({"open":"reopen"})),
     ] {
         assert!(ui.editor.commands.execute(id, &params).is_err());

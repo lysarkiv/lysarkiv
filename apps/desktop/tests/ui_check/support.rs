@@ -44,7 +44,8 @@ impl Platform for HeadlessPlatform {
             Ok(self.window.clone())
         } else {
             let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-            window.set_size(PhysicalSize::new(720, 640));
+            // The Settings window, at its minimum size.
+            window.set_size(PhysicalSize::new(720, 720));
             Ok(window)
         }
     }

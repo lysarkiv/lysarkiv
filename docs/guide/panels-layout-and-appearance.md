@@ -14,6 +14,17 @@ panel and the filmstrip.
 - **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) opens a separate window
   for app-wide preferences. Its **Appearance** section chooses **Graphite** (neutral
   greys, the default) or **Warm** (warm charcoal with an amber accent).
+- **Accent**, in the same section, sets the colour that marks the current
+  photo, primary buttons, a checked choice, changed values and the focus
+  ring. The first swatch follows the theme (Graphite's blue, Warm's
+  amber); the others are **Blue**, **Amber**, **Lime**, **Aqua**,
+  **Lavender** and **Pink**, each with its own dark text for buttons drawn
+  in it. To use your own, type a colour as `#rrggbb` in the field below
+  the swatches and press **Return**; a colour too dark to read on the
+  dark panels is refused with a note saying so. The accent changes at
+  once in every window. It never changes the photo's surround, the
+  Develop and Loupe backgrounds, the pick, reject and star marks or the
+  colour labels, so nothing that judges the photo moves with it.
 - **Larger Text**, in the same section, sets the app's text one step
   larger (13 px for labels and values instead of 12), with a wider value
   column beside each slider. Every Develop, crop and mask control still
@@ -28,7 +39,8 @@ panel and the filmstrip.
   when changing photos or always.
 - These preferences live in
   `~/Library/Application Support/Photo Workflow Lab/preferences`, a small
-  versioned `key=value` file (`overlay.info1.line1` to
+  versioned `key=value` file (`appearance.accent` is `theme`, a swatch's
+  name or `#rrggbb`; `overlay.info1.line1` to
   `overlay.info2.line3` keep changed overlay lines, `overlay.show` is
   `briefly` or `always`). On the first launch without that file, the
   current catalog's old appearance, text-size and launch choices are adopted
