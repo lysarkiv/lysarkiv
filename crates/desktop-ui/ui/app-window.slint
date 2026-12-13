@@ -92,9 +92,9 @@ export component AppWindow inherits Window {
     // and the size each shows at (LayoutState's, clamped; a larger window
     // brings back a size a smaller one clamped). Rust clamps
     // `view.pane_size` to the same bounds.
-    out property <length> side-panel-max: max(Metrics.panel-width, min(Metrics.panel-max-width, root.window-width * Metrics.panel-max-fraction));
-    // Rust keeps whole logical pixels; round the bound down so the saved
-    // size can reach it without exceeding either cap (#332).
+    // Rust keeps whole logical pixels; round each bound down so the saved
+    // size can reach it without exceeding its caps (#332).
+    out property <length> side-panel-max: max(Metrics.panel-width, floor(min(Metrics.panel-max-width, root.window-width * Metrics.panel-max-fraction) / 1px) * 1px);
     out property <length> filmstrip-max: max(LibraryMetrics.filmstrip-height, floor(min(root.window-height * Metrics.filmstrip-max-fraction,
         FilmstripState.thumbnail-pixels * 1phx + LibraryMetrics.filmstrip-height - LibraryMetrics.strip-thumb-size) / 1px) * 1px);
     out property <length> side-panel-width: max(Metrics.panel-width, min(root.side-panel-max, LayoutState.side-width));
