@@ -23,8 +23,10 @@
 //! values are reported the same way once it is open.
 
 pub mod compare;
+pub(crate) mod corrections;
 pub mod histogram;
 pub mod input;
+pub(crate) mod panel;
 pub mod standins;
 
 use std::cell::{Cell, RefCell};
@@ -1039,7 +1041,7 @@ impl DevelopController {
     }
 
     /// The open photo's first frame is shown: it fades in over the
-    /// stand-in (`Metrics.photo-crossfade`, a cut under Reduce Motion),
+    /// stand-in (`DevelopMetrics.photo-crossfade`, a cut under Reduce Motion),
     /// which is hidden once the fade is over, unless another photo has
     /// opened meanwhile.
     fn hand_over(&self, app: &AppWindow) {
