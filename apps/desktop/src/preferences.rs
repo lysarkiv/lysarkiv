@@ -10,7 +10,7 @@ use serde_json::json;
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 
-use crate::appearance::{self, Theme};
+use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::info_overlay::{self, LINES};
 use crate::{AppWindow, Appearance, Commands, PreferencesState, SettingsWindow};
@@ -54,7 +54,7 @@ fn overlay_keys() -> impl Iterator<Item = (String, usize, usize)> {
 fn known_key(key: &str) -> bool {
     matches!(
         key,
-        "appearance" | "appearance.text" | "launch" | "overlay.show"
+        "appearance" | "appearance.accent" | "appearance.text" | "launch" | "overlay.show"
     ) || overlay_keys().any(|(name, _, _)| name == key)
 }
 
@@ -67,6 +67,8 @@ fn template_line(text: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Preferences {
     theme: Theme,
+    /// The accent colour (#94), apart from the theme.
+    accent: Accent,
     larger_text: bool,
     launch_import: bool,
     /// Info 1's and Info 2's lines (#317).
@@ -82,6 +84,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: Theme::default(),
+            accent: Accent::default(),
             larger_text: false,
             launch_import: false,
             overlay: info_overlay::default_templates(),
@@ -130,6 +133,13 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 }
+                ("appearance.accent", name) => match Accent::parse(name) {
+                    Ok(accent) => prefs.accent = accent,
+                    Err(_) => {
+                        prefs.accent = Accent::default();
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 ("appearance.text", "normal") => prefs.larger_text = false,
                 ("appearance.text", "larger") => prefs.larger_text = true,
                 ("launch", "reopen") => prefs.launch_import = false,
@@ -189,8 +199,10 @@ impl Preferences {
             .filter(|(_, set, line)| self.overlay[*set][*line] != defaults[*set][*line])
             .map(|(key, set, line)| (key, self.overlay[set][line].as_str()))
             .collect();
+        let accent = self.accent.name();
         for (key, value) in [
             ("appearance", self.theme.name()),
+            ("appearance.accent", accent.as_str()),
             (
                 "appearance.text",
                 if self.larger_text { "larger" } else { "normal" },
@@ -255,6 +267,7 @@ impl Preferences {
 
     fn apply(&self, app: &AppWindow) {
         appearance::apply(app, self.theme);
+        self.accent.show(&app.global::<Appearance>());
         appearance::apply_text_size(app, self.larger_text);
         app.global::<PreferencesState>()
             .set_launch_import(self.launch_import);
@@ -266,10 +279,16 @@ impl Preferences {
         window
             .global::<Appearance>()
             .set_theme(self.theme.to_slint());
+        self.accent.show(&window.global::<Appearance>());
         window
             .global::<Appearance>()
             .set_larger_text(self.larger_text);
         let state = window.global::<PreferencesState>();
+        state.set_custom_accent(match self.accent {
+            Accent::Custom(_) => self.accent.name().into(),
+            _ => Default::default(),
+        });
+        state.set_accent_problem(Default::default());
         state.set_launch_import(self.launch_import);
         state.set_overlay_briefly(self.overlay_briefly);
         let lines = |set: usize| -> slint::ModelRc<slint::SharedString> {
@@ -340,6 +359,23 @@ impl Controller {
                     let params = json!({"info": info, "line": line, "template": template.as_str()});
                     app.global::<Commands>()
                         .invoke_run("info_overlay.template".into(), params.to_string().into());
+                }
+            });
+            let (weak, settings) = (app.as_weak(), window.as_weak());
+            window.on_accent_committed(move |text| {
+                let (Some(app), Some(settings)) = (weak.upgrade(), settings.upgrade()) else {
+                    return;
+                };
+                // Checked here so the window can say why a colour is refused.
+                let state = settings.global::<PreferencesState>();
+                match Accent::parse(&text) {
+                    Ok(accent) => {
+                        state.set_accent_problem(Default::default());
+                        let params = json!({ "name": accent.name() });
+                        app.global::<Commands>()
+                            .invoke_run("appearance.accent".into(), params.to_string().into());
+                    }
+                    Err(problem) => state.set_accent_problem(problem.into()),
                 }
             });
             window
@@ -460,6 +496,31 @@ pub fn install(
                     .borrow_mut()
                     .change(&app, "appearance", |prefs| prefs.theme = theme)?;
                 changed();
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "appearance.accent",
+            "Accent Colour",
+            "Choose the accent colour (#94), remembered app-wide: the theme's own, a swatch or a \
+             custom colour light enough to read on the dark panels. The photo's surround and \
+             the flag and label colours never change with it.",
+        )
+        .param(ParamSpec::required(
+            "name",
+            ParamKind::Text,
+            "theme, blue, amber, lime, aqua, lavender, pink, or #rrggbb.",
+        )),
+        || true,
+        move |_, params| {
+            let accent = Accent::parse(params.text("name").unwrap_or_default())?;
+            if let Some(app) = weak.upgrade() {
+                handler
+                    .borrow_mut()
+                    .change(&app, "appearance.accent", |prefs| prefs.accent = accent)?;
             }
             Ok(())
         },
@@ -593,6 +654,7 @@ pub fn inspect() -> serde_json::Value {
             "theme": match window.global::<Appearance>().get_theme() {
                 crate::Theme::Graphite => "graphite", crate::Theme::Warm => "warm",
             },
+            "accent": Accent::of(&window.global::<Appearance>()).name(),
             "larger_text": window.global::<Appearance>().get_larger_text(),
             "launch_import": window.global::<PreferencesState>().get_launch_import(),
             "info_overlay": {
@@ -641,6 +703,39 @@ mod tests {
                     assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
                 }
             }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accent_round_trips_and_unknown_or_dark_values_are_preserved() {
+        let dir = workspace("accent");
+        let path = dir.join("preferences");
+        for accent in Accent::SWATCHES
+            .into_iter()
+            .chain([Accent::Custom([0xff, 0xc0, 0xa0])])
+        {
+            let prefs = Preferences {
+                accent,
+                ..Preferences::default()
+            };
+            prefs.write(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!("appearance.accent={}\n", accent.name())),
+                "{text}"
+            );
+            assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+        }
+        for value in ["chartreuse", "#101010"] {
+            let line = format!("appearance.accent={value}");
+            let prefs = Preferences::parse(&format!("preferences=1\n{line}\n")).unwrap();
+            assert_eq!(prefs.accent, Accent::Theme);
+            assert_eq!(prefs.preserved, [line.as_str()]);
+            prefs.write(&path).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains(&format!("{line}\n")), "{saved}");
+            assert!(!saved.contains("appearance.accent=theme"), "{saved}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

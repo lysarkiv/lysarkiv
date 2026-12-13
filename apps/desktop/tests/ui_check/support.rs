@@ -21,6 +21,15 @@ pub(super) const WIDTH: u32 = 1120;
 
 pub(super) const HEIGHT: u32 = 760;
 
+/// Sizes the open Settings window to its own minimum, 720×720: the
+/// harness opens second windows at 720×640, which squeezes its fields.
+pub(super) fn size_settings() {
+    crate::preferences::with_window(|window| {
+        window.window().set_size(PhysicalSize::new(720, 720));
+    })
+    .expect("Settings is open");
+}
+
 // DevelopMetrics.slider-track-height, in pixels.
 pub(super) const TRACK_HEIGHT: u32 = 2;
 

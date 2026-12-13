@@ -1,9 +1,13 @@
 import { Button, DialogKeys } from "button.slint";
 import { Field } from "field.slint";
-import { Appearance, Metrics, Palette, Theme } from "theme.slint";
+import { Accent, Appearance, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
 
 export global PreferencesState {
     in-out property <bool> launch-import: false;
+    // The custom accent as `#rrggbb` while it is chosen, else empty (#94),
+    // and why a typed one was refused.
+    in property <string> custom-accent;
+    in property <string> accent-problem;
     // The info overlay's sets (#317): Info 1's and Info 2's three line
     // templates, and whether it shows briefly or always.
     in property <[string]> info1: ["", "", ""];
@@ -33,6 +37,56 @@ component Section inherits Rectangle {
         }
         @children
     }
+}
+
+// An accent swatch (#94): a dot in its colour (the theme's own shows
+// Graphite's blue around Warm's amber), ringed while chosen.
+component AccentSwatch inherits Rectangle {
+    in property <Accent> accent;
+    in property <color> colour;
+    in property <color> second-colour: root.colour;
+    in property <string> name;
+    callback choose();
+    property <bool> chosen: Appearance.accent == root.accent;
+    width: DialogMetrics.accent-swatch-size;
+    height: DialogMetrics.accent-swatch-size;
+    border-radius: self.width / 2;
+    border-width: root.chosen ? LibraryMetrics.current-border-width : touch.has-hover ? Metrics.outline-width : 0px;
+    border-color: root.chosen ? Palette.text : Palette.muted;
+    accessible-role: button;
+    accessible-label: "Accent: " + root.name;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.choose(); }
+    Rectangle {
+        width: DialogMetrics.accent-dot-size;
+        height: DialogMetrics.accent-dot-size;
+        border-radius: self.width / 2;
+        background: root.colour;
+        // The second colour as a smaller dot in the middle.
+        if root.second-colour != root.colour: Rectangle {
+            width: parent.width / 2;
+            height: parent.height / 2;
+            border-radius: self.width / 2;
+            background: root.second-colour;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.choose(); }
+    }
+}
+
+// A custom accent (#94): shows the chosen one, and offers a typed one on
+// Return.
+component AccentField inherits Field {
+    in property <string> value;
+    callback commit(string);
+    text: root.value;
+    font-size: Metrics.font-sm;
+    placeholder-text: "Custom colour, #rrggbb";
+    min-height: Metrics.text-field-height;
+    changed value => { self.text = self.value; }
+    accepted(text) => { root.commit(text); }
 }
 
 // A template line: shows the saved template, and saves it on Return or
@@ -116,15 +170,17 @@ component InfoSet inherits VerticalLayout {
 export component SettingsWindow inherits Window {
     title: "Settings";
     preferred-width: 720px;
-    preferred-height: 640px;
+    preferred-height: 720px;
     min-width: 720px;
-    min-height: 640px;
+    min-height: 720px;
     background: Palette.background;
     default-font-family: Metrics.font-family;
     default-font-size: Metrics.font-body;
     callback run(string, string);
     // Info `int`'s line `int` (from 1) is now `string` (#317).
     callback template-committed(int, int, string);
+    // A custom accent was typed (#94).
+    callback accent-committed(string);
     callback dismiss();
     public function focus-settings() { keys.focus(); }
 
@@ -175,6 +231,106 @@ export component SettingsWindow inherits Window {
                             checked: Appearance.theme == Theme.warm;
                             clicked => { root.run("appearance.theme", "{\"name\":\"warm\"}"); }
                         }
+                    }
+                    // The accent (#94): the theme's own, six swatches or
+                    // a custom colour.
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Accent";
+                            color: Palette.text;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: Appearance.accent == Accent.theme ? (Appearance.theme == Theme.warm ? "Theme: Warm's amber" : "Theme: Graphite's blue")
+                                : Appearance.accent == Accent.blue ? "Blue"
+                                : Appearance.accent == Accent.amber ? "Amber"
+                                : Appearance.accent == Accent.lime ? "Lime"
+                                : Appearance.accent == Accent.aqua ? "Aqua"
+                                : Appearance.accent == Accent.lavender ? "Lavender"
+                                : Appearance.accent == Accent.pink ? "Pink"
+                                : "Custom " + PreferencesState.custom-accent;
+                            color: Palette.muted;
+                            font-size: Metrics.font-sm;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                            accessible-id: "settings.accent";
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        AccentSwatch {
+                            accent: Accent.theme;
+                            colour: Palette.accent-blue;
+                            second-colour: Palette.accent-amber;
+                            name: "Theme";
+                            accessible-id: "settings.accent.theme";
+                            choose => { root.run("appearance.accent", "{\"name\":\"theme\"}"); }
+                        }
+                        AccentSwatch {
+                            accent: Accent.blue;
+                            colour: Palette.accent-blue;
+                            name: "Blue";
+                            accessible-id: "settings.accent.blue";
+                            choose => { root.run("appearance.accent", "{\"name\":\"blue\"}"); }
+                        }
+                        AccentSwatch {
+                            accent: Accent.amber;
+                            colour: Palette.accent-amber;
+                            name: "Amber";
+                            accessible-id: "settings.accent.amber";
+                            choose => { root.run("appearance.accent", "{\"name\":\"amber\"}"); }
+                        }
+                        AccentSwatch {
+                            accent: Accent.lime;
+                            colour: Palette.accent-lime;
+                            name: "Lime";
+                            accessible-id: "settings.accent.lime";
+                            choose => { root.run("appearance.accent", "{\"name\":\"lime\"}"); }
+                        }
+                        AccentSwatch {
+                            accent: Accent.aqua;
+                            colour: Palette.accent-aqua;
+                            name: "Aqua";
+                            accessible-id: "settings.accent.aqua";
+                            choose => { root.run("appearance.accent", "{\"name\":\"aqua\"}"); }
+                        }
+                        AccentSwatch {
+                            accent: Accent.lavender;
+                            colour: Palette.accent-lavender;
+                            name: "Lavender";
+                            accessible-id: "settings.accent.lavender";
+                            choose => { root.run("appearance.accent", "{\"name\":\"lavender\"}"); }
+                        }
+                        AccentSwatch {
+                            accent: Accent.pink;
+                            colour: Palette.accent-pink;
+                            name: "Pink";
+                            accessible-id: "settings.accent.pink";
+                            choose => { root.run("appearance.accent", "{\"name\":\"pink\"}"); }
+                        }
+                        if Appearance.accent == Accent.custom: AccentSwatch {
+                            accent: Accent.custom;
+                            colour: Appearance.custom-accent;
+                            name: "Custom " + PreferencesState.custom-accent;
+                            accessible-id: "settings.accent.custom";
+                        }
+                    }
+                    AccentField {
+                        value: PreferencesState.custom-accent;
+                        accessible-label: "Custom accent colour";
+                        accessible-id: "settings.accent.custom-field";
+                        commit(text) => { root.accent-committed(text); }
+                    }
+                    if PreferencesState.accent-problem != "": Text {
+                        text: PreferencesState.accent-problem;
+                        color: Palette.danger;
+                        font-size: Metrics.font-sm;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-id: "settings.accent.problem";
                     }
                     Button {
                         text: "Larger Text";

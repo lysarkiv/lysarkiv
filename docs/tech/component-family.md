@@ -8,6 +8,34 @@ Develop panel. PR 3 is icons B, Phosphor Regular.
 **Tokens.** Everything is a role in `theme.slint`; no other file holds a
 colour.
 
+**Accent (#94).** The accent is chosen apart from the theme.
+`Appearance.accent` (the `Accent` enum: `theme`, six swatches, `custom`)
+and `Appearance.custom-accent` are `in-out`, set from Rust
+(`appearance::Accent::show`); `Palette.accent` and `on-accent` select
+from the swatches (`accent-*` and `on-accent-*`, a dark tint of each hue
+for text and icons on an accent fill), and everything else that reads
+the accent (`accent-fill`, `accent-text`, Warm's `selected`, the focus
+ring, `value-changed`, switches, splitters, the curve's grabbed point)
+follows it. `accent-hover` and `accent-pressed` keep their tuned values
+for blue and amber and are mixed from the accent (`mix` with white or
+black) for the others. Surfaces, `surround`, `pick`, `reject`, the label
+colours, the histogram and the clipping colours do not read the accent;
+`star` reads `theme-accent`, the theme's own, so Warm's stars stay amber.
+A custom `#rrggbb` must have a relative luminance of at least
+`appearance::MIN_CUSTOM_LUMINANCE` (0.31): 4.5:1 or better on the
+lightest surface of either theme (`Palette.hover`), and
+`on-accent-custom` reads on it at 6:1 or better. Settings refuses a
+darker one with a note (`PreferencesState.accent-problem`). The checks in
+`tests/ui_check/accent_checks.rs` hold every swatch to 4.5:1 on all four
+surfaces of both themes (7:1 for its on-accent text), check that the
+neutral and semantic roles never change, and that a swatch click
+restyles the main and Settings windows live, is saved as
+`appearance.accent` and comes back at the next launch. The command is
+`appearance.accent` (`{"name": …}`); `ui.theme` takes `accent` too, and
+`ui.inspect.appearance` reports `accent` and `accent_color`. The
+`settings_accent` control-demo step (`--only settings` or
+`--only appearance`) makes the screenshots.
+
 - *Type.* `Metrics.font-family` is Inter 4.1 and `font-numeric` its "Inter
   Num" copy with tabular figures, for values that change under a drag
   (slider values, the zoom label, the straighten angle). `app-window.slint`
@@ -185,6 +213,7 @@ They save immediately using `develop_settings::files::write_atomically`
 with `Flush::Durable`, to `preferences` in `presets::user_data_dir()`
 (macOS: `~/Library/Application Support/Photo Workflow Lab`). The file has
 a `preferences=1` header and `appearance=graphite|warm`,
+`appearance.accent=theme|blue|amber|lime|aqua|lavender|pink|#rrggbb`,
 `appearance.text=normal|larger`, `launch=reopen|import` lines. Only a missing
 file triggers migration from the current catalog's `.layout`; a malformed
 file is left intact and reports a visible warning while using defaults.
@@ -203,8 +232,8 @@ but never moves or removes muda-owned items (muda still tears them down
 when rebuilding). Other backends keep the
 Slint application menu. Former Settings photo-edit items are consolidated
 into the existing Photo menu; Before / After belongs to View.
-`ui.inspect.settings` reports the window; `ui.widgets` and `ui.screenshot`
-accept `window: "settings"` to inspect or capture it.
+`ui.inspect.settings` reports the window; `ui.widgets`, `ui.screenshot`
+and `ui.click` accept `window: "settings"` to inspect, capture or click it.
 The `settings` control-demo step sends the native Cmd-, key equivalent,
 including after Crop's menu changes force rebuilds, and checks one open
 request per key equivalent.

@@ -198,6 +198,7 @@ registry! {
         mask_tool: ("mask_tool", Develop, []);
         appearance: ("appearance", Develop, ["appearance"]);
         settings: ("settings", Develop, ["settings"]);
+        settings_accent: ("settings_accent", Develop, ["settings", "appearance"]);
         export: ("04 export", None, []);
         export_profiles: ("export-profiles", None, ["export-profiles"]);
         nef: ("nef", None, ["nef", "export-profiles"]);

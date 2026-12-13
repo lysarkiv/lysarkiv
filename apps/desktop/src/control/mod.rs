@@ -454,6 +454,22 @@ impl Host {
             }
             "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" | "ui.release" => {
                 let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
+                if text("window") == Some("settings") {
+                    if method != "ui.click" {
+                        return Err(format!("{method} cannot reach the Settings window"));
+                    }
+                    return crate::preferences::with_window(|window| {
+                        let widget = widgets::find(window, id)?;
+                        let at = widget.point(fraction("x"), fraction("y"));
+                        for (_, event) in widgets::click(at, widgets::button(text("button"))?) {
+                            window.window().dispatch_event(event);
+                        }
+                        Ok(Answer::Now(json!({
+                            "id": id, "window": "settings", "at": { "x": at.x, "y": at.y },
+                        })))
+                    })
+                    .unwrap_or_else(|| Err("Settings is not open".into()));
+                }
                 let widget = widgets::find(app, id)?;
                 let from = widget.point(fraction("x"), fraction("y"));
                 let button = widgets::button(text("button"))?;
@@ -525,12 +541,7 @@ impl Host {
                 "handled": crate::preferences::native_menu::shortcut()?,
             }))),
             "ui.theme" => {
-                if let Some(name) = text("name") {
-                    self.editor
-                        .commands
-                        .execute("appearance.theme", &json!({ "name": name }))
-                        .map_err(|error| error.to_string())?;
-                }
+                crate::appearance::set(&self.editor.commands, text("name"), text("accent"))?;
                 Ok(Answer::Now(self.appearance(app)))
             }
             "ui.settle" => Ok(Answer::Later(JobKind::Settle {
@@ -777,11 +788,15 @@ impl Host {
         }))
     }
 
-    /// The colour theme, its surround and the surround the Develop
-    /// renderer draws (null before it starts).
+    /// The colour theme, the accent and the colour it shows, the theme's
+    /// surround and the surround the Develop renderer draws (null before
+    /// it starts).
     fn appearance(&self, app: &AppWindow) -> Value {
+        let accent = app.global::<crate::Palette>().get_accent();
         json!({
             "theme": crate::appearance::Theme::of(app).name(),
+            "accent": crate::appearance::Accent::of(&app.global::<crate::Appearance>()).name(),
+            "accent_color": crate::appearance::hex([accent.red(), accent.green(), accent.blue()]),
             "surround": crate::appearance::hex(crate::appearance::surround(app)),
             "renderer_surround": self.editor.develop.letterbox().map(crate::appearance::hex),
             "larger_text": app.global::<crate::Appearance>().get_larger_text(),

@@ -58,12 +58,14 @@ fn settings_window_controls_apply_live_and_menus_separate_photo_and_view() {
     let (at, _) = menu_item(&mut ui, "Photo Workflow Lab", "Settings…");
     ui.click(at.x, at.y);
     assert_eq!(preferences::inspect()["visible"], true);
+    size_settings();
     snapshot_settings("graphite");
     let first = preferences::with_window(|window| window.as_weak()).unwrap();
     ui.editor
         .commands
         .execute("app.settings", &json!({}))
         .unwrap();
+    size_settings();
     assert!(
         preferences::with_window(|window| std::ptr::eq(
             window.window(),
@@ -96,6 +98,7 @@ fn settings_window_controls_apply_live_and_menus_separate_photo_and_view() {
         .commands
         .execute("app.settings", &json!({}))
         .unwrap();
+    size_settings();
     assert_eq!(preferences::inspect()["larger_text"], true);
     ui.editor
         .commands
@@ -232,6 +235,7 @@ fn newer_preferences_are_read_but_controller_changes_cannot_overwrite_them() {
     for (id, params) in [
         ("appearance.theme", json!({"name":"graphite"})),
         ("appearance.larger_text", json!({"enabled":false})),
+        ("appearance.accent", json!({"name":"lime"})),
         ("app.at_launch", json!({"open":"reopen"})),
     ] {
         assert!(ui.editor.commands.execute(id, &params).is_err());

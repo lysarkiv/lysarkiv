@@ -50,6 +50,7 @@ macro_rules! legacy_checks {
     };
 }
 
+mod accent_checks;
 mod accessibility_checks;
 mod appearance_checks;
 mod benchmark_checks;

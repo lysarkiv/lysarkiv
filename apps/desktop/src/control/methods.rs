@@ -15,7 +15,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.click",
-        "{id, button?, x?, y?, count?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5).",
+        "{id, button?, x?, y?, count?, window?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5). window: settings clicks once in the Settings window.",
     ),
     ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
     (
@@ -48,7 +48,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.theme",
-        "{name?}: shows the app in a colour theme, graphite or warm, as Settings window’s Appearance section does (the command `appearance.theme`); returns the active theme and surround.",
+        "{name?, accent?}: shows the app in a colour theme, graphite or warm, and an accent (theme, a swatch or #rrggbb), as Settings window’s Appearance section does (the commands `appearance.theme` and `appearance.accent`); returns the active theme, accent and surround.",
     ),
     (
         "ui.layout",

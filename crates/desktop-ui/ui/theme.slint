@@ -7,13 +7,28 @@
 // window switches them live (src/appearance.rs); the choice is kept
 // app-wide. The surround around the photo stays neutral in
 // both, so it does not bias colour judgement.
+//
+// The accent can be chosen apart from the theme (Settings ▸ Appearance ▸
+// Accent, #94): the theme's own, one of six swatches or a custom colour.
+// It reaches only the accent roles and what derives from them; surfaces,
+// the surround, the culling and label colours and the histogram never
+// change with it.
 
 export enum Theme { graphite, warm }
+
+// The accent shown (Appearance.accent): the theme's own (Graphite's blue,
+// Warm's amber), a swatch, or Appearance.custom-accent.
+export enum Accent { theme, blue, amber, lime, aqua, lavender, pink, custom }
 
 // Which theme shows, set from Rust (src/appearance.rs).
 // Larger Text (#264) switches the type scale (Metrics.font-*) one step up.
 export global Appearance {
     in-out property <Theme> theme: Theme.graphite;
+    // The accent (#94), and the colour Accent.custom shows. Rust accepts a
+    // custom colour only if it reads on every theme's surfaces
+    // (appearance::MIN_CUSTOM_LUMINANCE).
+    in-out property <Accent> accent: Accent.theme;
+    in-out property <color> custom-accent: #ffffff;
     in-out property <bool> larger-text: false;
     // The system asks for reduced motion (macOS Accessibility ▸ Display ▸
     // Reduce motion, src/motion.rs): Develop's sections open and close at
@@ -37,12 +52,49 @@ export global Palette {
     out property <color> muted: self.warm ? #b3a794 : #a3a3a3;
     out property <color> faint: self.warm ? #857b6c : #7c7c7c;
 
+    // The accent swatches (Settings ▸ Appearance, #94), each with the text
+    // or icon drawn on it: light enough to read as text on every surface
+    // of both themes, a dark tint of the same hue on top. All are lighter
+    // and softer than the colour labels, so a current tile's border does
+    // not pass for a label. Blue and amber are Graphite's and Warm's own.
+    out property <color> accent-blue: #8fb4ff;
+    out property <color> on-accent-blue: #0e1422;
+    out property <color> accent-amber: #f2a64a;
+    out property <color> on-accent-amber: #1d1206;
+    out property <color> accent-lime: #d5ff58;
+    out property <color> on-accent-lime: #1a2200;
+    out property <color> accent-aqua: #6fdccf;
+    out property <color> on-accent-aqua: #04211d;
+    out property <color> accent-lavender: #c4a8ff;
+    out property <color> on-accent-lavender: #1a1030;
+    out property <color> accent-pink: #ff9fd0;
+    out property <color> on-accent-pink: #2b0a1d;
+    // On a custom accent, which Rust keeps light (MIN_CUSTOM_LUMINANCE).
+    out property <color> on-accent-custom: #121212;
+    // The theme's own accent, which Accent.theme shows.
+    out property <color> theme-accent: self.warm ? self.accent-amber : self.accent-blue;
+    property <Accent> choice: Appearance.accent;
+    property <bool> blue-accent: self.choice == Accent.blue || (self.choice == Accent.theme && !self.warm);
+    property <bool> amber-accent: self.choice == Accent.amber || (self.choice == Accent.theme && self.warm);
+
     // The accent marks the current item: the current tile, an active filter
     // chip and progress.
-    out property <color> accent: self.warm ? #f2a64a : #8fb4ff;
+    out property <color> accent: self.blue-accent ? self.accent-blue
+        : self.amber-accent ? self.accent-amber
+        : self.choice == Accent.lime ? self.accent-lime
+        : self.choice == Accent.aqua ? self.accent-aqua
+        : self.choice == Accent.lavender ? self.accent-lavender
+        : self.choice == Accent.pink ? self.accent-pink
+        : Appearance.custom-accent;
     // A primary button, and the text on it.
     out property <color> accent-fill: self.accent;
-    out property <color> on-accent: self.warm ? #1d1206 : #0e1422;
+    out property <color> on-accent: self.blue-accent ? self.on-accent-blue
+        : self.amber-accent ? self.on-accent-amber
+        : self.choice == Accent.lime ? self.on-accent-lime
+        : self.choice == Accent.aqua ? self.on-accent-aqua
+        : self.choice == Accent.lavender ? self.on-accent-lavender
+        : self.choice == Accent.pink ? self.on-accent-pink
+        : self.on-accent-custom;
     // Accent-coloured text (an active filter, auto-advance, diagnostics).
     out property <color> accent-text: self.accent;
     // A checked toggle or checkbox, and the text or tick on it: neutral in
@@ -58,7 +110,8 @@ export global Palette {
     // colour labels (1 red to 5 purple, CullState.label-color).
     out property <color> pick: self.text;
     out property <color> reject: self.danger;
-    out property <color> star: self.warm ? self.accent : self.text;
+    // Warm's stars are its own amber, whatever the accent (#94).
+    out property <color> star: self.warm ? self.theme-accent : self.text;
     out property <color> label-red: self.warm ? #ec5f55 : #f0646a;
     out property <color> label-yellow: self.warm ? #e9c457 : #e6c84f;
     out property <color> label-green: self.warm ? #6fb56a : #5cbf72;
@@ -136,8 +189,11 @@ export global Palette {
     // a primary one while hovered and pressed, and a ghost or icon
     // button's hover and press wash over any surface.
     out property <color> pressed: self.warm ? #3b342b : #363636;
-    out property <color> accent-hover: self.warm ? #f5b665 : #a8c5ff;
-    out property <color> accent-pressed: self.warm ? #dc9238 : #7a9fe8;
+    // Blue's and amber's are tuned; another accent's are mixed from it.
+    out property <color> accent-hover: self.blue-accent ? #a8c5ff
+        : self.amber-accent ? #f5b665 : self.accent.mix(#ffffff, 0.78);
+    out property <color> accent-pressed: self.blue-accent ? #7a9fe8
+        : self.amber-accent ? #dc9238 : self.accent.mix(#000000, 0.86);
     out property <color> ghost-hover: self.text.with-alpha(0.08);
     out property <color> ghost-pressed: self.text.with-alpha(0.15);
     // A stronger border (a switch's track while off).
@@ -639,6 +695,10 @@ export global DialogMetrics {
     out property <length> export-sharpen-label-width: 64px;
     out property <length> export-sharpen-value-width: 52px;
     out property <length> settings-dialog-width: 300px;
+    // Settings ▸ Appearance's accent swatches (#94): the ring's box and the
+    // colour dot inside it.
+    out property <length> accent-swatch-size: 24px;
+    out property <length> accent-dot-size: 16px;
     // File > Import Lightroom Catalog… (#185): the dry-run report's columns.
     out property <length> lightroom-dialog-width: 640px;
     out property <length> lightroom-label-width: 180px;
