@@ -8,6 +8,7 @@ use crate::geometry::Geometry;
 use crate::grain::Grain;
 use crate::local::LocalMasks;
 use crate::lut::LookLut;
+use crate::noise_reduction::NoiseReductionControls;
 use crate::process::ProcessVersion;
 use crate::profile::ProfileChoice;
 use crate::spatial::{PresenceControls, SharpeningControls};
@@ -71,6 +72,10 @@ pub struct EditParameters {
     /// Detail ▸ Presence: Texture and Clarity (#128), evaluated by the same
     /// spatial stage; at the defaults (0) they are off, exact no-ops.
     pub presence: PresenceControls,
+    /// Detail ▸ Noise Reduction (#321), evaluated by the spatial stage of
+    /// process 17 and later; earlier processes keep their automatic chroma
+    /// noise reduction. The defaults render exactly as process 16.
+    pub noise: NoiseReductionControls,
     /// Spot removal (#131): healed and cloned spots in the stored frame,
     /// applied at the source, so every later stage sees the healed image.
     /// Like `geometry` it does not depend on the process.
@@ -136,6 +141,7 @@ impl EditParameters {
             tone: ToneAdjustments::IDENTITY,
             sharpening: SharpeningControls::DEFAULT,
             presence: PresenceControls::DEFAULT,
+            noise: NoiseReductionControls::DEFAULT,
             spots: Spots::NONE,
             lut: None,
             curves: ToneCurves::IDENTITY,
@@ -173,6 +179,11 @@ impl EditParameters {
 
     pub const fn with_presence(mut self, presence: PresenceControls) -> Self {
         self.presence = presence;
+        self
+    }
+
+    pub const fn with_noise(mut self, noise: NoiseReductionControls) -> Self {
+        self.noise = noise;
         self
     }
 

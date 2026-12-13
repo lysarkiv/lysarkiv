@@ -134,13 +134,22 @@ pub enum ProcessVersion {
     /// CRW at ISO 100 or without the record, renders exactly as under
     /// [`Self::V15`].
     V16,
+    /// [`Self::V16`] with the Detail ▸ Noise Reduction controls (#321,
+    /// [`crate::NoiseReductionControls`]): Luminance (with its Detail and
+    /// Contrast), a joint bilateral pre-pass on log luminance driven by the
+    /// ISO noise model, and Colour (with its Detail and Smoothness) setting
+    /// the spatial stage's edge-aware chroma noise reduction. At the
+    /// defaults (Luminance 0, Colour 25) it renders exactly as under
+    /// [`Self::V16`]; earlier processes keep their automatic chroma noise
+    /// reduction and ignore the controls.
+    V17,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V16;
+    pub const LATEST: Self = Self::V17;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -157,6 +166,7 @@ impl ProcessVersion {
         Self::V14,
         Self::V15,
         Self::V16,
+        Self::V17,
     ];
 
     /// The stable persisted number for this process.
@@ -178,6 +188,7 @@ impl ProcessVersion {
             Self::V14 => 14,
             Self::V15 => 15,
             Self::V16 => 16,
+            Self::V17 => 17,
         }
     }
 
@@ -201,6 +212,7 @@ impl ProcessVersion {
             14 => Some(Self::V14),
             15 => Some(Self::V15),
             16 => Some(Self::V16),
+            17 => Some(Self::V17),
             _ => None,
         }
     }
@@ -220,7 +232,8 @@ impl ProcessVersion {
             | Self::V13
             | Self::V14
             | Self::V15
-            | Self::V16 => true,
+            | Self::V16
+            | Self::V17 => true,
         }
     }
 
@@ -238,7 +251,8 @@ impl ProcessVersion {
             | Self::V13
             | Self::V14
             | Self::V15
-            | Self::V16 => true,
+            | Self::V16
+            | Self::V17 => true,
         }
     }
 
@@ -262,7 +276,8 @@ impl ProcessVersion {
             | Self::V13
             | Self::V14
             | Self::V15
-            | Self::V16 => true,
+            | Self::V16
+            | Self::V17 => true,
         }
     }
 
@@ -279,9 +294,14 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 | Self::V11 | Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 => {
-                true
-            }
+            Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14
+            | Self::V15
+            | Self::V16
+            | Self::V17 => true,
         }
     }
 
@@ -301,7 +321,7 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 => true,
+            Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 | Self::V17 => true,
         }
     }
 
@@ -323,7 +343,7 @@ impl ProcessVersion {
             | Self::V11
             | Self::V12
             | Self::V13 => false,
-            Self::V14 | Self::V15 | Self::V16 => true,
+            Self::V14 | Self::V15 | Self::V16 | Self::V17 => true,
         }
     }
 
@@ -347,7 +367,7 @@ impl ProcessVersion {
             | Self::V12
             | Self::V13
             | Self::V14 => false,
-            Self::V15 | Self::V16 => true,
+            Self::V15 | Self::V16 | Self::V17 => true,
         }
     }
 
@@ -371,8 +391,14 @@ impl ProcessVersion {
             | Self::V13
             | Self::V14
             | Self::V15 => false,
-            Self::V16 => true,
+            Self::V16 | Self::V17 => true,
         }
+    }
+
+    /// Whether Detail ▸ Noise Reduction's controls (#321) apply. Earlier
+    /// processes keep the automatic chroma noise reduction and ignore them.
+    pub const fn has_noise_reduction_controls(self) -> bool {
+        self.number() >= 17
     }
 }
 
@@ -392,7 +418,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(17), None);
+        assert_eq!(ProcessVersion::from_number(18), None);
     }
 
     #[test]

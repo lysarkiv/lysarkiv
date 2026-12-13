@@ -82,6 +82,9 @@ use crate::brush::RasterKey;
 use crate::defringe::{DefringeControls, DefringeKernel};
 use crate::local::{MAX_MASKS, MAX_PARTS, MaskField, MaskFields, PART_FLOATS, RangeScene};
 use crate::local_contrast::{CLARITY_CELLS_ACROSS, ClarityBase, ClarityPlacement};
+use crate::noise_reduction::{
+    LuminanceNoiseReduction, NoiseReductionControls, NoiseReductionKernel,
+};
 use crate::{EditParameters, LUMINANCE, ProcessVersion};
 
 /// The furthest a [`SpatialKernel`] reaches, in level pixels per axis.
@@ -96,7 +99,7 @@ pub const RICH_UNIFORM_LEN: usize = 2 * KERNEL_TAPS + 16;
 /// local contrast of a coarse level would no longer see its edges.
 pub const MIN_MASK_LEVEL_SIGMA: f64 = 1.0;
 /// Values in [`SpatialLook::key_bits`].
-pub const SPATIAL_KEY_BITS: usize = 36;
+pub const SPATIAL_KEY_BITS: usize = 42;
 /// The coarsest a [`CoarseBand::Moments`] band's half-resolution Gaussian
 /// reaches, in half-resolution pixels: with the cell and the bilinear
 /// read back, `2 · 5 + 2` level pixels, [`MAX_KERNEL_RADIUS`].
@@ -201,6 +204,9 @@ pub enum SpatialPreview {
     /// The sharpening applied, `0.5 + amount · m · D'` (stops) on mid
     /// grey: lighter where pixels are brightened, darker where darkened.
     Detail,
+    /// Luminance noise reduction's mask (#321): white where noise is
+    /// smoothed, black where detail is kept.
+    Noise,
 }
 
 impl SpatialPreview {
@@ -209,6 +215,7 @@ impl SpatialPreview {
             Self::Off => 0,
             Self::Mask => 1,
             Self::Detail => 2,
+            Self::Noise => 3,
         }
     }
 }
@@ -244,9 +251,19 @@ pub struct ChromaNoiseReduction {
     pub range: f32,
     /// Scene-linear floor added before the logarithm of the range weight.
     pub floor: f32,
+    /// Detail ▸ Noise Reduction ▸ Colour (#321): the radius's multiple, 1
+    /// before process 17 and at the default; 0 is off.
+    pub scale: f32,
+    /// Colour ▸ Smoothness (#321): the kernel's shape, `−1..=1`; 0 is the
+    /// Gaussian ([`NoiseReductionControls::colour_shape`]).
+    pub smoothness: f32,
 }
 
 impl ChromaNoiseReduction {
+    /// The widest radius Colour (#321) sets, in developed pixels; the taps
+    /// stay within [`MAX_KERNEL_RADIUS`] level pixels.
+    pub const MAX_SCALED_SIGMA: f32 = 6.0;
+
     pub const BASE_ISO: u32 = 100;
 
     /// The radius for a capture `iso` (`None`: unknown, treated as base).
@@ -254,7 +271,29 @@ impl ChromaNoiseReduction {
         let stops = iso.map_or(0.0, |iso| {
             (iso.max(1) as f32 / Self::BASE_ISO as f32).log2().max(0.0)
         });
-        (self.sigma + self.sigma_per_stop * stops).clamp(0.0, self.max_sigma)
+        let sigma = (self.sigma + self.sigma_per_stop * stops).clamp(0.0, self.max_sigma);
+        if self.scale == 1.0 {
+            sigma
+        } else {
+            (sigma * self.scale.max(0.0)).min(Self::MAX_SCALED_SIGMA)
+        }
+    }
+
+    /// The chroma average's taps at `sigma` level pixels: the Gaussian, or
+    /// with [`Self::smoothness`] blended with one twice (or half) as wide.
+    pub fn taps(&self, sigma: f64) -> ([f32; KERNEL_TAPS], u32) {
+        let (taps, radius) = gaussian_taps(sigma);
+        if self.smoothness == 0.0 || radius == 0 {
+            return (taps, radius);
+        }
+        let t = self.smoothness.abs().min(1.0);
+        let other = if self.smoothness > 0.0 { 2.0 } else { 0.5 };
+        let (wide, wide_radius) = gaussian_taps(sigma * other);
+        let mut blended = [0.0; KERNEL_TAPS];
+        for (i, tap) in blended.iter_mut().enumerate() {
+            *tap = (1.0 - t) * taps[i] + t * wide[i];
+        }
+        (blended, radius.max(wide_radius))
     }
 }
 
@@ -414,6 +453,9 @@ pub struct SpatialLook {
     /// Local Texture and Clarity (#198): the stage computes their bands
     /// even while the global controls are 0 ([`LocalDetail`]).
     pub local: LocalTerms,
+    /// Detail ▸ Noise Reduction ▸ Luminance (#321), the stage's first
+    /// pre-pass; off in every base.
+    pub noise: LuminanceNoiseReduction,
 }
 
 impl SpatialLook {
@@ -432,6 +474,8 @@ impl SpatialLook {
             max_sigma: 4.0,
             range: 0.35,
             floor: 0.01,
+            scale: 1.0,
+            smoothness: 0.0,
         },
         mask: EdgeMask {
             strength: 0.0,
@@ -460,6 +504,7 @@ impl SpatialLook {
         coarse: CoarseBand::Full,
         defringe: DefringeControls::OFF,
         local: LocalTerms::NONE,
+        noise: LuminanceNoiseReduction::OFF,
     };
 
     /// Process 9's detail (#172, #152): process 6's, with the coarse band's
@@ -595,14 +640,17 @@ impl SpatialLook {
             ProcessVersion::V6 | ProcessVersion::V7 | ProcessVersion::V8 => Some(Self::BASE_V6),
             // Process 10's vignetting is in the final pass (#189).
             ProcessVersion::V9 | ProcessVersion::V10 => Some(Self::BASE_V9),
-            // Processes 12 to 15 change only the develop (#167, #213, #284,
-            // #290).
+            // Processes 12 to 16 change only the develop (#167, #213, #284,
+            // #290, #288); process 17's noise reduction (#321) is its
+            // controls' ([`Self::with_noise_reduction`]), the defaults
+            // process 11's look exactly.
             ProcessVersion::V11
             | ProcessVersion::V12
             | ProcessVersion::V13
             | ProcessVersion::V14
             | ProcessVersion::V15
-            | ProcessVersion::V16 => Some(Self::BASE_V11),
+            | ProcessVersion::V16
+            | ProcessVersion::V17 => Some(Self::BASE_V11),
         }
     }
 
@@ -625,10 +673,36 @@ impl SpatialLook {
     }
 
     /// The look `edits` asks of its process: [`Self::for_edits`] with the
-    /// Lens ▸ Defringe pre-pass (#173).
+    /// Lens ▸ Defringe pre-pass (#173) and, from process 17 on, Detail ▸
+    /// Noise Reduction (#321).
     pub fn for_parameters(edits: &EditParameters) -> Option<Self> {
-        Self::for_edits(edits.process, edits.sharpening, edits.presence)
-            .map(|look| look.with_defringe(edits.defringe))
+        Self::for_edits(edits.process, edits.sharpening, edits.presence).map(|look| {
+            let look = look.with_defringe(edits.defringe);
+            if edits.process.has_noise_reduction_controls() {
+                look.with_noise_reduction(edits.noise)
+            } else {
+                look
+            }
+        })
+    }
+
+    /// The look with Detail ▸ Noise Reduction (#321): Luminance's pre-pass
+    /// ([`LuminanceNoiseReduction::for_controls`]), and Colour setting the
+    /// chroma average's radius (`C / 25` times the automatic one), its
+    /// luminance range (`2^((50 − Detail) / 25)` times) and its shape
+    /// (Smoothness). At [`NoiseReductionControls::DEFAULT`] every factor is
+    /// exactly 1 and Luminance is off, so the look is `self` bit for bit.
+    pub fn with_noise_reduction(self, controls: NoiseReductionControls) -> Self {
+        Self {
+            chroma: ChromaNoiseReduction {
+                scale: self.chroma.scale * controls.colour_scale(),
+                range: self.chroma.range * controls.colour_range_scale(),
+                smoothness: controls.colour_shape(),
+                ..self.chroma
+            },
+            noise: LuminanceNoiseReduction::for_controls(&controls),
+            ..self
+        }
     }
 
     /// The look with Lens ▸ Defringe (#173); at amounts of 0 the look runs
@@ -716,7 +790,10 @@ impl SpatialLook {
         .map(f32::to_bits);
         let mut bits = [0; SPATIAL_KEY_BITS];
         bits[..30].copy_from_slice(&detail);
-        bits[30..].copy_from_slice(&self.defringe.key_bits());
+        bits[30..36].copy_from_slice(&self.defringe.key_bits());
+        bits[36] = c.scale.to_bits();
+        bits[37] = c.smoothness.to_bits();
+        bits[38..].copy_from_slice(&self.noise.key_bits());
         bits
     }
 
@@ -725,8 +802,9 @@ impl SpatialLook {
     /// capture at `iso`.
     pub fn kernel(&self, iso: Option<u32>, level_scale: f64) -> SpatialKernel {
         let scale = level_scale.max(0.0);
-        let (chroma_taps, chroma_radius) =
-            gaussian_taps(f64::from(self.chroma.sigma_for(iso)) * scale);
+        let (chroma_taps, chroma_radius) = self
+            .chroma
+            .taps(f64::from(self.chroma.sigma_for(iso)) * scale);
         let (sharpen_taps, sharpen_radius) =
             gaussian_taps(f64::from(self.sharpening.sigma) * scale);
         let range = f64::from(self.chroma.range).max(1e-3);
@@ -819,6 +897,7 @@ impl SpatialLook {
             preview: SpatialPreview::Off,
             defringe: self.defringe.kernel(scale),
             local: self.local,
+            noise: self.noise.kernel(scale, noise),
         }
     }
 
@@ -959,6 +1038,9 @@ pub struct SpatialKernel {
     /// Local Texture and Clarity (#198): the rich passes run and read a
     /// [`LocalDetail`] per pixel.
     pub local: LocalTerms,
+    /// Detail ▸ Noise Reduction ▸ Luminance (#321), run before Defringe;
+    /// its reach is in [`Self::full_reach`].
+    pub noise: NoiseReductionKernel,
 }
 
 /// One plane row after [`SpatialKernel::row`], the first pass.
@@ -1157,9 +1239,10 @@ impl SpatialKernel {
     }
 
     /// Level pixels the whole stage reads beyond each output pixel, per
-    /// axis: the defringe pre-pass's reach (#173) and then the passes'.
+    /// axis: the noise reduction (#321) and defringe (#173) pre-passes'
+    /// reaches and then the passes'.
     pub const fn full_reach(&self) -> u32 {
-        self.reach() + self.defringe.reach()
+        self.reach() + self.defringe.reach() + self.noise.reach()
     }
 
     /// Level pixels the coarse band reads beyond each output pixel: for
@@ -1339,6 +1422,17 @@ impl SpatialKernel {
         if pixels.is_empty() {
             return Vec::new();
         }
+        // The noise mask (#321) is the noise reduction pre-pass's alone.
+        if self.preview == SpatialPreview::Noise {
+            return self.noise.with_preview(true).apply(width, height, pixels);
+        }
+        let denoised;
+        let pixels = if self.noise.is_active() {
+            denoised = self.noise.apply(width, height, pixels);
+            &denoised[..]
+        } else {
+            pixels
+        };
         let defringed;
         let pixels = if self.defringe.is_active() {
             defringed = self.defringe.apply(width, height, pixels);
@@ -1699,8 +1793,10 @@ impl SpatialKernel {
                 let detail = pixel.sharpen_log - blurred / tap_sum;
                 let mask = self.is_masked().then(|| self.mask(window, centre, x));
                 let stops = self.stops(detail, mask);
+                // The noise mask (#321) never reaches these passes
+                // ([`Self::apply_local`] and the GPU stage draw it alone).
                 match self.preview {
-                    SpatialPreview::Off => {
+                    SpatialPreview::Off | SpatialPreview::Noise => {
                         let gain = stops.exp2();
                         chroma.map(|sum| (pixel.luma + sum / weight_sum) * gain)
                     }
@@ -1792,8 +1888,10 @@ impl SpatialKernel {
                     clarity_amount * (weight * soft_limit(coarse - base, self.clarity_softness))
                 });
                 let stops = sharpening + texture + clarity;
+                // The noise mask (#321) never reaches these passes
+                // ([`Self::apply_local`] and the GPU stage draw it alone).
                 match self.preview {
-                    SpatialPreview::Off => {
+                    SpatialPreview::Off | SpatialPreview::Noise => {
                         let gain = stops.exp2();
                         chroma.map(|sum| (pixel.luma + sum / weight_sum) * gain)
                     }
@@ -1894,8 +1992,10 @@ impl SpatialKernel {
                     clarity_amount * (weight * soft_limit(signal - base, self.clarity_softness))
                 });
                 let stops = sharpening + texture + clarity;
+                // The noise mask (#321) never reaches these passes
+                // ([`Self::apply_local`] and the GPU stage draw it alone).
                 match self.preview {
-                    SpatialPreview::Off => {
+                    SpatialPreview::Off | SpatialPreview::Noise => {
                         let gain = stops.exp2();
                         chroma.map(|sum| (pixel.luma + sum / weight_sum) * gain)
                     }
@@ -3186,6 +3286,122 @@ mod tests {
             kernel.apply(width, height, &pixels),
             plain.apply(width, height, &pre)
         );
+    }
+
+    /// Process 17 (#321): at the defaults the look is process 16's bit for
+    /// bit, earlier processes ignore the controls, and Luminance is a keyed
+    /// pre-pass before Defringe.
+    #[test]
+    fn noise_reduction_defaults_are_process_16_and_luminance_is_a_pre_pass() {
+        use crate::defringe::DefringeControls;
+        use crate::noise_reduction::NoiseReductionControls;
+        let edits = |process, noise| EditParameters {
+            noise,
+            ..EditParameters::with_process(process, crate::ExposureEv::new(0.0).unwrap())
+        };
+        let defaults = NoiseReductionControls::DEFAULT;
+        let v16 = SpatialLook::for_parameters(&edits(ProcessVersion::V16, defaults));
+        let v17 = SpatialLook::for_parameters(&edits(ProcessVersion::V17, defaults));
+        assert_eq!(v16, v17);
+        assert_eq!(v16.map(|l| l.key_bits()), v17.map(|l| l.key_bits()));
+        for iso in [None, Some(100), Some(3200), Some(25_600)] {
+            for scale in [1.0, 0.5, 0.25] {
+                let (a, b) = (
+                    v16.unwrap().kernel(iso, scale),
+                    v17.unwrap().kernel(iso, scale),
+                );
+                assert_eq!(a, b);
+            }
+        }
+        let controls = NoiseReductionControls {
+            luminance: 60.0,
+            luminance_contrast: 20.0,
+            colour: 50.0,
+            colour_detail: 80.0,
+            colour_smoothness: 90.0,
+            ..defaults
+        };
+        assert_eq!(
+            SpatialLook::for_parameters(&edits(ProcessVersion::V16, controls)),
+            v16,
+            "process 16 ignores the controls"
+        );
+        let look = SpatialLook::for_parameters(&edits(ProcessVersion::V17, controls))
+            .expect("process 17 has a stage")
+            .with_defringe(DefringeControls {
+                purple_amount: 10.0,
+                ..DefringeControls::OFF
+            });
+        assert_ne!(look.key_bits(), v17.unwrap().key_bits());
+        let kernel = look.kernel(Some(3200), 1.0);
+        assert!(kernel.noise.is_active());
+        assert_eq!(
+            kernel.full_reach(),
+            kernel.reach() + kernel.defringe.reach() + kernel.noise.reach()
+        );
+        // Colour: twice the automatic radius (up to its cap), a narrower
+        // luminance range, a heavier tail.
+        let automatic = v17.unwrap().kernel(Some(400), 1.0);
+        let coloured = look.kernel(Some(400), 1.0);
+        assert!(coloured.chroma_radius > automatic.chroma_radius);
+        assert!(coloured.range_scale > automatic.range_scale);
+        let (width, height) = (40, 36);
+        let pixels = textured(width, height);
+        let denoised = kernel.noise.apply(width, height, &pixels);
+        let defringed = kernel.defringe.apply(width, height, &denoised);
+        let mut rest = kernel;
+        rest.noise = NoiseReductionKernel::OFF;
+        rest.defringe = crate::defringe::DefringeKernel::OFF;
+        assert_eq!(
+            kernel.apply(width, height, &pixels),
+            rest.apply(width, height, &defringed)
+        );
+        // The noise preview is the pre-pass's mask alone.
+        assert_eq!(
+            kernel
+                .with_preview(SpatialPreview::Noise)
+                .apply(width, height, &pixels),
+            kernel
+                .noise
+                .with_preview(true)
+                .apply(width, height, &pixels)
+        );
+        // Colour 0 turns the chroma average off.
+        let off = SpatialLook::BASE_V11
+            .with_noise_reduction(NoiseReductionControls {
+                colour: 0.0,
+                ..defaults
+            })
+            .kernel(Some(6400), 1.0);
+        assert_eq!(off.chroma_radius, 0);
+    }
+
+    #[test]
+    fn colour_smoothness_reshapes_the_chroma_taps_within_the_reach() {
+        let chroma = SpatialLook::BASE_V6.chroma;
+        for smoothness in [-1.0, -0.4, 0.0, 0.5, 1.0] {
+            for sigma in [0.3, 1.0, 2.5, 4.0, 6.0] {
+                let shaped = ChromaNoiseReduction {
+                    smoothness,
+                    ..chroma
+                };
+                let (taps, radius) = shaped.taps(sigma);
+                assert!(radius <= MAX_KERNEL_RADIUS);
+                assert!(
+                    (sum(&taps, radius) - 1.0).abs() < 1e-5,
+                    "{smoothness} {sigma}"
+                );
+                let plain = variance(&gaussian_taps(sigma).0, gaussian_taps(sigma).1);
+                let ours = variance(&taps, radius);
+                if smoothness > 0.0 {
+                    assert!(ours > plain, "{smoothness} {sigma}");
+                } else if smoothness < 0.0 {
+                    assert!(ours < plain, "{smoothness} {sigma}");
+                } else {
+                    assert_eq!(taps, gaussian_taps(sigma).0);
+                }
+            }
+        }
     }
 
     const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];

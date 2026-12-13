@@ -7,10 +7,10 @@ use image_domain::{
     ClarityBase, ClarityLevel, ClaritySampling, ColourGrading, ColourMixer, DefringeControls,
     FalloffPreview, GradeRange, Grain, LensDistortion, LensVignetting, LocalDetail, LocalEdits,
     LocalMask, LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS,
-    MaskFields, MaskMode, MaskOverlay, ParametricCurve, PointCurve, PostCropVignette,
-    PresenceControls, ProcessVersion, ProfileRef, ProfileStage, RangeScene, SharpeningControls,
-    SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve,
-    ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
+    MaskFields, MaskMode, MaskOverlay, NoiseReductionControls, ParametricCurve, PointCurve,
+    PostCropVignette, PresenceControls, ProcessVersion, ProfileRef, ProfileStage, RangeScene,
+    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
+    ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -3116,6 +3116,178 @@ fn defringe_matches_the_cpu_reference() {
             "{controls:?} {scale}: Defringe runs under a mask"
         );
     }
+}
+
+/// Detail ▸ Noise Reduction (#321) matches its CPU twin alone, as the
+/// stage's first pre-pass and as the mask preview, at full and coarse level
+/// scales; the defaults are process 16's passes bit for bit; tiles cut with
+/// the stage's full reach agree with the whole plane exactly, and repeated
+/// runs are identical.
+#[test]
+fn noise_reduction_matches_the_cpu_reference_and_is_tile_safe() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (67, 45);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let base = SpatialLook::for_process(ProcessVersion::V17).expect("a look");
+    let plain = compositor
+        .read_plane(&compositor.apply_spatial(&input, &base.kernel(Some(3200), 1.0)))
+        .expect("readback");
+    let defaults = compositor
+        .read_plane(
+            &compositor.apply_spatial(
+                &input,
+                &base
+                    .with_noise_reduction(NoiseReductionControls::DEFAULT)
+                    .kernel(Some(3200), 1.0),
+            ),
+        )
+        .expect("readback");
+    assert_eq!(
+        plain, defaults,
+        "the defaults are the old stage bit for bit"
+    );
+    for (controls, iso, scale) in [
+        (
+            NoiseReductionControls {
+                luminance: 50.0,
+                ..NoiseReductionControls::DEFAULT
+            },
+            Some(3200),
+            1.0,
+        ),
+        (
+            NoiseReductionControls {
+                luminance: 100.0,
+                luminance_detail: 20.0,
+                luminance_contrast: 60.0,
+                colour: 60.0,
+                colour_detail: 80.0,
+                colour_smoothness: 100.0,
+            },
+            Some(12_800),
+            1.0,
+        ),
+        (
+            NoiseReductionControls {
+                luminance: 70.0,
+                colour_smoothness: 0.0,
+                ..NoiseReductionControls::DEFAULT
+            },
+            Some(6400),
+            0.5,
+        ),
+        (
+            NoiseReductionControls {
+                luminance: 40.0,
+                colour: 0.0,
+                ..NoiseReductionControls::DEFAULT
+            },
+            None,
+            0.25,
+        ),
+    ] {
+        let what = format!("{controls:?} iso {iso:?} scale {scale}");
+        let kernel = base.with_noise_reduction(controls).kernel(iso, scale);
+        assert!(kernel.noise.is_active(), "{what}");
+        let gpu = compositor
+            .read_plane(&compositor.apply_noise(&input, &kernel.noise))
+            .expect("readback");
+        let cpu = kernel.noise.apply(width as usize, height as usize, &pixels);
+        let worst = worst_relative_error(&gpu, &cpu);
+        assert!(worst < 2e-3, "{what}: relative error {worst}");
+        assert!(cpu != pixels, "{what}: the pass smooths");
+
+        let gpu = compositor
+            .read_plane(&compositor.apply_spatial(&input, &kernel))
+            .expect("readback");
+        // The stage is the pre-pass's plane run through the old passes; the
+        // pre-pass's plane is within one f16 step of the CPU's, which those
+        // passes may sharpen, so the CPU twin is fed the GPU's own plane.
+        let denoised = compositor.apply_noise(&input, &kernel.noise);
+        let mut rest = kernel;
+        rest.noise = image_domain::NoiseReductionKernel::OFF;
+        let chained = compositor
+            .read_plane(&compositor.apply_spatial(&denoised, &rest))
+            .expect("readback");
+        assert_eq!(gpu, chained, "{what}: the pre-pass feeds the old passes");
+        let plane = compositor.read_plane(&denoised).expect("readback");
+        let cpu = rest.apply(width as usize, height as usize, &plane);
+        let worst = worst_relative_error(&gpu, &cpu);
+        assert!(worst < 2e-3, "{what} in the stage: relative error {worst}");
+        let whole = kernel.apply(width as usize, height as usize, &pixels);
+        let worst = worst_relative_error(&gpu, &whole);
+        assert!(worst < 1e-2, "{what} against the CPU stage: {worst}");
+
+        let preview = kernel.with_preview(SpatialPreview::Noise);
+        let gpu = compositor
+            .read_plane(&compositor.apply_spatial(&input, &preview))
+            .expect("readback");
+        let cpu = preview.apply(width as usize, height as usize, &pixels);
+        let worst = gpu
+            .iter()
+            .zip(&cpu)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0.0_f32, f32::max);
+        assert!(worst < 2e-3, "{what} mask: error {worst}");
+
+        // Tiles: any crop with the stage's full reach around its core
+        // renders that core exactly as the whole plane does, and a second
+        // run is bit for bit the first.
+        let again = compositor
+            .read_plane(&compositor.apply_spatial(&input, &kernel))
+            .expect("readback");
+        assert_eq!(
+            gpu_whole(&compositor, &input, &kernel),
+            again,
+            "{what}: deterministic"
+        );
+        let reach = kernel.full_reach() as usize;
+        for (x0, y0, w, h) in [
+            (0_usize, 0_usize, 30, 25),
+            (17, 9, 33, 28),
+            (37, 20, 30, 25),
+        ] {
+            let (cx0, cy0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
+            let cx1 = (x0 + w + reach).min(width as usize);
+            let cy1 = (y0 + h + reach).min(height as usize);
+            let (cw, ch) = (cx1 - cx0, cy1 - cy0);
+            let crop: Vec<[f32; 3]> = (cy0..cy1)
+                .flat_map(|y| (cx0..cx1).map(move |x| (x, y)))
+                .map(|(x, y)| pixels[y * width as usize + x])
+                .collect();
+            let tile = compositor
+                .upload_plane(cw as u32, ch as u32, &pack_rgba16f(&crop))
+                .expect("upload");
+            let out = compositor
+                .read_plane(&compositor.apply_spatial(&tile, &kernel))
+                .expect("readback");
+            for y in y0..(y0 + h).min(height as usize) {
+                for x in x0..(x0 + w).min(width as usize) {
+                    assert_eq!(
+                        out[(y - cy0) * cw + (x - cx0)],
+                        again[y * width as usize + x],
+                        "{what}: seam at ({x}, {y}) in the tile at ({x0}, {y0})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn gpu_whole(
+    compositor: &TiledCompositor,
+    input: &TilePlane,
+    kernel: &SpatialKernel,
+) -> Vec<[f32; 3]> {
+    compositor
+        .read_plane(&compositor.apply_spatial(input, kernel))
+        .expect("readback")
 }
 
 #[test]

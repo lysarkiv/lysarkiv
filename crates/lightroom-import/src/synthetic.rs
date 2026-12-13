@@ -237,8 +237,7 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
 
 /// Image 1's develop settings in [`create`]: a custom white balance, an
 /// exposure, a crop, a radial mask (brighter inside), two heal spots,
-/// lens profile corrections off and luminance noise reduction (#321, not
-/// carried yet).
+/// lens profile corrections off and luminance noise reduction (#321).
 pub const HARBOUR_DEVELOP: &str = "s = {
 	ProcessVersion = \"11.0\",
 	WhiteBalance = \"Custom\",

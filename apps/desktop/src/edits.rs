@@ -578,10 +578,19 @@ pub fn slider_track(id: &str) -> &'static str {
 }
 
 /// What `spec`'s slider previews while Option/Alt is held during a drag
-/// (#127, #189, #197).
+/// (#127, #189, #197, #321).
 pub fn preview_mode(spec: &ControlSpec) -> &'static str {
     match spec.section {
         Section::Detail if spec.id == ControlId::SHARPEN_MASKING => "mask",
+        // Luminance's sliders show what it smooths (#321); Colour has no
+        // grey view.
+        Section::Detail if spec.is_noise_reduction() => {
+            if spec.id.as_str().starts_with("detail.noise_luminance") {
+                "noise"
+            } else {
+                ""
+            }
+        }
         Section::Detail => "detail",
         Section::Lens if spec.is_lens_vignetting() => "falloff",
         Section::Effects if spec.id != ControlId::VIGNETTE_HIGHLIGHTS && !spec.is_grain() => {

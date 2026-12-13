@@ -42,7 +42,6 @@ impl Drop for Workspace {
 }
 
 const AI_MASKS: &str = "AI masks (never carried: no AI)";
-const NOISE: &str = "Noise reduction (not in PWL yet)";
 
 /// The synthetic catalog, and this catalog with its harbour and beach
 /// photos; the harbour photo edited here when `edit_harbour`.
@@ -140,10 +139,7 @@ fn the_dry_run_counts_what_each_policy_brings() {
     assert_eq!(overwrite.crops, 1);
     assert_eq!((overwrite.with_masks, overwrite.masks), (1, 1));
     assert_eq!((overwrite.with_spots, overwrite.spots), (1, 2));
-    assert_eq!(
-        overwrite.not_carried,
-        [(AI_MASKS.to_owned(), 1), (NOISE.to_owned(), 1)]
-    );
+    assert_eq!(overwrite.not_carried, [(AI_MASKS.to_owned(), 1)]);
     // Per field: in how many of the two photos it is mapped, approximated
     // or skipped.
     let field = |name: &str| {
@@ -160,7 +156,11 @@ fn the_dry_run_counts_what_each_policy_brings() {
         overwrite.fields
     );
     assert_eq!(field("CropLeft"), Some((1, 0, 0)));
-    assert_eq!(field("LuminanceSmoothing"), Some((0, 0, 1)));
+    assert_eq!(
+        field("LuminanceSmoothing"),
+        Some((0, 1, 0)),
+        "approximated (#321)"
+    );
     assert_eq!(
         field("MaskGroupBasedCorrections"),
         Some((0, 0, 1)),
@@ -275,10 +275,10 @@ fn overwrite_carries_the_crop_masks_and_spots_in_one_undo_step() {
             "white balance",
             "1 mask",
             "2 spots",
-            "2 other settings"
+            "3 other settings"
         ]
     );
-    assert_eq!(report.not_carried, [NOISE]);
+    assert!(report.not_carried.is_empty(), "{:?}", report.not_carried);
     let history: Vec<String> = EditCatalog::open(&workspace.catalog())
         .expect("edits")
         .load(&harbour)

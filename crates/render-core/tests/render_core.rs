@@ -12,8 +12,8 @@ use develop_settings::{
     WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 use image_domain::{
-    ClarityLevel, ClaritySampling, DefringeControls, Dimensions, PresenceControls,
-    SharpeningControls, SpatialLook, ToneAdjustments, WorkingLinearRgb,
+    ClarityLevel, ClaritySampling, DefringeControls, Dimensions, NoiseReductionControls,
+    PresenceControls, SharpeningControls, SpatialLook, ToneAdjustments, WorkingLinearRgb,
 };
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
@@ -1798,6 +1798,100 @@ fn defringe_reaches_the_export_spatial_stage() {
         .rgb
     };
     assert!(v5(DefringeControls::OFF) == v5(wide));
+}
+
+/// Detail ▸ Noise Reduction (#321) reaches the export through the spatial
+/// stage's CPU twin, Luminance's pre-pass streamed row by row before
+/// Defringe's and the stage's own rows, from edits and from stored
+/// settings; at the defaults it is process 16's bytes, and process 16
+/// ignores the controls.
+#[test]
+fn noise_reduction_reaches_the_export_spatial_stage() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let request = |edits| RenderRequest {
+        edits,
+        long_edge: None,
+        crop: Some(crop),
+        apply_orientation: false,
+    };
+    let process = ProcessVersion::V17;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let plain = render_ok(&path, &request(edits(process, 0.0)));
+    let v16 = render_ok(&path, &request(edits(ProcessVersion::V16, 0.0)));
+    assert!(plain.rgb == v16.rgb, "the defaults are process 16's bytes");
+    let strong = NoiseReductionControls {
+        luminance: 80.0,
+        luminance_detail: 30.0,
+        luminance_contrast: 20.0,
+        colour: 60.0,
+        colour_detail: 70.0,
+        colour_smoothness: 80.0,
+    };
+    let fringe = DefringeControls {
+        purple_amount: 10.0,
+        ..DefringeControls::OFF
+    };
+    for (controls, defringe) in [
+        (strong, DefringeControls::OFF),
+        (strong, fringe),
+        (
+            NoiseReductionControls {
+                colour: 0.0,
+                ..NoiseReductionControls::DEFAULT
+            },
+            DefringeControls::OFF,
+        ),
+    ] {
+        let look = SpatialLook::for_process(process)
+            .map(|look| look.with_noise_reduction(controls).with_defringe(defringe));
+        let developed =
+            WorkingLinearRgb::new(dimensions, develop_with_look(&source, crop, look, None))
+                .expect("crop");
+        let edits = edits(process, 0.0)
+            .with_noise(controls)
+            .with_defringe(defringe);
+        let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect();
+        let rendered = render_ok(&path, &request(edits));
+        assert!(
+            rendered.rgb == expected,
+            "{controls:?} {defringe:?}: differs from the spatial stage's CPU twin"
+        );
+        assert!(rendered.rgb != plain.rgb, "{controls:?}: changes the photo");
+    }
+    let mut settings = DevelopSettings {
+        process_version: process,
+        ..DevelopSettings::default()
+    };
+    let detail = &mut settings.adjustments.detail;
+    detail.noise_luminance = strong.luminance;
+    detail.noise_luminance_detail = strong.luminance_detail;
+    detail.noise_luminance_contrast = strong.luminance_contrast;
+    detail.noise_color = strong.colour;
+    detail.noise_color_detail = strong.colour_detail;
+    detail.noise_color_smoothness = strong.colour_smoothness;
+    let stored = render_ok(
+        &path,
+        &RenderRequest {
+            crop: Some(crop),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        },
+    );
+    assert!(
+        stored.rgb == render_ok(&path, &request(edits(process, 0.0).with_noise(strong))).rgb,
+        "settings render like edits"
+    );
+    let older = render_ok(
+        &path,
+        &request(edits(ProcessVersion::V16, 0.0).with_noise(strong)),
+    );
+    assert!(older.rgb == v16.rgb, "process 16 ignores the controls");
 }
 
 /// Texture and Clarity (#128) reach the export through the spatial stage's
