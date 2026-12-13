@@ -7533,17 +7533,26 @@ a `preferences=1` header and `appearance=graphite|warm`,
 `appearance.text=normal|larger`, `launch=reopen|import` lines. Only a missing
 file triggers migration from the current catalog's `.layout`; a malformed
 file is left intact and reports a visible warning while using defaults.
+Unknown `key=value` lines survive writes. Unknown values of known keys
+use that key's default and retain their original line until the user
+explicitly changes that field. Versions newer than 1 are read as far as
+possible, but all preference writes are refused with a visible warning.
 Layout parsing ignores legacy preference lines and no longer writes them.
 Tests isolate preferences per temporary workspace; the control demo uses
 `PHOTO_WORKFLOW_PREFERENCES` to avoid the user's preferences.
 
 Slint 1.17 has no native application-menu role. A macOS menu-change observer
-moves Slint's Settings item into its generated app menu after each rebuild,
-retaining the command target and Cmd-, shortcut. Other backends keep the
+adds an app-owned Settings item to its generated app menu after each rebuild,
+dispatching `app.settings` with Cmd-,. It hides Slint's fallback submenu,
+but never moves or removes muda-owned items (muda still tears them down
+when rebuilding). Other backends keep the
 Slint application menu. Former Settings photo-edit items are consolidated
 into the existing Photo menu; Before / After belongs to View.
 `ui.inspect.settings` reports the window; `ui.widgets` and `ui.screenshot`
 accept `window: "settings"` to inspect or capture it.
+The `settings` control-demo step sends the native Cmd-, key equivalent,
+including after Crop's menu changes force rebuilds, and checks one open
+request per key equivalent.
 
 ## Stage benchmarks (#29)
 

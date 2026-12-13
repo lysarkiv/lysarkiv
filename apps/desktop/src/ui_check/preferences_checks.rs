@@ -179,3 +179,80 @@ fn failed_migration_keeps_the_legacy_layout_and_failed_edits_do_not_apply() {
     drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn preference_edits_preserve_unknown_keys_and_values() {
+    let dir = std::env::temp_dir().join(format!("pwl-settings-future-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let path = catalog.with_extension("preferences");
+    let unknown = [
+        "accent = custom-green ",
+        "loupe.fields=camera,lens",
+        "appearance=sepia",
+        "launch=collection",
+    ];
+    std::fs::write(&path, format!("preferences=1\n{}\n", unknown.join("\n"))).unwrap();
+    let ui = Harness::start(&catalog);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    assert_eq!(appearance::Theme::of(&ui.app), appearance::Theme::Graphite);
+    assert!(!ui.app.global::<PreferencesState>().get_launch_import());
+    ui.editor
+        .commands
+        .execute("appearance.larger_text", &json!({"enabled":true}))
+        .unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for line in unknown {
+        assert!(saved.lines().any(|saved| saved == line), "{saved}");
+    }
+    assert!(saved.contains("appearance.text=larger\n"));
+    assert!(!saved.contains("appearance=graphite\n"));
+    // An explicit choice replaces only that field's unrecognised value.
+    ui.editor
+        .commands
+        .execute("appearance.theme", &json!({"name":"warm"}))
+        .unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("appearance=warm\n"));
+    assert!(!saved.contains("appearance=sepia\n"));
+    assert!(saved.contains("launch=collection\n"));
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn newer_preferences_are_read_but_controller_changes_cannot_overwrite_them() {
+    let dir = std::env::temp_dir().join(format!(
+        "pwl-settings-future-version-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let path = catalog.with_extension("preferences");
+    let original = "preferences=2\nappearance=warm\nappearance.text=larger\nlaunch=import\nnew-field=keep\nfuture syntax\n";
+    std::fs::write(&path, original).unwrap();
+    let ui = Harness::start(&catalog);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    assert_eq!(appearance::Theme::of(&ui.app), appearance::Theme::Warm);
+    assert!(ui.app.global::<Appearance>().get_larger_text());
+    assert!(ui.app.global::<PreferencesState>().get_launch_import());
+    for (id, params) in [
+        ("appearance.theme", json!({"name":"graphite"})),
+        ("appearance.larger_text", json!({"enabled":false})),
+        ("app.at_launch", json!({"open":"reopen"})),
+    ] {
+        assert!(ui.editor.commands.execute(id, &params).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+    assert_eq!(appearance::Theme::of(&ui.app), appearance::Theme::Warm);
+    assert!(ui.app.global::<Appearance>().get_larger_text());
+    assert!(ui.app.global::<PreferencesState>().get_launch_import());
+    assert!(
+        ui.app
+            .global::<ProblemState>()
+            .get_message()
+            .contains("newer app")
+    );
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}

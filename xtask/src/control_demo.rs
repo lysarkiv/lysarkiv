@@ -9931,6 +9931,10 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
             if client.call("ui.inspect", json!({}))?["settings"]["visible"] == true {
                 break;
             }
+            check(
+                client.call("ui.inspect", json!({}))?["settings"]["open_requests"] == 1,
+                "Cmd-, opens Settings exactly once",
+            )?;
             check(Instant::now() < deadline, "Cmd-, opens Settings")?;
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -9966,6 +9970,38 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
     }
     client.execute("appearance.theme", json!({"name": "graphite"}))?;
     client.execute("app.settings", json!({"shown": false}))?;
+    // Crop changes a tracked menu title and enabled states. This exercises
+    // muda's teardown/rebuild after the native application menu was repaired.
+    client.execute("library.open", json!({}))?;
+    client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
+    for command in ["crop.toggle", "crop.cancel"] {
+        client.execute(command, json!({}))?;
+        client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
+        #[cfg(target_os = "macos")]
+        {
+            let before = client.call("ui.inspect", json!({}))?["settings"]["open_requests"]
+                .as_u64()
+                .ok_or("missing Settings open count")?;
+            check(
+                client.call("ui.settings_shortcut", json!({}))?["handled"] == true,
+                "Cmd-, survives the menu rebuild",
+            )?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let state = client.call("ui.inspect", json!({}))?;
+                if state["settings"]["visible"] == true {
+                    check(
+                        state["settings"]["open_requests"] == before + 1,
+                        "the rebuilt menu opens Settings exactly once",
+                    )?;
+                    break;
+                }
+                check(Instant::now() < deadline, "rebuilt Cmd-, opens Settings")?;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            client.execute("app.settings", json!({"shown":false}))?;
+        }
+    }
     Ok(())
 }
 

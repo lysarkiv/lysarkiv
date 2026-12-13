@@ -1,6 +1,6 @@
 //! App-wide preferences, migrated once from the current catalog's layout.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,6 +18,7 @@ pub(crate) mod native_menu;
 
 thread_local! {
     static WINDOW: RefCell<Option<slint::Weak<SettingsWindow>>> = const { RefCell::new(None) };
+    static OPEN_REQUESTS: Cell<u64> = const { Cell::new(0) };
     #[cfg(test)]
     static TEST_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
@@ -37,70 +38,135 @@ pub fn path() -> Option<PathBuf> {
         .or_else(|| develop_settings::presets::user_data_dir().map(|dir| dir.join("preferences")))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Preferences {
     theme: Theme,
     larger_text: bool,
     launch_import: bool,
+    version: u32,
+    preserved: Vec<String>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            larger_text: false,
+            launch_import: false,
+            version: 1,
+            preserved: Vec::new(),
+        }
+    }
 }
 
 impl Preferences {
     fn parse(text: &str) -> Result<Self, String> {
-        let mut prefs = Self::default();
-        let mut version = false;
+        let version = text
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "preferences")
+                    .then(|| value.trim().parse::<u32>().unwrap_or(u32::MAX))
+            })
+            .max()
+            .ok_or("missing preferences version header")?;
+        let mut prefs = Self {
+            version,
+            ..Self::default()
+        };
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let (key, value) = line.split_once('=').ok_or("expected key=value")?;
+            let Some((key, value)) = line.split_once('=') else {
+                if version > 1 {
+                    prefs.preserved.push(line.to_owned());
+                    continue;
+                }
+                return Err("expected key=value".into());
+            };
+            if matches!(key.trim(), "appearance" | "appearance.text" | "launch") {
+                prefs.preserved.retain(|line| {
+                    !line
+                        .split_once('=')
+                        .is_some_and(|(name, _)| name.trim() == key.trim())
+                });
+            }
             match (key.trim(), value.trim()) {
-                ("preferences", "1") => version = true,
+                ("preferences", _) => {}
                 ("appearance", name) => {
-                    prefs.theme = Theme::from_name(name).ok_or("unknown appearance")?;
+                    prefs.theme = Theme::from_name(name).unwrap_or_default();
+                    if Theme::from_name(name).is_none() {
+                        prefs.preserved.push(line.to_owned());
+                    }
                 }
                 ("appearance.text", "normal") => prefs.larger_text = false,
                 ("appearance.text", "larger") => prefs.larger_text = true,
                 ("launch", "reopen") => prefs.launch_import = false,
                 ("launch", "import") => prefs.launch_import = true,
-                ("preferences" | "appearance.text" | "launch", _) => {
-                    return Err(format!("invalid preference: {line}"));
+                ("appearance.text", _) => {
+                    prefs.larger_text = false;
+                    prefs.preserved.push(line.to_owned());
                 }
-                _ => {}
+                ("launch", _) => {
+                    prefs.launch_import = false;
+                    prefs.preserved.push(line.to_owned());
+                }
+                _ => prefs.preserved.push(line.to_owned()),
             }
-        }
-        if !version {
-            return Err("missing preferences=1 header".into());
         }
         Ok(prefs)
     }
 
-    fn migrate(text: &str) -> Self {
-        let mut prefs = Self::default();
-        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
-            match key.trim() {
-                "appearance" => prefs.theme = Theme::from_name(value.trim()).unwrap_or_default(),
-                "appearance.text" => prefs.larger_text = value.trim() == "larger",
-                "launch" => prefs.launch_import = value.trim() == "import",
-                _ => {}
-            }
+    fn migrate(text: &str) -> Result<Self, String> {
+        let mut preferences = "preferences=1\n".to_owned();
+        for line in text.lines().filter(|line| {
+            line.split_once('=').is_some_and(|(key, _)| {
+                matches!(key.trim(), "appearance" | "appearance.text" | "launch")
+            })
+        }) {
+            preferences.push_str(line);
+            preferences.push('\n');
         }
-        prefs
+        Self::parse(&preferences)
     }
 
-    fn write(self, path: &Path) -> io::Result<()> {
+    fn write(&self, path: &Path) -> io::Result<()> {
+        if self.version > 1 {
+            return Err(io::Error::other(
+                "Preferences were written by a newer app; update Photo Workflow Lab before changing them",
+            ));
+        }
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
             std::fs::create_dir_all(parent)?;
         }
-        let text = format!(
-            "preferences=1\nappearance={}\nappearance.text={}\nlaunch={}\n",
-            self.theme.name(),
-            if self.larger_text { "larger" } else { "normal" },
-            if self.launch_import {
-                "import"
-            } else {
-                "reopen"
-            },
-        );
+        let mut text = "preferences=1\n".to_owned();
+        for (key, value) in [
+            ("appearance", self.theme.name()),
+            (
+                "appearance.text",
+                if self.larger_text { "larger" } else { "normal" },
+            ),
+            (
+                "launch",
+                if self.launch_import {
+                    "import"
+                } else {
+                    "reopen"
+                },
+            ),
+        ] {
+            if !self.preserved.iter().any(|line| {
+                line.split_once('=')
+                    .is_some_and(|(name, _)| name.trim() == key)
+            }) {
+                text.push_str(&format!("{key}={value}\n"));
+            }
+        }
+        for line in &self.preserved {
+            text.push_str(line);
+            text.push('\n');
+        }
         write_atomically(path, text.as_bytes(), Flush::Durable)
     }
 
@@ -120,7 +186,7 @@ impl Preferences {
                     // not consume the first real launch's migration.
                     None => return Ok(Self::default()),
                 };
-                let prefs = Self::migrate(&legacy);
+                let prefs = Self::migrate(&legacy)?;
                 prefs.write(path).map_err(|error| error.to_string())?;
                 Ok(prefs)
             }
@@ -128,7 +194,7 @@ impl Preferences {
         }
     }
 
-    fn apply(self, app: &AppWindow) {
+    fn apply(&self, app: &AppWindow) {
         appearance::apply(app, self.theme);
         appearance::apply_text_size(app, self.larger_text);
         app.global::<PreferencesState>()
@@ -136,7 +202,7 @@ impl Preferences {
         with_window(|window| self.apply_window(window));
     }
 
-    fn apply_window(self, window: &SettingsWindow) {
+    fn apply_window(&self, window: &SettingsWindow) {
         window
             .global::<Appearance>()
             .set_theme(self.theme.to_slint());
@@ -168,10 +234,16 @@ impl Controller {
     fn change(
         &mut self,
         app: &AppWindow,
+        key: &str,
         change: impl FnOnce(&mut Preferences),
     ) -> Result<(), String> {
-        let mut next = self.preferences;
+        let mut next = self.preferences.clone();
         change(&mut next);
+        next.preserved.retain(|line| {
+            !line
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim() == key)
+        });
         let path = self
             .path
             .as_deref()
@@ -181,8 +253,8 @@ impl Controller {
             crate::help::show_problem(app, &message);
             return Err(message);
         }
-        self.preferences = next;
         next.apply(app);
+        self.preferences = next;
         Ok(())
     }
 
@@ -216,6 +288,7 @@ impl Controller {
             .window()
             .with_winit_window(|window| window.focus_window());
         window.invoke_focus_settings();
+        OPEN_REQUESTS.set(OPEN_REQUESTS.get().saturating_add(1));
         Ok(())
     }
 }
@@ -236,6 +309,7 @@ pub fn install(
     catalog: Option<&Path>,
     changed: impl Fn() + 'static,
 ) -> bool {
+    OPEN_REQUESTS.set(0);
     let path = path();
     let migration_pending = catalog.is_some() && path.as_deref().is_none_or(|path| !path.exists());
     let loaded = path
@@ -303,7 +377,7 @@ pub fn install(
                     .unwrap_or_default();
                 handler
                     .borrow_mut()
-                    .change(&app, |prefs| prefs.theme = theme)?;
+                    .change(&app, "appearance", |prefs| prefs.theme = theme)?;
                 changed();
             }
             Ok(())
@@ -324,9 +398,11 @@ pub fn install(
         || true,
         move |_, params| {
             if let Some(app) = weak.upgrade() {
-                handler.borrow_mut().change(&app, |prefs| {
-                    prefs.larger_text = params.bool("enabled").unwrap_or(!prefs.larger_text);
-                })?;
+                handler
+                    .borrow_mut()
+                    .change(&app, "appearance.text", |prefs| {
+                        prefs.larger_text = params.bool("enabled").unwrap_or(!prefs.larger_text);
+                    })?;
             }
             Ok(())
         },
@@ -346,7 +422,7 @@ pub fn install(
         || true,
         move |_, params| {
             if let Some(app) = weak.upgrade() {
-                controller.borrow_mut().change(&app, |prefs| {
+                controller.borrow_mut().change(&app, "launch", |prefs| {
                     prefs.launch_import = params.text("open") == Some("import")
                 })?;
             }
@@ -361,6 +437,7 @@ pub fn inspect() -> serde_json::Value {
     with_window(|window| {
         json!({
             "visible": window.window().is_visible(),
+            "open_requests": OPEN_REQUESTS.get(),
             "theme": match window.global::<Appearance>().get_theme() {
                 crate::Theme::Graphite => "graphite", crate::Theme::Warm => "warm",
             },
@@ -368,7 +445,7 @@ pub fn inspect() -> serde_json::Value {
             "launch_import": window.global::<PreferencesState>().get_launch_import(),
         })
     })
-    .unwrap_or_else(|| json!({ "visible": false }))
+    .unwrap_or_else(|| json!({ "visible": false, "open_requests": OPEN_REQUESTS.get() }))
 }
 
 #[cfg(test)]
@@ -393,6 +470,7 @@ mod tests {
                         theme,
                         larger_text,
                         launch_import,
+                        ..Preferences::default()
                     };
                     prefs.write(&path).unwrap();
                     assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
@@ -420,7 +498,8 @@ mod tests {
             Preferences {
                 theme: Theme::Warm,
                 larger_text: true,
-                launch_import: true
+                launch_import: true,
+                ..Preferences::default()
             }
         );
         std::fs::write(&legacy, "appearance=graphite\nlaunch=reopen\n").unwrap();
@@ -442,8 +521,8 @@ mod tests {
         for text in [
             "broken",
             "",
-            "preferences=1\nappearance=sepia\n",
-            "preferences=1\nlaunch=no\n",
+            "preferences=1\ninvalid line\n",
+            "appearance=warm\n",
         ] {
             std::fs::write(&path, text).unwrap();
             assert!(Preferences::load(&path, None).is_err());

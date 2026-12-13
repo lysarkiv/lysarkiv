@@ -1786,6 +1786,9 @@ panel and the filmstrip.
   once. Later catalogs cannot override them. Layout files keep panel layout
   only; old preference lines are harmless and disappear when layout is saved.
   Changes apply and save immediately; close the window or press **Esc** when done.
+  Unknown preferences are preserved when other choices change. A preferences
+  file from a newer app version is read without being overwritten; update the
+  app before changing its preferences.
 - The app's icons are [Phosphor Icons](https://phosphoricons.com) (MIT
   License), drawn in the theme's colours. Each Develop heading has one.
   An icon-only button names what it does to VoiceOver, and Undo, Redo
