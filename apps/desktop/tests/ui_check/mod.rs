@@ -68,6 +68,7 @@ mod dropdown_checks;
 mod effects_checks;
 mod export_checks;
 mod fake_mounts;
+mod filmstrip_limit_checks;
 mod flag_toggle_checks;
 mod folder_checks;
 mod grid_return_checks;
