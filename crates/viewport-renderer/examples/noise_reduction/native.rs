@@ -121,7 +121,7 @@ pub fn ladder(
         let reference_index = usize::from(k == 0);
         let sigma = cpu::noise(*iso, 1.0);
         let mut input_sums = Sums::default();
-        let mut used = 0;
+        let (mut used, mut rejected) = (0, 0);
         let mut output_sums = vec![Sums::default(); Algorithm::ALL.len() * STRENGTHS.len()];
         let (mut shifts, mut offsets, mut alignment, mut correlations) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -131,13 +131,15 @@ pub fn ladder(
             let input = crop(&signals(&frame), span, HALO, HALO, CORE);
             let reference_window = &references[reference_index][w];
             let (dx, dy, offset, ncc) = align(reference_window, &input);
-            shifts.push(dx.abs().max(dy.abs()));
-            offsets.push(offset);
-            correlations.push(ncc);
+            // Alignment statistics describe accepted windows only.
             if ncc < MIN_MATCH {
+                rejected += 1;
                 continue;
             }
             used += 1;
+            shifts.push(dx.abs().max(dy.abs()));
+            offsets.push(offset);
+            correlations.push(ncc);
             let reference = shifted(
                 reference_window,
                 CORE + 2 * pad,
@@ -165,7 +167,7 @@ pub fn ladder(
             }
         }
         if used == 0 {
-            println!("native-align\tISO\t{iso}\twindows_used\t0");
+            println!("native-align\tISO\t{iso}\twindows_used\t0\twindows_rejected\t{rejected}");
             continue;
         }
         shifts.sort_by(f64::total_cmp);
@@ -173,7 +175,7 @@ pub fn ladder(
         alignment.sort_by(f64::total_cmp);
         correlations.sort_by(f64::total_cmp);
         println!(
-            "native-align\tISO\t{iso}\twindows_used\t{used}\tmedian_shift_px\t{:.2}\tmax_shift_px\t{:.2}\tmin_smoothed_luma_correlation\t{:.3}\tmedian_log2_exposure_offset\t{:.3}\tmedian_input_gradient_projection\t{:.3}\tmodel_luma_sigma_stops\t{:.4}",
+            "native-align\tISO\t{iso}\twindows_used\t{used}\twindows_rejected\t{rejected}\tmedian_shift_px\t{:.2}\tmax_shift_px\t{:.2}\tmin_smoothed_luma_correlation\t{:.3}\tmedian_log2_exposure_offset\t{:.3}\tmedian_input_gradient_projection\t{:.3}\tmodel_luma_sigma_stops\t{:.4}",
             shifts[shifts.len() / 2],
             shifts[shifts.len() - 1],
             correlations[0],

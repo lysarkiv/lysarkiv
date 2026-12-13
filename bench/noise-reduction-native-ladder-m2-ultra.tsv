@@ -1,7 +1,7 @@
 adapter	AdapterInfo { name: "Apple M2 Ultra", vendor: 0, device: 0, device_type: IntegratedGpu, device_pci_bus_id: "", driver: "", driver_info: "", backend: Metal, subgroup_min_size: 4, subgroup_max_size: 64, transient_saves_memory: true }
 native-frames	6	windows	12	core	768	block	16	reference_ISO	400
 native	ISO	reference_ISO	algorithm	strength	flat_luma_hp_stops	flat_chroma_hp	flat_luma_reduction	flat_chroma_reduction	luma_detail_retained	colour_detail_retained
-native-align	ISO	400	windows_used	11	median_shift_px	1.86	max_shift_px	64.00	min_smoothed_luma_correlation	0.743	median_log2_exposure_offset	0.015	median_input_gradient_projection	0.039	model_luma_sigma_stops	0.0300
+native-align	ISO	400	windows_used	11	windows_rejected	1	median_shift_px	1.85	max_shift_px	1.97	min_smoothed_luma_correlation	0.940	median_log2_exposure_offset	0.015	median_input_gradient_projection	0.039	model_luma_sigma_stops	0.0300
 native	400	800	input	0	0.03120	0.03226	0	0	1	1
 native	400	800	bilateral	1	0.01546	0.01282	0.5043	0.6024	0.9866	0.8372
 native	400	800	bilateral	2	0.00731	0.00677	0.7658	0.7902	0.9447	0.6620
@@ -9,7 +9,7 @@ native	400	800	wavelet	1	0.01925	0.01303	0.3830	0.5962	0.9728	0.7802
 native	400	800	wavelet	2	0.00933	0.00613	0.7009	0.8100	0.9232	0.5666
 native	400	800	nlm	1	0.00647	0.00588	0.7925	0.8178	0.9861	0.8346
 native	400	800	nlm	2	0.00421	0.00417	0.8651	0.8707	0.9419	0.6287
-native-align	ISO	800	windows_used	11	median_shift_px	1.74	max_shift_px	64.00	min_smoothed_luma_correlation	0.806	median_log2_exposure_offset	-0.014	median_input_gradient_projection	0.126	model_luma_sigma_stops	0.0424
+native-align	ISO	800	windows_used	11	windows_rejected	1	median_shift_px	1.72	max_shift_px	1.97	min_smoothed_luma_correlation	0.939	median_log2_exposure_offset	-0.014	median_input_gradient_projection	0.126	model_luma_sigma_stops	0.0424
 native	800	400	input	0	0.04424	0.04632	0	0	1	1
 native	800	400	bilateral	1	0.02122	0.01857	0.5204	0.5991	0.9760	0.7983
 native	800	400	bilateral	2	0.00962	0.00968	0.7827	0.7910	0.9141	0.6187
@@ -17,7 +17,7 @@ native	800	400	wavelet	1	0.02725	0.01891	0.3842	0.5918	0.9666	0.7533
 native	800	400	wavelet	2	0.01303	0.00888	0.7055	0.8082	0.9085	0.5233
 native	800	400	nlm	1	0.00820	0.00835	0.8146	0.8197	0.9751	0.7723
 native	800	400	nlm	2	0.00510	0.00582	0.8846	0.8743	0.9086	0.5549
-native-align	ISO	1600	windows_used	8	median_shift_px	3.77	max_shift_px	64.00	min_smoothed_luma_correlation	0.176	median_log2_exposure_offset	-0.228	median_input_gradient_projection	0.091	model_luma_sigma_stops	0.0600
+native-align	ISO	1600	windows_used	8	windows_rejected	4	median_shift_px	3.77	max_shift_px	4.12	min_smoothed_luma_correlation	0.932	median_log2_exposure_offset	-0.225	median_input_gradient_projection	0.091	model_luma_sigma_stops	0.0600
 native	1600	400	input	0	0.06191	0.06584	0	0	1	1
 native	1600	400	bilateral	1	0.02879	0.02703	0.5350	0.5894	0.9581	0.9299
 native	1600	400	bilateral	2	0.01268	0.01397	0.7951	0.7878	0.9174	0.8383
@@ -25,7 +25,7 @@ native	1600	400	wavelet	1	0.03773	0.02745	0.3906	0.5830	0.9590	0.9174
 native	1600	400	wavelet	2	0.01773	0.01304	0.7137	0.8019	0.8941	0.7819
 native	1600	400	nlm	1	0.01035	0.01201	0.8329	0.8176	0.9370	0.8346
 native	1600	400	nlm	2	0.00626	0.00823	0.8989	0.8750	0.8854	0.7425
-native-align	ISO	3200	windows_used	7	median_shift_px	4.86	max_shift_px	64.00	min_smoothed_luma_correlation	0.165	median_log2_exposure_offset	-1.152	median_input_gradient_projection	0.129	model_luma_sigma_stops	0.0849
+native-align	ISO	3200	windows_used	7	windows_rejected	5	median_shift_px	3.74	max_shift_px	5.98	min_smoothed_luma_correlation	0.965	median_log2_exposure_offset	-1.152	median_input_gradient_projection	0.129	model_luma_sigma_stops	0.0849
 native	3200	400	input	0	0.07925	0.08549	0	0	1	1
 native	3200	400	bilateral	1	0.03233	0.03168	0.5921	0.6294	0.9494	0.7117
 native	3200	400	bilateral	2	0.01402	0.01661	0.8231	0.8057	0.9173	0.6266
@@ -33,7 +33,7 @@ native	3200	400	wavelet	1	0.04403	0.03276	0.4444	0.6167	0.9529	0.5956
 native	3200	400	wavelet	2	0.01843	0.01462	0.7675	0.8289	0.8767	0.4221
 native	3200	400	nlm	1	0.01023	0.01285	0.8709	0.8497	0.9054	0.5093
 native	3200	400	nlm	2	0.00763	0.01030	0.9037	0.8795	0.8731	0.4969
-native-align	ISO	6400	windows_used	7	median_shift_px	5.51	max_shift_px	64.00	min_smoothed_luma_correlation	0.149	median_log2_exposure_offset	-2.010	median_input_gradient_projection	0.094	model_luma_sigma_stops	0.1200
+native-align	ISO	6400	windows_used	7	windows_rejected	5	median_shift_px	3.95	max_shift_px	6.38	min_smoothed_luma_correlation	0.935	median_log2_exposure_offset	-2.010	median_input_gradient_projection	0.094	model_luma_sigma_stops	0.1200
 native	6400	400	input	0	0.10387	0.11267	0	0	1	1
 native	6400	400	bilateral	1	0.03803	0.03811	0.6339	0.6617	0.9291	0.8080
 native	6400	400	bilateral	2	0.01645	0.02049	0.8416	0.8181	0.8964	0.7294
@@ -41,7 +41,7 @@ native	6400	400	wavelet	1	0.05337	0.04010	0.4862	0.6441	0.9385	0.8005
 native	6400	400	wavelet	2	0.02036	0.01679	0.8039	0.8510	0.8369	0.5653
 native	6400	400	nlm	1	0.01132	0.01490	0.8910	0.8678	0.8593	0.6933
 native	6400	400	nlm	2	0.00981	0.01342	0.9056	0.8809	0.8418	0.6078
-native-align	ISO	12800	windows_used	6	median_shift_px	2.14	max_shift_px	64.00	min_smoothed_luma_correlation	0.150	median_log2_exposure_offset	-2.768	median_input_gradient_projection	0.136	model_luma_sigma_stops	0.1697
+native-align	ISO	12800	windows_used	6	windows_rejected	6	median_shift_px	1.93	max_shift_px	8.36	min_smoothed_luma_correlation	0.947	median_log2_exposure_offset	-2.771	median_input_gradient_projection	0.136	model_luma_sigma_stops	0.1697
 native	12800	400	input	0	0.12662	0.14013	0	0	1	1
 native	12800	400	bilateral	1	0.03773	0.04049	0.7020	0.7110	0.9716	0.6232
 native	12800	400	bilateral	2	0.01702	0.02337	0.8656	0.8332	0.9647	0.5733
@@ -49,27 +49,27 @@ native	12800	400	wavelet	1	0.05476	0.04360	0.5676	0.6888	0.9757	0.6038
 native	12800	400	wavelet	2	0.01735	0.01651	0.8630	0.8822	0.9236	0.4322
 native	12800	400	nlm	1	0.01219	0.01692	0.9037	0.8793	0.9506	0.4658
 native	12800	400	nlm	2	0.01198	0.01664	0.9054	0.8812	0.9495	0.4444
-native-ISO400	8256x6192	221 tiles	preparation_ms	1199.892
-timing	native-ISO400	bilateral	wall_median_ms	26.7782	wall_min_ms	23.4863	wall_max_ms	27.9552	gpu_median_ms	23.9867
-timing	native-ISO400	wavelet	wall_median_ms	70.5782	wall_min_ms	69.6537	wall_max_ms	73.3758	gpu_median_ms	66.5255
-timing	native-ISO400	nlm	wall_median_ms	206.9291	wall_min_ms	204.5927	wall_max_ms	212.6349	gpu_median_ms	204.9463
-native-ISO800	8256x6192	221 tiles	preparation_ms	1181.407
-timing	native-ISO800	bilateral	wall_median_ms	23.3743	wall_min_ms	22.7961	wall_max_ms	24.3303	gpu_median_ms	21.4145
-timing	native-ISO800	wavelet	wall_median_ms	69.5438	wall_min_ms	68.0570	wall_max_ms	70.8341	gpu_median_ms	65.4190
-timing	native-ISO800	nlm	wall_median_ms	205.5368	wall_min_ms	204.4931	wall_max_ms	213.3526	gpu_median_ms	203.3471
-native-ISO1600	8256x6192	221 tiles	preparation_ms	1213.626
-timing	native-ISO1600	bilateral	wall_median_ms	24.3884	wall_min_ms	23.6790	wall_max_ms	28.0543	gpu_median_ms	22.4555
-timing	native-ISO1600	wavelet	wall_median_ms	70.3391	wall_min_ms	69.8811	wall_max_ms	71.4645	gpu_median_ms	66.5655
-timing	native-ISO1600	nlm	wall_median_ms	209.0100	wall_min_ms	208.0767	wall_max_ms	212.1471	gpu_median_ms	206.1098
-native-ISO3200	8256x6192	221 tiles	preparation_ms	1193.889
-timing	native-ISO3200	bilateral	wall_median_ms	24.9372	wall_min_ms	23.6388	wall_max_ms	25.3381	gpu_median_ms	22.9172
-timing	native-ISO3200	wavelet	wall_median_ms	69.1010	wall_min_ms	68.7294	wall_max_ms	70.2744	gpu_median_ms	64.9951
-timing	native-ISO3200	nlm	wall_median_ms	208.1432	wall_min_ms	204.5908	wall_max_ms	210.3023	gpu_median_ms	205.3653
-native-ISO6400	8256x6192	221 tiles	preparation_ms	1252.745
-timing	native-ISO6400	bilateral	wall_median_ms	23.7525	wall_min_ms	23.5186	wall_max_ms	25.0220	gpu_median_ms	21.6666
-timing	native-ISO6400	wavelet	wall_median_ms	70.4209	wall_min_ms	69.1505	wall_max_ms	71.1543	gpu_median_ms	65.6078
-timing	native-ISO6400	nlm	wall_median_ms	206.6428	wall_min_ms	204.3654	wall_max_ms	212.2321	gpu_median_ms	203.6181
-native-ISO12800	8256x6192	221 tiles	preparation_ms	1217.460
-timing	native-ISO12800	bilateral	wall_median_ms	23.8012	wall_min_ms	23.3735	wall_max_ms	25.7787	gpu_median_ms	22.2109
-timing	native-ISO12800	wavelet	wall_median_ms	69.5675	wall_min_ms	68.4690	wall_max_ms	73.1556	gpu_median_ms	65.3585
-timing	native-ISO12800	nlm	wall_median_ms	212.1695	wall_min_ms	206.8705	wall_max_ms	217.7884	gpu_median_ms	209.6123
+native-ISO400	8256x6192	221 tiles	preparation_ms	1287.904
+timing	native-ISO400	bilateral	wall_median_ms	29.6719	wall_min_ms	26.8490	wall_max_ms	39.2346	gpu_median_ms	26.0196
+timing	native-ISO400	wavelet	wall_median_ms	71.0600	wall_min_ms	70.5253	wall_max_ms	75.5696	gpu_median_ms	67.0241
+timing	native-ISO400	nlm	wall_median_ms	205.8868	wall_min_ms	204.8938	wall_max_ms	207.2135	gpu_median_ms	202.9679
+native-ISO800	8256x6192	221 tiles	preparation_ms	1272.580
+timing	native-ISO800	bilateral	wall_median_ms	25.8682	wall_min_ms	23.6687	wall_max_ms	29.8356	gpu_median_ms	23.3319
+timing	native-ISO800	wavelet	wall_median_ms	83.4876	wall_min_ms	69.8507	wall_max_ms	86.9183	gpu_median_ms	78.5089
+timing	native-ISO800	nlm	wall_median_ms	206.0129	wall_min_ms	204.5330	wall_max_ms	208.5317	gpu_median_ms	203.3005
+native-ISO1600	8256x6192	221 tiles	preparation_ms	1209.170
+timing	native-ISO1600	bilateral	wall_median_ms	23.2917	wall_min_ms	23.0196	wall_max_ms	24.2176	gpu_median_ms	21.2797
+timing	native-ISO1600	wavelet	wall_median_ms	70.5582	wall_min_ms	69.0407	wall_max_ms	72.1493	gpu_median_ms	65.9214
+timing	native-ISO1600	nlm	wall_median_ms	206.4615	wall_min_ms	204.8230	wall_max_ms	210.8322	gpu_median_ms	203.2905
+native-ISO3200	8256x6192	221 tiles	preparation_ms	1189.874
+timing	native-ISO3200	bilateral	wall_median_ms	24.6210	wall_min_ms	23.3207	wall_max_ms	26.6404	gpu_median_ms	22.2995
+timing	native-ISO3200	wavelet	wall_median_ms	69.9095	wall_min_ms	69.2189	wall_max_ms	71.3210	gpu_median_ms	65.9693
+timing	native-ISO3200	nlm	wall_median_ms	206.2939	wall_min_ms	204.7249	wall_max_ms	206.8743	gpu_median_ms	203.5908
+native-ISO6400	8256x6192	221 tiles	preparation_ms	1336.481
+timing	native-ISO6400	bilateral	wall_median_ms	26.8654	wall_min_ms	23.8665	wall_max_ms	32.5113	gpu_median_ms	24.2993
+timing	native-ISO6400	wavelet	wall_median_ms	70.0625	wall_min_ms	69.2609	wall_max_ms	72.0523	gpu_median_ms	65.9578
+timing	native-ISO6400	nlm	wall_median_ms	205.9007	wall_min_ms	205.1741	wall_max_ms	213.8917	gpu_median_ms	203.2546
+native-ISO12800	8256x6192	221 tiles	preparation_ms	1246.128
+timing	native-ISO12800	bilateral	wall_median_ms	29.4015	wall_min_ms	25.4746	wall_max_ms	35.8167	gpu_median_ms	25.1005
+timing	native-ISO12800	wavelet	wall_median_ms	71.6393	wall_min_ms	70.0902	wall_max_ms	76.3119	gpu_median_ms	67.0045
+timing	native-ISO12800	nlm	wall_median_ms	205.7113	wall_min_ms	204.7818	wall_max_ms	207.0563	gpu_median_ms	203.0113

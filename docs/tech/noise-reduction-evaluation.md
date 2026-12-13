@@ -11,8 +11,8 @@ introduced here. The catalog component and library schema stay unchanged.
 
 Start the integration with the **joint bilateral** candidate, on the
 issue's criterion of quality per millisecond. On this machine its GPU
-span for a tiled 50 MP frame is about 21-24 ms. Wavelets take about
-65-67 ms and patch NLM about 203-210 ms, so NLM costs roughly nine times as
+span for a tiled 50 MP frame is about 21-26 ms. Wavelets take about
+65-67 ms and patch NLM about 203-206 ms, so NLM costs roughly nine times as
 much. On simulated ISO 3200 correlated noise, the four photographs'
 median luminance error falls 21.2% and colour error 38.3%. On a native GFX
 50R ISO ladder it removes 59%/63% of flat-area luminance/colour noise at
@@ -201,11 +201,14 @@ for the others; ISO 400 itself is compared against ISO 800. Twelve
 at V16. Each window is aligned to the reference by normalised
 cross-correlation of smoothed log luminance: integer search up to 64
 pixels, then parabolic sub-pixel refinement and bilinear resampling. The
-frames were hand-held: median shifts are 1.7-5.5 pixels. Windows that
-match below 0.9 correlation (subject or focus change) are dropped, which
-leaves 11, 11, 8, 7, 7 and 6 windows from ISO 400 to 12800. Frames from
-ISO 3200 up are 1.2-2.8 stops darker in developed values, so their noise
-sits on darker pixels.
+frames were hand-held. Windows that match below 0.9 correlation (subject
+or focus change) are dropped, which leaves 11, 11, 8, 7, 7 and 6 of 12
+windows from ISO 400 to 12800. All alignment figures below are over
+accepted windows only. Their median shifts are 1.7-4.0 pixels per frame,
+the largest is 8.4 pixels, and the lowest accepted correlation is 0.93.
+The median exposure offset is under 0.03 stops at ISO 400-800 and 0.23
+stops at 1600. Frames from ISO 3200 up are 1.15, 2.01 and 2.77 stops
+darker in developed values, so their noise sits on darker pixels.
 
 - **Flat-area noise**: 16-pixel blocks are ranked on the smoothed
   reference. The flattest quarter, excluding near-black and clipped
@@ -261,8 +264,9 @@ What this shows:
 - NLM removes the most noise. At matched removal it keeps as much or more
   detail than bilateral up to ISO 1600. From ISO 3200 it keeps 1-4 points
   less luminance detail and 4-12 points less colour detail.
-- Wavelets remove the least luminance noise at strength 1 and keep the
-  least colour detail at strength 2.
+- Wavelets remove the least luminance noise at strength 1. At strength 2
+  they keep the least colour detail at every ISO except 1600, where NLM 2
+  keeps less (0.74 vs 0.78; bilateral 2 keeps 0.84).
 - The joint bilateral recommendation holds on quality per millisecond,
   not on quality alone.
 
@@ -313,18 +317,21 @@ the same ISO-3200 filtering parameters. Preparation/upload took
 Timestamp readback is also outside the wall span.
 
 The six native ladder frames, also 8256 by 6192 and 221 tiles, use each
-frame's own ISO parameters. GPU medians range from 21.4 to 24.0 ms for
-bilateral, 65.0 to 66.6 ms for wavelets and 203.3 to 209.6 ms for NLM, with
-no trend by ISO. Native-frame preparation took 1181-1253 ms.
+frame's own ISO parameters. GPU medians range from 21.3 to 26.0 ms for
+bilateral, 65.9 to 67.0 ms for wavelets (78.5 ms in one run, at ISO 800)
+and 203.0 to 203.6 ms for NLM, with no trend by ISO. Other sessions were
+building at the same time (load average about 12), which explains the
+wavelet outlier and the bilateral spread. Native-frame preparation took
+1190-1336 ms.
 
 | ISO | Bilateral GPU | Wavelet GPU | NLM GPU |
 |---:|---:|---:|---:|
-| 400 | 23.99 ms | 66.53 ms | 204.95 ms |
-| 800 | 21.41 ms | 65.42 ms | 203.35 ms |
-| 1600 | 22.46 ms | 66.57 ms | 206.11 ms |
-| 3200 | 22.92 ms | 65.00 ms | 205.37 ms |
-| 6400 | 21.67 ms | 65.61 ms | 203.62 ms |
-| 12800 | 22.21 ms | 65.36 ms | 209.61 ms |
+| 400 | 26.02 ms | 67.02 ms | 202.97 ms |
+| 800 | 23.33 ms | 78.51 ms | 203.30 ms |
+| 1600 | 21.28 ms | 65.92 ms | 203.29 ms |
+| 3200 | 22.30 ms | 65.97 ms | 203.59 ms |
+| 6400 | 24.30 ms | 65.96 ms | 203.25 ms |
+| 12800 | 25.10 ms | 67.00 ms | 203.01 ms |
 
 Shader pipelines are compiled before measurement. Times are not
 interleaved across candidates and other sessions were compiling on the
