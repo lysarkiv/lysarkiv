@@ -5975,7 +5975,9 @@ dependencies = [
  "camera-profiles",
  "half",
  "image-domain",
+ "png",
  "pollster",
+ "raw-loader",
  "wgpu",
 ]
 
