@@ -187,6 +187,34 @@ pub fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// The control channel's `ui.theme {name?, accent?}`: both are checked
+/// before either runs, so a bad accent leaves the theme as it was.
+pub fn set(
+    commands: &crate::commands::Registry,
+    name: Option<&str>,
+    accent: Option<&str>,
+) -> Result<(), String> {
+    if let Some(name) = name
+        && Theme::from_name(name).is_none()
+    {
+        return Err(format!("`{name}` is not a theme: use graphite or warm"));
+    }
+    if let Some(accent) = accent {
+        Accent::parse(accent)?;
+    }
+    if let Some(name) = name {
+        commands
+            .execute("appearance.theme", &serde_json::json!({ "name": name }))
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some(accent) = accent {
+        commands
+            .execute("appearance.accent", &serde_json::json!({ "name": accent }))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// `#rrggbb` (either case), surrounding spaces allowed.
 fn parse_hex(text: &str) -> Option<[u8; 3]> {
     let digits = text.trim().strip_prefix('#')?;

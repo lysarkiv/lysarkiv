@@ -55,8 +55,8 @@ fn every_accent_reads_on_both_themes_and_neutral_roles_never_follow_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let ui = Harness::start(&dir.join("catalog.sqlite3"));
     let palette = ui.app.global::<Palette>();
-    let mut accents = Vec::new();
     for theme in Theme::ALL {
+        let mut accents = std::collections::HashSet::new();
         show(&ui.app, theme, Accent::Theme);
         let neutral = neutral_roles(&ui.app);
         let theme_accent = rgb(palette.get_accent());
@@ -90,7 +90,7 @@ fn every_accent_reads_on_both_themes_and_neutral_roles_never_follow_it() {
                 assert_eq!(palette.get_selected(), palette.get_accent());
             }
             if accent != Accent::Theme {
-                accents.push(colour);
+                accents.insert(colour);
             }
         }
         // The theme's own is its swatch, blue or amber.
@@ -101,9 +101,8 @@ fn every_accent_reads_on_both_themes_and_neutral_roles_never_follow_it() {
         };
         show(&ui.app, theme, own);
         assert_eq!(rgb(palette.get_accent()), theme_accent);
+        assert_eq!(accents.len(), 6, "{theme:?}: six distinct swatches");
     }
-    accents.dedup();
-    assert_eq!(accents.len(), 12, "six distinct swatches in each theme");
 
     // The custom floor: the darkest grey it accepts reads on both themes'
     // lightest surface, with the custom dark text on it; one step darker
@@ -170,10 +169,7 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
         .commands
         .execute("app.settings", &json!({}))
         .unwrap();
-    // The harness opens second windows at 720×640; Settings' own minimum
-    // is 720×720, which the swatch row and custom field need.
-    preferences::with_window(|window| window.window().set_size(PhysicalSize::new(720, 720)))
-        .unwrap();
+    size_settings();
     assert_eq!(preferences::inspect()["accent"], "theme");
     let settings_accent =
         || preferences::with_window(|window| rgb(window.global::<Palette>().get_accent())).unwrap();
@@ -243,9 +239,30 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
         );
         window.window().take_snapshot().expect("render Settings");
         assert!(widgets::find(window, "settings.accent.custom").is_ok());
+        // `Field` has only a preferred height: without its minimum the
+        // custom field collapsed to nothing when Settings ran out of room,
+        // as it does below its minimum size.
+        window.window().set_size(PhysicalSize::new(720, 640));
+        window.window().take_snapshot().expect("render Settings");
+        let (_, _, _, height) = widgets::find(window, "settings.accent.custom-field")
+            .expect("the custom field")
+            .rect();
+        let minimum = window.global::<Metrics>().get_text_field_height();
+        assert!(height >= minimum, "custom field {height} < {minimum}");
+        window.window().set_size(PhysicalSize::new(720, 720));
     })
     .unwrap();
     snapshot_settings("accent-custom");
+
+    // `ui.theme` checks both before running either: a bad accent leaves
+    // the theme, the accent and the saved file as they were.
+    let before = saved();
+    for (name, bad) in [(Some("graphite"), "#202020"), (Some("nope"), "lime")] {
+        assert!(appearance::set(&ui.editor.commands, name, Some(bad)).is_err());
+        assert_eq!(appearance::Theme::of(&ui.app), Theme::Warm);
+        assert_eq!(accent(&ui), [0xff, 0xc0, 0xa0]);
+        assert_eq!(saved(), before);
+    }
 
     ui.editor
         .commands

@@ -359,6 +359,7 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
     commands
         .execute("app.settings", &json!({}))
         .expect("settings");
+    size_settings();
     let preview = |info: u8| -> String {
         preferences::with_window(|window| {
             window.window().take_snapshot().expect("render Settings");

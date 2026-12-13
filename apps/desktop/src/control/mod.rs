@@ -541,18 +541,7 @@ impl Host {
                 "handled": crate::preferences::native_menu::shortcut()?,
             }))),
             "ui.theme" => {
-                if let Some(name) = text("name") {
-                    self.editor
-                        .commands
-                        .execute("appearance.theme", &json!({ "name": name }))
-                        .map_err(|error| error.to_string())?;
-                }
-                if let Some(accent) = text("accent") {
-                    self.editor
-                        .commands
-                        .execute("appearance.accent", &json!({ "name": accent }))
-                        .map_err(|error| error.to_string())?;
-                }
+                crate::appearance::set(&self.editor.commands, text("name"), text("accent"))?;
                 Ok(Answer::Now(self.appearance(app)))
             }
             "ui.settle" => Ok(Answer::Later(JobKind::Settle {
