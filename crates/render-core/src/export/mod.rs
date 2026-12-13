@@ -193,7 +193,7 @@ fn export_metadata(
     keywords: Option<&ExportKeywords>,
     options: &ExportOptions,
 ) -> (Vec<u8>, Descriptive) {
-    let capture = RawDecoder
+    let mut capture = RawDecoder
         .inspect(source, InspectOptions::default())
         .map(|inspection| inspection.capture)
         .unwrap_or_else(|_| raw_loader::CaptureMetadata {
@@ -201,13 +201,12 @@ fn export_metadata(
             model: rendered.model.clone(),
             ..Default::default()
         });
-    let descriptive = descriptive.cloned().unwrap_or_else(|| {
-        let mut details = (*capture.details).clone();
-        details.sidecar = raw_loader::read_xmp_sidecar(source);
-        details.descriptive()
-    });
+    capture.details.sidecar = raw_loader::read_xmp_sidecar(source);
+    let descriptive = descriptive
+        .cloned()
+        .unwrap_or_else(|| capture.details.descriptive());
     let descriptive = with_keywords(descriptive, keywords, options.keywords);
-    let gps = capture.details.capture.gps.filter(|_| !options.strip_gps);
+    let gps = capture.details.gps().filter(|_| !options.strip_gps);
     let exif = exif_block(
         &capture,
         ExifExtras {

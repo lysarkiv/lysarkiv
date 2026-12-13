@@ -914,6 +914,11 @@ impl Library {
                     .query_row([result.id.as_str()], |row| row.get(0))
                     .optional()?;
                 let file = details.as_deref().map(PhotoDetails::descriptive);
+                if previous.is_none()
+                    && let Some(file) = &file
+                {
+                    crate::sidecars::adopt_culling(&transaction, &result.id, file)?;
+                }
                 adopt_file_keywords(
                     &transaction,
                     &result.id,
@@ -930,6 +935,13 @@ impl Library {
                     *extractor_version,
                     metadata,
                     details.as_deref(),
+                )?;
+                crate::sidecars::record_stamps(
+                    &transaction,
+                    &result.id,
+                    details
+                        .as_deref()
+                        .map_or(&[], |details| details.sidecar_stamps.as_slice()),
                 )?;
                 record_thumbnail(&transaction, &result.id, thumbnail.as_ref(), now)?;
                 indexed += 1;

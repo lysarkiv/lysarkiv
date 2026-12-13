@@ -22,6 +22,7 @@ their menus and keys, as JSON.
   - <a name="deleting-rejected-photos"></a>[Deleting rejected photos](guide/culling.md#deleting-rejected-photos)
 - <a name="loupe"></a>[Loupe](guide/loupe.md#loupe)
 - <a name="info-panel"></a>[Info panel](guide/info-panel.md#info-panel)
+  - [Keeping file metadata fresh](guide/file-metadata.md)
   - <a name="info-overlay"></a>[Info overlay](guide/info-panel.md#info-overlay)
   - <a name="editing-metadata"></a>[Editing metadata](guide/info-panel.md#editing-metadata)
 - <a name="importing-a-lightroom-catalog"></a>[Importing a Lightroom catalog](guide/lightroom.md#importing-a-lightroom-catalog)

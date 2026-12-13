@@ -1297,7 +1297,13 @@ impl LibraryController {
             let _ = feed.send(batch.to_vec());
         }
         drop(feed);
-        let handle = index.import(import, &source, receiver, Some(choice));
+        let handle = index.import_with_metadata(
+            import,
+            &source,
+            receiver,
+            Some(choice),
+            self.importing.settings.adopt_file_culling,
+        );
         eprintln!(
             "library: importing {} photos from {} (add)",
             paths.len(),
@@ -1413,7 +1419,13 @@ impl LibraryController {
             .begin_import(PhotoImportMode::Copy, &source, Some(&destination))
             .map_err(|error| format!("could not start the import: {error}"))?;
         let (feed, receiver) = mpsc::channel();
-        let handle = index.import(import, &destination, receiver, None);
+        let handle = index.import_with_metadata(
+            import,
+            &destination,
+            receiver,
+            None,
+            self.importing.settings.adopt_file_culling,
+        );
         let cancel = Arc::new(AtomicBool::new(false));
         let bytes = Arc::new(AtomicU64::new(0));
         let total = jobs.len();
@@ -1891,6 +1903,7 @@ impl LibraryController {
                 .into(),
         );
         state.set_eject(sheet.eject);
+        state.set_adopt_file_culling(self.importing.settings.adopt_file_culling);
         state.set_progress(
             if sheet.listing {
                 format!(
@@ -1999,6 +2012,7 @@ impl LibraryController {
                 "mode_chosen": sheet.mode_chosen,
                 "card": sheet.card().map(|card| card.name.clone()),
                 "eject": sheet.eject,
+                "adopt_file_culling": self.importing.settings.adopt_file_culling,
                 "copy": {
                     "destination": self.importing.settings.destination.display().to_string(),
                     "organise": self.importing.settings.organise.as_str(),

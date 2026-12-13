@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use photo_metadata::{
     CameraDetails, CaptureDetails, Descriptive, ExposureDetails, GpsPosition, LensSpecification,
-    PhotoDetails, Sidecar,
+    PhotoDetails, Sidecar, SidecarStamp,
 };
 
 use tiff::{Ifd, Tiff};
@@ -102,6 +102,7 @@ pub fn read_metadata(file: &[u8]) -> PhotoDetails {
         return PhotoDetails::default();
     };
     let mut exif = read_exif(tiff);
+    exif.details.embedded_gps = exif.xmp.and_then(xmp::gps);
     let xmp = exif.xmp.and_then(xmp::read);
     let iptc = exif.iptc.map(iptc::read);
     exif.details.embedded = merge(xmp, iptc, exif.descriptive);
@@ -116,7 +117,9 @@ pub fn read_jpeg_metadata(jpeg: &[u8]) -> PhotoDetails {
         .and_then(Tiff::parse)
         .map(read_exif)
         .unwrap_or_default();
-    let xmp = segments.xmp.or(exif.xmp).and_then(xmp::read);
+    let packet = segments.xmp.or(exif.xmp);
+    exif.details.embedded_gps = packet.and_then(xmp::gps);
+    let xmp = packet.and_then(xmp::read);
     let iptc = segments
         .photoshop
         .and_then(iptc::from_resources)
@@ -148,12 +151,42 @@ pub fn read_xmp_sidecar(photo: &Path) -> Option<Sidecar> {
         if !metadata.is_file() || metadata.len() > limits::MAX_XMP as u64 {
             return None;
         }
-        let bytes = std::fs::read(&path).ok()?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .ok()?
+            .take(limits::MAX_XMP as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
         Some(Sidecar {
             file_name: path.file_name()?.to_string_lossy().into_owned(),
             descriptive: xmp::read(&bytes)?,
+            gps: xmp::gps(&bytes),
         })
     })
+}
+
+/// Stats all candidates, so creation, removal and priority changes are noticed.
+pub fn xmp_sidecar_stamps(photo: &Path) -> Vec<SidecarStamp> {
+    sidecar_candidates(photo)
+        .into_iter()
+        .filter_map(|path| {
+            let metadata = std::fs::metadata(&path).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let modified = metadata
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            Some(SidecarStamp {
+                file_name: path.file_name()?.to_string_lossy().into_owned(),
+                byte_size: metadata.len(),
+                modified_ns: i64::try_from(modified.as_nanos()).ok()?,
+            })
+        })
+        .collect()
 }
 
 fn sidecar_candidates(photo: &Path) -> Vec<PathBuf> {

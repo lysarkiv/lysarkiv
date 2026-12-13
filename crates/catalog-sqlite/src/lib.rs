@@ -59,6 +59,7 @@ mod lightroom_tree;
 mod previews;
 mod relink;
 mod schema;
+mod sidecars;
 mod smart;
 mod volumes;
 

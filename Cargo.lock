@@ -2973,6 +2973,7 @@ dependencies = [
  "develop-settings",
  "image",
  "libc",
+ "photo-metadata",
  "raw-loader",
  "render-core",
  "rusqlite",

@@ -189,9 +189,9 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
             })
         });
     capture.row("Captured", time);
-    if let Some(gps) = recorded.and_then(|capture| capture.gps.as_ref()) {
+    if let Some(gps) = details.and_then(PhotoDetails::gps) {
         capture
-            .row("Position", Some(labels::gps_position(gps)))
+            .row("Position", Some(labels::gps_position(&gps)))
             .row("Altitude", gps.altitude_m.map(labels::altitude));
     }
     if let Some(metadata) = metadata {
@@ -315,6 +315,19 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
                     .sidecar
                     .as_ref()
                     .map_or_else(|| "None".to_owned(), |sidecar| sidecar.file_name.clone()),
+            ),
+        );
+        file.row(
+            "Sidecar state",
+            Some(
+                if details.sidecar.is_some() {
+                    "Read (catalog edits take priority)"
+                } else if details.sidecar_stamps.is_empty() {
+                    "Absent"
+                } else {
+                    "Unreadable, malformed or oversized (ignored)"
+                }
+                .to_owned(),
             ),
         );
     }
@@ -604,6 +617,7 @@ pub(crate) mod tests {
                     rating: Some(4),
                     ..Descriptive::default()
                 },
+                ..Sidecar::default()
             }),
             ..PhotoDetails::default()
         };

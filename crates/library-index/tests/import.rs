@@ -18,6 +18,67 @@ const FIXTURES: [&str; 3] = [
     "pentax-k10d-iso100.pef",
 ];
 
+#[test]
+fn import_adopts_sidecar_culling_only_when_enabled() {
+    for adopt in [false, true] {
+        let workspace = Workspace::new(if adopt {
+            "adopt-culling"
+        } else {
+            "ignore-culling"
+        });
+        let source = workspace.card().join("DCIM/100CANON").join(FIXTURES[0]);
+        fs::write(
+            source.with_extension("xmp"),
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                xmp:Rating="4" xmp:Label="Green"/></rdf:RDF>"#,
+        )
+        .unwrap();
+        let mut library = Library::open(&workspace.catalog()).unwrap();
+        let import = library
+            .begin_import(PhotoImportMode::Add, &workspace.card(), None)
+            .unwrap();
+        let service = IndexService::new(workspace.config());
+        let (feed, fed) = mpsc::channel();
+        let _handle = service.import_with_metadata(import, &workspace.card(), fed, None, adopt);
+        feed.send(vec![source]).unwrap();
+        drop(feed);
+        loop {
+            if let IndexEvent::Import {
+                change: SyncChange::Finished { outcome, .. },
+                ..
+            } = service.next_event(Duration::from_secs(120)).unwrap()
+            {
+                assert_eq!(outcome, ScanOutcome::Completed);
+                break;
+            }
+        }
+        let photos = library
+            .import_photos(import, &PhotoFilter::default())
+            .unwrap();
+        assert_eq!(photos.len(), 1);
+        assert_eq!(photos[0].culling.rating, if adopt { 4 } else { 0 });
+        assert_eq!(
+            photos[0].culling.color_label,
+            if adopt {
+                catalog_sqlite::ColorLabel::Green
+            } else {
+                catalog_sqlite::ColorLabel::None
+            }
+        );
+        assert_eq!(
+            library
+                .photo_details(&photos[0].id)
+                .unwrap()
+                .unwrap()
+                .descriptive()
+                .rating,
+            Some(4),
+            "the import choice does not discard file metadata"
+        );
+    }
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {

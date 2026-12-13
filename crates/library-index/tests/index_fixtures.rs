@@ -26,6 +26,102 @@ const FIXTURES: [&str; 3] = [
     "pentax-k10d-iso100.pef",
 ];
 
+#[test]
+fn sidecar_changes_refresh_metadata_without_rebuilding_derivatives_or_culling() {
+    let workspace = Workspace::new("sidecar-refresh");
+    workspace.populate();
+    let root = workspace.root();
+    let path = root.join(FIXTURES[0]);
+    let sidecar = path.with_extension("xmp");
+    let mut service = IndexService::new(workspace.config());
+    let first = run_scan(&mut service, &root);
+    let original = by_name(&first, FIXTURES[0]).clone();
+    let mut library = Library::open(&workspace.config().catalog_path).expect("catalog");
+    let packet = |title: &str| {
+        format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"
+        xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+        xmlns:exif="http://ns.adobe.com/exif/1.0/"
+        dc:title="{title}" xmp:Rating="5" xmp:Label="Red"
+        exif:GPSLatitude="55,30N" exif:GPSLongitude="12,30E">
+        <dc:subject><rdf:Bag><rdf:li>{title}</rdf:li></rdf:Bag></dc:subject>
+        </rdf:Description></rdf:RDF>"#
+        )
+    };
+    fs::write(&sidecar, packet("new sidecar")).unwrap();
+    let second = run_scan(&mut service, &root);
+    assert_eq!(second.progress.queued, 0, "sidecars never queue image work");
+    let updated = by_name(&second, FIXTURES[0]);
+    assert_eq!(updated.thumbnail, original.thumbnail);
+    assert_eq!(updated.culling, original.culling, "never adopt on rescan");
+    assert_eq!(updated.fingerprint, original.fingerprint);
+    let details = library.photo_details(&original.id).unwrap().unwrap();
+    assert_eq!(details.descriptive().title.as_deref(), Some("new sidecar"));
+    assert_eq!(details.gps().unwrap().latitude, 55.5);
+    assert_eq!(
+        library
+            .all_photos(&PhotoFilter {
+                text: "new sidecar".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(updated.keywords.assigned.len(), 1);
+    let before_size = fs::metadata(&sidecar).unwrap().len();
+    fs::write(&sidecar, packet("new outside")).unwrap();
+    assert_eq!(fs::metadata(&sidecar).unwrap().len(), before_size);
+    fs::File::options()
+        .write(true)
+        .open(&sidecar)
+        .unwrap()
+        .set_times(
+            fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(2_000_000_000)),
+        )
+        .unwrap();
+    run_scan(&mut service, &root);
+    assert_eq!(
+        library
+            .photo_details(&original.id)
+            .unwrap()
+            .unwrap()
+            .descriptive()
+            .title
+            .as_deref(),
+        Some("new outside"),
+        "mtime detects changes even when size is identical"
+    );
+    let mut edits = photo_metadata::DescriptiveEdits::default();
+    edits.set_text(photo_metadata::EditField::Title, "catalog wins");
+    library
+        .set_descriptive_edits(&[(original.id.clone(), edits)])
+        .unwrap();
+    fs::write(&sidecar, packet("changed outside")).unwrap();
+    let third = run_scan(&mut service, &root);
+    assert_eq!(
+        by_name(&third, FIXTURES[0])
+            .effective_descriptive()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("catalog wins")
+    );
+    fs::write(&sidecar, b"malformed").unwrap();
+    run_scan(&mut service, &root);
+    let invalid = library.photo_details(&original.id).unwrap().unwrap();
+    assert!(invalid.sidecar.is_none());
+    assert!(!invalid.sidecar_stamps.is_empty());
+    fs::remove_file(sidecar).unwrap();
+    run_scan(&mut service, &root);
+    let absent = library.photo_details(&original.id).unwrap().unwrap();
+    assert!(absent.sidecar.is_none());
+    assert!(library.sidecar_stamps(&original.id).unwrap().is_empty());
+    assert_eq!(absent.gps(), absent.capture.gps);
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -588,10 +684,9 @@ fn a_re_read_that_turns_a_photo_discards_its_offline_preview() {
     assert!(store.preview_path(&keys[1]).is_file(), "file kept");
 }
 
-/// A bump that changed only CRW metadata (#281) reads only CRWs again, not
-/// the rest of the library.
+/// The shared metadata bump (#191) refreshes every format, once.
 #[test]
-fn a_crw_only_extractor_bump_reads_only_crws_again() {
+fn a_shared_metadata_extractor_bump_refreshes_every_format_once() {
     const CRW: &str = "canon-eos-10d.crw";
     let workspace = Workspace::new("crw-refresh");
     let root = workspace.root();
@@ -613,15 +708,19 @@ fn a_crw_only_extractor_bump_reads_only_crws_again() {
 
     rusqlite::Connection::open(&catalog)
         .expect("raw")
-        .execute_batch("UPDATE photo_metadata SET extractor_version = 4")
+        .execute_batch("UPDATE photo_metadata SET extractor_version = 5")
         .expect("older extractor");
     let back = run_scan(&mut service, &root);
     assert_eq!(back.outcome, ScanOutcome::Completed, "{:?}", back.message);
-    assert_eq!(back.progress.queued, 1, "only the CRW");
+    assert_eq!(
+        back.progress.queued, 3,
+        "all formats gain XMP GPS and stamps"
+    );
     assert_eq!(
         by_name(&back, CRW).metadata.as_ref().unwrap().iso,
         Some(200)
     );
+    assert_eq!(run_scan(&mut service, &root).progress.queued, 0);
 }
 
 /// A file the decoder refuses keeps its embedded preview as its thumbnail

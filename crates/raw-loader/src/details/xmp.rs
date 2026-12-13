@@ -4,7 +4,7 @@
 //! (`rdf:Bag`, `rdf:Seq`) and language alternatives (`rdf:Alt`, preferring
 //! `x-default`). Malformed or oversized packets read as `None`.
 
-use photo_metadata::Descriptive;
+use photo_metadata::{Descriptive, GpsPosition};
 
 use super::limits::{MAX_DEPTH, MAX_ELEMENTS, MAX_LIST, MAX_XMP};
 
@@ -15,6 +15,76 @@ const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
 const LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 const XMP_BASIC: &str = "http://ns.adobe.com/xap/1.0/";
+const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+
+pub(crate) fn gps(packet: &[u8]) -> Option<GpsPosition> {
+    let properties = properties(packet)?;
+    let text = |name| {
+        properties.iter().find_map(|property| {
+            if property.namespace == EXIF
+                && property.name == name
+                && let XmpValue::Text(text) = &property.value
+            {
+                return Some(text.as_str());
+            }
+            None
+        })
+    };
+    let altitude_m = text("GPSAltitude")
+        .and_then(rational)
+        .filter(|altitude| *altitude >= 0.0)
+        .and_then(
+            |altitude| match text("GPSAltitudeRef").unwrap_or("0").trim() {
+                "0" => Some(altitude),
+                "1" => Some(-altitude),
+                _ => None,
+            },
+        );
+    Some(GpsPosition {
+        latitude: coordinate(text("GPSLatitude")?, true)?,
+        longitude: coordinate(text("GPSLongitude")?, false)?,
+        altitude_m,
+    })
+}
+
+fn rational(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let number = match value.split_once('/') {
+        Some((a, b)) => a.parse::<f64>().ok()? / b.parse::<f64>().ok()?,
+        None => value.parse().ok()?,
+    };
+    number.is_finite().then_some(number)
+}
+
+fn coordinate(value: &str, latitude: bool) -> Option<f64> {
+    let value = value.trim();
+    let (number, direction) = value.split_at_checked(value.len().checked_sub(1)?)?;
+    let sign = match (latitude, direction) {
+        (true, "N") | (false, "E") => 1.0,
+        (true, "S") | (false, "W") => -1.0,
+        _ => return None,
+    };
+    let mut parts = number.split(',');
+    let degrees = parts.next()?.parse::<f64>().ok()?;
+    let minutes = parts.next()?.parse::<f64>().ok()?;
+    let seconds = parts
+        .next()
+        .map(str::parse::<f64>)
+        .transpose()
+        .ok()?
+        .unwrap_or(0.0);
+    if parts.next().is_some()
+        || !degrees.is_finite()
+        || degrees.fract() != 0.0
+        || degrees < 0.0
+        || !(0.0..60.0).contains(&minutes)
+        || !(0.0..60.0).contains(&seconds)
+    {
+        return None;
+    }
+    let position = degrees + minutes / 60.0 + seconds / 3600.0;
+    (position <= if latitude { 90.0 } else { 180.0 }).then_some(sign * position)
+}
 
 /// The descriptive fields of an XMP packet.
 pub(crate) fn read(packet: &[u8]) -> Option<Descriptive> {
@@ -484,7 +554,7 @@ impl Properties {
             rating: self
                 .text(XMP_BASIC, "Rating")
                 .and_then(|rating| rating.parse::<f64>().ok())
-                .filter(|rating| (-1.0..=5.0).contains(rating))
+                .filter(|rating| (-1.0..=5.0).contains(rating) && rating.fract() == 0.0)
                 .map(|rating| rating.round() as i32),
             label: self.text(XMP_BASIC, "Label"),
             ..Descriptive::default()
@@ -502,6 +572,44 @@ impl Properties {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn gps_uses_namespace_coordinates_and_bounded_numbers() {
+        let packet = |latitude: &str, longitude: &str, altitude: &str| {
+            format!(
+                r#"<rdf:RDF xmlns:rdf="{RDF}"><rdf:Description xmlns:e="{EXIF}"
+                e:GPSLatitude="{latitude}" e:GPSLongitude="{longitude}"
+                e:GPSAltitude="{altitude}" e:GPSAltitudeRef="1"/></rdf:RDF>"#
+            )
+        };
+        let position = gps(packet("55,40.5N", "12,30,30W", "7/2").as_bytes()).unwrap();
+        assert_eq!(position.latitude, 55.675);
+        assert!((position.longitude + 12.508333333333333).abs() < 1e-10);
+        assert_eq!(position.altitude_m, Some(-3.5));
+        for (lat, lon) in [
+            ("91,0N", "12,0E"),
+            ("90,0.1N", "12,0E"),
+            ("55,60N", "12,0E"),
+            ("NaN,0N", "12,0E"),
+            ("-1,0N", "12,0E"),
+            ("55,0E", "12,0N"),
+            ("55,0N", "181,0E"),
+            ("55,0N", "12,0,60E"),
+            ("55,0N", "12,0,0,0E"),
+            ("55,0N", "12,NaNE"),
+            ("55,0N", "x"),
+            ("55,0N", "12,0\u{e6}"),
+        ] {
+            assert_eq!(gps(packet(lat, lon, "0").as_bytes()), None, "{lat}, {lon}");
+        }
+        assert_eq!(
+            gps(packet("0,0S", "180,0W", "1/0").as_bytes())
+                .unwrap()
+                .altitude_m,
+            None
+        );
+        assert!(gps(b"<!DOCTYPE x><x/>").is_none());
+    }
 
     pub(crate) const PACKET: &str = r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -626,6 +734,8 @@ pub(crate) mod tests {
         assert_eq!(read(&huge), None);
         let bad_rating = PACKET.replace("xmp:Rating=\"3\"", "xmp:Rating=\"99\"");
         assert_eq!(read(bad_rating.as_bytes()).expect("packet").rating, None);
+        let fractional = PACKET.replace("xmp:Rating=\"3\"", "xmp:Rating=\"0.6\"");
+        assert_eq!(read(fractional.as_bytes()).expect("packet").rating, None);
     }
 
     #[test]

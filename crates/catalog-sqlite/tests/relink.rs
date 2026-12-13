@@ -260,7 +260,7 @@ fn library_v11_adds_move_candidates() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 15);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 16);
     assert!(library.move_proposals().expect("proposals").is_empty());
 }
 
@@ -831,7 +831,9 @@ fn a_library_v13_catalog_migrates_through_v14_to_v15() {
     drop(library);
     let raw = Connection::open(workspace.catalog()).expect("raw");
     raw.execute_batch(
-        "DROP INDEX lightroom_develop_import;
+        "DROP TABLE photo_sidecars;
+         ALTER TABLE photos DROP COLUMN import_file_culling;
+         DROP INDEX lightroom_develop_import;
          DROP TABLE lightroom_develop;
          ALTER TABLE import_excluded DROP COLUMN origin;
          UPDATE catalog_components SET version = 13 WHERE component = 'library';",
