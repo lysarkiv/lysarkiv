@@ -93,6 +93,7 @@ mod session_checks;
 mod settings_sync_checks;
 mod sidebar_checks;
 mod sliders_sections_checks;
+mod smart_folder_checks;
 mod snapshot_checks;
 mod spot_checks;
 mod status_chip_checks;

@@ -112,6 +112,21 @@ fn smart_collections(client: &mut Client, folder: &Path) -> Result<(), Box<dyn E
         shot["inspect"]["library"]["smart_editor"]["count_ms"]
     );
     client.check_labelled("the smart collection editor")?;
+    client.call("ui.click", json!({ "id": "smart.rule.0.value" }))?;
+    let picker = client.screenshot("02-smart-folder-picker")?;
+    let value = picker["inspect"]["library"]["smart_editor"]["rows"][0]["value"]
+        .as_str()
+        .ok_or("no selected folder")?;
+    let place: Value = serde_json::from_str(value)?;
+    check(
+        place["volume"].is_i64() && place["path"].is_string(),
+        "the folder picker keeps a volume-relative value, not an absolute path",
+    )?;
+    client.call(
+        "ui.click",
+        json!({ "id": format!("smart.rule.0.value.{value}") }),
+    )?;
+    client.check_labelled("the folder picker")?;
     client.call("ui.click", json!({ "id": "smart.dialog.cancel" }))?;
     check(
         inspect(client)?["smart_editor"].is_null(),

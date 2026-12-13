@@ -13,8 +13,9 @@
 //!
 //! The editor (`ui/smart.slint`) shows one row per rule, with groups one
 //! level deep. What is typed stays text here ([`DraftRule`]) until it is
-//! counted or saved, when it becomes a rule: a keyword's path, a
-//! collection's name and a folder's path are looked up then.
+//! counted or saved, when it becomes a rule: keyword paths and
+//! collection names are looked up then. Folder choices keep their volume
+//! and relative path even while that volume is offline.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -416,6 +417,7 @@ fn choices(field: RuleField, op: RuleOp, controller: &LibraryController) -> Vec<
         ]),
         RuleField::Reviewed => fixed(&[("true", "Yes"), ("false", "No")]),
         RuleField::Develop => fixed(&[("true", "Edited"), ("false", "Not edited")]),
+        RuleField::Folder => controller.smart_folder_choices(),
         RuleField::Volume => controller
             .folders
             .tree
@@ -452,7 +454,6 @@ fn placeholder(field: RuleField, op: RuleOp) -> &'static str {
         (RuleField::Keyword, _) => "a word",
         (RuleField::Label, _) => "red, blue",
         (RuleField::Collection, _) => "a collection's name",
-        (RuleField::Folder, _) => "/Volumes/Photos/2024",
         (RuleField::Format, _) => "raw, jpg, heic, tif…",
         (RuleField::Iso, _) => "800",
         (RuleField::FocalLength, _) => "35",
@@ -669,6 +670,35 @@ impl LibraryController {
 
     // The editor.
 
+    fn smart_folder_choices(&self) -> Vec<(String, String)> {
+        let tree = &self.folders.tree;
+        let mut choices = Vec::new();
+        for volume in &tree.volumes {
+            let mut nodes: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter(|node| node.volume == volume.volume.id)
+                .collect();
+            nodes.sort_by(|a, b| catalog_sqlite::compare_names(&a.relative, &b.relative));
+            for node in nodes {
+                let value = json!({ "volume": node.volume.value(), "path": node.relative });
+                choices.push((
+                    value.to_string(),
+                    format!(
+                        "{} › {}",
+                        volume.volume.display_name(),
+                        if node.relative.is_empty() {
+                            "/"
+                        } else {
+                            &node.relative
+                        }
+                    ),
+                ));
+            }
+        }
+        choices
+    }
+
     /// New Smart Collection… inside `parent`, starting from `rules` (or one
     /// rule, rated at least ★).
     pub fn open_smart_editor(
@@ -855,12 +885,28 @@ impl LibraryController {
             .map(|op| item(op.as_str(), op.label_for(rule.field)))
             .collect();
         let values = choices(rule.field, rule.op, self);
-        let choice = !values.is_empty();
+        let choice = rule.field == RuleField::Folder || !values.is_empty();
         let value_label = values
             .iter()
             .find(|(id, _)| *id == rule.value)
             .map(|(_, label)| label.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if rule.field == RuleField::Folder {
+                    if rule.value.is_empty() {
+                        "No catalogued folders".to_owned()
+                    } else {
+                        let value = serde_json::from_str::<Value>(&rule.value).ok();
+                        let path = value
+                            .as_ref()
+                            .and_then(|value| value.get("path"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(&rule.value);
+                        format!("Unavailable folder: {path}")
+                    }
+                } else {
+                    String::new()
+                }
+            });
         let timed = matches!(rule.op, RuleOp::InLast | RuleOp::NotInLast);
         SmartRuleRow {
             kind: "rule".into(),
@@ -1030,10 +1076,14 @@ impl LibraryController {
                     Value::from(self.collection_named(text).map_err(Some)?.value())
                 }
                 RuleField::Folder => {
-                    let (volume, relative) = self
-                        .rule_folder(text)
-                        .ok_or_else(|| Some(format!("{text} is not a catalogued folder")))?;
-                    json!({ "volume": volume.value(), "path": relative })
+                    if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(text) {
+                        value
+                    } else {
+                        let (volume, relative) = self
+                            .rule_folder(text)
+                            .ok_or_else(|| Some(format!("{text} is not a catalogued folder")))?;
+                        json!({ "volume": volume.value(), "path": relative })
+                    }
                 }
                 RuleField::CaptureDate if matches!(op, RuleOp::InLast | RuleOp::NotInLast) => text
                     .parse::<i64>()
@@ -1096,27 +1146,7 @@ impl LibraryController {
                     String::new()
                 }
             }
-            RuleField::Folder => {
-                let volume = VolumeId::from_catalog(
-                    rule.value
-                        .get("volume")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0),
-                );
-                let relative = rule
-                    .value
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let place = if relative.is_empty() {
-                    super::Place::Volume(volume)
-                } else {
-                    super::Place::Folder(volume, relative.clone())
-                };
-                self.place_path(&place)
-                    .map_or(relative, |path| path.display().to_string())
-            }
+            RuleField::Folder => rule.value.to_string(),
             RuleField::Label if rule.op == RuleOp::AnyOf => match &rule.value {
                 Value::Array(labels) => labels
                     .iter()
@@ -1288,11 +1318,21 @@ impl LibraryController {
             .as_mut()
             .and_then(|editor| editor.rule_mut(index))
             .map(|rule| (rule.field, rule.op));
-        let rebuild = choice.is_some_and(|(field, op)| !choices(field, op, self).is_empty());
+        let rebuild = choice.is_some_and(|(field, op)| {
+            field == RuleField::Folder || !choices(field, op, self).is_empty()
+        });
+        let value = if choice.is_some_and(|(field, _)| field == RuleField::Folder)
+            && Path::new(value).is_absolute()
+            && let Some((volume, relative)) = self.rule_folder(value)
+        {
+            json!({ "volume": volume.value(), "path": relative }).to_string()
+        } else {
+            value.to_owned()
+        };
         self.edit_smart(
             |editor| {
                 if let Some(rule) = editor.rule_mut(index) {
-                    rule.value = value.to_owned();
+                    rule.value = value;
                 }
             },
             rebuild,

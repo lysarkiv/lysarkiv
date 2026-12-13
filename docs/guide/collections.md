@@ -52,6 +52,10 @@ rate, flag, keyword or add photos.
   rule after the row and **−** removes it; **Add Rule** adds one at the
   end. **Add Group** adds a group of rules with its own all/any, one level
   deep, for "five stars and (Rome or Copenhagen)".
+- **Folder** offers the folders already in the catalog as **volume › path**,
+  including offline folders. Choose one instead of typing a disk path.
+  The rule includes its subfolders and keeps working when the volume is
+  remounted or reconnected at a different path.
 - As you change the rules, the editor counts what they match ("88 photos
   match"). Counting happens in the background, so typing never waits. A
   rule that cannot be read yet (an unknown keyword, a date that is not a
@@ -77,7 +81,7 @@ rate, flag, keyword or add photos.
 | Keyword | has none, has any | — |
 | Keyword | name contains, names contain all of, no name contains, name starts with | words, matched in the keyword's name, the names above it and its synonyms |
 | Collection | is in, is not in | its name, or `Set ▸ Name` when names repeat |
-| Folder | is in, is not in (including its subfolders) | the folder's path, `/Volumes/Photos/2024` |
+| Folder | is in, is not in (including its subfolders) | a catalogued folder, from the volume › path list |
 | Volume | is on, is not on | a volume, from the list |
 | Availability | is, is not | online, offline, missing |
 | Capture date | is in the last, is not in the last | a number of days, weeks, months or years |

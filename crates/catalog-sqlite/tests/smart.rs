@@ -431,6 +431,82 @@ fn place_and_link_rules() {
 }
 
 #[test]
+fn folder_choices_include_empty_roots_and_intermediate_folders_after_remount() {
+    let workspace = Workspace::new("folder-choices");
+    let (mut library, _) = catalog(&workspace);
+    let root = library.open_root(&workspace.0.join("photos")).unwrap();
+    let scan = library.begin_scan(root.id).unwrap();
+    let files: Vec<_> = ["trips/rome/g.raf", "trips-old/h.raf"]
+        .into_iter()
+        .map(|name| SourceFile {
+            path: workspace.0.join("photos").join(name),
+            identity: FileIdentity {
+                byte_size: 3,
+                modified_ns: 0,
+                change_token: name.into(),
+            },
+        })
+        .collect();
+    library.register(scan, &files).unwrap();
+    let (_, relative) = library
+        .locate(&workspace.0.join("photos/trips"))
+        .unwrap()
+        .unwrap();
+    let folders = one(
+        "folder",
+        "in",
+        json!({ "volume": root.volume.value(), "path": relative }),
+    );
+    library
+        .check_rules(&folders, None)
+        .expect("intermediate folder");
+    assert_eq!(matched(&library, &folders), ["g.raf"]);
+    assert_eq!(
+        matched(
+            &library,
+            &one(
+                "folder",
+                "not_in",
+                json!({ "volume": root.volume.value(), "path": relative })
+            )
+        )
+        .len(),
+        7,
+        "a common prefix is not a child"
+    );
+    let empty = library.open_root(&workspace.0.join("empty")).unwrap();
+    let (_, empty_path) = library.locate(&empty.path).unwrap().unwrap();
+    let empty_rule = one(
+        "folder",
+        "in",
+        json!({ "volume": empty.volume.value(), "path": empty_path }),
+    );
+    library
+        .check_rules(&empty_rule, None)
+        .expect("empty catalogued root");
+    assert!(matched(&library, &empty_rule).is_empty());
+    library
+        .set_volume_state(root.volume, catalog_sqlite::VolumeState::Offline)
+        .unwrap();
+    library
+        .set_volume_mount(root.volume, &workspace.0.join("new-mount"))
+        .unwrap();
+    library
+        .check_rules(&folders, None)
+        .expect("same place after remount");
+    assert_eq!(matched(&library, &folders), ["g.raf"]);
+    library
+        .check_rules(&empty_rule, None)
+        .expect("empty root after remount");
+    let unknown = one(
+        "folder",
+        "in",
+        json!({ "volume": root.volume.value(), "path": "not/catalogued" }),
+    );
+    assert!(library.check_rules(&unknown, None).is_err());
+}
+
+#[test]
 fn smart_collections_in_sets_count_and_refer_to_collections() {
     let workspace = Workspace::new("sets");
     let (mut library, ids) = catalog(&workspace);
