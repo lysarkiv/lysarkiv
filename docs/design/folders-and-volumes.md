@@ -413,15 +413,22 @@ enough to recognise catalogued disks and shares. Only volumes that matter
 are then identified fully (the `NSURL` remount URL, for shares) and
 probed: ones holding catalogued folders or resembling a catalogued
 volume that is not mounted, Import's source and destination, and paths
-the user chose. A disk the catalog does not use is never asked. The
-answers are kept per mount (its path and kernel file-system ID) for the
-session.
+the user chose. A disk the catalog does not use is never asked. Import
+tells cards from disks the same way, from what DiskArbitration says
+(removable media, or an SD slot), without looking for `DCIM` on every
+disk. The answers are kept per mount (its path and kernel file-system
+ID) for the session. Asking the system about a disk never waits behind a
+stuck read of it, so a stuck catalogued disk is still recognised: it is
+*not responding*, never offline or a new volume.
 
 **One probe per stuck volume.** A probe that misses its deadline leaves
 its thread behind and marks the volume *not responding*; no further
 thread is started on that volume, by the monitor, Import or anything
 else, until the stuck call returns, the volume is unmounted or mounted
-again, or the user asks again after it answered. The back-off retries
+again, or the user asks again after it answered. Reopening the last
+folder at launch asks the same way, briefly: if the folder's disk does
+not answer, the Library opens on All Photos and says the folder is on a
+disk that is not responding. The back-off retries
 cost nothing while it is stuck. Quit does not wait for such a thread: it
 closes the windows and the catalog promptly. A thread stuck in the
 kernel cannot be killed by the app; at most one per volume is left, and

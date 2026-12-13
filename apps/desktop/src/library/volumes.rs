@@ -14,6 +14,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use catalog_sqlite::{VolumeIdentity, VolumeKind};
 use library_index::{
@@ -50,8 +51,9 @@ impl MountSource for DesktopMounts {
         identity
     }
 
-    fn removable_media(&self, mount: &Mount) -> bool {
-        platform::disk_resources(mount).is_some_and(|resources| resources.removable == Some(true))
+    /// From DiskArbitration alone: the volume itself is never read.
+    fn memory_card(&self, mount: &Mount) -> bool {
+        platform::disk_resources(mount).is_some_and(|resources| resources.memory_card())
     }
 
     fn probe(&self, path: &Path) -> Reach {
@@ -61,6 +63,20 @@ impl MountSource for DesktopMounts {
     fn connect(&self, url: &str) -> io::Result<()> {
         SystemMounts.connect(url)
     }
+}
+
+/// Whether `path` is a folder, asked of `source` through the volume guard
+/// (#308): `None` if its volume did not answer within `deadline`, or is
+/// not responding. Safe on the UI thread: it waits at most `deadline`, and
+/// never starts a second call on a volume that is stuck.
+pub fn is_folder(
+    source: &Arc<dyn MountSource>,
+    path: &Path,
+    deadline: std::time::Duration,
+) -> Option<bool> {
+    let table = source.mounts().unwrap_or_default();
+    let (asked, source) = (path.to_path_buf(), Arc::clone(source));
+    library_index::touch_path(&table, path, deadline, move || source.is_folder(&asked))
 }
 
 /// Unmounts and ejects the volume mounted at `path` (Eject after import,
@@ -108,7 +124,19 @@ struct Resources {
     name: Option<String>,
     internal: Option<bool>,
     removable: Option<bool>,
+    /// How the disk is attached (DiskArbitration's DeviceProtocol: `USB`,
+    /// `SATA`, `Secure Digital`, ...).
+    protocol: Option<String>,
     remount_url: Option<String>,
+}
+
+impl Resources {
+    /// A memory card: removable media (a card in a reader, a camera), or
+    /// any medium in an SD card slot. A USB or Thunderbolt disk is not,
+    /// even though it can be ejected.
+    fn memory_card(&self) -> bool {
+        self.removable == Some(true) || self.protocol.as_deref() == Some("Secure Digital")
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -195,6 +223,7 @@ mod platform {
             name: string(keys[1]),
             internal: boolean(keys[2]),
             removable: boolean(keys[3]),
+            protocol: None,
             remount_url,
         })
     }
@@ -230,6 +259,7 @@ mod platform {
             static kDADiskDescriptionVolumeNameKey: CFTypeRef;
             static kDADiskDescriptionDeviceInternalKey: CFTypeRef;
             static kDADiskDescriptionMediaRemovableKey: CFTypeRef;
+            static kDADiskDescriptionDeviceProtocolKey: CFTypeRef;
         }
 
         #[link(name = "CoreFoundation", kind = "framework")]
@@ -333,6 +363,12 @@ mod platform {
                     name,
                     internal: boolean(kDADiskDescriptionDeviceInternalKey),
                     removable: boolean(kDADiskDescriptionMediaRemovableKey),
+                    protocol: value(
+                        &description,
+                        kDADiskDescriptionDeviceProtocolKey,
+                        CFStringGetTypeID(),
+                    )
+                    .and_then(string),
                     remount_url: None,
                 })
             }
@@ -523,6 +559,7 @@ mod tests {
                 name: Some("Card".to_owned()),
                 internal: Some(false),
                 removable: Some(true),
+                protocol: None,
                 remount_url: None,
             },
         );
@@ -581,6 +618,21 @@ mod tests {
         assert_eq!(identity.name.as_deref(), Some("photo"));
     }
 
+    #[test]
+    fn only_removable_media_and_sd_slots_are_cards() {
+        let card = |removable, protocol: Option<&str>| Resources {
+            removable,
+            protocol: protocol.map(str::to_owned),
+            ..Resources::default()
+        };
+        assert!(card(Some(true), Some("USB")).memory_card());
+        assert!(card(Some(false), Some("Secure Digital")).memory_card());
+        // A USB hard disk or SSD (a WD drive, say) is a disk.
+        assert!(!card(Some(false), Some("USB")).memory_card());
+        assert!(!card(Some(false), Some("Thunderbolt")).memory_card());
+        assert!(!card(None, None).memory_card());
+    }
+
     /// The one test of the real [`DesktopMounts`] (#309); every other test
     /// gives the Library a fake mount table. It reads the mount table and
     /// asks about the startup disk only, never another volume. Opt in with
@@ -603,7 +655,7 @@ mod tests {
             described,
             "nothing more to ask"
         );
-        assert!(!DesktopMounts.removable_media(root));
+        assert!(!DesktopMounts.memory_card(root));
         assert_eq!(DesktopMounts.probe(&root.path), Reach::Reachable);
     }
 }

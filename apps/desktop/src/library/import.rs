@@ -36,8 +36,8 @@ use catalog_sqlite::{
 };
 use library_index::{
     Candidate, ImportHandle, Mount, MountSource, PROBE_DEADLINE, ScanProgress, Skipped, SyncChange,
-    candidate_preview, fingerprint, free_space_for, list_candidates, subfolders_of,
-    suspected_duplicate, touch_path, touch_volume,
+    ask_system_until, candidate_preview, fingerprint, free_space_for, list_candidates,
+    subfolders_of, suspected_duplicate, touch_path,
 };
 use raw_loader::RawDecoder;
 use render_core::export::{CaptureTime, NamingFacts};
@@ -624,8 +624,8 @@ impl LibraryController {
     }
 
     /// Lists the user's volumes and finds the cards on a background
-    /// thread (each volume is asked with a deadline, and one not
-    /// responding is not asked again: [`touch_volume`]).
+    /// thread, from the mount table and the system's description of each
+    /// disk: no volume is read (#308).
     fn find_volumes(&self, opened: u64) {
         let sender = self.importing.sender.clone();
         let notify = Arc::clone(&self.notify);
@@ -639,11 +639,10 @@ impl LibraryController {
                     let kind = if mount.is_network() {
                         PlaceKind::Share
                     } else {
-                        match is_card(&source, &mount) {
-                            Some(true) => PlaceKind::Card,
-                            Some(false) => PlaceKind::Disk,
-                            // A volume that does not answer is not offered.
-                            None => continue,
+                        if is_card(&source, &mount) {
+                            PlaceKind::Card
+                        } else {
+                            PlaceKind::Disk
                         }
                     };
                     found.push(Place {
@@ -713,9 +712,7 @@ impl LibraryController {
                 let mounts = source.mounts().unwrap_or_default();
                 let cards: Vec<Place> = mounts
                     .into_iter()
-                    .filter(|mount| {
-                        added.contains(&mount.path) && is_card(&source, mount) == Some(true)
-                    })
+                    .filter(|mount| added.contains(&mount.path) && is_card(&source, mount))
                     .map(|mount| Place {
                         kind: PlaceKind::Card,
                         name: folder_name(&mount.path),
@@ -2094,14 +2091,16 @@ impl LibraryController {
     }
 }
 
-/// Whether `mount` is a card: removable media, or a disk with a DCIM
-/// folder. `None` if it did not answer in time, or an earlier question to
-/// it is still stuck.
-fn is_card(source: &Arc<dyn MountSource>, mount: &Mount) -> Option<bool> {
+/// Whether `mount` is a memory card, as the system describes it
+/// ([`MountSource::memory_card`]). Nothing on the volume is read, so no
+/// disk, stuck or not, is touched by listing the volumes (#308); a disk
+/// whose description does not come in time is offered as a disk.
+fn is_card(source: &Arc<dyn MountSource>, mount: &Mount) -> bool {
     let (source, asked) = (Arc::clone(source), mount.clone());
-    touch_volume(&mount.key(), CARD_CHECK, move || {
-        source.removable_media(&asked) || asked.path.join("DCIM").is_dir()
+    ask_system_until(&mount.key(), CARD_CHECK, None, move || {
+        source.memory_card(&asked)
     })
+    .unwrap_or(false)
 }
 
 /// The user volumes' mount points, from the mount table alone.

@@ -345,8 +345,17 @@ struct Touching {
     stuck_at: Instant,
 }
 
-fn touching() -> std::sync::MutexGuard<'static, HashMap<MountKey, Touching>> {
-    static TOUCHING: OnceLock<Mutex<HashMap<MountKey, Touching>>> = OnceLock::new();
+/// Which kind of call: one that may do I/O to the volume, or one that only
+/// asks the system about it (DiskArbitration). The two never wait for
+/// each other, so a volume stuck in I/O can still be described.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Guard {
+    Io,
+    System,
+}
+
+fn touching() -> std::sync::MutexGuard<'static, HashMap<(Guard, MountKey), Touching>> {
+    static TOUCHING: OnceLock<Mutex<HashMap<(Guard, MountKey), Touching>>> = OnceLock::new();
     TOUCHING
         .get_or_init(Mutex::default)
         .lock()
@@ -393,12 +402,46 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    guarded(Guard::Io, mount, deadline, stop, work)
+}
+
+/// Asks the system (not the volume) about `mount`: DiskArbitration's
+/// description, which never waits on the device. Guarded like
+/// [`touch_volume_until`] (one call per mount at a time, none started
+/// while one is stuck), but apart from it: I/O stuck on the volume does
+/// not stop the volume being described, and a stuck description never
+/// makes the volume [`volume_not_responding`].
+pub fn ask_system_until<T, F>(
+    mount: &MountKey,
+    deadline: Duration,
+    stop: Option<&AtomicBool>,
+    work: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    guarded(Guard::System, mount, deadline, stop, work)
+}
+
+fn guarded<T, F>(
+    guard: Guard,
+    mount: &MountKey,
+    deadline: Duration,
+    stop: Option<&AtomicBool>,
+    work: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let key = (guard, mount.clone());
     let until = Instant::now() + deadline;
     let stopped = || stop.is_some_and(|stop| stop.load(Ordering::Acquire));
     let done = Arc::new(AtomicBool::new(false));
     loop {
         let mut calls = touching();
-        match calls.get(mount) {
+        match calls.get(&key) {
             Some(call) if !call.done.load(Ordering::Acquire) => {
                 let (other, stuck_at) = (Arc::clone(&call.done), call.stuck_at);
                 drop(calls);
@@ -412,7 +455,7 @@ where
             }
             _ => {
                 calls.insert(
-                    mount.clone(),
+                    key.clone(),
                     Touching {
                         done: Arc::clone(&done),
                         stuck_at: Instant::now() + deadline.max(NOT_RESPONDING_AFTER),
@@ -434,10 +477,10 @@ where
     let forget_ours = || {
         let mut calls = touching();
         if calls
-            .get(mount)
+            .get(&key)
             .is_some_and(|call| Arc::ptr_eq(&call.done, &done))
         {
-            calls.remove(mount);
+            calls.remove(&key);
         }
     };
     if spawned.is_err() {
@@ -467,14 +510,16 @@ where
 /// volume is not responding, and [`touch_volume`] starts nothing on it.
 pub fn volume_not_responding(mount: &MountKey) -> bool {
     touching()
-        .get(mount)
+        .get(&(Guard::Io, mount.clone()))
         .is_some_and(|call| !call.done.load(Ordering::Acquire) && Instant::now() >= call.stuck_at)
 }
 
 /// The volume was unmounted: a stuck call on it no longer stops calls on
 /// what is mounted there next.
 pub fn forget_mount(mount: &MountKey) {
-    touching().remove(mount);
+    let mut calls = touching();
+    calls.remove(&(Guard::Io, mount.clone()));
+    calls.remove(&(Guard::System, mount.clone()));
 }
 
 /// [`touch_volume`] for the mount holding `path` among `mounts`; a path on none of
@@ -515,12 +560,19 @@ pub trait MountSource: Send + Sync + 'static {
         self.describe(mount)
     }
 
-    /// Whether the mount is removable media (a memory card in a reader, a
-    /// camera), from what the system already holds. Called with a
+    /// Whether the mount is a memory card (removable media, or a card in
+    /// an SD slot), from what the system already holds: never by reading
+    /// the volume, so opening Import touches no disk (#308). Called with a
     /// deadline.
-    fn removable_media(&self, mount: &Mount) -> bool {
+    fn memory_card(&self, mount: &Mount) -> bool {
         let _ = mount;
         false
+    }
+
+    /// Whether `path`, on a mounted volume, is a folder. Reads the volume:
+    /// called with a deadline, through the volume guard ([`touch_path`]).
+    fn is_folder(&self, path: &Path) -> bool {
+        path.is_dir()
     }
 
     /// Stats and lists a mount point. Called with a deadline, and only for
@@ -752,6 +804,40 @@ mod tests {
         release.send(()).unwrap();
         assert_eq!(owner.join().unwrap(), Some(true));
         assert_eq!(touch_volume(&slow, Duration::from_secs(5), || 5), Some(5));
+    }
+
+    #[test]
+    fn a_volume_stuck_in_io_can_still_be_described() {
+        let stuck = key("described");
+        let (_release, held) = mpsc::channel::<()>();
+        assert_eq!(
+            touch_volume(&stuck, Duration::from_millis(20), move || held
+                .recv()
+                .is_ok()),
+            None
+        );
+        until_not_responding(&stuck);
+        assert_eq!(
+            ask_system_until(&stuck, Duration::from_secs(5), None, || "uuid"),
+            Some("uuid")
+        );
+        // And a stuck description does not make it not responding.
+        let other = key("slow-description");
+        let (_release, held) = mpsc::channel::<()>();
+        assert_eq!(
+            ask_system_until(&other, Duration::from_millis(20), None, move || held
+                .recv()
+                .is_ok()),
+            None
+        );
+        thread::sleep(NOT_RESPONDING_AFTER + Duration::from_millis(50));
+        assert!(!volume_not_responding(&other));
+        assert_eq!(touch_volume(&other, Duration::from_secs(5), || 1), Some(1));
+        assert_eq!(
+            ask_system_until(&other, Duration::from_secs(5), None, || 2),
+            None,
+            "no second description while one is stuck"
+        );
     }
 
     #[test]

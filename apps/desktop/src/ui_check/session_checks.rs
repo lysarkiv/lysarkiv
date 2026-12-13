@@ -23,6 +23,14 @@ use crate::{LibraryState, PreferencesState, browse, layout};
 /// A window and Library on `catalog`, as `run_window` builds them before
 /// it decides what to show.
 fn launch(catalog: &Path) -> (Harness, Rc<RefCell<LibraryController>>) {
+    launch_with(catalog, crate::ui_check::fake_mounts::fake_mounts())
+}
+
+/// [`launch`] with the mount table `mounts`.
+fn launch_with(
+    catalog: &Path,
+    mounts: std::sync::Arc<dyn library_index::MountSource>,
+) -> (Harness, Rc<RefCell<LibraryController>>) {
     let paths = library::LibraryPaths {
         catalog: catalog.to_path_buf(),
         cache_dir: catalog.with_extension("cache"),
@@ -31,7 +39,7 @@ fn launch(catalog: &Path) -> (Harness, Rc<RefCell<LibraryController>>) {
     let library = Rc::new(RefCell::new(LibraryController::new(
         &ui.app,
         Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
+        mounts,
     )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
@@ -282,6 +290,55 @@ fn a_relaunch_falls_back_to_all_photos_when_the_folder_is_offline_or_gone() {
         assert_eq!(library.borrow().source(), Some(&Source::All));
         library.borrow_mut().shutdown();
     });
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn a_relaunch_does_not_wait_on_a_folder_whose_disk_is_stuck() {
+    let workspace = std::fs::canonicalize(workspace("session-stuck-check")).expect("workspace");
+    let folder = workspace.join("photos");
+    std::fs::create_dir_all(&folder).expect("folder");
+    for entry in std::fs::read_dir(three_fixtures()).expect("fixtures") {
+        let source = entry.expect("fixture").path();
+        let target = folder.join(source.file_name().expect("name"));
+        if std::fs::hard_link(&source, &target).is_err() {
+            std::fs::copy(&source, &target).expect("copy fixture");
+        }
+    }
+    let catalog = workspace.join("catalog.sqlite3");
+    let (mut ui, library) = launch(&catalog);
+    library.borrow_mut().open_folder(&folder).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    quit(ui, library, &catalog);
+
+    // At the relaunch the folder is on a disk stuck in the kernel (#308):
+    // asking whether it is still there would never return.
+    let mounts = crate::ui_check::fake_mounts::fake_mounts();
+    mounts.add_disk(&folder, false);
+    mounts.hang(&folder);
+    relaunched(|| {
+        let (mut ui, library) = launch_with(&catalog, mounts.clone());
+        let started = Instant::now();
+        let launched = session::launch(&ui.app, &library, &ui.editor, Some(&catalog));
+        ui.render();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the launch waited {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            launched,
+            Launched::Reopened(Some(
+                "The folder photos is on photos, which is not responding: showing All Photos"
+                    .to_owned()
+            ))
+        );
+        assert_eq!(library.borrow().source(), Some(&Source::All));
+        assert_eq!(mounts.touched(&folder), 1, "asked once");
+        library.borrow_mut().shutdown();
+    });
+    mounts.release();
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

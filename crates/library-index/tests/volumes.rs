@@ -734,3 +734,75 @@ fn a_stuck_catalogued_volume_holds_one_thread_and_the_library_stays_usable() {
     assert_eq!(setup.mounts.running.load(Ordering::SeqCst), 1);
     setup.mounts.stuck.lock().unwrap().clear();
 }
+
+#[test]
+fn a_disk_stuck_in_io_elsewhere_is_still_recognised_and_not_duplicated() {
+    let (mut setup, _) = Setup::new("described");
+    let disk = setup.base.join("Volumes/WD");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::create_dir_all(disk.join("2023")).unwrap();
+    fs::copy(
+        fixtures.join(FIXTURES[0]),
+        disk.join("2023").join(FIXTURES[0]),
+    )
+    .unwrap();
+    setup.mounts.uuids.lock().unwrap().insert(
+        disk.clone(),
+        "5EED0000-1111-2222-3333-444455556666".to_owned(),
+    );
+    setup.mounts.mount(&disk, "/dev/disk7s1", "apfs");
+    setup.monitor.refresh(RefreshReason::Mounted);
+    let first = setup.scan(&disk.join("2023"));
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+    let volume_id = setup.photos(&disk.join("2023"))[0].volume;
+    let volumes_before = setup.library().volumes().unwrap().len();
+
+    // Unplugged and plugged in again: a new mounting, not yet described.
+    setup.mounts.unmount(&disk);
+    setup.monitor.refresh(RefreshReason::Unmounted);
+    setup.wait_offline(volume_id);
+    setup.mounts.mount(&disk, "/dev/disk7s1", "apfs");
+    let key = setup
+        .mounts
+        .mounts()
+        .unwrap()
+        .into_iter()
+        .find(|mount| mount.path == disk)
+        .unwrap()
+        .key();
+    // Something else (Import's card check, say) is stuck in I/O on it.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    assert_eq!(
+        library_index::touch_volume(&key, Duration::from_millis(20), move || held.recv().is_ok()),
+        None
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !library_index::volume_not_responding(&key) {
+        assert!(Instant::now() < deadline, "never judged stuck");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // The monitor still knows the disk by its UUID: not responding, not
+    // offline.
+    setup.monitor.refresh(RefreshReason::Mounted);
+    setup.wait(|event| match event {
+        VolumeEvent::Volumes { volumes, .. }
+            if volumes.iter().any(|status| {
+                status.volume.id == volume_id && status.volume.state == VolumeState::Unresponsive
+            }) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    // A folder there is filed under it, not under a new volume.
+    let scan = setup.scan(&disk.join("2023"));
+    assert_eq!(
+        scan.outcome,
+        ScanOutcome::VolumeOffline,
+        "{:?}",
+        scan.message
+    );
+    assert_eq!(setup.library().volumes().unwrap().len(), volumes_before);
+    drop(release);
+}

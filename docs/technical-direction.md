@@ -4724,12 +4724,19 @@ must never block the UI: a dead SMB share can hold a `stat` for minutes.
   call returns at once, starting nothing, until the stuck call returns
   or the mount is unmounted or mounted again (`forget_mount`). The
   monitor's retries (5 s doubling to 60 s) therefore cost nothing while
-  a call is stuck, and resume once it answers. Import's card check and
-  free-space check and `library.open_folder`'s folder check use the same
-  guard.
+  a call is stuck, and resume once it answers. Import's free-space
+  check, `library.open_folder`'s folder check and reopening the last
+  folder at launch (250 ms on the UI thread; a folder on a stuck disk
+  falls back to All Photos, "…which is not responding") use the same
+  guard. Questions that only ask the system about a disk
+  (DiskArbitration's description, whether it is a memory card) go
+  through `ask_system_until`: the same one-at-a-time rule and deadline,
+  but a separate guard, so a disk stuck in I/O is still described and
+  matched by its UUID (it shows *Not responding*, not Offline, and is
+  never catalogued twice).
 - **The desktop's part.** `library::volumes::DesktopMounts` describes
   disks from DiskArbitration (`DADiskCopyDescription`: file-system UUID,
-  volume name, internal or removable), through a few raw bindings to the
+  volume name, internal, removable media, device protocol), through a few raw bindings to the
   system framework; it is mach IPC to `diskarbitrationd`'s cached
   description, not I/O to the disk. `NSURL` resource values (inside an
   autorelease pool) are read only when a volume matters and is a share
@@ -5273,12 +5280,16 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   publishes only the cells and headings near the view as
   `ImportState.tiles` and `headings`, so a card of thousands stays cheap.
 - **Places.** FROM's volumes come from `DesktopMounts` (user volumes only:
-  not the startup disk) on a thread; a volume is a card when `NSURL` says
-  it is removable (IsRemovable: a card reader's medium, a camera) or it
-  has `DCIM` at its root; an ejectable disk (USB, Thunderbolt, a disk
-  image) without `DCIM` is a disk, and only a card is chosen by itself.
-  Each is asked
-  with a 2 s deadline (a volume that does not answer is left out). The
+  not the startup disk) on a thread; a volume is a card when
+  DiskArbitration says its medium is removable (a card reader's medium,
+  a camera) or its device protocol is Secure Digital (a built-in SD
+  slot); anything else, an ejectable USB or Thunderbolt disk or a disk
+  image, is a disk, and only a card is chosen by itself. Deciding reads
+  nothing from the volume (#308): no `DCIM` is looked for, so opening
+  Import never touches an unrelated drive. A camera that presents itself
+  as a fixed disk is offered as a disk; choosing it still lists its
+  `DCIM`. Each is asked with a 2 s deadline (a volume whose description
+  does not arrive in time is offered as a disk). The
   window looks at the mount table every 2 s (a `Timer` in app-window,
   `ImportState.poll-volumes`): with the sheet open it asks again when the
   table changes; otherwise a volume mounted since that is a card is

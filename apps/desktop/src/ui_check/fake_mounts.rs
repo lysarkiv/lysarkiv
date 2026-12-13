@@ -5,6 +5,7 @@
 //! `library::volumes` is the one test of the real source.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,6 +26,11 @@ pub struct FakeMounts {
     added: Mutex<Vec<Mount>>,
     /// Mount points that say they are removable media (a card).
     removable: Mutex<Vec<PathBuf>>,
+    /// Added disks stuck in the kernel: any call that would read them
+    /// blocks until [`FakeMounts::release`].
+    hung: Mutex<Vec<PathBuf>>,
+    /// Calls that would read an added disk, by mount point.
+    touched: Mutex<HashMap<PathBuf, usize>>,
 }
 
 impl FakeMounts {
@@ -49,6 +55,54 @@ impl FakeMounts {
     }
 }
 
+impl FakeMounts {
+    /// Makes the disk added at `mount` hang every read, as a drive stuck
+    /// in the kernel (#308).
+    pub fn hang(&self, mount: &Path) {
+        self.hung.lock().unwrap().push(mount.to_path_buf());
+    }
+
+    /// Lets every hung read return.
+    pub fn release(&self) {
+        self.hung.lock().unwrap().clear();
+    }
+
+    /// How many reads of the disk added at `mount` were started.
+    pub fn touched(&self, mount: &Path) -> usize {
+        self.touched
+            .lock()
+            .unwrap()
+            .get(mount)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Counts a read of `path` if it is on an added disk, and blocks while
+    /// that disk hangs.
+    fn read(&self, path: &Path) {
+        let Some(mount) = self
+            .added
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|mount| path.starts_with(&mount.path))
+            .max_by_key(|mount| mount.path.as_os_str().len())
+            .map(|mount| mount.path.clone())
+        else {
+            return;
+        };
+        *self
+            .touched
+            .lock()
+            .unwrap()
+            .entry(mount.clone())
+            .or_default() += 1;
+        while self.hung.lock().unwrap().contains(&mount) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 impl MountSource for FakeMounts {
     fn mounts(&self) -> io::Result<Vec<Mount>> {
         let mut table: Vec<Mount> = library_index::mount_table()?
@@ -63,7 +117,22 @@ impl MountSource for FakeMounts {
         identity_from_mount(mount)
     }
 
-    fn removable_media(&self, mount: &Mount) -> bool {
+    fn identify(&self, mount: &Mount) -> catalog_sqlite::VolumeIdentity {
+        self.read(&mount.path);
+        self.describe(mount)
+    }
+
+    fn is_folder(&self, path: &Path) -> bool {
+        self.read(path);
+        path.is_dir()
+    }
+
+    fn probe(&self, path: &Path) -> library_index::Reach {
+        self.read(path);
+        library_index::probe_directory(path)
+    }
+
+    fn memory_card(&self, mount: &Mount) -> bool {
         self.removable.lock().unwrap().contains(&mount.path)
     }
 }
@@ -74,7 +143,7 @@ pub fn fake_mounts() -> Arc<FakeMounts> {
 }
 
 #[test]
-fn the_library_reads_the_mount_table_it_was_given() {
+fn the_library_reads_the_mount_table_it_was_given_and_import_reads_no_disk() {
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
         .join(format!("pwl309-fake-mounts-{}", std::process::id()));
@@ -87,9 +156,15 @@ fn the_library_reads_the_mount_table_it_was_given() {
         catalog: catalog_path.clone(),
         cache_dir: workspace.join("cache"),
     };
+    // A USB disk (not removable media) with a DCIM folder, stuck in the
+    // kernel: opening Import must not read it, nor take it for a card.
+    let stuck = workspace.join("WD");
+    std::fs::create_dir_all(stuck.join("DCIM")).expect("disk");
     let mounts = fake_mounts();
     mounts.add_disk(&card, true);
-    let source: Arc<dyn MountSource> = mounts;
+    mounts.add_disk(&stuck, false);
+    mounts.hang(&stuck);
+    let source: Arc<dyn MountSource> = mounts.clone();
 
     let mut ui = Harness::start(&catalog_path);
     let library = Rc::new(RefCell::new(LibraryController::new(
@@ -112,14 +187,19 @@ fn the_library_reads_the_mount_table_it_was_given() {
         library.borrow_mut().drain();
         ui.render();
         let report = library.borrow().inspect_import();
-        let listed = report["sheet"]["sources"]
+        let sources = report["sheet"]["sources"]
             .as_array()
-            .is_some_and(|sources| {
-                sources.iter().any(|source| {
-                    source["kind"] == "card" && source["path"] == card.display().to_string()
-                })
-            });
-        if listed {
+            .cloned()
+            .unwrap_or_default();
+        let kind_of = |path: &Path| {
+            sources
+                .iter()
+                .find(|source| source["path"] == path.display().to_string())
+                .map(|source| source["kind"].clone())
+        };
+        if let (Some(card_kind), Some(disk_kind)) = (kind_of(&card), kind_of(&stuck)) {
+            assert_eq!(card_kind, "card", "{report:#}");
+            assert_eq!(disk_kind, "disk", "DCIM was not looked for: {report:#}");
             break;
         }
         assert!(
@@ -131,6 +211,8 @@ fn the_library_reads_the_mount_table_it_was_given() {
     commands
         .execute("library.import.cancel", &json!({}))
         .expect("close the sheet");
+    assert_eq!(mounts.touched(&stuck), 0, "the stuck disk was never read");
+    mounts.release();
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);

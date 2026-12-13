@@ -150,10 +150,8 @@ const FOLDER_CHECK: Duration = Duration::from_millis(250);
 
 /// Whether `path` is a folder, or `None` if its file system did not say in
 /// time (or its volume is not responding).
-fn is_folder(mounts: &dyn library_index::MountSource, path: &Path) -> Option<bool> {
-    let table = mounts.mounts().unwrap_or_default();
-    let asked = path.to_path_buf();
-    library_index::touch_path(&table, path, FOLDER_CHECK, move || asked.is_dir())
+fn is_folder(mounts: &std::sync::Arc<dyn library_index::MountSource>, path: &Path) -> Option<bool> {
+    crate::library::volumes::is_folder(mounts, path, FOLDER_CHECK)
 }
 
 fn volume_param() -> ParamSpec {
@@ -527,7 +525,7 @@ fn register_grid(registry: &Registry, context: &Context) {
                 // A share may not answer: wait briefly, and leave a slow
                 // answer to the scan, which resolves the path off this
                 // thread.
-                Some(path) if is_folder(mounts.as_ref(), Path::new(path)) == Some(false) => {
+                Some(path) if is_folder(&mounts, Path::new(path)) == Some(false) => {
                     return Err(format!("{path} is not a folder"));
                 }
                 Some(path) => state.invoke_open_path(path.into()),

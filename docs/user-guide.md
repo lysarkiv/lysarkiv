@@ -50,8 +50,8 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   selection and grid scroll. It keeps them next to the catalog
   (`CATALOG_PATH.session`) whenever they change and at quit, so a crash
   still restores.
-  - A folder or volume that is gone or offline gives way to **All
-    Photos**, with a note on the status line. A collection or keyword
+  - A folder or volume that is gone, offline or not responding gives
+    way to **All Photos**, with a note on the status line. A collection or keyword
     that was deleted does too.
   - If the current photo is gone, the nearest one in the source is
     selected instead.

@@ -52,8 +52,8 @@ use catalog_sqlite::{
 
 use crate::discover::fingerprint;
 use crate::mounts::{
-    Mount, MountKey, MountSource, PROBE_DEADLINE, Reach, forget_mount, identity_from_mount,
-    identity_key, mount_of, touch_volume_until,
+    Mount, MountKey, MountSource, PROBE_DEADLINE, Reach, ask_system_until, forget_mount,
+    identity_from_mount, identity_key, mount_of, touch_volume_until,
 };
 use crate::service::Notify;
 
@@ -629,10 +629,15 @@ impl Worker {
         if let Some(identity) = self.described.get(&key) {
             return identity.clone();
         }
-        let asked = mount.clone();
-        match self.touch(mount, self.options.probe_deadline, move |source| {
-            source.describe(&asked)
-        }) {
+        // Not behind the I/O guard: a volume stuck in I/O is still
+        // recognised by its UUID, so it reads Not responding, not Offline.
+        let (asked, source) = (mount.clone(), Arc::clone(&self.source));
+        match ask_system_until(
+            &key,
+            self.options.probe_deadline,
+            Some(&self.stopping),
+            move || source.describe(&asked),
+        ) {
             Some(identity) => {
                 self.described.insert(key, identity.clone());
                 identity
