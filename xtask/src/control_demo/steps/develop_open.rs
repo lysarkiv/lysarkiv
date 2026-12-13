@@ -79,6 +79,17 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         inspect["library"]["culling"]["flag"] == "pick",
         "Develop shows the open photo's culling",
     )?;
+    // #344: no chip once the photo shows; the summary is in ui.inspect.
+    check(
+        inspect["status"] == "",
+        "no status chip on the shown photo",
+    )?;
+    check(
+        inspect["edit_summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains("Exposure")),
+        "ui.inspect keeps the edit summary",
+    )?;
     check(
         number(&render["timings"]["first_frame_ms"]).is_some_and(|ms| ms > 0.0),
         "the first frame time is reported",

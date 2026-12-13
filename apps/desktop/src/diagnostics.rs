@@ -25,13 +25,14 @@ impl DiagnosticsController {
         *self = Self::default();
     }
 
-    /// `presented` is the identity of the frame on screen, which the
-    /// status chip leaves out (#314).
+    /// `presented` is the identity of the frame on screen and `summary`
+    /// the edit summary, which the status chip leaves out (#314, #344).
     pub fn refresh(
         &mut self,
         app: &AppWindow,
         pool: &DevelopPool,
         presented: Option<FrameIdentity>,
+        summary: &str,
     ) {
         let Some(view) = pool.current() else {
             return;
@@ -46,7 +47,14 @@ impl DiagnosticsController {
         }
         self.last_refresh = Some(now);
         let stats = view.stats();
-        app.set_diagnostics_view(format_view(&stats, view, presented).into());
+        let edits = if summary.is_empty() {
+            "as shot"
+        } else {
+            summary
+        };
+        app.set_diagnostics_view(
+            format!("{}\nedits {edits}", format_view(&stats, view, presented)).into(),
+        );
         app.set_diagnostics_source(format_source(view.opened()).into());
         app.set_diagnostics_stages(format_stages(&stats).into());
         app.set_diagnostics_timings(format_timings(&stats).into());

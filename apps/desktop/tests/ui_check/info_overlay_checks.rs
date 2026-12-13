@@ -16,7 +16,7 @@ const NEF: &str = "nikon-z-50-iso250-14bit-lossless.nef";
 const DNG: &str = "apple-iphone-16-pro-max-proraw.dng";
 
 /// A library of the RAF, NEF and DNG fixtures, in the grid.
-fn overlay_library(name: &str) -> (Harness, Rc<RefCell<LibraryController>>, PathBuf) {
+pub(super) fn overlay_library(name: &str) -> (Harness, Rc<RefCell<LibraryController>>, PathBuf) {
     let workspace = std::env::temp_dir().join(format!(
         "desktop-info-overlay-{name}-{}",
         std::process::id()

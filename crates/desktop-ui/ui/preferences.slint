@@ -1,6 +1,7 @@
 import { Button, DialogKeys } from "button.slint";
 import { Field } from "field.slint";
 import { Accent, Appearance, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
+import { OverlaySize, OverlayStyle } from "info-overlay.slint";
 
 export global PreferencesState {
     in-out property <bool> launch-import: false;
@@ -13,6 +14,8 @@ export global PreferencesState {
     in property <[string]> info1: ["", "", ""];
     in property <[string]> info2: ["", "", ""];
     in property <bool> overlay-briefly: true;
+    // Its size (#344), which the previews show.
+    in property <OverlaySize> overlay-size: OverlaySize.medium;
     // The photo the previews describe, and a count that changes with its
     // values, so the previews update.
     in property <string> preview-photo;
@@ -20,6 +23,8 @@ export global PreferencesState {
     // The lines three templates give for the current photo (a sample
     // without one), one per line; the int is preview-revision.
     pure callback preview(string, string, string, int) -> string;
+    // The same lines, one per item, for drawing them as the overlay does.
+    pure callback preview-lines(string, string, string, int) -> [string];
 }
 
 component Section inherits Rectangle {
@@ -140,29 +145,44 @@ component InfoSet inherits VerticalLayout {
         accessible-id: "settings.info" + root.info + ".line3";
         commit(text) => { root.commit(3, text); }
     }
-    // As the overlay shows it, as the templates are typed.
+    // As the overlay shows it, at its size, as the templates are typed.
     Rectangle {
+        property <string> lines: PreferencesState.preview(first.text, second.text,
+            third.text, PreferencesState.preview-revision);
         background: Palette.viewport-chip;
         border-radius: Metrics.radius-sm;
-        min-height: preview.preferred-height + 2 * Metrics.space-xs;
-        HorizontalLayout {
-            padding-left: Metrics.space-sm;
-            padding-right: Metrics.space-sm;
-            padding-top: Metrics.space-xs;
-            padding-bottom: Metrics.space-xs;
-            preview := Text {
-                property <string> lines: PreferencesState.preview(first.text, second.text,
-                    third.text, PreferencesState.preview-revision);
-                text: self.lines == "" ? "Nothing to show" : self.lines;
-                color: self.lines == "" ? Palette.faint : Palette.text;
-                font-size: Metrics.font-sm;
-                wrap: no-wrap;
+        min-height: max(shown.preferred-height, empty.preferred-height + 2 * Metrics.space-xs);
+        accessible-role: text;
+        accessible-label: "Info " + root.info + " preview";
+        accessible-value: self.lines;
+        accessible-id: "settings.info" + root.info + ".preview";
+        // The overlay's lines (info-overlay.slint), announced as the
+        // preview's value rather than one by one.
+        shown := VerticalLayout {
+            padding-left: OverlayStyle.padding-x(PreferencesState.overlay-size);
+            padding-right: OverlayStyle.padding-x(PreferencesState.overlay-size);
+            padding-top: OverlayStyle.padding-y(PreferencesState.overlay-size);
+            padding-bottom: OverlayStyle.padding-y(PreferencesState.overlay-size);
+            spacing: 0px;
+            for line[index] in PreferencesState.preview-lines(first.text, second.text,
+                third.text, PreferencesState.preview-revision): Text {
+                text: line;
+                color: index == 0 ? Palette.text : Palette.muted;
+                font-size: index == 0 ? OverlayStyle.lead-font(PreferencesState.overlay-size)
+                    : OverlayStyle.font(PreferencesState.overlay-size);
+                font-weight: index == 0 ? Metrics.weight-strong : 400;
                 overflow: elide;
-                accessible-role: text;
-                accessible-label: "Info " + root.info + " preview";
-                accessible-value: self.lines;
-                accessible-id: "settings.info" + root.info + ".preview";
+                accessible-role: none;
             }
+        }
+        empty := Text {
+            x: Metrics.space-sm;
+            y: (parent.height - self.height) / 2;
+            visible: parent.lines == "";
+            text: "Nothing to show";
+            color: Palette.faint;
+            font-size: Metrics.font-sm;
+            accessible-role: none;
         }
     }
 }
@@ -408,6 +428,42 @@ export component SettingsWindow inherits Window {
                         checkable: true;
                         checked: !PreferencesState.overlay-briefly;
                         clicked => { root.run("info_overlay.briefly", "{\"enabled\":false}"); }
+                    }
+                    // The overlay's size (#344).
+                    Text {
+                        text: "Size";
+                        color: Palette.text;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Small";
+                        accessible-label: "Overlay Size: Small";
+                        accessible-id: "settings.overlay.size.small";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: PreferencesState.overlay-size == OverlaySize.small;
+                        clicked => { root.run("info_overlay.size", "{\"size\":\"small\"}"); }
+                    }
+                    Button {
+                        text: "Medium";
+                        accessible-label: "Overlay Size: Medium";
+                        accessible-id: "settings.overlay.size.medium";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: PreferencesState.overlay-size == OverlaySize.medium;
+                        clicked => { root.run("info_overlay.size", "{\"size\":\"medium\"}"); }
+                    }
+                    Button {
+                        text: "Large";
+                        accessible-label: "Overlay Size: Large";
+                        accessible-id: "settings.overlay.size.large";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: PreferencesState.overlay-size == OverlaySize.large;
+                        clicked => { root.run("info_overlay.size", "{\"size\":\"large\"}"); }
                     }
                 }
             }

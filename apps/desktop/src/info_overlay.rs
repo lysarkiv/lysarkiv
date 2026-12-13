@@ -7,7 +7,8 @@
 //! preferences, src/preferences.rs), such as `{camera} · {lens}`. With
 //! "Show briefly when changing photos" (the default) it shows for
 //! `LibraryMetrics.info-overlay-duration` after a photo change or a cycle, then
-//! fades; "Always show" keeps it up.
+//! fades; "Always show" keeps it up. Its size is Small, Medium (the
+//! default) or Large (#344), also chosen in Settings.
 //!
 //! A template is text and `{token}`s ([`TOKENS`]). The values are the Info
 //! panel's ([`crate::library::info::sections`]) and the catalog's culling,
@@ -27,7 +28,9 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::library::info::{self, Section};
-use crate::{AppWindow, CompareState, InfoOverlayState, LibraryState, PreferencesState};
+use crate::{
+    AppWindow, CompareState, InfoOverlayState, LibraryState, OverlaySize, PreferencesState,
+};
 
 /// Every token, as written in a template.
 pub const TOKENS: [&str; 21] = [
@@ -432,8 +435,43 @@ impl Mode {
     }
 }
 
+/// The overlay's size (#344): `overlay.size` in the preferences.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Size {
+    /// The original look: the small type, 480 px at most.
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl Size {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.name() == name)
+    }
+
+    pub const fn to_slint(self) -> OverlaySize {
+        match self {
+            Self::Small => OverlaySize::Small,
+            Self::Medium => OverlaySize::Medium,
+            Self::Large => OverlaySize::Large,
+        }
+    }
+}
+
 struct State {
     templates: [[String; LINES]; 2],
+    size: Size,
     briefly: bool,
     mode: Mode,
     /// The photo the overlay describes (the Info panel's), with its values.
@@ -454,6 +492,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             templates: default_templates(),
+            size: Size::default(),
             briefly: true,
             mode: Mode::Off,
             photo: None,
@@ -553,6 +592,12 @@ pub fn set_templates(app: &AppWindow, templates: &[[String; LINES]; 2], briefly:
     } else {
         publish(app);
     }
+}
+
+/// The Settings window's size (src/preferences.rs).
+pub fn set_size(app: &AppWindow, size: Size) {
+    STATE.with(|state| state.borrow_mut().size = size);
+    app.global::<InfoOverlayState>().set_size(size.to_slint());
 }
 
 /// The Info panel's photo and its values (src/library/mod.rs), as it
@@ -684,14 +729,21 @@ pub fn publish_preview(app: &AppWindow) {
 /// The Settings window's preview of `templates`: the current photo's lines
 /// (or a sample photo's without one), one per line.
 pub fn preview(templates: &[String]) -> String {
+    preview_lines(templates).join("\n")
+}
+
+/// [`preview`]'s lines, which the Settings window draws at the overlay's
+/// size.
+pub fn preview_lines(templates: &[String]) -> Vec<String> {
     let facts = STATE
         .with(|state| state.borrow().facts())
         .unwrap_or_else(Facts::sample);
-    render(templates, &facts).join("\n")
+    render(templates, &facts)
 }
 
 /// `ui.inspect`'s `info_overlay`: the mode, whether it shows, its lines,
-/// both sets' templates and lines, the timing, the values and the tokens.
+/// both sets' templates and lines, the timing, the size, the values and
+/// the tokens.
 pub fn inspect(app: &AppWindow) -> Value {
     STATE.with(|state| {
         let state = state.borrow();
@@ -703,6 +755,8 @@ pub fn inspect(app: &AppWindow) -> Value {
                 && slint::Model::row_count(&global.get_lines()) > 0 && on_stage(app),
             "lines": state.lines(state.mode),
             "show": if state.briefly { "briefly" } else { "always" },
+            // Small, medium or large (#344).
+            "size": state.size.name(),
             "info1": { "templates": state.templates[0], "lines": state.lines(Mode::Info1) },
             "info2": { "templates": state.templates[1], "lines": state.lines(Mode::Info2) },
             "facts": state.facts().map(|facts| facts.to_json()),

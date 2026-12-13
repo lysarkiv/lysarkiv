@@ -35,6 +35,9 @@ pub(in crate::control) fn add(
             "process_version": process_version,
             "latest_process": develop_settings::ProcessVersion::LATEST.number(),
             "controls": controls,
+            // The open photo's edit summary ("Exposure +0.50 EV"; empty as
+            // shot), which the status chip leaves out (#344).
+            "edit_summary": in_develop.then(|| host.editor.edits.borrow().summary()),
             // Black & white (#130): on or off, and the filter preset its
             // mix matches ("custom" for none). The mix is in `controls`.
             "black_white": in_develop.then(|| {

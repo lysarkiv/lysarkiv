@@ -1,7 +1,11 @@
-//! Develop's status chip says only what was changed (#314): the edit
-//! summary, and nothing at all for an unedited photo. The frame identity
-//! (`image-… revision-… sequence-…`) stays in the trace, the diagnostics
-//! overlay and `ui.inspect`'s `render.presented_frame`.
+//! The status chip on the photo says only what the user needs (#314,
+//! #344): "Decoding RAW" or "Developing" while the photo loads, read-only,
+//! or why it is unavailable; once the photo shows there is no chip. The
+//! edit summary is never on it: it stays in Develop's panels,
+//! `ui.inspect`'s `edit_summary`, the trace and the diagnostics overlay.
+//! The frame identity (`image-… revision-… sequence-…`) stays in the
+//! trace, the diagnostics overlay and `ui.inspect`'s
+//! `render.presented_frame`.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -28,7 +32,7 @@ fn chip(ui: &Harness, label: &str) -> Option<widgets::Widget> {
 }
 
 #[test]
-fn an_empty_summary_hides_the_chip_and_a_summary_shows_it() {
+fn an_empty_label_hides_the_chip_and_a_state_shows_it() {
     let workspace =
         std::env::temp_dir().join(format!("desktop-status-chip-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -36,14 +40,14 @@ fn an_empty_summary_hides_the_chip_and_a_summary_shows_it() {
     let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
     ui.app.global::<LibraryState>().set_active(false);
 
-    ui.app.set_status_label("Exposure +1.00".into());
+    ui.app.set_status_label(develop::DEVELOPING.into());
     ui.render();
-    let text = chip(&ui, "Exposure +1.00").expect("the chip shows a summary");
+    let text = chip(&ui, "Developing").expect("the chip shows while loading");
     let (left, top, _, height) = text.rect();
     // Inside the chip, left of its text: the chip's own fill.
     let (x, y) = ((left - 4.0) as u32, (top + height / 2.0) as u32);
     let filled = ui.pixel(x, y);
-    ui.snapshot("status-chip-1-summary");
+    ui.snapshot("status-chip-1-developing");
 
     ui.app.set_status_label("".into());
     ui.render();
@@ -51,17 +55,17 @@ fn an_empty_summary_hides_the_chip_and_a_summary_shows_it() {
         widgets::list(&ui.app).iter().all(|widget| {
             widget.role.as_deref() != Some("text") || widget.rect() != text.rect()
         }),
-        "no chip for an empty summary"
+        "no chip for an empty label"
     );
     assert_ne!(ui.pixel(x, y), filled, "nothing drawn where the chip was");
-    ui.snapshot("status-chip-2-unedited");
+    ui.snapshot("status-chip-2-shown");
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
 #[test]
-fn an_unedited_photo_shows_no_chip_and_an_edit_shows_only_its_summary() {
+fn the_chip_reads_developing_while_loading_and_is_hidden_once_shown() {
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -78,27 +82,35 @@ fn an_unedited_photo_shows_no_chip_and_an_edit_shows_only_its_summary() {
     ui.editor.develop.start_on(compositor);
     install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
     ui.app.global::<LibraryState>().set_active(false);
-    ui.editor
-        .open_photo(&source, develop::Surroundings::default());
+    let status = |ui: &Harness| ui.app.get_status_label().to_string();
+    // Pumps until the photo is shown and settled, and returns every chip
+    // text seen on the way.
     let settle = |ui: &Harness, stage: &str| {
         let deadline = Instant::now() + Duration::from_secs(300);
+        let mut seen = vec![status(ui)];
         loop {
             let report = ui.editor.develop.render_report();
             if report.settled && report.presented.is_some() {
-                return report;
+                return (report, seen);
             }
             assert!(Instant::now() < deadline, "{stage}: did not settle");
             assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
             ui.editor.develop.pump();
             slint::platform::update_timers_and_animations();
+            let label = status(ui);
+            if seen.last() != Some(&label) {
+                seen.push(label);
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    let status = |ui: &Harness| ui.app.get_status_label().to_string();
 
-    // Unedited: the frame is presented, and the chip has nothing to say.
-    let report = settle(&ui, "open");
-    assert_eq!(status(&ui), "", "an unedited photo has no chip");
+    // Unedited: "Decoding RAW", maybe "Developing", then no chip.
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    assert_eq!(status(&ui), "Decoding RAW");
+    let (report, seen) = settle(&ui, "open");
+    assert_eq!(status(&ui), "", "no chip once the photo shows: {seen:?}");
     assert_eq!(ui.editor.edits.borrow().summary(), "");
     let presented = report.presented.expect("presented").to_string();
     assert!(identity_like(&presented), "{presented}");
@@ -106,31 +118,52 @@ fn an_unedited_photo_shows_no_chip_and_an_edit_shows_only_its_summary() {
     let inspect = crate::control::inspect::render(&report, None);
     assert_eq!(inspect["presented_frame"], json!(presented));
 
-    // An edit: the chip reads its summary, and only that.
+    // An edit: still no chip, while it renders or after; the summary is
+    // the editor's (ui.inspect's edit_summary).
     let commands = Rc::clone(&ui.editor.commands);
     commands
         .execute("develop.set", &json!({ "light.exposure": 1.0 }))
         .expect("develop.set");
-    let report = settle(&ui, "exposure");
-    let label = status(&ui);
-    assert_eq!(label, ui.editor.edits.borrow().summary());
-    assert!(label.starts_with("Exposure +1"), "{label}");
-    assert!(!identity_like(&label), "{label}");
+    assert_eq!(status(&ui), "", "no chip while an edit renders");
+    let (report, seen) = settle(&ui, "exposure");
+    assert_eq!(seen, [""], "no chip at all while editing");
+    let summary = ui.editor.edits.borrow().summary();
+    assert!(summary.starts_with("Exposure +1"), "{summary}");
     let presented = report.presented.expect("presented").to_string();
     assert!(identity_like(&presented), "{presented}");
     assert!(
-        widgets::list(&ui.app)
-            .iter()
-            .all(|widget| !widget.label.as_deref().is_some_and(identity_like)),
-        "no widget shows the frame identity"
+        widgets::list(&ui.app).iter().all(|widget| {
+            !widget
+                .label
+                .as_deref()
+                .is_some_and(|label| identity_like(label) || label.contains("Exposure +1"))
+        }),
+        "no widget on the photo shows the frame identity or the summary"
     );
 
-    // Back to as shot: no chip again.
-    commands
-        .execute("develop.set", &json!({ "light.exposure": 0.0 }))
-        .expect("develop.set");
-    settle(&ui, "reset");
-    assert_eq!(status(&ui), "");
+    // Another photo, then the edited one again: "Decoding RAW", then
+    // "Developing" alone (never with the summary), then no chip.
+    let other = source.with_file_name("canon-eos-5d-iso400.cr2");
+    ui.editor
+        .open_photo(&other, develop::Surroundings::default());
+    settle(&ui, "other");
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    assert!(
+        ui.editor
+            .edits
+            .borrow()
+            .summary()
+            .starts_with("Exposure +1")
+    );
+    let (_, seen) = settle(&ui, "reopen");
+    assert_eq!(seen.first().map(String::as_str), Some("Decoding RAW"));
+    assert_eq!(seen.last().map(String::as_str), Some(""), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|label| ["Decoding RAW", develop::DEVELOPING, ""].contains(&label.as_str())),
+        "only the loading states: {seen:?}"
+    );
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);

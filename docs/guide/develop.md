@@ -15,3 +15,13 @@ quality.
   that photo.
 - **Esc** or **G** returns to the grid; **E** opens the Loupe and **C**
   Compare.
+
+### Status chip
+
+A small chip at the top left of the photo, in Develop, the Loupe and each
+side of Compare, says only what you need to know: **Decoding RAW** and
+then **Developing** while the photo loads, **Read-only** for an offline
+photo shown from its offline preview, or why the photo is unavailable.
+Once the photo shows, there is no chip. Your edits are listed in the
+develop panel, not on the photo; the camera is the info overlay's
+`{camera}`.

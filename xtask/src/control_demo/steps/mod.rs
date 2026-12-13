@@ -209,6 +209,7 @@ registry! {
         compare: ("06 compare", Pair, []);
         loupe: ("11 loupe", Pair, ["survey-folder"]);
         info_overlay: ("11 info overlay", Pair, ["info-overlay", "survey-folder"]);
+        info_overlay_size: ("11 info overlay size", Pair, ["info-overlay", "survey-folder"]);
         survey_folder: ("07 survey folder", None, ["survey-folder"]);
         offline: ("offline", None, ["offline"]);
     }

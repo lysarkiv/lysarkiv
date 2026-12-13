@@ -196,7 +196,9 @@ impl Trace {
         );
     }
 
-    fn presented(&mut self, identity: FrameIdentity, report: &ComposeReport) {
+    /// `summary` is the edit summary, which the status chip leaves out
+    /// (#344).
+    fn presented(&mut self, identity: FrameIdentity, report: &ComposeReport, summary: &str) {
         let Some(elapsed) = self.elapsed_ms() else {
             return;
         };
@@ -205,9 +207,15 @@ impl Trace {
         if !self.drafted {
             self.drafted = true;
             eprintln!(
-                "develop: first frame after {elapsed:.0} ms ({}, target {level}, {}, {identity})",
+                "develop: first frame after {elapsed:.0} ms ({}, target {level}, {}, {identity}) \
+                 edits: {}",
                 if draft { "draft" } else { "settled" },
                 self.kind,
+                if summary.is_empty() {
+                    "as shot"
+                } else {
+                    summary
+                },
             );
         }
         if !draft && !self.settled {
@@ -469,16 +477,10 @@ pub fn needs_reopen(open: Option<(SourceVariant, Option<bool>)>, edits: EditPara
     })
 }
 
-/// The status chip while the photo is on its way: `verb` and the edit
-/// summary ("Developing Exposure +0.50 EV"), or the verb alone for an
-/// unedited photo (#314).
-pub fn status_with_summary(verb: &str, summary: &str) -> String {
-    if summary.is_empty() {
-        verb.to_owned()
-    } else {
-        format!("{verb} {summary}")
-    }
-}
+/// The status chip while the photo is on its way, after its RAW is
+/// decoded. The chip never shows the edit summary (#344): that is in
+/// Develop's panels, `ui.inspect`, the trace and the diagnostics overlay.
+pub const DEVELOPING: &str = "Developing";
 
 /// A frame is a draft while the view is moving or visible tiles of the
 /// target level are still being developed.
@@ -923,6 +925,12 @@ impl DevelopController {
             pool.rebind_visible_profiles();
         }
         self.schedule_compose();
+    }
+
+    /// The status chip while edits render: "Developing" until the photo's
+    /// first frame is shown, then nothing (#344).
+    pub fn rendering_status(&self) -> &'static str {
+        if self.presented.get() { "" } else { DEVELOPING }
     }
 
     /// Starts timing a step to another photo (for the trace), before its
@@ -1765,7 +1773,10 @@ impl DevelopController {
         #[cfg(feature = "diagnostics-overlay")]
         if let (Some(app), Some(pool)) = (self.app.upgrade(), self.pool.borrow().as_ref()) {
             let presented = self.presented_identity.get();
-            self.diagnostics.borrow_mut().refresh(&app, pool, presented);
+            let summary = self.summary.borrow();
+            self.diagnostics
+                .borrow_mut()
+                .refresh(&app, pool, presented, &summary);
         }
     }
 
@@ -1814,9 +1825,7 @@ impl DevelopController {
         match request {
             Ok(_) => {
                 app.set_controls_enabled(true);
-                app.set_status_label(
-                    status_with_summary("Developing", &self.summary.borrow()).into(),
-                );
+                app.set_status_label(DEVELOPING.into());
                 // Opening beside a comparison: take the candidate's view.
                 self.sync_panes(1);
             }
@@ -1894,7 +1903,9 @@ impl DevelopController {
                 .frame(identity, &frame.report, view_state.as_ref(), "held");
             return;
         }
-        self.trace.borrow_mut().presented(identity, &frame.report);
+        self.trace
+            .borrow_mut()
+            .presented(identity, &frame.report, &self.summary.borrow());
         self.presented_identity.set(Some(identity));
         if self.held_histogram.get().is_some() {
             self.held_histogram.set(Some(true));
@@ -1928,9 +1939,10 @@ impl DevelopController {
                 );
                 app.set_loading(false);
                 app.set_availability_status(AvailabilityStatus::Available);
-                // The edits alone (#314): the frame's identity is in the
-                // trace, the diagnostics overlay and ui.inspect.
-                app.set_status_label(self.summary.borrow().as_str().into());
+                // Shown and available: no chip (#344). The edit summary
+                // and the frame's identity are in the trace, the
+                // diagnostics overlay and ui.inspect.
+                app.set_status_label("".into());
                 app.window().request_redraw();
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
