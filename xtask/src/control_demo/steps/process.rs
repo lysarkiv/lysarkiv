@@ -334,9 +334,6 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     Ok(())
 }
 
-/// Whether every control reads its default: zero, or the neutral white
-/// balance while As Shot shows the photo's own.
-/// The controls whose default is not 0: process 6's sharpening (#127).
 /// Shows the grid, from Develop or the Loupe; `--only process` starts
 /// there already, where `view.grid` is disabled.
 fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
@@ -346,32 +343,15 @@ fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn nonzero_default(id: &str) -> Option<f64> {
-    match id {
-        "detail.sharpen_amount" => Some(40.0),
-        "detail.sharpen_radius" => Some(1.0),
-        "detail.sharpen_detail" | "effects.grain_size" => Some(25.0),
-        "detail.texture_threshold" | "detail.clarity_size" | "effects.grain_roughness" => {
-            Some(50.0)
-        }
-        "lut.strength" | "lens.vignetting_roundness" => Some(100.0),
-        "lens.vignetting_midpoint"
-        | "effects.vignette_midpoint"
-        | "effects.vignette_feather"
-        | "color_grading.blending" => Some(50.0),
-        "lens.defringe_purple_hue_min" => Some(250.0),
-        "lens.defringe_purple_hue_max" => Some(320.0),
-        "lens.defringe_green_hue_min" => Some(90.0),
-        "lens.defringe_green_hue_max" => Some(150.0),
-        _ => None,
-    }
-}
-
+/// Whether every control reads its default, the registry's (so a new
+/// control's default cannot drift from the app's), or the neutral white
+/// balance while As Shot shows the photo's own. A control the registry
+/// does not list defaults to 0.
 pub(super) fn all_default(controls: &Value) -> bool {
     controls.as_object().is_some_and(|controls| {
         controls.iter().all(|(id, value)| {
-            id.starts_with("white_balance.")
-                || value.as_f64() == Some(nonzero_default(id).unwrap_or(0.0))
+            let default = develop_settings::control(id).map_or(0.0, |spec| f64::from(spec.default));
+            id.starts_with("white_balance.") || value.as_f64() == Some(default)
         })
     })
 }
