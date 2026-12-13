@@ -118,8 +118,12 @@ impl LightroomController {
     pub fn new(app: &AppWindow, target: Option<PathBuf>) -> Self {
         app.global::<LightroomState>()
             .set_available(target.is_some());
+        Self::with_app(app.as_weak(), target)
+    }
+
+    fn with_app(app: slint::Weak<AppWindow>, target: Option<PathBuf>) -> Self {
         Self {
-            app: app.as_weak(),
+            app,
             target,
             source: None,
             plan: None,
@@ -702,18 +706,20 @@ impl LightroomController {
         self.drain()
     }
 
-    /// Lets a transaction finish; cancels reads before joining them.
+    /// Lets a running import finish (it is one transaction either way). A
+    /// read is told to stop but not waited for: it only checks between
+    /// files, and one stuck on a dead network share must not hold up
+    /// quitting. Reads write nothing, so leaving them is safe.
     pub fn shutdown(&mut self) {
         self.poll.stop();
         if let Some(running) = self.running.take() {
-            if !running.importing {
+            if running.importing {
+                let _ = running.thread.join();
+            } else {
                 running.cancel.store(true, Ordering::Relaxed);
             }
-            let _ = running.thread.join();
         }
-        for thread in self.cancelled.drain(..) {
-            let _ = thread.join();
-        }
+        self.cancelled.clear();
     }
 
     /// An import the Library recorded (or could not): closes the dialog
@@ -2073,5 +2079,71 @@ mod tests {
         for policy in Policy::ALL {
             assert!(!policy_note(policy).is_empty());
         }
+    }
+
+    /// A worker that stands in for a file check stuck on a dead share: it
+    /// ignores cancellation and ends only when `release` is dropped.
+    fn stuck(importing: bool) -> (Running, std::sync::mpsc::Sender<()>) {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = blocked.recv();
+            Done::Planned(Err("released".to_owned()))
+        });
+        let running = Running {
+            thread,
+            importing,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new(None)),
+            started: std::time::Instant::now(),
+        };
+        (running, release)
+    }
+
+    #[test]
+    fn quitting_does_not_wait_for_a_stuck_read() {
+        let mut controller = LightroomController::with_app(slint::Weak::default(), None);
+        let (running, release) = stuck(false);
+        let cancel = Arc::clone(&running.cancel);
+        controller.running = Some(running);
+        let mut releases = vec![release];
+        for _ in 0..3 {
+            let (earlier, release) = stuck(false);
+            controller.cancelled.push(earlier.thread);
+            releases.push(release);
+        }
+        // Released after a second, so waiting fails the check, not hangs.
+        let watchdog = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            drop(releases);
+        });
+        let started = std::time::Instant::now();
+        controller.shutdown();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "quitting waited for a read"
+        );
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(controller.running.is_none() && controller.cancelled.is_empty());
+        watchdog.join().unwrap();
+    }
+
+    #[test]
+    fn quitting_still_waits_for_an_import() {
+        let mut controller = LightroomController::with_app(slint::Weak::default(), None);
+        let (running, release) = stuck(true);
+        let cancel = Arc::clone(&running.cancel);
+        controller.running = Some(running);
+        let released = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(release);
+        });
+        let started = std::time::Instant::now();
+        controller.shutdown();
+        assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "an import is not cancelled"
+        );
+        released.join().unwrap();
     }
 }

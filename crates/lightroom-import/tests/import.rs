@@ -778,7 +778,7 @@ fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_pa
 }
 
 #[test]
-fn cancelling_a_backfill_dry_run_rolls_back_its_tree_and_links() {
+fn cancelling_a_backfill_mid_transaction_rolls_back_its_tree_and_links() {
     use lightroom_import::{ReadObserver, ReadProgress};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
@@ -800,16 +800,30 @@ fn cancelling_a_backfill_dry_run_rolls_back_its_tree_and_links() {
             }
         }
     };
-    let result = backfill.run_observed(&mut library, false, &ReadObserver::new(&cancel, &report));
+    // Applying, so the cancelled run has written the tree and the first
+    // photo before it stops; the transaction must take them back.
+    let result = backfill.run_observed(&mut library, true, &ReadObserver::new(&cancel, &report));
     assert!(
         matches!(result, Err(catalog_sqlite::CatalogError::Io(error))
         if error.kind() == std::io::ErrorKind::Interrupted)
     );
+    assert!(cancel.load(Ordering::Relaxed));
     assert_eq!(
         before,
         format!("{:?}", library.legacy_lightroom_links().unwrap())
     );
     assert_eq!(
+        counts.keywords(),
+        library.keyword_tree().unwrap().keywords()
+    );
+
+    // The same run left to finish does change both.
+    backfill.run(&mut library, true).unwrap();
+    assert_ne!(
+        before,
+        format!("{:?}", library.legacy_lightroom_links().unwrap())
+    );
+    assert_ne!(
         counts.keywords(),
         library.keyword_tree().unwrap().keywords()
     );
