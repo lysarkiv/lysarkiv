@@ -170,6 +170,10 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
         .commands
         .execute("app.settings", &json!({}))
         .unwrap();
+    // The harness opens second windows at 720×640; Settings' own minimum
+    // is 720×720, which the swatch row and custom field need.
+    preferences::with_window(|window| window.window().set_size(PhysicalSize::new(720, 720)))
+        .unwrap();
     assert_eq!(preferences::inspect()["accent"], "theme");
     let settings_accent =
         || preferences::with_window(|window| rgb(window.global::<Palette>().get_accent())).unwrap();
