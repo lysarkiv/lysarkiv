@@ -8,6 +8,8 @@ import "../../../assets/fonts/inter/InterNum-Medium.ttf";
 import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
 import { Appearance, DevelopMetrics, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
 import { PreferencesState, SettingsWindow } from "preferences.slint";
+import { CatalogInfo, CatalogRecent, CatalogState } from "catalogs.slint";
+export { CatalogRecent, CatalogState, CatalogFailure } from "catalogs.slint";
 export { PreferencesState, SettingsWindow }
 export { Accent } from "theme.slint";
 import { Palette as StdPalette } from "std-widgets.slint";
@@ -53,6 +55,7 @@ import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slin
 export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
+    in property <string> window-title: "Photo Workflow Lab";
     in-out property <image> viewport-texture;
     in property <image> standin-image;
     in property <bool> standin-visible: false;
@@ -144,7 +147,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    title: "Photo Workflow Lab";
+    title: root.window-title;
     default-font-family: Metrics.font-family;
     preferred-width: Metrics.window-preferred-width;
     preferred-height: Metrics.window-preferred-height;
@@ -168,6 +171,37 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "File";
+            // Catalog lifecycle items stay together, apart from photo import/export.
+            MenuItem {
+                title: "New Catalog…";
+                enabled: !CatalogState.switching;
+                activated => { Commands.run("catalog.new", ""); }
+            }
+            MenuItem {
+                title: "Open Catalog…";
+                enabled: !CatalogState.switching;
+                activated => { Commands.run("catalog.open", ""); }
+            }
+            Menu {
+                title: "Open Recent";
+                for catalog in CatalogState.recent: MenuItem {
+                    title: catalog.label;
+                    enabled: catalog.available && !CatalogState.switching;
+                    activated => { Commands.run("catalog.recent", catalog.params); }
+                }
+                MenuItem {
+                    title: "Missing Catalogs…";
+                    activated => { Commands.run("catalog.missing", ""); }
+                }
+                MenuItem {
+                    title: "Clear Menu";
+                    activated => { Commands.run("catalog.clear_recent", ""); }
+                }
+            }
+            MenuItem {
+                title: "Catalog Info…";
+                activated => { Commands.run("catalog.info", ""); }
+            }
             // Adds photos where they are, or copies them from a card
             // (#305): the one way photos come into the catalog.
             MenuItem {
@@ -1140,6 +1174,11 @@ export component AppWindow inherits Window {
     if HelpState.cli-open: CliHelpDialog {
         width: root.width;
         height: root.height;
+    }
+    if CatalogState.info-open: CatalogInfo {
+        width: root.width;
+        height: root.height;
+        window-title: root.window-title;
     }
 
     // Over everything, dialogs included, so a failure is seen (#255).

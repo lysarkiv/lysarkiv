@@ -1,0 +1,122 @@
+import { Button } from "button.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+
+export struct CatalogRecent {
+    label: string,
+    path: string,
+    params: string,
+    available: bool,
+}
+
+export global CatalogState {
+    in property <string> path;
+    in property <[CatalogRecent]> recent;
+    in property <bool> always-default: false;
+    in property <bool> switching: false;
+    in property <string> pending-path;
+    in property <bool> info-open: false;
+}
+
+export component CatalogInfo inherits Rectangle {
+    in property <string> window-title;
+    background: Palette.modal-scrim;
+    TouchArea { }
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Return {
+                Commands.run("catalog.info.close", "");
+            }
+            accept
+        }
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 3);
+            width: min(640px, root.width - 2 * Metrics.space-lg);
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            accessible-role: groupbox;
+            accessible-label: "Catalog Info";
+            accessible-id: "catalog.info.dialog";
+            panel := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: root.window-title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    wrap: word-wrap;
+                }
+                TextInput {
+                    text: CatalogState.path;
+                    read-only: true;
+                    single-line: false;
+                    wrap: char-wrap;
+                    color: Palette.text;
+                    accessible-label: "Open catalog path";
+                    accessible-id: "catalog.info.path";
+                }
+                Button {
+                    text: "Close";
+                    accessible-id: "catalog.info.close";
+                    focusable: true;
+                    compact: false;
+                    clicked => { Commands.run("catalog.info.close", ""); }
+                }
+            }
+        }
+    }
+}
+
+export component CatalogLaunch inherits VerticalLayout {
+    callback run(string, string);
+    spacing: 6px;
+    Button {
+        text: "Open the last catalog";
+        accessible-id: "settings.catalog.last";
+        focusable: true;
+        compact: false;
+        checkable: true;
+        checked: !CatalogState.always-default;
+        clicked => { root.run("catalog.at_launch", "{\"open\":\"last\"}"); }
+    }
+
+    Button {
+        text: "Always open the default catalog";
+        accessible-id: "settings.catalog.default";
+        focusable: true;
+        compact: false;
+        checkable: true;
+        checked: CatalogState.always-default;
+        clicked => { root.run("catalog.at_launch", "{\"open\":\"default\"}"); }
+    }
+
+}
+
+export component CatalogFailure inherits Window {
+        in property <string> problem;
+        title: "Cannot open catalog — Photo Workflow Lab";
+        preferred-width: 600px;
+        preferred-height: 240px;
+        background: Palette.background;
+        default-font-family: Metrics.font-family;
+        default-font-size: Metrics.font-body;
+        callback dismiss();
+        VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            Text {
+                text: root.problem;
+                color: Palette.text;
+                wrap: word-wrap;
+            }
+            Button {
+                text: "Quit";
+                focusable: true;
+                compact: false;
+                clicked => { root.dismiss(); }
+            }
+    }
+}

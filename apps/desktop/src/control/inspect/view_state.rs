@@ -43,6 +43,7 @@ pub(in crate::control) fn add(inspected: &mut Value, host: &Host, app: &AppWindo
     // problem banner's message, or null.
     inspected["help"] = crate::help::inspect(app);
     inspected["settings"] = crate::preferences::inspect();
+    inspected["catalog"] = crate::catalogs::inspect(app);
     // The info overlay (#317): the mode (off, info1, info2), whether it
     // shows, its lines, both sets' templates and lines, and the values.
     inspected["info_overlay"] = crate::info_overlay::inspect(app);

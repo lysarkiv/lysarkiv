@@ -357,6 +357,9 @@ fn a_develop_v1_catalog_migrates_with_ids_edits_history_and_a_backup() {
     let source = workspace.source("2024/a.raf");
     let (id, committed) = create_develop_v1_catalog(&workspace.catalog(), &source);
 
+    let before = fs::read(workspace.catalog()).expect("old catalog");
+    catalog_sqlite::check_catalog(&workspace.catalog()).expect("read-only preflight accepts v1");
+    assert_eq!(fs::read(workspace.catalog()).expect("unchanged"), before);
     let library = Library::open(&workspace.catalog()).expect("migrate");
     assert_eq!(
         library.library_component_version().expect("version"),

@@ -19,6 +19,26 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     .await
 }
 
+pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Open",
+        "Choose a Photo Workflow Lab catalog (.sqlite3).",
+        Choose::File,
+        None,
+    )
+    .await
+}
+
+pub async fn pick_new_catalog() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Create",
+        "Create a new Photo Workflow Lab catalog. Existing files are never replaced.",
+        Choose::Save,
+        None,
+    )
+    .await
+}
+
 /// Asks the user for a folder (or card) to import photos from (#305).
 pub async fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
@@ -139,6 +159,7 @@ enum Choose {
     Folder { can_create: bool },
     File,
     FileOrFolder,
+    Save,
 }
 
 async fn choose(
@@ -157,10 +178,14 @@ async fn choose(
             crate::test_support::picker::Request {
                 prompt: prompt.to_owned(),
                 message: message.to_owned(),
-                directories: !matches!(what, Choose::File),
+                directories: matches!(what, Choose::Folder { .. } | Choose::FileOrFolder),
                 files: !matches!(what, Choose::Folder { .. }),
-                create_directories: matches!(what, Choose::Folder { can_create: true }),
+                create_directories: matches!(
+                    what,
+                    Choose::Folder { can_create: true } | Choose::Save
+                ),
                 start: start.map(Path::to_path_buf),
+                save_name: matches!(what, Choose::Save).then(|| "Untitled.sqlite3".into()),
             },
             complete,
         );
@@ -207,11 +232,21 @@ async fn native_choose(
         parent.deminiaturize(None);
     }
     parent.makeKeyAndOrderFront(None);
-    let panel = NSOpenPanel::openPanel(main_thread);
-    panel.setCanChooseDirectories(!matches!(what, Choose::File));
-    panel.setCanChooseFiles(!matches!(what, Choose::Folder { .. }));
-    panel.setAllowsMultipleSelection(false);
-    panel.setCanCreateDirectories(matches!(what, Choose::Folder { can_create: true }));
+    let panel = if matches!(what, Choose::Save) {
+        let panel = objc2_app_kit::NSSavePanel::savePanel(main_thread);
+        panel.setNameFieldStringValue(&NSString::from_str("Untitled.sqlite3"));
+        panel
+    } else {
+        let panel = NSOpenPanel::openPanel(main_thread);
+        panel.setCanChooseDirectories(!matches!(what, Choose::File));
+        panel.setCanChooseFiles(!matches!(what, Choose::Folder { .. }));
+        panel.setAllowsMultipleSelection(false);
+        objc2::rc::Retained::into_super(panel)
+    };
+    panel.setCanCreateDirectories(matches!(
+        what,
+        Choose::Folder { can_create: true } | Choose::Save
+    ));
     panel.setPrompt(Some(&NSString::from_str(prompt)));
     panel.setMessage(Some(&NSString::from_str(message)));
     if let Some(start) = start.and_then(Path::to_str) {
@@ -240,7 +275,9 @@ async fn native_choose(
 
 /// The `NSWindow` behind the app window's winit window.
 #[cfg(target_os = "macos")]
-fn ns_window(app: &crate::AppWindow) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+pub(crate) fn ns_window(
+    app: &crate::AppWindow,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use slint::ComponentHandle;
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -271,7 +308,7 @@ async fn native_choose(
         Choose::Folder { .. } => {
             "no native folder picker on this platform yet: pass a folder on the command line"
         }
-        Choose::File | Choose::FileOrFolder => {
+        Choose::File | Choose::FileOrFolder | Choose::Save => {
             "no native file picker on this platform yet: pass a path to the command"
         }
     }

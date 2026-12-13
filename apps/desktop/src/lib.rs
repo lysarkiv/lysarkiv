@@ -1,6 +1,7 @@
 pub mod appearance;
 pub mod browse;
 pub mod camera_profile;
+pub mod catalogs;
 pub mod colour_grading;
 pub mod colour_mixer;
 pub mod commands;
@@ -73,7 +74,8 @@ reopens where the last session left off (the view, the source and its
 filter, the selection and the grid's scroll, kept in CATALOG_PATH.session);
 Photo Workflow Lab > Settings… > At Launch > Show the import screen opens File > Import Photos…
 instead. A source that is gone or offline gives way to All Photos. Without a
-session, a source-checkout run opens the reviewed Pentax K10D PEF fixture;
+session, a source-checkout run on the default catalog, without --catalog,
+opens the reviewed Pentax K10D PEF fixture;
 the macOS app bundle opens the Library. The bundle logs to
 ~/Library/Logs/Photo Workflow Lab/.
 
@@ -194,6 +196,15 @@ panels, in CATALOG_PATH.layout. Photo Workflow Lab > Settings… (Cmd-,) keeps
 Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
 Photo Workflow Lab/preferences file.
 
+File > New Catalog… creates an empty catalog without replacing a file;
+File > Open Catalog… opens an existing PWL catalog. Open Recent lists eight,
+with missing disks noted. The title names the open catalog; File > Catalog
+Info… shows its path. Switching cancels imports safely, finishes a Move to
+Trash, then restarts through the normal quit path. A second app cannot open
+the same catalog; crash locks are released automatically. Settings > At Launch
+chooses the last catalog (default) or always the default; a missing last catalog
+falls back to the default with a note. --catalog overrides that choice.
+
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS
 ~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3), with
@@ -286,6 +297,17 @@ pub fn main() {
     }
     if let Err(error) = run() {
         eprintln!("photo-workflow error: {error}");
+        if let Ok(window) = CatalogFailure::new() {
+            window.set_problem(error.to_string().into());
+            window.on_dismiss(|| {
+                if let Err(error) = slint::quit_event_loop() {
+                    eprintln!("catalog error window: {error}");
+                }
+            });
+            if let Err(error) = window.run() {
+                eprintln!("catalog error window: {error}");
+            }
+        }
         std::process::exit(1);
     }
 }
@@ -298,14 +320,36 @@ fn run() -> Result<(), Box<dyn Error>> {
     if options.list_commands {
         return print_commands();
     }
+    let default_catalog = edits::default_catalog_path();
+    let (catalog_path, launch_note) =
+        catalogs::startup(options.catalog_path.clone(), default_catalog.clone())?;
+    if let Some(parent) = catalog_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let catalog_lock = catalogs::prepare(&catalog_path, !catalog_path.exists())?;
+    let catalog_path = catalog_lock.path.clone();
+    let use_default_cache = options.catalog_path.is_none()
+        && default_catalog
+            .as_ref()
+            .and_then(|path| path.canonicalize().ok())
+            .as_ref()
+            == Some(&catalog_path);
     let start = match options.raw_path {
         Some(path) if path.is_dir() => Start::Folder(path),
         Some(path) => Start::Photo(path),
-        None => Start::Resume(launch::default_raw_path(launch::running_from_app_bundle())),
+        None => Start::Resume(if use_default_cache {
+            launch::default_raw_path(launch::running_from_app_bundle())
+        } else {
+            None
+        }),
     };
-    let default_catalog = edits::default_catalog_path();
-    let catalog_path = options.catalog_path.clone().or(default_catalog.clone());
-    let library_paths = library::library_paths(options.catalog_path.as_deref(), default_catalog);
+    let library_paths = library::library_paths(
+        (!use_default_cache).then_some(catalog_path.as_path()),
+        default_catalog,
+    );
     let control_dir = control::requested_dir(
         options.control_dir,
         std::env::var_os(control::VARIABLE),
@@ -314,13 +358,28 @@ fn run() -> Result<(), Box<dyn Error>> {
     let presets_root = options.presets_root.or_else(presets::default_root);
     let result = run_window(
         start,
-        catalog_path,
+        Some(catalog_path),
         library_paths,
-        control_dir,
-        presets_root,
+        control_dir.clone(),
+        presets_root.clone(),
+        launch_note,
     );
     quit::released();
-    result
+    if let Some(target) = result? {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.arg("--catalog").arg(&target.path);
+        if let Some(dir) = control_dir {
+            command.arg("--control").arg(dir);
+        }
+        if let Some(dir) = presets_root {
+            command.arg("--presets-root").arg(dir);
+        }
+        #[cfg(unix)]
+        return Err(format!("Could not restart on {}: {}. Photo Workflow Lab has quit; reopen it and use Open Catalog to try again.", target.path.display(), target.exec(&mut command)).into());
+        #[cfg(not(unix))]
+        return Err("Catalog switching requires a Unix platform".into());
+    }
+    Ok(())
 }
 
 /// `--commands`: every command as JSON, from a window that is never shown
@@ -351,6 +410,7 @@ fn print_commands() -> Result<(), Box<dyn Error>> {
 pub struct Installed {
     pub export: Rc<RefCell<export::ExportController>>,
     pub lightroom: Rc<RefCell<lightroom::LightroomController>>,
+    pub catalogs: catalogs::Switching,
 }
 
 impl Installed {
@@ -383,7 +443,12 @@ pub fn install_library(
     presets::install(app, library, editor);
     presets::install_panel(app, library, editor);
     help::install(app, &editor.commands);
-    Installed { export, lightroom }
+    let catalogs = catalogs::install(app, editor, library);
+    Installed {
+        export,
+        lightroom,
+        catalogs,
+    }
 }
 
 /// What the window shows first.
@@ -408,7 +473,8 @@ fn run_window(
     library_paths: Option<library::LibraryPaths>,
     control_dir: Option<PathBuf>,
     presets_root: Option<PathBuf>,
-) -> Result<(), Box<dyn Error>> {
+    launch_note: Option<String>,
+) -> Result<Option<catalogs::lock::CatalogLock>, Box<dyn Error>> {
     if let Some(catalog_path) = &catalog_path {
         eprintln!("catalog: {}", catalog_path.display());
     }
@@ -474,6 +540,9 @@ fn run_window(
         .transpose()?;
 
     window_chrome::check_when_shown(&app);
+    if let Some(note) = launch_note {
+        help::show_problem(&app, &note);
+    }
     app.run()?;
     let mut quitting = quit::Timer::start();
     drop(keeping);
@@ -497,10 +566,11 @@ fn run_window(
         eprintln!("quit: {writing} file writes still under way");
     }
     eprintln!("{}", quitting.summary());
+    app.hide()?;
     if let Some(error) = editor.fatal_error.borrow_mut().take() {
         return Err(error.into());
     }
-    Ok(())
+    Ok(installed.catalogs.take())
 }
 
 /// With the control channel open, `PHOTO_WORKFLOW_TRASH_DIR` makes Move

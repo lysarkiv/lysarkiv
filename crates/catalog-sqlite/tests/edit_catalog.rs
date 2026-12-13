@@ -45,6 +45,34 @@ fn exposure() -> &'static ControlSpec {
     control(ControlId::EXPOSURE.as_str()).expect("exposure")
 }
 
+#[test]
+fn check_catalog_is_read_only_and_refuses_newer_and_unrelated_databases() {
+    let workspace = Workspace::new("preflight");
+    let path = workspace.catalog();
+    drop(EditCatalog::open(&path).unwrap());
+    catalog_sqlite::check_catalog(&path).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch("PRAGMA journal_mode=DELETE; UPDATE catalog_components SET version=999 WHERE component='library';").unwrap();
+    drop(connection);
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        catalog_sqlite::check_catalog(&path),
+        Err(CatalogError::NewerSchema { found: 999, .. })
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let unrelated = workspace.0.join("other.sqlite3");
+    Connection::open(&unrelated)
+        .unwrap()
+        .execute_batch("CREATE TABLE notes (body TEXT)")
+        .unwrap();
+    let before = fs::read(&unrelated).unwrap();
+    assert!(catalog_sqlite::check_catalog(&unrelated).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), before);
+    let missing = workspace.0.join("missing.sqlite3");
+    assert!(catalog_sqlite::check_catalog(&missing).is_err());
+    assert!(!missing.exists());
+}
+
 fn drag(document: &mut EditDocument, values: &[f32]) {
     for value in values {
         document.preview(exposure(), *value).expect("preview");

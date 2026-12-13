@@ -14,6 +14,7 @@ without changing settings schema 25 or earlier process rendering.
 atomic sidecar writer (#191, A1); the app does not call it yet.
 
 <!-- Topic links also keep the former in-page anchors working. -->
+- [Catalog switching (#333)](tech/catalog-switching.md#catalog-switching-333)
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)
 - <a name="architectural-goals"></a>[Architectural goals](tech/architectural-goals.md#architectural-goals)
 - <a name="tentative-workspace"></a>[Tentative workspace](tech/workspace.md#tentative-workspace)

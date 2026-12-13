@@ -12,6 +12,7 @@ pub struct Request {
     pub files: bool,
     pub create_directories: bool,
     pub start: Option<PathBuf>,
+    pub save_name: Option<String>,
 }
 
 type Complete = Box<dyn Fn(Result<Option<PathBuf>, String>)>;

@@ -33,8 +33,8 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
     at launch instead; **Reopen where I left off** is the default.
     The choice applies to every catalog.
   - Without a session to reopen, the app bundle opens the Library. A
-    source-checkout run opens the reviewed Pentax K10D fixture in
-    Develop.
+    source-checkout run on the default catalog, without an explicit
+    `--catalog`, opens the reviewed Pentax K10D fixture in Develop.
 - Originals are only read, never written. The one exception is **Move to
   Trash** (Photo ▸ Delete Rejected Photos… and Remove Photo…), which moves
   files to the Trash when you ask, never deletes them, and can be undone.
@@ -42,7 +42,9 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   **catalog**, a SQLite file: the Library's index, culling, and every
   photo's develop settings and undo history. It defaults to
   `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`; pass
-  `--catalog /tmp/try.sqlite3` to try things in a throwaway one.
+  **File > New Catalog...** to try things in a throwaway one, or pass
+  `--catalog /tmp/try.sqlite3`. See [Catalogs](catalogs.md) for opening,
+  switching, recent catalogs and the At Launch choice.
 - Thumbnails are cached in `~/Library/Caches/Photo Workflow Lab/` (in
   `CATALOG_PATH.cache/` with an explicit `--catalog`), never next to the
   originals. Panel layout is kept in `CATALOG_PATH.layout`, the last
