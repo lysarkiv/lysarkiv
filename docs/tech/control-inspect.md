@@ -34,6 +34,14 @@ window's `max`, and the filmstrip's `thumbnail` size, all in logical px
 does (`view.pane_size`) and returns that `layout`; `ui.click {count: 2}`
 double-clicks.
 
+The side panel's maximum is the smaller of 560 px and 40% of the
+window's width. The filmstrip's maximum is the smaller of 35% of the
+window's content height and the height that keeps thumbnails within
+their stored 512 physical pixels. Both are rounded down to a whole
+logical pixel (#332), and `view.pane_size` never rounds past them. The
+splitters, the saved sizes and `ui.layout` therefore share a reachable
+maximum even at fractional window sizes or display scales.
+
 ### Lightroom import and reference
 
 `ui.inspect`'s `lightroom` is the Lightroom import dialog (its counts by

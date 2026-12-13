@@ -85,6 +85,7 @@ mod loupe_checks;
 mod mask_checks;
 mod metadata_checks;
 mod offline_checks;
+mod pane_limit_checks;
 mod preferences_checks;
 mod preset_checks;
 mod process_checks;

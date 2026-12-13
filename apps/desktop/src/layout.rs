@@ -211,7 +211,9 @@ impl Pane {
     /// `size` within the window's bounds now, in whole logical pixels.
     pub fn clamp(self, app: &AppWindow, size: f32) -> u32 {
         let minimum = self.default_size(app);
-        size.clamp(minimum, self.max_size(app).max(minimum)).round() as u32
+        // Round down to the bound so rounding never passes it (#332).
+        let maximum = self.max_size(app).floor().max(minimum);
+        size.clamp(minimum, maximum).round() as u32
     }
 }
 
