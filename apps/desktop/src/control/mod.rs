@@ -1334,7 +1334,10 @@ fn file_name(name: &str) -> Result<String, String> {
     })
 }
 
-fn write_png(path: &Path, frame: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), Box<dyn Error>> {
+pub(crate) fn write_png(
+    path: &Path,
+    frame: &SharedPixelBuffer<Rgba8Pixel>,
+) -> Result<(), Box<dyn Error>> {
     let file = BufWriter::new(fs::File::create(path)?);
     let mut encoder = png::Encoder::new(file, frame.width(), frame.height());
     encoder.set_color(png::ColorType::Rgba);

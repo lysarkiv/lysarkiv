@@ -20,14 +20,7 @@ fn snapshot_settings(theme: &str) {
         preferences::with_window(|window| {
             let frame = window.window().take_snapshot().expect("snapshot Settings");
             let path = format!("{}-settings-{theme}.png", PathBuf::from(prefix).display());
-            image::save_buffer(
-                path,
-                frame.as_bytes(),
-                frame.width(),
-                frame.height(),
-                image::ColorType::Rgba8,
-            )
-            .unwrap();
+            crate::control::write_png(Path::new(&path), &frame).unwrap();
         });
     }
 }

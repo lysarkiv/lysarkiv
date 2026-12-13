@@ -358,7 +358,7 @@ pub struct Options {
     folder: Option<PathBuf>,
     /// Run only this step (`offline`, `relink`, `import`,
     /// `lightroom-offline`, `presets-help`, `nef`, `tiers` or
-    /// `export-profiles`), in one launch, or `relaunch` (step 09: a launch
+    /// `export-profiles`, `settings` or `appearance`), in one launch, or `relaunch` (step 09: a launch
     /// that leaves Develop open and one that reopens it, #315).
     only: Option<String>,
 }
@@ -1132,6 +1132,7 @@ fn demo(
     steps.time("appearance", || {
         appearance(&mut client, &dir.join("appearance"))
     })?;
+    steps.time("settings", || app_settings(&mut client))?;
     drop(develop_step);
 
     // 4. Export the open photo to the demo's directory.
@@ -9972,7 +9973,9 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.execute("app.settings", json!({"shown": false}))?;
     // Crop changes a tracked menu title and enabled states. This exercises
     // muda's teardown/rebuild after the native application menu was repaired.
-    client.execute("library.open", json!({}))?;
+    if client.call("ui.inspect", json!({}))?["mode"] != "develop" {
+        client.execute("view.develop", json!({}))?;
+    }
     client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
     for command in ["crop.toggle", "crop.cancel"] {
         client.execute(command, json!({}))?;
