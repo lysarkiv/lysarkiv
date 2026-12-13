@@ -53,6 +53,22 @@ fn smart_folder_picker_and_legacy_paths_survive_offline_remount() {
         json!({ "name": "Legacy folder", "kind": "smart", "rules": rules }),
     );
     let stored_catalog = Library::open(&catalog).expect("catalog");
+    // A legacy raw path above the only catalogued root is still refused.
+    let above = fixtures.parent().expect("parent").to_str().expect("path");
+    assert!(
+        commands
+            .execute(
+                "library.collection.new",
+                &json!({ "name": "Above root", "kind": "smart", "rules": { "rules": [
+                    { "field": "folder", "op": "in", "value": above }
+                ] } }),
+            )
+            .is_err(),
+        "{above} is above the catalogued root"
+    );
+    if state.get_open() {
+        state.invoke_cancel();
+    }
     let id = library.borrow().inspect_collections()["collections"]
         .as_array()
         .unwrap()

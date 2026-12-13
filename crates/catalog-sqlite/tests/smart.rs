@@ -547,6 +547,30 @@ fn folder_rules_reject_ancestors_of_a_catalogued_root() {
     assert!(library.check_rules(&rule(users_bare), None).is_err());
     let tk = relative(&workspace.0.join("Users/tk"));
     assert!(library.check_rules(&rule(&tk), None).is_err());
+
+    // Legacy raw absolute paths, as `rule_folder` resolves them: every real
+    // ancestor of the catalogued root (like `/Users` on a Mac home). A volume
+    // root resolves to "", the whole-volume rule main already accepts.
+    let mut checked = 0;
+    for raw in pictures.ancestors().skip(1) {
+        assert!(raw.is_absolute(), "{}", raw.display());
+        let (volume, path) = library.locate(raw).unwrap().expect("on a volume");
+        if path.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let raw_rule = one(
+            "folder",
+            "in",
+            json!({ "volume": volume.value(), "path": path }),
+        );
+        assert!(
+            library.check_rules(&raw_rule, None).is_err(),
+            "raw {} accepted as {path:?}",
+            raw.display()
+        );
+    }
+    assert!(checked >= 2, "too few raw ancestors checked: {checked}");
 }
 
 #[test]
