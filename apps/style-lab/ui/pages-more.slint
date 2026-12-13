@@ -1,7 +1,7 @@
 // The style lab's pages for icons, rhythm, std widgets and motion (#260).
 
 import { Button as StdButton, ComboBox } from "std-widgets.slint";
-import { Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "../../desktop/ui/theme.slint";
 import { Button, ButtonKind } from "../../desktop/ui/button.slint";
 import { Dropdown } from "../../desktop/ui/dropdown.slint";
 import { Switch } from "../../desktop/ui/toggles.slint";
@@ -243,7 +243,7 @@ component StdRow inherits HorizontalLayout {
     in property <string> state;
     spacing: Metrics.space-sm;
     Caption {
-        width: Metrics.control-label-width;
+        width: DevelopMetrics.control-label-width;
         text: root.state;
     }
     PanelSample {
@@ -372,7 +372,7 @@ component Timing inherits HorizontalLayout {
     in property <string> how;
     spacing: Metrics.space-sm;
     Text {
-        width: Metrics.control-label-width * 1.6;
+        width: DevelopMetrics.control-label-width * 1.6;
         text: root.what;
         color: Palette.muted;
         font-size: Metrics.font-body;
@@ -492,14 +492,14 @@ export component MotionPage inherits VerticalLayout {
             LabSwitch { text: "Animate sections"; checked <=> LabState.animated-expand; }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { text: "Scroll"; width: Metrics.control-label-width; }
+                Caption { text: "Scroll"; width: DevelopMetrics.control-label-width; }
                 LabButton { text: "Scrolls panel"; checkable: true; checked: LabState.scroll-adjust == 0; clicked => { LabState.scroll-adjust = 0; } }
                 LabButton { text: "Over slider"; checkable: true; checked: LabState.scroll-adjust == 1; clicked => { LabState.scroll-adjust = 1; } }
                 LabButton { text: "Over value"; checkable: true; checked: LabState.scroll-adjust == 2; clicked => { LabState.scroll-adjust = 2; } }
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { text: "Focus"; width: Metrics.control-label-width; }
+                Caption { text: "Focus"; width: DevelopMetrics.control-label-width; }
                 LabButton { text: "Ring"; checkable: true; checked: LabState.focus-style == 1; clicked => { LabState.focus-style = 1; } }
                 LabButton { text: "Glow"; checkable: true; checked: LabState.focus-style == 2; clicked => { LabState.focus-style = 2; } }
             }

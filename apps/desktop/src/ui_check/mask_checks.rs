@@ -410,7 +410,10 @@ pub(super) fn mask_sliders_follow_the_pointer_through_a_drag_like_develop_slider
     layout::install(&ui.app, &ui.editor.commands, None, || {});
     let commands = Rc::clone(&ui.editor.commands);
     ui.render();
-    let handle = ui.app.global::<Metrics>().get_slider_knob_hover();
+    let handle = ui
+        .app
+        .global::<crate::DevelopMetrics>()
+        .get_slider_knob_hover();
     // Drags `id` by 30 % of its track in 5 px moves and returns the value
     // it should reach, the value it reached and its span.
     let drag = |ui: &mut Harness, id: &str| {

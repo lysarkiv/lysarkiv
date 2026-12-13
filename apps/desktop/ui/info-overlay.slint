@@ -4,7 +4,7 @@
 // are chosen in Settings ▸ Info Overlay. Rust (src/info_overlay.rs)
 // renders the lines and fades it after a brief showing.
 
-import { Appearance, Metrics, Palette } from "theme.slint";
+import { Appearance, LibraryMetrics, Metrics, Palette } from "theme.slint";
 
 export global InfoOverlayState {
     // 0 off, 1 Info 1, 2 Info 2.
@@ -22,7 +22,7 @@ export global InfoOverlayState {
 }
 
 export component InfoOverlay inherits Rectangle {
-    in property <length> widest: Metrics.info-overlay-max-width;
+    in property <length> widest: LibraryMetrics.info-overlay-max-width;
     property <bool> on: InfoOverlayState.mode != 0 && InfoOverlayState.lines.length > 0;
     width: min(column.preferred-width, root.widest);
     height: column.preferred-height;
@@ -30,7 +30,7 @@ export component InfoOverlay inherits Rectangle {
     background: Palette.viewport-chip;
     opacity: root.on && InfoOverlayState.shown ? 1 : 0;
     animate opacity {
-        duration: Appearance.reduce-motion ? 0ms : Metrics.info-overlay-fade;
+        duration: Appearance.reduce-motion ? 0ms : LibraryMetrics.info-overlay-fade;
         easing: ease-out;
     }
     // Gone once faded, so screen readers and the control channel only

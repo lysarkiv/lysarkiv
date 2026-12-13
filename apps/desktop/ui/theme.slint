@@ -235,7 +235,151 @@ export global Metrics {
     out property <length> control-height: 30px;
     // The Develop panel's default and minimum width (#106).
     out property <length> panel-width: 280px;
-    out property <length> diagnostics-panel-width: 340px;
+    // The header and the panels' title bars (#106).
+    out property <length> header-height: 30px;
+
+    // Resizable panes (#160). A splitter's hit area across the boundary,
+    // its hover line and its arrow-key step. The side panel grows to
+    // whichever is less of panel-max-width and panel-max-fraction of the
+    // window's width, the filmstrip to filmstrip-max-fraction of its
+    // height (and no further than its thumbnails' stored pixels,
+    // src/layout.rs), so the photo always keeps most of the window.
+    out property <length> splitter-hit-size: 6px;
+    out property <length> splitter-line-width: 2px;
+    out property <length> splitter-key-step: 10px;
+    out property <length> panel-max-width: 560px;
+    out property <float> panel-max-fraction: 0.4;
+    out property <float> filmstrip-max-fraction: 0.35;
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 6px;
+    // Type (#264): Inter 4.1 (assets/fonts/inter), the window's default
+    // font, and "Inter Num", its copy with tabular figures, for values
+    // that change in place (a slider's value column), so a dragged value
+    // keeps still and digits line up. Two scales: the default, and one
+    // step larger for Settings window’s Appearance section, Larger Text; font-sm,
+    // font-body, font-title and control-value-width follow the choice.
+    out property <string> font-family: "Inter";
+    out property <string> font-numeric: "Inter Num";
+    out property <length> type-sm: 11px;
+    out property <length> type-body: 12px;
+    out property <length> type-title: 14px;
+    out property <length> type-sm-larger: 12px;
+    out property <length> type-body-larger: 13px;
+    out property <length> type-title-larger: 15px;
+    out property <length> font-sm: Appearance.larger-text ? self.type-sm-larger : self.type-sm;
+    out property <length> font-body: Appearance.larger-text ? self.type-body-larger : self.type-body;
+    out property <length> font-title: Appearance.larger-text ? self.type-title-larger : self.type-title;
+    out property <int> weight-strong: 600;
+    out property <int> weight-medium: 500;
+    out property <int> weight-normal: 400;
+    out property <length> divider-width: 1px;
+    // A checkbox's or an outlined star's stroke, the crop frame and grid,
+    // and the outline of a handle.
+    out property <length> outline-width: 1px;
+
+    // The window. The minimum fits a 13" MacBook with room to spare; below
+    // it the crop toolbar and two compare panes stop being usable (#106).
+    out property <length> window-preferred-width: 1120px;
+    out property <length> window-preferred-height: 760px;
+    out property <length> window-min-width: 900px;
+    out property <length> window-min-height: 560px;
+
+    // Bars and controls.
+    // A bar under the header: the filter bar, the export status, a status line.
+    out property <length> bar-height: 30px;
+    out property <length> tool-button-height: 22px;
+    // Controls in the header besides tool buttons (the diagnostics toggle).
+    out property <length> header-control-height: 24px;
+    out property <length> separator-height: 16px;
+    out property <length> chip-height: 20px;
+    out property <length> chip-divider-height: 14px;
+    out property <length> list-row-height: 26px;
+    out property <length> checkbox-size: 14px;
+    // Buttons in the crop toolbar and the zoom bar, and their rows' gaps.
+    out property <length> toolbar-button-height: 24px;
+    out property <length> toolbar-button-min-width: 32px;
+    out property <length> toolbar-spacing: 3px;
+    // Between a saved ratio and its remove button.
+    out property <length> button-pair-spacing: 1px;
+
+    // The Loupe's Info panel (loupe.slint, #190): a row's height and its
+    // label column.
+
+    // The Develop viewport (develop-viewport.slint).
+    out property <length> status-max-width: 420px;
+    out property <length> widget-row-height: 28px;
+    // A tree row's or a dropdown's caret (Phosphor's, #264).
+    out property <length> chevron-size: 12px;
+    // A side panel's scroll bar (PanelScrollView, #204) sits in a gutter
+    // of its own at the panel's right, so it never covers a control: the
+    // content's right padding is space-xs, so gutter + space-xs keeps the
+    // controls as wide as space-md padding did. The thumb is slim, wider
+    // while hovered or dragged, and never shorter than its minimum.
+    out property <length> scroll-gutter: 8px;
+    out property <length> scroll-thumb-width: 4px;
+    out property <length> scroll-thumb-active-width: 6px;
+    out property <length> scroll-thumb-min-length: 24px;
+
+    // The button family (button.slint, #264): compact (toolbars, rows)
+    // and regular (dialogs, footers, the Develop panel's rows), its
+    // radius, and how far a press settles it.
+    out property <length> button-compact: 22px;
+    out property <length> button-regular: 26px;
+    out property <length> button-radius: 6px;
+    out property <float> button-press-scale: 0.96;
+    // Keyboard focus (focus.slint, #264): the ring's width and its gap
+    // from the control. It shows only after Tab or an arrow key, never on
+    // a click, and on a text field while it takes typing.
+    out property <length> focus-width: 2px;
+    out property <length> focus-gap: 1px;
+    // A switch (toggles.slint: Black & White).
+    out property <length> switch-width: 26px;
+    out property <length> switch-height: 14px;
+    out property <length> switch-knob: 10px;
+    // Motion (#264; easings in the Motion global below): how long a
+    // control eases into its hover and its press. A slider's knob follows
+    // the pointer exactly.
+    out property <duration> motion-hover: 100ms;
+    out property <duration> motion-press: 80ms;
+    // A section's or a disclosure's body growing open or shrinking shut,
+    // and its caret's turn (sections B, #264); both at once under
+    // Appearance.reduce-motion.
+    out property <duration> motion-expand: 175ms;
+    out property <duration> motion-caret: 120ms;
+    // How far the Alt/Option-drag hint sits above its slider, and an icon
+    // button's hover hint above its button.
+    out property <length> hint-offset: 2px;
+    // How long the pointer rests on an icon button before its hint shows
+    // (#186).
+    out property <duration> hint-delay: 400ms;
+    // Icons B (#264, icon.slint): Phosphor Regular at 16 px in panels,
+    // rows and compact buttons, and 20 px in regular (26 px) ones. Then the
+    // dropdowns (dropdown.slint) and their lists, and the crop panel's
+    // typed ratio field (#177).
+    out property <length> icon-size: 16px;
+    out property <length> icon-size-large: 20px;
+    // In a check box, a dropdown's row and a small remove button.
+    out property <length> icon-size-small: 12px;
+    // The line icons before Icons B (#264), drawn on the style lab's A card.
+    out property <length> icon-stroke-width: 1.5px;
+    out property <length> dropdown-height: 22px;
+    out property <length> dropdown-row-height: 22px;
+    // The most rows a dropdown's list shows; the rest scroll (a LUT
+    // library, a camera's profiles).
+    out property <int> dropdown-max-rows: 16;
+    out property <length> dropdown-check-width: 12px;
+    out property <length> dropdown-remove-size: 18px;
+    out property <length> dropdown-popup-gap: 2px;
+    out property <length> dropdown-shadow-blur: 8px;
+    out property <length> field-height: 22px;
+    // The shared text field (field.slint): as tall as a sheet's buttons
+    // where there is room, shrinking to a row's height in a list, and as
+    // wide at least as std-widgets' LineEdit was.
+    out property <length> text-field-height: 26px;
+    out property <length> text-field-min-width: 160px;
+}
+
+export global LibraryMetrics {
     // The Info panel (#191), Metrics.panel-width wide: a section heading's
     // height (its text sits at the bottom, so sections are spaced apart)
     // and the label column; values wrap in the rest.
@@ -283,134 +427,12 @@ export global Metrics {
     out property <length> smart-rules-max-height: 338px;
     // The filter bar's search field (#191).
     out property <length> search-field-width: 150px;
-    out property <length> diagnostics-toggle-width: 94px;
-    // The header and the panels' title bars (#106).
-    out property <length> header-height: 30px;
     // The filmstrip's default and minimum height.
     out property <length> filmstrip-height: 80px;
-
-    // Resizable panes (#160). A splitter's hit area across the boundary,
-    // its hover line and its arrow-key step. The side panel grows to
-    // whichever is less of panel-max-width and panel-max-fraction of the
-    // window's width, the filmstrip to filmstrip-max-fraction of its
-    // height (and no further than its thumbnails' stored pixels,
-    // src/layout.rs), so the photo always keeps most of the window.
-    out property <length> splitter-hit-size: 6px;
-    out property <length> splitter-line-width: 2px;
-    out property <length> splitter-key-step: 10px;
-    out property <length> panel-max-width: 560px;
-    out property <float> panel-max-fraction: 0.4;
-    out property <float> filmstrip-max-fraction: 0.35;
-    out property <length> radius-sm: 4px;
-    out property <length> radius-md: 6px;
-    // Type (#264): Inter 4.1 (assets/fonts/inter), the window's default
-    // font, and "Inter Num", its copy with tabular figures, for values
-    // that change in place (a slider's value column), so a dragged value
-    // keeps still and digits line up. Two scales: the default, and one
-    // step larger for Settings window’s Appearance section, Larger Text; font-sm,
-    // font-body, font-title and control-value-width follow the choice.
-    out property <string> font-family: "Inter";
-    out property <string> font-numeric: "Inter Num";
-    out property <length> type-sm: 11px;
-    out property <length> type-body: 12px;
-    out property <length> type-title: 14px;
-    out property <length> type-sm-larger: 12px;
-    out property <length> type-body-larger: 13px;
-    out property <length> type-title-larger: 15px;
-    out property <length> font-sm: Appearance.larger-text ? self.type-sm-larger : self.type-sm;
-    out property <length> font-body: Appearance.larger-text ? self.type-body-larger : self.type-body;
-    out property <length> font-title: Appearance.larger-text ? self.type-title-larger : self.type-title;
-    out property <int> weight-strong: 600;
-    out property <int> weight-medium: 500;
-    out property <int> weight-normal: 400;
-    out property <length> divider-width: 1px;
-    // A checkbox's or an outlined star's stroke, the crop frame and grid,
-    // and the outline of a handle.
-    out property <length> outline-width: 1px;
     // The current tile's border in the grid and the filmstrip.
     out property <length> current-border-width: 2px;
     // Dimmed thumbnails: rejected or offline photos.
     out property <float> dimmed-opacity: 0.4;
-
-    // The window. The minimum fits a 13" MacBook with room to spare; below
-    // it the crop toolbar and two compare panes stop being usable (#106).
-    out property <length> window-preferred-width: 1120px;
-    out property <length> window-preferred-height: 760px;
-    out property <length> window-min-width: 900px;
-    out property <length> window-min-height: 560px;
-
-    // Bars and controls.
-    // A bar under the header: the filter bar, the export status, a status line.
-    out property <length> bar-height: 30px;
-    out property <length> tool-button-height: 22px;
-    // Controls in the header besides tool buttons (the diagnostics toggle).
-    out property <length> header-control-height: 24px;
-    out property <length> separator-height: 16px;
-    out property <length> chip-height: 20px;
-    out property <length> chip-divider-height: 14px;
-    out property <length> dialog-button-height: 26px;
-    out property <length> dialog-button-min-width: 72px;
-    out property <length> list-row-height: 26px;
-    out property <length> checkbox-size: 14px;
-    out property <length> progress-width: 160px;
-    out property <length> progress-height: 4px;
-    // Buttons in the crop toolbar and the zoom bar, and their rows' gaps.
-    out property <length> toolbar-button-height: 24px;
-    out property <length> toolbar-button-min-width: 32px;
-    out property <length> toolbar-spacing: 3px;
-    // Between a saved ratio and its remove button.
-    out property <length> button-pair-spacing: 1px;
-
-    // Dialogs.
-    out property <length> export-dialog-width: 500px;
-    out property <length> export-label-width: 92px;
-    out property <length> export-long-edge-width: 90px;
-    out property <length> export-quality-width: 110px;
-    // Custom output sharpening's slider names and values (#300).
-    out property <length> export-sharpen-label-width: 64px;
-    out property <length> export-sharpen-value-width: 52px;
-    out property <length> settings-dialog-width: 300px;
-    // File > Import Lightroom Catalog… (#185): the dry-run report's columns.
-    out property <length> lightroom-dialog-width: 640px;
-    out property <length> lightroom-label-width: 180px;
-    out property <length> lightroom-number-width: 96px;
-    // The dry run's Choose… when a root can be pointed at a volume, and
-    // its list of choices.
-    out property <length> lightroom-choose-width: 104px;
-    out property <length> lightroom-choose-popup-width: 280px;
-    out property <length> lightroom-report-min-height: 120px;
-    // File ▸ Import Photos… (#305): the sheet, its From column and the
-    // candidates' cells (a fixed width, so Rust lays the grid out).
-    out property <length> import-sheet-width: 900px;
-    out property <length> import-label-width: 92px;
-    out property <length> import-choice-width: 200px;
-    out property <length> import-sheet-max-height: 680px;
-    out property <length> import-from-width: 210px;
-    out property <length> import-cell-width: 152px;
-    out property <length> import-cell-height: 150px;
-    out property <length> import-thumb-height: 100px;
-    out property <length> import-header-height: 26px;
-    // Import Presets… (#175, #255): the review's columns, as wide as the
-    // catalog import's dialog.
-    out property <length> preset-import-dialog-width: 760px;
-    out property <length> preset-import-name-width: 240px;
-    out property <length> preset-import-kind-width: 96px;
-    out property <length> preset-import-indent: 14px;
-    // Help ▸ Command Line Tool… (#255): the dialog, wide enough for a
-    // bundle's path to pwl.
-    out property <length> help-dialog-width: 600px;
-    // The problem banner (#255): a failure that must not go unseen,
-    // over the bottom of the window until dismissed.
-    out property <length> problem-banner-max-width: 760px;
-    out property <length> problem-banner-height: 36px;
-    // Library ▸ Offline Previews… (#227 step 3): the sheet, a policy
-    // segment (its name over its cost), the smallest a volume list shows
-    // and the most before it scrolls; Develop's offline notice.
-    out property <length> offline-sheet-width: 560px;
-    out property <length> offline-segment-height: 34px;
-    out property <length> offline-volume-height: 120px;
-    out property <length> offline-volumes-max-height: 420px;
-    out property <length> offline-notice-width: 440px;
     // The filter bar's availability menu.
     out property <length> availability-filter-width: 132px;
 
@@ -433,199 +455,6 @@ export global Metrics {
     out property <duration> info-overlay-duration: 3000ms;
     out property <duration> info-overlay-fade: 400ms;
     out property <length> info-overlay-max-width: 480px;
-
-    // The Loupe's Info panel (loupe.slint, #190): a row's height and its
-    // label column.
-
-    // The Develop viewport (develop-viewport.slint).
-    out property <length> status-max-width: 420px;
-    out property <length> zoom-button-width: 44px;
-    out property <length> zoom-label-min-width: 64px;
-    // The zoom keys and DRAFT tags under the zoom bar, and the caption chip.
-    out property <length> viewport-tag-height: 18px;
-    out property <length> draft-tag-width: 52px;
-    out property <length> viewport-chip-height: 24px;
-    // How long Fit / 1:2 / 100 %, click-to-zoom and Z glide (#71), easing
-    // out; pinch and scroll stay direct. Reduce Motion makes them jump.
-    out property <duration> zoom-ease: 200ms;
-    // How long a photo's first complete developed frame fades in over its
-    // stand-in after a step (#196). Reduce Motion makes it a cut.
-    out property <duration> photo-crossfade: 120ms;
-
-    // The Develop panel (adjustments.slint): a control row's label and
-    // value, and the rows of White Balance's, Black & White's and the
-    // LUT's dropdowns, switch and buttons. Inter's figures need a wider
-    // value column than Helvetica's 50 px to show "+0.35 EV" whole: 60 px
-    // at 12 px, 66 px with Larger Text. Heading and row heights are below
-    // (#128).
-    out property <length> control-label-width: 70px;
-    out property <length> value-width: 60px;
-    out property <length> value-width-larger: 66px;
-    out property <length> control-value-width: Appearance.larger-text ? self.value-width-larger : self.value-width;
-    out property <length> widget-row-height: 28px;
-    // A tree row's or a dropdown's caret (Phosphor's, #264).
-    out property <length> chevron-size: 12px;
-    // A side panel's scroll bar (PanelScrollView, #204) sits in a gutter
-    // of its own at the panel's right, so it never covers a control: the
-    // content's right padding is space-xs, so gutter + space-xs keeps the
-    // controls as wide as space-md padding did. The thumb is slim, wider
-    // while hovered or dragged, and never shorter than its minimum.
-    out property <length> scroll-gutter: 8px;
-    out property <length> scroll-thumb-width: 4px;
-    out property <length> scroll-thumb-active-width: 6px;
-    out property <length> scroll-thumb-min-length: 24px;
-    // A Develop slider (sliders B, #264): its knob at rest and under the
-    // pointer or dragged (which sets the slider's reach, so the track
-    // never moves), and a coloured track's height (Temp, Tint, hues).
-    out property <length> slider-height: 24px;
-    out property <length> slider-knob: 10px;
-    out property <length> slider-knob-hover: 12px;
-    out property <length> slider-track-height: 2px;
-    out property <length> slider-track-coloured-height: 3px;
-    out property <length> slider-track-radius: 1px;
-    // The default's tick across the track.
-    out property <length> slider-tick-width: 1px;
-    out property <length> slider-tick-height: 8px;
-
-    // The button family (button.slint, #264): compact (toolbars, rows)
-    // and regular (dialogs, footers, the Develop panel's rows), its
-    // radius, and how far a press settles it.
-    out property <length> button-compact: 22px;
-    out property <length> button-regular: 26px;
-    out property <length> button-radius: 6px;
-    out property <float> button-press-scale: 0.96;
-    // Keyboard focus (focus.slint, #264): the ring's width and its gap
-    // from the control. It shows only after Tab or an arrow key, never on
-    // a click, and on a text field while it takes typing.
-    out property <length> focus-width: 2px;
-    out property <length> focus-gap: 1px;
-    // A switch (toggles.slint: Black & White).
-    out property <length> switch-width: 26px;
-    out property <length> switch-height: 14px;
-    out property <length> switch-knob: 10px;
-    // Motion (#264; easings in the Motion global below): how long a
-    // control eases into its hover and its press. A slider's knob follows
-    // the pointer exactly.
-    out property <duration> motion-hover: 100ms;
-    out property <duration> motion-press: 80ms;
-    // A section's or a disclosure's body growing open or shrinking shut,
-    // and its caret's turn (sections B, #264); both at once under
-    // Appearance.reduce-motion.
-    out property <duration> motion-expand: 175ms;
-    out property <duration> motion-caret: 120ms;
-
-    // Style lab candidates (#260, for #158), like Palette's lab-* tokens:
-    // unused by the app until a variant is rolled out.
-    // The glow focus variant's blur.
-    out property <length> lab-focus-glow-blur: 6px;
-    // The lab's square buttons for Phosphor icons at icon-size and
-    // icon-size-large (Icons B is the app's, icon.slint).
-    out property <length> lab-icon-button-16: 24px;
-    // The button page's state table: a state's column, and the row
-    // captions' (three variants side by side fit 1440 px).
-    out property <length> lab-state-cell-width: 56px;
-    out property <length> lab-state-label-width: 56px;
-    out property <length> lab-icon-button-20: 28px;
-    // Section rhythm: A's tight heading (before #264) and C's band. B
-    // is the app's (section-heading-height and friends).
-    out property <length> lab-heading-tight: 19px;
-    out property <length> lab-heading-band: 24px;
-    // The pointer drawn into the lab's recordings.
-    out property <length> lab-pointer-width: 14px;
-    // The recording's caption beside the bench's panel.
-    out property <length> lab-bench-caption-width: 200px;
-    out property <length> lab-pointer-height: 20px;
-    // Motion (easings in the Motion global below): a smoothed knob. A
-    // section's expand and collapse and its caret's turn are the app's
-    // (motion-expand, motion-caret); instant variants use 0ms.
-    // The smoothed knob's time constant (it trails a steady drag by this
-    // long), stepped at 120 Hz.
-    out property <duration> lab-motion-knob: 50ms;
-    out property <duration> lab-motion-knob-step: 8ms;
-    // Feel: Shift's fine adjustment while dragging (a tenth of the
-    // speed); scroll-to-adjust's gain (value travel per scrolled point, as
-    // a share of a knob drag) and how long after the panel scrolled a
-    // slider under the pointer still lets the panel have the scroll.
-    out property <float> lab-fine-factor: 0.1;
-    out property <float> lab-scroll-gain: 0.5;
-    out property <duration> lab-scroll-latch: 400ms;
-    // How far the Alt/Option-drag hint sits above its slider, and an icon
-    // button's hover hint above its button.
-    out property <length> hint-offset: 2px;
-    // How long the pointer rests on an icon button before its hint shows
-    // (#186).
-    out property <duration> hint-delay: 400ms;
-
-    // The crop tool, its ruler and guides (crop.slint, ruler.slint,
-    // guides.slint).
-    out property <length> crop-handle-size: 9px;
-    // The rotate pointer the crop tool draws outside the crop, where the
-    // system pointer is hidden (#186; Slint has no custom cursor images).
-    out property <length> rotate-cursor-size: 24px;
-    // The spot tool's circles and the rotate pointer: a line on a casing.
-    out property <length> overlay-line-width: 2px;
-    out property <length> overlay-casing-width: 4px;
-    // The ruler's line and the guides (#205): a 1 px line (two device
-    // pixels at a 2x scale factor), a dark edge either side, and a hollow
-    // ring at each end. Drawing only: a guide end's hit reach is Rust's
-    // (`guides.rs`), and stays as it was.
-    out property <length> guide-line-width: 1px;
-    out property <length> guide-edge-width: 0.5px;
-    out property <length> guide-end-size: 9px;
-    // The Grid overlay's cell, and where the Golden Ratio overlay's lines
-    // cut each side (1 - 1/phi from either end).
-    out property <length> crop-grid-cell: 40px;
-    out property <float> crop-golden-fraction: 0.382;
-    // Icons B (#264, icon.slint): Phosphor Regular at 16 px in panels,
-    // rows and compact buttons, and 20 px in regular (26 px) ones. Then the
-    // dropdowns (dropdown.slint) and their lists, and the crop panel's
-    // typed ratio field (#177).
-    out property <length> icon-size: 16px;
-    out property <length> icon-size-large: 20px;
-    // In a check box, a dropdown's row and a small remove button.
-    out property <length> icon-size-small: 12px;
-    // The line icons before Icons B (#264), drawn on the style lab's A card.
-    out property <length> icon-stroke-width: 1.5px;
-    out property <length> dropdown-height: 22px;
-    out property <length> dropdown-row-height: 22px;
-    // The most rows a dropdown's list shows; the rest scroll (a LUT
-    // library, a camera's profiles).
-    out property <int> dropdown-max-rows: 16;
-    out property <length> dropdown-check-width: 12px;
-    out property <length> dropdown-remove-size: 18px;
-    out property <length> dropdown-popup-gap: 2px;
-    out property <length> dropdown-shadow-blur: 8px;
-    out property <length> field-height: 22px;
-    // The shared text field (field.slint): as tall as a sheet's buttons
-    // where there is room, shrinking to a row's height in a list, and as
-    // wide at least as std-widgets' LineEdit was.
-    out property <length> text-field-height: 26px;
-    out property <length> text-field-min-width: 160px;
-    // The spot tool's toolbar sliders and their readouts (spots.slint).
-    out property <length> spot-slider-width: 120px;
-    out property <length> spot-value-min-width: 48px;
-    // The Masks tool (masks.slint): a pin, an axis handle, a row of the
-    // masks' list and its ⋯ menu.
-    out property <length> mask-pin-size: 10px;
-    out property <length> mask-handle-size: 8px;
-    out property <length> mask-row-height: 26px;
-    out property <length> mask-menu-width: 140px;
-    // The Develop panel's Masks button's count badge, and its digits.
-    out property <length> mask-badge-size: 12px;
-    out property <length> mask-badge-font: 9px;
-
-    // The Develop panel's Presets section (#188, presets.slint): a list
-    // row per group and preset with a summary of what the preset sets, the
-    // heading's small ＋ and ⋯ buttons, the row menu and the Save dialog.
-    out property <length> preset-row-height: 22px;
-    out property <length> preset-indent: 12px;
-    // At most this share of a row for the summary of what a preset sets.
-    out property <float> preset-summary-share: 0.5;
-    out property <length> preset-menu-width: 190px;
-    out property <length> preset-dialog-width: 320px;
-    out property <length> preset-label-width: 52px;
-    // How long the pointer rests on a preset before the photo previews it.
-    out property <duration> preset-hover-delay: 150ms;
 
     // Grid tiles (library.slint). The cell size itself is Rust's
     // (src/library/grid.rs).
@@ -653,6 +482,92 @@ export global Metrics {
     out property <length> strip-badge-height: 14px;
     out property <length> strip-label-top: 2px;
     out property <length> strip-label-height: 16px;
+}
+
+export global DevelopMetrics {
+    out property <length> diagnostics-panel-width: 340px;
+    out property <length> diagnostics-toggle-width: 94px;
+    out property <length> zoom-button-width: 44px;
+    out property <length> zoom-label-min-width: 64px;
+    // The zoom keys and DRAFT tags under the zoom bar, and the caption chip.
+    out property <length> viewport-tag-height: 18px;
+    out property <length> draft-tag-width: 52px;
+    out property <length> viewport-chip-height: 24px;
+    // How long Fit / 1:2 / 100 %, click-to-zoom and Z glide (#71), easing
+    // out; pinch and scroll stay direct. Reduce Motion makes them jump.
+    out property <duration> zoom-ease: 200ms;
+    // How long a photo's first complete developed frame fades in over its
+    // stand-in after a step (#196). Reduce Motion makes it a cut.
+    out property <duration> photo-crossfade: 120ms;
+
+    // The Develop panel (adjustments.slint): a control row's label and
+    // value, and the rows of White Balance's, Black & White's and the
+    // LUT's dropdowns, switch and buttons. Inter's figures need a wider
+    // value column than Helvetica's 50 px to show "+0.35 EV" whole: 60 px
+    // at 12 px, 66 px with Larger Text. Heading and row heights are below
+    // (#128).
+    out property <length> control-label-width: 70px;
+    out property <length> value-width: 60px;
+    out property <length> value-width-larger: 66px;
+    out property <length> control-value-width: Appearance.larger-text ? self.value-width-larger : self.value-width;
+    // A Develop slider (sliders B, #264): its knob at rest and under the
+    // pointer or dragged (which sets the slider's reach, so the track
+    // never moves), and a coloured track's height (Temp, Tint, hues).
+    out property <length> slider-height: 24px;
+    out property <length> slider-knob: 10px;
+    out property <length> slider-knob-hover: 12px;
+    out property <length> slider-track-height: 2px;
+    out property <length> slider-track-coloured-height: 3px;
+    out property <length> slider-track-radius: 1px;
+    // The default's tick across the track.
+    out property <length> slider-tick-width: 1px;
+    out property <length> slider-tick-height: 8px;
+
+    // The crop tool, its ruler and guides (crop.slint, ruler.slint,
+    // guides.slint).
+    out property <length> crop-handle-size: 9px;
+    // The rotate pointer the crop tool draws outside the crop, where the
+    // system pointer is hidden (#186; Slint has no custom cursor images).
+    out property <length> rotate-cursor-size: 24px;
+    // The spot tool's circles and the rotate pointer: a line on a casing.
+    out property <length> overlay-line-width: 2px;
+    out property <length> overlay-casing-width: 4px;
+    // The ruler's line and the guides (#205): a 1 px line (two device
+    // pixels at a 2x scale factor), a dark edge either side, and a hollow
+    // ring at each end. Drawing only: a guide end's hit reach is Rust's
+    // (`guides.rs`), and stays as it was.
+    out property <length> guide-line-width: 1px;
+    out property <length> guide-edge-width: 0.5px;
+    out property <length> guide-end-size: 9px;
+    // The Grid overlay's cell, and where the Golden Ratio overlay's lines
+    // cut each side (1 - 1/phi from either end).
+    out property <length> crop-grid-cell: 40px;
+    out property <float> crop-golden-fraction: 0.382;
+    // The spot tool's toolbar sliders and their readouts (spots.slint).
+    out property <length> spot-slider-width: 120px;
+    out property <length> spot-value-min-width: 48px;
+    // The Masks tool (masks.slint): a pin, an axis handle, a row of the
+    // masks' list and its ⋯ menu.
+    out property <length> mask-pin-size: 10px;
+    out property <length> mask-handle-size: 8px;
+    out property <length> mask-row-height: 26px;
+    out property <length> mask-menu-width: 140px;
+    // The Develop panel's Masks button's count badge, and its digits.
+    out property <length> mask-badge-size: 12px;
+    out property <length> mask-badge-font: 9px;
+
+    // The Develop panel's Presets section (#188, presets.slint): a list
+    // row per group and preset with a summary of what the preset sets, the
+    // heading's small ＋ and ⋯ buttons, the row menu and the Save dialog.
+    out property <length> preset-row-height: 22px;
+    out property <length> preset-indent: 12px;
+    // At most this share of a row for the summary of what a preset sets.
+    out property <float> preset-summary-share: 0.5;
+    out property <length> preset-menu-width: 190px;
+    out property <length> preset-dialog-width: 320px;
+    out property <length> preset-label-width: 52px;
+    // How long the pointer rests on a preset before the photo previews it.
+    out property <duration> preset-hover-delay: 150ms;
 
     // The Develop panel's histogram (#144): short, so on a 13" screen only
     // the last sections scroll beneath it (#106). Rust draws it at its
@@ -707,6 +622,102 @@ export global Metrics {
     out property <length> mixer-swatch-gap: 2px;
     out property <length> mixer-swatch-ring: 2px;
     out property <length> mixer-edited-mark: 2px;
+}
+
+export global DialogMetrics {
+    out property <length> dialog-button-height: 26px;
+    out property <length> dialog-button-min-width: 72px;
+    out property <length> progress-width: 160px;
+    out property <length> progress-height: 4px;
+
+    // Dialogs.
+    out property <length> export-dialog-width: 500px;
+    out property <length> export-label-width: 92px;
+    out property <length> export-long-edge-width: 90px;
+    out property <length> export-quality-width: 110px;
+    // Custom output sharpening's slider names and values (#300).
+    out property <length> export-sharpen-label-width: 64px;
+    out property <length> export-sharpen-value-width: 52px;
+    out property <length> settings-dialog-width: 300px;
+    // File > Import Lightroom Catalog… (#185): the dry-run report's columns.
+    out property <length> lightroom-dialog-width: 640px;
+    out property <length> lightroom-label-width: 180px;
+    out property <length> lightroom-number-width: 96px;
+    // The dry run's Choose… when a root can be pointed at a volume, and
+    // its list of choices.
+    out property <length> lightroom-choose-width: 104px;
+    out property <length> lightroom-choose-popup-width: 280px;
+    out property <length> lightroom-report-min-height: 120px;
+    // File ▸ Import Photos… (#305): the sheet, its From column and the
+    // candidates' cells (a fixed width, so Rust lays the grid out).
+    out property <length> import-sheet-width: 900px;
+    out property <length> import-label-width: 92px;
+    out property <length> import-choice-width: 200px;
+    out property <length> import-sheet-max-height: 680px;
+    out property <length> import-from-width: 210px;
+    out property <length> import-cell-width: 152px;
+    out property <length> import-cell-height: 150px;
+    out property <length> import-thumb-height: 100px;
+    out property <length> import-header-height: 26px;
+    // Import Presets… (#175, #255): the review's columns, as wide as the
+    // catalog import's dialog.
+    out property <length> preset-import-dialog-width: 760px;
+    out property <length> preset-import-name-width: 240px;
+    out property <length> preset-import-kind-width: 96px;
+    out property <length> preset-import-indent: 14px;
+    // Help ▸ Command Line Tool… (#255): the dialog, wide enough for a
+    // bundle's path to pwl.
+    out property <length> help-dialog-width: 600px;
+    // The problem banner (#255): a failure that must not go unseen,
+    // over the bottom of the window until dismissed.
+    out property <length> problem-banner-max-width: 760px;
+    out property <length> problem-banner-height: 36px;
+    // Library ▸ Offline Previews… (#227 step 3): the sheet, a policy
+    // segment (its name over its cost), the smallest a volume list shows
+    // and the most before it scrolls; Develop's offline notice.
+    out property <length> offline-sheet-width: 560px;
+    out property <length> offline-segment-height: 34px;
+    out property <length> offline-volume-height: 120px;
+    out property <length> offline-volumes-max-height: 420px;
+    out property <length> offline-notice-width: 440px;
+}
+
+export global LabMetrics {
+    // Style lab candidates (#260, for #158), like Palette's lab-* tokens:
+    // unused by the app until a variant is rolled out.
+    // The glow focus variant's blur.
+    out property <length> lab-focus-glow-blur: 6px;
+    // The lab's square buttons for Phosphor icons at icon-size and
+    // icon-size-large (Icons B is the app's, icon.slint).
+    out property <length> lab-icon-button-16: 24px;
+    // The button page's state table: a state's column, and the row
+    // captions' (three variants side by side fit 1440 px).
+    out property <length> lab-state-cell-width: 56px;
+    out property <length> lab-state-label-width: 56px;
+    out property <length> lab-icon-button-20: 28px;
+    // Section rhythm: A's tight heading (before #264) and C's band. B
+    // is the app's (section-heading-height and friends).
+    out property <length> lab-heading-tight: 19px;
+    out property <length> lab-heading-band: 24px;
+    // The pointer drawn into the lab's recordings.
+    out property <length> lab-pointer-width: 14px;
+    // The recording's caption beside the bench's panel.
+    out property <length> lab-bench-caption-width: 200px;
+    out property <length> lab-pointer-height: 20px;
+    // Motion (easings in the Motion global below): a smoothed knob. A
+    // section's expand and collapse and its caret's turn are the app's
+    // (motion-expand, motion-caret); instant variants use 0ms.
+    // The smoothed knob's time constant (it trails a steady drag by this
+    // long), stepped at 120 Hz.
+    out property <duration> lab-motion-knob: 50ms;
+    out property <duration> lab-motion-knob-step: 8ms;
+    // Feel: Shift's fine adjustment while dragging (a tenth of the
+    // speed); scroll-to-adjust's gain (value travel per scrolled point, as
+    // a share of a knob drag) and how long after the panel scrolled a
+    // slider under the pointer still lets the panel have the scroll.
+    out property <float> lab-fine-factor: 0.1;
+    out property <float> lab-scroll-gain: 0.5;
+    out property <duration> lab-scroll-latch: 400ms;
 }
 
 // The easings of the motion tokens (Metrics.motion-*, #264). Not part of

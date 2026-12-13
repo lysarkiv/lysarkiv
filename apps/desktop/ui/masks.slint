@@ -7,7 +7,7 @@
 // the photo.
 
 import { Field } from "field.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign } from "layout.slint";
@@ -119,7 +119,7 @@ component MaskDot inherits Rectangle {
     in property <float> cy;
     in property <bool> square: false;
     in property <bool> filled: false;
-    property <length> size: root.square ? Metrics.mask-handle-size : Metrics.mask-pin-size;
+    property <length> size: root.square ? DevelopMetrics.mask-handle-size : DevelopMetrics.mask-pin-size;
     x: root.cx * 1phx - root.size / 2;
     y: root.cy * 1phx - root.size / 2;
     width: root.size;
@@ -135,7 +135,7 @@ component MaskDot inherits Rectangle {
     }
     Rectangle {
         border-radius: root.square ? 0px : self.width / 2;
-        border-width: Metrics.overlay-line-width;
+        border-width: DevelopMetrics.overlay-line-width;
         border-color: Palette.mask-line;
         background: root.filled ? Palette.spot-selected : transparent;
     }
@@ -171,14 +171,14 @@ export component MaskOverlay inherits Rectangle {
             height: parent.height;
             commands: commands;
             stroke: Palette.overlay-casing;
-            stroke-width: Metrics.overlay-casing-width;
+            stroke-width: DevelopMetrics.overlay-casing-width;
         }
         if commands != "": MaskPath {
             width: parent.width;
             height: parent.height;
             commands: commands;
             stroke: Palette.mask-line;
-            stroke-width: Metrics.overlay-line-width;
+            stroke-width: DevelopMetrics.overlay-line-width;
         }
     }
     if root.hovered && MaskState.brush-outline != "": MaskPath {
@@ -186,14 +186,14 @@ export component MaskOverlay inherits Rectangle {
         height: parent.height;
         commands: MaskState.brush-outline;
         stroke: Palette.overlay-casing;
-        stroke-width: Metrics.overlay-casing-width;
+        stroke-width: DevelopMetrics.overlay-casing-width;
     }
     if root.hovered && MaskState.brush-outline != "": MaskPath {
         width: parent.width;
         height: parent.height;
         commands: MaskState.brush-outline;
         stroke: MaskState.erase ? Palette.danger : Palette.mask-line;
-        stroke-width: Metrics.overlay-line-width;
+        stroke-width: DevelopMetrics.overlay-line-width;
     }
     for handle in MaskState.handles: MaskDot {
         cx: handle.x;
@@ -227,7 +227,7 @@ component ComponentRow inherits Rectangle {
     in property <int> index;
     in property <bool> removable;
 
-    height: Metrics.mask-row-height;
+    height: DevelopMetrics.mask-row-height;
     border-radius: Metrics.radius-sm;
     background: root.item.selected ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
     accessible-role: list-item;
@@ -302,7 +302,7 @@ component MaskRow inherits Rectangle {
     in property <int> index;
     property <bool> renaming: false;
 
-    height: Metrics.mask-row-height;
+    height: DevelopMetrics.mask-row-height;
     border-radius: Metrics.radius-sm;
     background: root.item.selected ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
     accessible-role: list-item;
@@ -396,7 +396,7 @@ component MaskRow inherits Rectangle {
     menu := PopupWindow {
         x: root.width - self.width;
         y: root.height;
-        width: Metrics.mask-menu-width;
+        width: DevelopMetrics.mask-menu-width;
         Rectangle {
             background: Palette.raised;
             border-radius: Metrics.radius-sm;
@@ -448,11 +448,11 @@ component MaskRow inherits Rectangle {
 }
 
 component MaskHeading inherits Text {
-    height: Metrics.group-heading-height;
+    height: DevelopMetrics.group-heading-height;
     color: Palette.muted;
     font-size: Metrics.font-sm;
     font-weight: Metrics.weight-strong;
-    letter-spacing: Metrics.heading-tracking;
+    letter-spacing: DevelopMetrics.heading-tracking;
     vertical-alignment: center;
     accessible-role: text;
     accessible-label: self.text;
@@ -481,7 +481,7 @@ export component MasksPanel inherits VerticalLayout {
 
             // Five rows, then the list scrolls.
             if MaskState.count > 0: Rectangle {
-                height: min(MaskState.count, 5) * Metrics.mask-row-height;
+                height: min(MaskState.count, 5) * DevelopMetrics.mask-row-height;
                 border-radius: Metrics.radius-sm;
                 background: Palette.background;
                 accessible-role: list;
@@ -493,13 +493,13 @@ export component MasksPanel inherits VerticalLayout {
                     property <int> selected: MaskState.selected;
                     function reveal() {
                         if (self.selected >= 0) {
-                            self.viewport-y = max(min(self.viewport-y, -self.selected * Metrics.mask-row-height),
-                                (min(MaskState.count, 5) - self.selected - 1) * Metrics.mask-row-height);
+                            self.viewport-y = max(min(self.viewport-y, -self.selected * DevelopMetrics.mask-row-height),
+                                (min(MaskState.count, 5) - self.selected - 1) * DevelopMetrics.mask-row-height);
                         }
                     }
                     init => { self.reveal(); }
                     changed selected => { self.reveal(); }
-                    viewport-height: MaskState.count * Metrics.mask-row-height;
+                    viewport-height: MaskState.count * DevelopMetrics.mask-row-height;
                     VerticalLayout {
                         alignment: start;
                         for item[index] in MaskState.masks: MaskRow {
@@ -678,7 +678,7 @@ export component MasksPanel inherits VerticalLayout {
                     }
                 }
                 if MaskState.components.length > 1: Rectangle {
-                    height: MaskState.components.length * Metrics.mask-row-height;
+                    height: MaskState.components.length * DevelopMetrics.mask-row-height;
                     border-radius: Metrics.radius-sm;
                     background: Palette.background;
                     accessible-role: list;
@@ -695,7 +695,7 @@ export component MasksPanel inherits VerticalLayout {
                 }
                 add-menu := PopupWindow {
                     x: parent.width - self.width;
-                    width: Metrics.mask-menu-width;
+                    width: DevelopMetrics.mask-menu-width;
                     Rectangle {
                         background: Palette.raised;
                         border-radius: Metrics.radius-sm;

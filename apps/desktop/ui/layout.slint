@@ -2,7 +2,7 @@
 // and remembers them; this global only carries what the current view shows.
 // Tab shows or hides the side panel, Shift+Tab every panel.
 
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 
 export global LayoutState {
     // What the window shows: "library" (the grid), "compare" (two photos
@@ -26,7 +26,7 @@ export global LayoutState {
     // drag sets them live; Rust sets them after a view change and keeps
     // them (`view.pane_size`).
     in-out property <length> side-width: Metrics.panel-width;
-    in-out property <length> filmstrip-height: Metrics.filmstrip-height;
+    in-out property <length> filmstrip-height: LibraryMetrics.filmstrip-height;
     // The Library sidebar's width (#228), the grid's side width kept while
     // another view shows, so the grid behind it never reflows.
     in-out property <length> library-side-width: Metrics.panel-width;

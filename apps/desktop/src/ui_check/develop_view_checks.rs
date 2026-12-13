@@ -255,7 +255,7 @@ pub(super) fn animated_zooms_land_exactly_where_the_jumps_do() {
     let fit = ui.editor.develop.view_states()[0].expect("view");
     pump_zoom(&ui, "settle at Fit", [Some(fit), None]);
     let token = Duration::from_millis(
-        u64::try_from(ui.app.global::<crate::Metrics>().get_zoom_ease()).expect("ms"),
+        u64::try_from(ui.app.global::<crate::DevelopMetrics>().get_zoom_ease()).expect("ms"),
     );
     assert!(
         (Duration::from_millis(150)..=Duration::from_millis(250)).contains(&token),

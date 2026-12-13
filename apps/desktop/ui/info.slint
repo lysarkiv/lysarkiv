@@ -6,7 +6,7 @@
 // nothing but `InfoPanel { }`. Above the rows, "Edit Metadata" opens the
 // descriptive fields (src/library/describe.rs): they edit the catalog only,
 // for the selection in the grid or the Loupe's photo.
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { FocusRing } from "button.slint";
 import { PanelScrollView } from "primitives.slint";
@@ -62,7 +62,7 @@ export global InfoState {
 
 component InfoHeading inherits Rectangle {
     in property <string> text;
-    height: Metrics.info-heading-height;
+    height: LibraryMetrics.info-heading-height;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
     Text {
@@ -83,7 +83,7 @@ component InfoLine inherits HorizontalLayout {
     accessible-role: AccessibleRole.text;
     accessible-label: root.label + ": " + root.value;
     Text {
-        width: Metrics.info-label-width;
+        width: LibraryMetrics.info-label-width;
         text: root.label;
         color: Palette.muted;
         font-size: Metrics.font-sm;
@@ -101,7 +101,7 @@ component InfoLine inherits HorizontalLayout {
 
 // The disclosure that shows or hides the edit fields.
 component EditToggle inherits Rectangle {
-    height: Metrics.info-heading-height;
+    height: LibraryMetrics.info-heading-height;
     accessible-role: button;
     accessible-label: "Edit Metadata";
     accessible-description: "Title, caption, keywords, creator, copyright and location, kept in the catalog";
@@ -187,7 +187,7 @@ component EditLine inherits VerticalLayout {
     HorizontalLayout {
         spacing: Metrics.space-sm;
         Text {
-            width: Metrics.info-label-width;
+            width: LibraryMetrics.info-label-width;
             text: root.field.label;
             color: Palette.muted;
             font-size: Metrics.font-sm;
@@ -279,7 +279,7 @@ component EditLine inherits VerticalLayout {
         }
     }
     if root.field.hint != "": HorizontalLayout {
-        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        padding-left: LibraryMetrics.info-label-width + Metrics.space-sm;
         Text {
             text: root.field.hint;
             color: Palette.faint;
@@ -288,7 +288,7 @@ component EditLine inherits VerticalLayout {
         }
     }
     if root.keywords && input.has-focus && InfoState.suggestions.length > 0: VerticalLayout {
-        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        padding-left: LibraryMetrics.info-label-width + Metrics.space-sm;
         spacing: Metrics.space-xs / 2;
         accessible-role: list;
         accessible-label: "Keyword suggestions";

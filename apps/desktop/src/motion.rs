@@ -1,5 +1,5 @@
 //! Motion in the Develop view (#71): how long zooms glide, from the theme's
-//! `Metrics.zoom-ease`, unless the system asks for reduced motion (macOS
+//! `DevelopMetrics.zoom-ease`, unless the system asks for reduced motion (macOS
 //! Accessibility ▸ Display ▸ Reduce motion), when they jump.
 
 use std::cell::Cell;
@@ -16,17 +16,17 @@ pub fn zoom_ease(app: &AppWindow) -> Duration {
     if reduced() {
         return Duration::ZERO;
     }
-    let millis = app.global::<Metrics>().get_zoom_ease();
+    let millis = app.global::<crate::DevelopMetrics>().get_zoom_ease();
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }
 
 /// How long a photo's first complete frame fades in over its stand-in
-/// (#196): `Metrics.photo-crossfade`, or zero (a cut) under Reduce Motion.
+/// (#196): `DevelopMetrics.photo-crossfade`, or zero (a cut) under Reduce Motion.
 pub fn photo_crossfade(app: &AppWindow) -> Duration {
     if reduced() {
         return Duration::ZERO;
     }
-    let millis = app.global::<Metrics>().get_photo_crossfade();
+    let millis = app.global::<crate::DevelopMetrics>().get_photo_crossfade();
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }
 

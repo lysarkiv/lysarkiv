@@ -393,7 +393,7 @@ pub(super) fn the_loupe_culls_and_steps_in_the_grids_order() {
         .expect("clear");
 
     // Develop keeps the culling keys, without the chip: a toast says what
-    // the key did and goes after Metrics.toast-duration.
+    // the key did and goes after LibraryMetrics.toast-duration.
     ui.key('d');
     ui.render();
     assert_eq!(layout::View::of(&app), layout::View::Develop);
@@ -412,7 +412,7 @@ pub(super) fn the_loupe_culls_and_steps_in_the_grids_order() {
     assert!(x > viewport_x && x + width < viewport_x + viewport_width);
     assert!(y > viewport_y && y + height < viewport_y + viewport_height);
     ui.snapshot("loupe-3-develop-toast");
-    let duration = app.global::<Metrics>().get_toast_duration();
+    let duration = app.global::<crate::LibraryMetrics>().get_toast_duration();
     ui.wait(u64::try_from(duration).expect("duration") / 2);
     ui.render();
     ui.key('5');
@@ -473,7 +473,7 @@ fn watch_handover(ui: &Harness, stage: &str) -> develop::Handover {
 
 /// #196: stepping in the Loupe (or Develop) never shows a partial frame.
 /// The stand-in stays until the photo's first complete frame, which then
-/// fades in over it for `Metrics.photo-crossfade` (a cut under Reduce
+/// fades in over it for `DevelopMetrics.photo-crossfade` (a cut under Reduce
 /// Motion) before the stand-in goes. Cold steps onto photos whose Fit view
 /// needs tiles at this viewport (the X-Pro2 at 1:2, the K10D at 1:1), whose
 /// first frames are the binned draft and then a part of the tiles. Needs a
@@ -492,7 +492,12 @@ pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
         .window()
         .set_size(slint::LogicalSize::new(2560.0, 1600.0));
     let token = Duration::from_millis(
-        u64::try_from(ui.app.global::<crate::Metrics>().get_photo_crossfade()).expect("ms"),
+        u64::try_from(
+            ui.app
+                .global::<crate::DevelopMetrics>()
+                .get_photo_crossfade(),
+        )
+        .expect("ms"),
     );
     assert!(
         (Duration::from_millis(80)..=Duration::from_millis(200)).contains(&token),

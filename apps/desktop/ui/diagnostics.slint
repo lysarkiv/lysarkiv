@@ -1,6 +1,6 @@
 import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 
 component DiagnosticSection inherits VerticalBox {
     in property <string> title;
@@ -25,7 +25,7 @@ export component DiagnosticsToggle inherits Button {
     in property <bool> panel-visible: false;
     callback toggled();
 
-    width: Metrics.diagnostics-toggle-width;
+    width: DevelopMetrics.diagnostics-toggle-width;
     checkable: true;
     checked: root.panel-visible;
     text: root.panel-visible ? "Hide diagnostics" : "Diagnostics";
@@ -40,7 +40,7 @@ export component DiagnosticsPanel inherits Rectangle {
     in property <string> timings;
     in property <string> memory;
 
-    width: Metrics.diagnostics-panel-width;
+    width: DevelopMetrics.diagnostics-panel-width;
     background: Palette.panel;
     border-width: Metrics.divider-width;
     border-color: Palette.border;

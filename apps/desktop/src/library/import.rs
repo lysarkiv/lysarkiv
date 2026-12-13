@@ -63,7 +63,7 @@ const FEED_BATCH: usize = 100;
 /// How long a volume may take to say whether it is a card.
 const CARD_CHECK: Duration = Duration::from_secs(2);
 /// The candidates' cells and day headings, in logical pixels: as
-/// `Metrics.import-cell-width`, `-cell-height` and `-header-height`.
+/// `DialogMetrics.import-cell-width`, `-cell-height` and `-header-height`.
 const CELL_WIDTH: f32 = 152.0;
 const CELL_HEIGHT: f32 = 150.0;
 const HEADING_HEIGHT: f32 = 26.0;

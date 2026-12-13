@@ -139,7 +139,9 @@ pub(super) fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled
         (top, height),
         (
             heading_top + heading_height,
-            ui.app.global::<Metrics>().get_group_heading_height()
+            ui.app
+                .global::<crate::DevelopMetrics>()
+                .get_group_heading_height()
         ),
         "a sub-heading's height under the heading"
     );

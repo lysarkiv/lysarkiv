@@ -11,7 +11,7 @@
 // adjust a slider under the pointer (Slint's Flickable keeps trackpad
 // gestures for itself).
 
-import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
+import { DevelopMetrics, LabMetrics, Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
 import { LabControl, LabData, LabSectionData, LabState } from "lab-common.slint";
 import { LabIcon } from "lab-controls.slint";
 import { LabSliderRow } from "lab-slider.slint";
@@ -35,8 +35,8 @@ export component LabSectionHeading inherits Rectangle {
     property <bool> hovered: touch.has-hover || root.show-hover;
     property <color> ink: root.hovered || root.rhythm == 2 ? Palette.text : Palette.muted;
 
-    height: root.rhythm == 0 ? Metrics.lab-heading-tight
-        : root.rhythm == 1 ? Metrics.section-heading-height : Metrics.lab-heading-band;
+    height: root.rhythm == 0 ? LabMetrics.lab-heading-tight
+        : root.rhythm == 1 ? DevelopMetrics.section-heading-height : LabMetrics.lab-heading-band;
     border-radius: root.rhythm == 2 ? Metrics.radius-sm : 0px;
     background: root.rhythm != 2 ? transparent : root.hovered ? Palette.hover : Palette.raised;
     animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
@@ -79,11 +79,11 @@ export component LabSectionHeading inherits Rectangle {
         // renderer draws alike (the software renderer does not rotate a
         // Path).
         if root.rhythm != 0: Rectangle {
-            width: Metrics.caret-size;
+            width: DevelopMetrics.caret-size;
             LabIcon {
                 y: (parent.height - self.height) / 2;
                 icon: PhosphorRegular.caret-down;
-                size: Metrics.caret-size;
+                size: DevelopMetrics.caret-size;
                 ink: root.ink;
                 opacity: root.expanded ? 1 : 0;
                 animate opacity { duration: LabState.chevron-duration; easing: Motion.ease-caret; }
@@ -91,7 +91,7 @@ export component LabSectionHeading inherits Rectangle {
             LabIcon {
                 y: (parent.height - self.height) / 2;
                 icon: PhosphorRegular.caret-right;
-                size: Metrics.caret-size;
+                size: DevelopMetrics.caret-size;
                 ink: root.ink;
                 opacity: root.expanded ? 0 : 1;
                 animate opacity { duration: LabState.chevron-duration; easing: Motion.ease-caret; }
@@ -113,7 +113,7 @@ export component LabSectionHeading inherits Rectangle {
             font-family: root.family;
             font-size: Metrics.font-sm;
             font-weight: Metrics.weight-strong;
-            letter-spacing: root.rhythm == 1 ? Metrics.heading-tracking : 0px;
+            letter-spacing: root.rhythm == 1 ? DevelopMetrics.heading-tracking : 0px;
             vertical-alignment: center;
         }
     }
@@ -142,8 +142,8 @@ export component LabSection inherits VerticalLayout {
     // Where the heading is in the window, for the feel bench.
     out property <length> heading-y: heading.absolute-position.y + heading.height / 2;
 
-    property <length> body: root.section.controls.length * Metrics.control-row-height;
-    padding-top: root.rhythm != 2 || root.first ? 0px : Metrics.section-gap;
+    property <length> body: root.section.controls.length * DevelopMetrics.control-row-height;
+    padding-top: root.rhythm != 2 || root.first ? 0px : DevelopMetrics.section-gap;
     spacing: 0px;
 
     if root.rhythm == 1 && !root.first: SectionRule { }

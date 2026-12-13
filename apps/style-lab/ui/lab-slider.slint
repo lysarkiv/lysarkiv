@@ -10,7 +10,7 @@
 // instant hover, an exact or smoothed knob, Shift's fine adjustment and
 // two-finger scroll-to-adjust.
 
-import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
+import { DevelopMetrics, LabMetrics, Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
 import { LabControl, LabData, LabState } from "lab-common.slint";
 import { DevelopSlider } from "../../desktop/ui/develop-slider.slint";
 
@@ -50,7 +50,7 @@ export component LabSlider inherits Rectangle {
     property <bool> coloured: !root.today && root.track != "plain";
     property <bool> hue: root.track != "plain" && root.track != "temp" && root.track != "tint";
     // Room for the largest knob at either end, so the track never moves.
-    property <length> reach: Metrics.slider-knob-hover;
+    property <length> reach: DevelopMetrics.slider-knob-hover;
     property <length> travel: max(1px, root.width - root.reach);
     property <float> span: max(0.000001, root.maximum - root.minimum);
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
@@ -75,13 +75,13 @@ export component LabSlider inherits Rectangle {
     }
     property <float> shown-fraction: LabState.smooth-knob ? root.glide : root.fraction;
     glide-timer := Timer {
-        interval: Metrics.lab-motion-knob-step;
+        interval: LabMetrics.lab-motion-knob-step;
         running: LabState.smooth-knob && abs(root.glide - root.fraction) > 0.0005;
         triggered => {
             // The time since the last step, at most two steps, so a glide
             // that starts after a rest does not jump.
             root.glide += (root.fraction - root.glide)
-                * (1 - pow(0.5, min(animation-tick() - root.glide-tick, 2 * Metrics.lab-motion-knob-step) / (Metrics.lab-motion-knob * 0.6931)));
+                * (1 - pow(0.5, min(animation-tick() - root.glide-tick, 2 * LabMetrics.lab-motion-knob-step) / (LabMetrics.lab-motion-knob * 0.6931)));
             root.glide-tick = animation-tick();
             if abs(root.glide - root.fraction) <= 0.0005 {
                 root.glide = root.fraction;
@@ -92,11 +92,11 @@ export component LabSlider inherits Rectangle {
         if !LabState.smooth-knob {
             root.glide = root.fraction;
         } else if !glide-timer.running {
-            root.glide-tick = animation-tick() - Metrics.lab-motion-knob-step;
+            root.glide-tick = animation-tick() - LabMetrics.lab-motion-knob-step;
         }
     }
-    property <length> knob-size: root.today ? Metrics.slider-knob-hover
-        : root.pressed || root.hovered ? Metrics.slider-knob-hover : Metrics.slider-knob;
+    property <length> knob-size: root.today ? DevelopMetrics.slider-knob-hover
+        : root.pressed || root.hovered ? DevelopMetrics.slider-knob-hover : DevelopMetrics.slider-knob;
 
     function bounded(candidate: float) -> float {
         return max(root.minimum, min(root.maximum, candidate));
@@ -106,10 +106,10 @@ export component LabSlider inherits Rectangle {
         root.changed(root.value);
     }
     function speed() -> float {
-        return root.fine ? Metrics.lab-fine-factor : 1;
+        return root.fine ? LabMetrics.lab-fine-factor : 1;
     }
 
-    height: Metrics.slider-height;
+    height: DevelopMetrics.slider-height;
     accessible-role: slider;
     accessible-enabled: root.enabled;
     accessible-value: root.value;
@@ -150,7 +150,7 @@ export component LabSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2;
         width: root.travel;
-        height: root.coloured ? Metrics.slider-track-coloured-height : Metrics.slider-track-height;
+        height: root.coloured ? DevelopMetrics.slider-track-coloured-height : DevelopMetrics.slider-track-height;
         border-radius: self.height / 2;
         opacity: root.enabled ? 1 : 0.4;
         background: root.track == "temp" && root.coloured ? @linear-gradient(90deg, Palette.slider-temp-cool 0%, Palette.slider-temp-warm 100%)
@@ -166,7 +166,7 @@ export component LabSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2 + min(root.shown-fraction, root.default-fraction) * root.travel;
         width: abs(root.shown-fraction - root.default-fraction) * root.travel;
-        height: Metrics.slider-track-height;
+        height: DevelopMetrics.slider-track-height;
         border-radius: self.height / 2;
         background: !root.enabled ? Palette.faint
             : root.today ? Palette.lab-slider-fill-accent
@@ -177,8 +177,8 @@ export component LabSlider inherits Rectangle {
         visible: !root.app;
         y: (parent.height - self.height) / 2;
         x: root.reach / 2 + root.default-fraction * root.travel - self.width / 2;
-        width: Metrics.slider-tick-width;
-        height: Metrics.slider-tick-height;
+        width: DevelopMetrics.slider-tick-width;
+        height: DevelopMetrics.slider-tick-height;
         background: root.today ? Palette.muted : Palette.slider-tick;
         opacity: root.enabled ? 1 : 0.5;
     }
@@ -207,7 +207,7 @@ export component LabSlider inherits Rectangle {
         animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
         border-width: root.focused && root.focus-style == 2 && root.enabled ? Metrics.divider-width : Metrics.outline-width;
         border-color: root.focused && root.focus-style == 2 && root.enabled ? Palette.focus-ring : Palette.background;
-        drop-shadow-blur: root.focused && root.focus-style == 2 && root.enabled ? Metrics.lab-focus-glow-blur : 0px;
+        drop-shadow-blur: root.focused && root.focus-style == 2 && root.enabled ? LabMetrics.lab-focus-glow-blur : 0px;
         drop-shadow-color: Palette.lab-focus-glow;
     }
 
@@ -249,17 +249,17 @@ export component LabSlider inherits Rectangle {
             // Two-finger scroll-to-adjust: up or right raises the value,
             // unless the panel scrolled a moment ago (then it scrolls on).
             scroll-event(event) => {
-                if LabState.scroll-adjust != 1 || animation-tick() - LabState.last-panel-scroll < Metrics.lab-scroll-latch {
+                if LabState.scroll-adjust != 1 || animation-tick() - LabState.last-panel-scroll < LabMetrics.lab-scroll-latch {
                     return reject;
                 }
                 let delta = abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : -event.delta-y;
-                let factor = LabState.fine-adjust && event.modifiers.shift ? Metrics.lab-fine-factor : 1;
-                root.set(root.value + delta * Metrics.lab-scroll-gain / root.travel * root.span * factor);
+                let factor = LabState.fine-adjust && event.modifiers.shift ? LabMetrics.lab-fine-factor : 1;
+                root.set(root.value + delta * LabMetrics.lab-scroll-gain / root.travel * root.span * factor);
                 accept
             }
         }
         key-pressed(event) => {
-            let nudge = LabState.fine-adjust && event.modifiers.shift ? root.step * Metrics.lab-fine-factor : root.step;
+            let nudge = LabState.fine-adjust && event.modifiers.shift ? root.step * LabMetrics.lab-fine-factor : root.step;
             if event.text == Key.LeftArrow || event.text == Key.DownArrow {
                 root.keyboard-focus = true;
                 root.set(root.value - nudge);
@@ -284,8 +284,8 @@ export component LabSlider inherits Rectangle {
     // Scroll-to-adjust from outside the slider (over its value): the row
     // forwards it here.
     public function scroll-adjust(delta: length, shift: bool) {
-        let factor = LabState.fine-adjust && shift ? Metrics.lab-fine-factor : 1;
-        root.set(root.value + delta * Metrics.lab-scroll-gain / root.travel * root.span * factor);
+        let factor = LabState.fine-adjust && shift ? LabMetrics.lab-fine-factor : 1;
+        root.set(root.value + delta * LabMetrics.lab-scroll-gain / root.travel * root.span * factor);
     }
 }
 
@@ -306,9 +306,9 @@ export component LabSliderRow inherits HorizontalLayout {
     in property <length> label-size: Metrics.font-body;
     in property <length> value-size: Metrics.font-body;
     in property <int> value-weight: Metrics.weight-strong;
-    in property <length> row-height: Metrics.control-row-height;
-    in property <length> label-width: Metrics.control-label-width;
-    in property <length> value-width: Metrics.control-value-width;
+    in property <length> row-height: DevelopMetrics.control-row-height;
+    in property <length> label-width: DevelopMetrics.control-label-width;
+    in property <length> value-width: DevelopMetrics.control-value-width;
     in property <int> focus-style: root.variant == 0 ? 0 : LabState.focus-style;
     out property <length> knob-centre: slider.knob-centre;
     out property <float> current: slider.value;
@@ -372,7 +372,7 @@ export component LabSliderRow inherits HorizontalLayout {
             enabled: root.enabled;
             double-clicked => { slider.value = root.control.default-value; }
             scroll-event(event) => {
-                if LabState.scroll-adjust != 2 || animation-tick() - LabState.last-panel-scroll < Metrics.lab-scroll-latch {
+                if LabState.scroll-adjust != 2 || animation-tick() - LabState.last-panel-scroll < LabMetrics.lab-scroll-latch {
                     return reject;
                 }
                 slider.scroll-adjust(abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : -event.delta-y, event.modifiers.shift);

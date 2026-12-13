@@ -1,7 +1,7 @@
 // The Develop panel's slider (#106), shared by the panel, the crop panel
 // (#177) and the spot tool, so they need not import each other.
 
-import { Metrics, Motion, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Motion, Palette } from "theme.slint";
 import { FocusRing } from "button.slint";
 
 // A bipolar slider that reports a whole interaction: `changed` while the
@@ -57,7 +57,7 @@ export component DevelopSlider inherits Rectangle {
     property <bool> pressed: touch.pressed || root.show-pressed;
     property <bool> coloured: root.track != "";
     // Room for the largest knob at either end, so the track never moves.
-    property <length> reach: Metrics.slider-knob-hover;
+    property <length> reach: DevelopMetrics.slider-knob-hover;
     property <length> travel: max(1px, root.width - root.reach);
     property <float> span: max(0.000001, root.maximum - root.minimum);
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
@@ -104,7 +104,7 @@ export component DevelopSlider inherits Rectangle {
         }
     }
 
-    height: Metrics.slider-height;
+    height: DevelopMetrics.slider-height;
     // Give each one an `accessible-label` and an `accessible-id`
     // ("slider.<control id>").
     accessible-role: slider;
@@ -132,7 +132,7 @@ export component DevelopSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2;
         width: root.travel;
-        height: Metrics.slider-track-height;
+        height: DevelopMetrics.slider-track-height;
         border-radius: self.height / 2;
         background: root.live && (root.hovered || root.pressed) ? Palette.slider-track-hover : Palette.slider-track;
         animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
@@ -143,7 +143,7 @@ export component DevelopSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2;
         width: root.travel;
-        height: Metrics.slider-track-coloured-height;
+        height: DevelopMetrics.slider-track-coloured-height;
         border-radius: self.height / 2;
         opacity: root.enabled ? 1 : 0.4;
         background: root.track == "temp"
@@ -155,7 +155,7 @@ export component DevelopSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2;
         width: root.travel;
-        height: Metrics.slider-track-coloured-height;
+        height: DevelopMetrics.slider-track-coloured-height;
         spacing: 0;
         opacity: root.enabled ? 1 : 0.4;
         Rectangle {
@@ -173,7 +173,7 @@ export component DevelopSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2;
         width: root.travel;
-        height: Metrics.slider-track-coloured-height;
+        height: DevelopMetrics.slider-track-coloured-height;
         spacing: 0;
         opacity: root.enabled ? 1 : 0.4;
         Rectangle {
@@ -214,7 +214,7 @@ export component DevelopSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2 + min(root.fraction, root.default-fraction) * root.travel;
         width: abs(root.fraction - root.default-fraction) * root.travel;
-        height: Metrics.slider-track-height;
+        height: DevelopMetrics.slider-track-height;
         border-radius: self.height / 2;
         background: root.enabled ? Palette.slider-fill : Palette.faint;
     }
@@ -222,15 +222,15 @@ export component DevelopSlider inherits Rectangle {
     Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.reach / 2 + root.default-fraction * root.travel - self.width / 2;
-        width: Metrics.slider-tick-width;
-        height: Metrics.slider-tick-height;
+        width: DevelopMetrics.slider-tick-width;
+        height: DevelopMetrics.slider-tick-height;
         background: Palette.slider-tick;
         opacity: root.enabled ? 1 : 0.5;
     }
     knob := Rectangle {
         x: root.reach / 2 + root.fraction * root.travel - self.width / 2;
         y: (parent.height - self.height) / 2;
-        width: root.live && (root.hovered || root.pressed) ? Metrics.slider-knob-hover : Metrics.slider-knob;
+        width: root.live && (root.hovered || root.pressed) ? DevelopMetrics.slider-knob-hover : DevelopMetrics.slider-knob;
         height: self.width;
         border-radius: self.width / 2;
         animate width { duration: Metrics.motion-press; easing: Motion.ease-press; }

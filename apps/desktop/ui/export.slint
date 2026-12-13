@@ -9,7 +9,7 @@ import { DevelopSlider } from "develop-slider.slint";
 import { Dropdown } from "dropdown.slint";
 import { Field, NumberField } from "field.slint";
 import { Checkbox } from "toggles.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, DialogMetrics, Metrics, Palette } from "theme.slint";
 
 export global ExportState {
     in-out property <bool> dialog-open: false;
@@ -114,7 +114,7 @@ component FieldLabel inherits Text {
     font-size: Metrics.font-sm;
     font-weight: Metrics.weight-strong;
     vertical-alignment: center;
-    width: Metrics.export-label-width;
+    width: DialogMetrics.export-label-width;
 }
 
 // One of Custom sharpening's sliders: its name, the slider and the value.
@@ -129,14 +129,14 @@ component SharpenSlider inherits HorizontalLayout {
     in property <string> shown;
     callback changed(float);
 
-    height: Metrics.control-row-height;
+    height: DevelopMetrics.control-row-height;
     spacing: Metrics.space-sm;
     Text {
         text: root.label;
         color: Palette.muted;
         font-size: Metrics.font-body;
         vertical-alignment: center;
-        width: Metrics.export-sharpen-label-width;
+        width: DialogMetrics.export-sharpen-label-width;
     }
     DevelopSlider {
         horizontal-stretch: 1;
@@ -152,7 +152,7 @@ component SharpenSlider inherits HorizontalLayout {
         changed(value) => { root.changed(value); }
     }
     Text {
-        width: Metrics.export-sharpen-value-width;
+        width: DialogMetrics.export-sharpen-value-width;
         text: root.shown;
         font-family: Metrics.font-numeric;
         color: Palette.text;
@@ -193,7 +193,7 @@ export component ExportDialog inherits Rectangle {
         }
 
         panel := Rectangle {
-            width: Metrics.export-dialog-width;
+            width: DialogMetrics.export-dialog-width;
             height: layout.preferred-height;
             x: (parent.width - self.width) / 2;
             y: max(Metrics.space-lg, (parent.height - self.height) / 3);
@@ -252,7 +252,7 @@ export component ExportDialog inherits Rectangle {
                         }
                     }
                     HorizontalLayout {
-                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        padding-left: DialogMetrics.export-label-width + Metrics.space-sm;
                         spacing: Metrics.space-sm;
                         if ExportState.naming-profile == 0: Button {
                             focusable: true;
@@ -324,7 +324,7 @@ export component ExportDialog inherits Rectangle {
                     // A failure, the fields' change from the profile, or
                     // the profile's summary.
                     if ExportState.profile-note != "" || ExportState.profile-modified || ExportState.profile-summary != "": VerticalLayout {
-                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        padding-left: DialogMetrics.export-label-width + Metrics.space-sm;
                         Text {
                             text: ExportState.profile-note != "" ? ExportState.profile-note
                                 : ExportState.profile-modified ? "Changed from “" + ExportState.profile-labels[ExportState.profile-index] + "”: Update it, or Save As a new one."
@@ -377,7 +377,7 @@ export component ExportDialog inherits Rectangle {
                         enabled: ExportState.size-mode == 1;
                         text <=> ExportState.long-edge;
                         input-type: number;
-                        width: Metrics.export-long-edge-width;
+                        width: DialogMetrics.export-long-edge-width;
                         accessible-label: "Long Edge in Pixels";
                         accessible-id: "export.long_edge";
                         edited => { ExportState.edited(); }
@@ -401,7 +401,7 @@ export component ExportDialog inherits Rectangle {
                         label: "JPEG Quality";
                         field-id: "export.quality";
                         edited => { ExportState.edited(); }
-                        width: Metrics.export-quality-width;
+                        width: DialogMetrics.export-quality-width;
                     }
                     Text {
                         text: "sRGB, 8-bit";
@@ -437,7 +437,7 @@ export component ExportDialog inherits Rectangle {
                     }
                     // The live example: the first photo's path in the folder.
                     VerticalLayout {
-                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        padding-left: DialogMetrics.export-label-width + Metrics.space-sm;
                         spacing: Metrics.space-xs;
                         Text {
                             text: ExportState.example == "" ? " " : "e.g. " + ExportState.example;
@@ -551,7 +551,7 @@ export component ExportDialog inherits Rectangle {
                         }
                     }
                     if ExportState.sharpen-mode == 1 && ExportState.sharpen-level == 3: VerticalLayout {
-                        padding-left: Metrics.export-label-width + Metrics.space-sm;
+                        padding-left: DialogMetrics.export-label-width + Metrics.space-sm;
                         SharpenSlider {
                             label: "Amount";
                             slider-id: "slider.export.sharpen_amount";
@@ -651,20 +651,20 @@ export component ExportStatus inherits Rectangle {
             horizontal-stretch: 1;
         }
         if ExportState.running: Rectangle {
-            width: Metrics.progress-width;
+            width: DialogMetrics.progress-width;
             accessible-role: progress-indicator;
             accessible-label: "Export Progress";
             accessible-value: round(clamp(ExportState.progress, 0, 1) * 100) + "%";
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                height: Metrics.progress-height;
-                border-radius: Metrics.progress-height / 2;
+                height: DialogMetrics.progress-height;
+                border-radius: DialogMetrics.progress-height / 2;
                 background: Palette.border;
                 Rectangle {
                     x: 0px;
                     width: parent.width * clamp(ExportState.progress, 0, 1);
                     height: parent.height;
-                    border-radius: Metrics.progress-height / 2;
+                    border-radius: DialogMetrics.progress-height / 2;
                     background: Palette.accent;
                 }
             }

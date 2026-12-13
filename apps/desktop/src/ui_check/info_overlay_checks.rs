@@ -160,7 +160,9 @@ fn i_cycles_the_info_overlay_and_shift_i_toggles_the_info_panel() {
     ui.key('i');
     ui.render();
     assert_eq!(overlay(&ui)["show"], "briefly");
-    let duration = app.global::<Metrics>().get_info_overlay_duration();
+    let duration = app
+        .global::<crate::LibraryMetrics>()
+        .get_info_overlay_duration();
     ui.wait(u64::try_from(duration).expect("duration") - 100);
     ui.render();
     assert!(!shown_lines(&ui).is_empty(), "still up");

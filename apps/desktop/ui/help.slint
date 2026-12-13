@@ -3,7 +3,7 @@
 // Install makes in ~/.local/bin and what it says about PATH; the banner
 // shows a failure (a preset that cannot be imported, say) until it is
 // dismissed or the next action works.
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -90,7 +90,7 @@ export component CliHelpDialog inherits Rectangle {
         Rectangle {
             x: round((root.width - self.width) / 2 / 1px) * 1px;
             y: max(Metrics.space-lg, round((root.height - self.height) / 3 / 1px) * 1px);
-            width: min(Metrics.help-dialog-width, root.width - 2 * Metrics.space-lg);
+            width: min(DialogMetrics.help-dialog-width, root.width - 2 * Metrics.space-lg);
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;
@@ -188,7 +188,7 @@ export component CliHelpDialog inherits Rectangle {
 // window, in the danger colour, until × dismisses it or the next action
 // works.
 export component ProblemBanner inherits Rectangle {
-    height: max(Metrics.problem-banner-height, row.preferred-height);
+    height: max(DialogMetrics.problem-banner-height, row.preferred-height);
     border-radius: Metrics.radius-sm;
     border-width: Metrics.divider-width;
     border-color: Palette.danger;
@@ -214,7 +214,7 @@ export component ProblemBanner inherits Rectangle {
             accessible-role: none;
         }
         Rectangle {
-            width: Metrics.problem-banner-height - 2 * Metrics.space-sm;
+            width: DialogMetrics.problem-banner-height - 2 * Metrics.space-sm;
             border-radius: Metrics.radius-sm;
             background: dismiss.has-hover ? Palette.hover : transparent;
             accessible-role: button;

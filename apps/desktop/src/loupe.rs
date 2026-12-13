@@ -102,12 +102,12 @@ fn leave_tools(app: &AppWindow, editor: &Editor) {
 }
 
 /// Develop's culling toast (#190): `label` ("Pick", "3 Stars") over the
-/// photo for `Metrics.toast-duration`. A later toast restarts the time.
+/// photo for `LibraryMetrics.toast-duration`. A later toast restarts the time.
 pub fn show_toast(app: &AppWindow, label: &str) {
     let state = app.global::<CullState>();
     state.set_toast(label.into());
     state.set_toast_visible(true);
-    let millis = app.global::<crate::Metrics>().get_toast_duration();
+    let millis = app.global::<crate::LibraryMetrics>().get_toast_duration();
     let duration = std::time::Duration::from_millis(u64::try_from(millis).unwrap_or_default());
     let weak = app.as_weak();
     TOAST_SERIAL.with(|serial| {

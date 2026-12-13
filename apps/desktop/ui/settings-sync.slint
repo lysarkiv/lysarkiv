@@ -2,7 +2,7 @@
 // toggle. The groups are the develop-settings registry's sections, built in
 // Rust (`settings_sync.rs`), so new sections appear here without UI changes.
 
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -118,7 +118,7 @@ export component SettingsDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            width: Metrics.settings-dialog-width;
+            width: DialogMetrics.settings-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;

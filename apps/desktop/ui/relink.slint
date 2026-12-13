@@ -3,7 +3,7 @@
 // offers a detected move, and the Info panel's Locate… line. Rust
 // (src/library/relink.rs) builds the plan on a background thread and fills
 // these in; every button runs a command (src/commands/relink.rs).
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { GroupRow } from "settings-sync.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -71,7 +71,7 @@ component PlanLine inherits HorizontalLayout {
     accessible-label: root.line.count + " " + root.line.label + (root.line.names != "" ? ": " + root.line.names : "");
     accessible-id: "relink.row." + root.line.kind;
     Text {
-        width: Metrics.sidebar-count-width;
+        width: LibraryMetrics.sidebar-count-width;
         text: root.line.count;
         color: Palette.text;
         font-size: Metrics.font-body;
@@ -98,7 +98,7 @@ component PlaceLine inherits HorizontalLayout {
     in property <string> value;
     spacing: Metrics.space-sm;
     Text {
-        width: Metrics.collection-label-width;
+        width: LibraryMetrics.collection-label-width;
         text: root.label;
         color: Palette.muted;
         font-size: Metrics.font-body;
@@ -137,7 +137,7 @@ export component RelinkSheet inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Metrics.space-lg, (root.height - self.height) / 3);
-            width: Metrics.export-dialog-width;
+            width: DialogMetrics.export-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;
@@ -171,7 +171,7 @@ export component RelinkSheet inherits Rectangle {
                 if RelinkState.destinations.length >= 2: HorizontalLayout {
                     spacing: Metrics.space-sm;
                     Text {
-                        width: Metrics.collection-label-width;
+                        width: LibraryMetrics.collection-label-width;
                         text: "To";
                         color: Palette.muted;
                         font-size: Metrics.font-body;
@@ -260,7 +260,7 @@ export component RelinkSheet inherits Rectangle {
 // Above the grid while a detected move waits (decision 3: asked, never
 // applied on its own): "Rome moved to photo on nas ▸ 2024 ▸ Rome?".
 export component MoveBanner inherits Rectangle {
-    height: Metrics.dialog-button-height + 2 * Metrics.space-xs;
+    height: DialogMetrics.dialog-button-height + 2 * Metrics.space-xs;
     background: Palette.raised;
     accessible-role: groupbox;
     accessible-label: RelinkState.banner-text;

@@ -22,7 +22,7 @@ const SPLITS: &str = "develop.tone_curve.splits";
 const TARGET: &str = "develop.tone_curve.target";
 
 /// Where curve point `x`, `y` (0 to 255, from the bottom left) is on the
-/// plot, as the editor maps it (Metrics.curve-inset in from each edge).
+/// plot, as the editor maps it (DevelopMetrics.curve-inset in from each edge).
 fn on_plot(ui: &Harness, [x, y]: [f32; 2]) -> LogicalPosition {
     const INSET: f32 = 5.0;
     let (left, top, width, height) = widgets::find(&ui.app, PLOT).expect(PLOT).rect();
@@ -470,7 +470,7 @@ fn on_pixel(at: LogicalPosition, scale: f32) -> LogicalPosition {
 #[test]
 fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
     const SCALE: f32 = 2.0;
-    // Half of Metrics.curve-grab: how far (points) a press on the plot
+    // Half of DevelopMetrics.curve-grab: how far (points) a press on the plot
     // moves before a region's drag begins.
     const DEAD_ZONE: f32 = 4.0;
     let workspace =

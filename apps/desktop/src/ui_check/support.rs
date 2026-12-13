@@ -21,7 +21,7 @@ pub(super) const WIDTH: u32 = 1120;
 
 pub(super) const HEIGHT: u32 = 760;
 
-// Metrics.slider-track-height, in pixels.
+// DevelopMetrics.slider-track-height, in pixels.
 pub(super) const TRACK_HEIGHT: u32 = 2;
 
 // The GFX 50R fixture's developed size.

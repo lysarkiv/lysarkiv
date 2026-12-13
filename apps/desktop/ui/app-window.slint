@@ -6,7 +6,7 @@ import "../../../assets/fonts/inter/Inter-SemiBold.ttf";
 import "../../../assets/fonts/inter/InterNum-Regular.ttf";
 import "../../../assets/fonts/inter/InterNum-Medium.ttf";
 import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
-import { Appearance, Metrics, Palette, Theme } from "theme.slint";
+import { Appearance, DevelopMetrics, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
 import { PreferencesState, SettingsWindow } from "preferences.slint";
 export { PreferencesState, SettingsWindow }
 import { Palette as StdPalette } from "std-widgets.slint";
@@ -48,7 +48,7 @@ import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -92,11 +92,11 @@ export component AppWindow inherits Window {
     // brings back a size a smaller one clamped). Rust clamps
     // `view.pane_size` to the same bounds.
     out property <length> side-panel-max: max(Metrics.panel-width, min(Metrics.panel-max-width, root.window-width * Metrics.panel-max-fraction));
-    out property <length> filmstrip-max: max(Metrics.filmstrip-height, min(root.window-height * Metrics.filmstrip-max-fraction,
-        FilmstripState.thumbnail-pixels * 1phx + Metrics.filmstrip-height - Metrics.strip-thumb-size));
+    out property <length> filmstrip-max: max(LibraryMetrics.filmstrip-height, min(root.window-height * Metrics.filmstrip-max-fraction,
+        FilmstripState.thumbnail-pixels * 1phx + LibraryMetrics.filmstrip-height - LibraryMetrics.strip-thumb-size));
     out property <length> side-panel-width: max(Metrics.panel-width, min(root.side-panel-max, LayoutState.side-width));
     out property <length> library-sidebar-width: max(Metrics.panel-width, min(root.side-panel-max, LayoutState.library-side-width));
-    out property <length> filmstrip-shown-height: max(Metrics.filmstrip-height, min(root.filmstrip-max, LayoutState.filmstrip-height));
+    out property <length> filmstrip-shown-height: max(LibraryMetrics.filmstrip-height, min(root.filmstrip-max, LayoutState.filmstrip-height));
     out property <length> filmstrip-thumb-size: filmstrip.thumb-size;
     // The window's content size, copied when it changes and when a view
     // shows (Rust calls `measure-window` after a view change, before the
@@ -895,13 +895,13 @@ export component AppWindow inherits Window {
                                     }
                                     if OfflineViewState.active && (LoupeState.active || CompareState.active): OfflineChip {
                                         x: viewport.x + (viewport.width - self.width) / 2;
-                                        y: Metrics.offline-banner-y;
+                                        y: LibraryMetrics.offline-banner-y;
                                         text: OfflineViewState.chip;
                                         accessible-id: "loupe.offline_chip";
                                     }
                                     if OfflineViewState.active && !LoupeState.active && !CompareState.active: OfflineNotice {
                                         x: viewport.x + (viewport.width - self.width) / 2;
-                                        y: Metrics.offline-banner-y;
+                                        y: LibraryMetrics.offline-banner-y;
                                     }
                                     // The Loupe and Compare show the culling;
                                     // Develop, a toast after a culling key
@@ -941,7 +941,7 @@ export component AppWindow inherits Window {
                                     }
                                     if CompareState.active && OfflineViewState.candidate-chip != "": OfflineChip {
                                         x: parent.width - parent.pane-width + (parent.pane-width - self.width) / 2;
-                                        y: Metrics.offline-banner-y;
+                                        y: LibraryMetrics.offline-banner-y;
                                         text: OfflineViewState.candidate-chip;
                                         accessible-id: "compare.candidate_offline_chip";
                                     }
@@ -957,7 +957,7 @@ export component AppWindow inherits Window {
                                 // zero height so focus-current can still reach it.
                                 filmstrip := Filmstrip {
                                     visible: FilmstripState.shown;
-                                    min-height: FilmstripState.shown ? Metrics.filmstrip-height : 0px;
+                                    min-height: FilmstripState.shown ? LibraryMetrics.filmstrip-height : 0px;
                                     preferred-height: FilmstripState.shown ? root.filmstrip-shown-height : 0px;
                                     max-height: self.preferred-height;
                                 }
@@ -1031,7 +1031,7 @@ export component AppWindow inherits Window {
                             label: "Filmstrip Height";
                             accessible-id: "splitter.filmstrip";
                             size: root.filmstrip-shown-height;
-                            minimum: Metrics.filmstrip-height;
+                            minimum: LibraryMetrics.filmstrip-height;
                             maximum: root.filmstrip-max;
                             dragged(size) => { LayoutState.filmstrip-height = size; }
                             resized(size) => { Commands.run("view.pane_size", "{\"pane\":\"filmstrip\",\"size\":" + size / 1px + "}"); }
@@ -1134,7 +1134,7 @@ export component AppWindow inherits Window {
 
     // Over everything, dialogs included, so a failure is seen (#255).
     if ProblemState.message != "": ProblemBanner {
-        width: min(Metrics.problem-banner-max-width, root.width - 2 * Metrics.space-lg);
+        width: min(DialogMetrics.problem-banner-max-width, root.width - 2 * Metrics.space-lg);
         x: round((root.width - self.width) / 2 / 1px) * 1px;
         y: root.height - self.height - Metrics.space-lg;
     }

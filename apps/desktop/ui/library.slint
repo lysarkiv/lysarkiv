@@ -3,7 +3,7 @@
 // selection and layout; this file only draws the tiles it is given.
 import { ScrollView } from "std-widgets.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { LayoutState, Splitter } from "layout.slint";
@@ -137,7 +137,7 @@ component Tile inherits Rectangle {
     height: LibraryState.cell-height;
     visible: root.tile.shown;
     border-radius: Metrics.radius-md;
-    border-width: root.tile.current ? Metrics.current-border-width : Metrics.divider-width;
+    border-width: root.tile.current ? LibraryMetrics.current-border-width : Metrics.divider-width;
     border-color: root.tile.current ? Palette.accent
         : root.tile.selected ? Palette.muted : Palette.border;
     background: root.tile.selected ? Palette.hover : Palette.raised;
@@ -152,10 +152,10 @@ component Tile inherits Rectangle {
     accessible-action-default => { root.clicked(root.tile.index, false, false); }
 
     image-area := Rectangle {
-        x: Metrics.tile-inset;
-        y: Metrics.tile-inset;
-        width: parent.width - 2 * Metrics.tile-inset;
-        height: parent.width - 2 * Metrics.tile-inset;
+        x: LibraryMetrics.tile-inset;
+        y: LibraryMetrics.tile-inset;
+        width: parent.width - 2 * LibraryMetrics.tile-inset;
+        height: parent.width - 2 * LibraryMetrics.tile-inset;
         background: Palette.panel;
 
         if root.tile.has-image: Image {
@@ -167,7 +167,7 @@ component Tile inherits Rectangle {
             accessible-role: none;
             // Rejected photos are dimmed, as are offline and missing ones.
             opacity: root.tile.state == TileState.offline || root.tile.state == TileState.missing || root.tile.flag < 0
-                ? Metrics.dimmed-opacity : 1.0;
+                ? LibraryMetrics.dimmed-opacity : 1.0;
         }
         if !root.tile.has-image: Text {
             width: parent.width - 2 * Metrics.space-sm;
@@ -184,8 +184,8 @@ component Tile inherits Rectangle {
         if root.tile.state == TileState.offline || root.tile.state == TileState.missing: Rectangle {
             x: Metrics.space-xs;
             y: Metrics.space-xs;
-            width: Metrics.offline-chip-width;
-            height: Metrics.offline-chip-height;
+            width: LibraryMetrics.offline-chip-width;
+            height: LibraryMetrics.offline-chip-height;
             border-radius: Metrics.radius-sm;
             background: Palette.badge-scrim;
             Text {
@@ -200,7 +200,7 @@ component Tile inherits Rectangle {
             x: Metrics.space-xs;
             y: Metrics.space-xs;
             width: unsupported-label.preferred-width + 2 * Metrics.space-xs;
-            height: Metrics.offline-chip-height;
+            height: LibraryMetrics.offline-chip-height;
             border-radius: Metrics.radius-sm;
             background: Palette.badge-scrim;
             accessible-role: text;
@@ -214,10 +214,10 @@ component Tile inherits Rectangle {
             }
         }
         if root.tile.state == TileState.offline && root.tile.offline-badge != "": Rectangle {
-            x: Metrics.space-xs + Metrics.offline-chip-width + Metrics.badge-spacing;
+            x: Metrics.space-xs + LibraryMetrics.offline-chip-width + LibraryMetrics.badge-spacing;
             y: Metrics.space-xs;
-            width: Metrics.offline-chip-height;
-            height: Metrics.offline-chip-height;
+            width: LibraryMetrics.offline-chip-height;
+            height: LibraryMetrics.offline-chip-height;
             border-radius: Metrics.radius-sm;
             background: Palette.badge-scrim;
             accessible-role: text;
@@ -232,8 +232,8 @@ component Tile inherits Rectangle {
         if root.tile.flag != 0: Rectangle {
             x: parent.width - self.width - Metrics.space-xs;
             y: Metrics.space-xs;
-            width: Metrics.tile-flag-chip-size;
-            height: Metrics.tile-flag-chip-size;
+            width: LibraryMetrics.tile-flag-chip-size;
+            height: LibraryMetrics.tile-flag-chip-size;
             border-radius: Metrics.radius-sm;
             background: Palette.badge-scrim;
             FlagMark { flag: root.tile.flag; }
@@ -247,7 +247,7 @@ component Tile inherits Rectangle {
 
     name := Text {
         x: Metrics.space-sm;
-        y: root.width - Metrics.tile-caption-overlap;
+        y: root.width - LibraryMetrics.tile-caption-overlap;
         width: parent.width - 2 * Metrics.space-sm - badges.width - (badges.width > 0 ? Metrics.space-xs : 0px);
         height: root.height - root.width;
         text: root.tile.name;
@@ -259,9 +259,9 @@ component Tile inherits Rectangle {
 
     badges := TileBadges {
         x: root.width - Metrics.space-sm - self.width;
-        y: root.width - Metrics.tile-caption-overlap + (root.height - root.width - Metrics.badge-row-height) / 2;
+        y: root.width - LibraryMetrics.tile-caption-overlap + (root.height - root.width - LibraryMetrics.badge-row-height) / 2;
         width: self.preferred-width;
-        height: Metrics.badge-row-height;
+        height: LibraryMetrics.badge-row-height;
         flag: root.tile.flag;
         rating: root.tile.rating;
         label: root.tile.label;
@@ -346,7 +346,7 @@ component SearchField inherits Rectangle {
     callback done();
     callback keyword(string);
     property <string> filter-text: LibraryState.filter.text;
-    width: Metrics.search-field-width;
+    width: LibraryMetrics.search-field-width;
     height: Metrics.chip-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
@@ -499,7 +499,7 @@ component FilterBar inherits Rectangle {
             accessible-checkable: false;
             // Each star sets the minimum; the same star again clears it.
             for stars in 5: Rectangle {
-                width: Metrics.star-target-width;
+                width: LibraryMetrics.star-target-width;
                 accessible-role: button;
                 accessible-label: (stars + 1) + (stars == 0 ? " star" : " stars");
                 accessible-description: "Show photos rated this or higher; again to clear";
@@ -530,9 +530,9 @@ component FilterBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: Metrics.label-dot-size;
-                    height: Metrics.label-dot-size;
-                    border-radius: Metrics.label-dot-size / 2;
+                    width: LibraryMetrics.label-dot-size;
+                    height: LibraryMetrics.label-dot-size;
+                    border-radius: LibraryMetrics.label-dot-size / 2;
                     background: CullState.label-color(label + 1);
                 }
             }
@@ -556,7 +556,7 @@ component FilterBar inherits Rectangle {
                 { label: "Available offline", id: "available_offline" },
                 { label: "Thumbnail only", id: "thumbnail_only" },
             ];
-            width: Metrics.availability-filter-width;
+            width: LibraryMetrics.availability-filter-width;
             height: Metrics.chip-height;
             items: self.choices;
             current: LibraryState.filter.availability-label;

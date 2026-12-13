@@ -6,7 +6,7 @@
 // curves: it draws `path`, places `points` and turns presses and drags
 // (in curve units, 0 to 255 from the bottom left) into edits.
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { HintAlign } from "layout.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -108,8 +108,8 @@ component ChannelTab inherits Rectangle {
     }
     // Edited channels carry a dot, as changed values are coloured.
     if root.edited: Rectangle {
-        width: Metrics.spinner-dot-size;
-        height: Metrics.spinner-dot-size;
+        width: LibraryMetrics.spinner-dot-size;
+        height: LibraryMetrics.spinner-dot-size;
         x: (parent.width - self.width) / 2;
         y: parent.height - self.height - Metrics.toolbar-spacing / 2;
         border-radius: self.width / 2;
@@ -187,14 +187,14 @@ export component ToneCurveEditor inherits VerticalLayout {
     }
 
     plot := Rectangle {
-        property <length> inset: Metrics.curve-inset;
+        property <length> inset: DevelopMetrics.curve-inset;
         property <length> inner-width: self.width - 2 * self.inset;
         property <length> inner-height: self.height - 2 * self.inset;
         property <color> ink: ToneCurveState.channel == 2 ? Palette.curve-red
             : ToneCurveState.channel == 3 ? Palette.curve-green
             : ToneCurveState.channel == 4 ? Palette.curve-blue : Palette.curve-line;
 
-        height: Metrics.curve-height;
+        height: DevelopMetrics.curve-height;
         background: Palette.curve-background;
         border-radius: Metrics.radius-sm;
         accessible-role: image;
@@ -248,7 +248,7 @@ export component ToneCurveEditor inherits VerticalLayout {
             height: plot.inner-height;
             source: root.histogram;
             image-fit: fill;
-            opacity: Metrics.curve-histogram-opacity;
+            opacity: DevelopMetrics.curve-histogram-opacity;
             visible: root.histogram-ready;
             accessible-role: none;
         }
@@ -307,7 +307,7 @@ export component ToneCurveEditor inherits VerticalLayout {
             fit: fill;
             commands: ToneCurveState.path;
             stroke: plot.ink;
-            stroke-width: Metrics.curve-line-width;
+            stroke-width: DevelopMetrics.curve-line-width;
         }
         if ToneCurveState.marker >= 0: Rectangle {
             x: plot.inset + ToneCurveState.marker / 255 * plot.inner-width;
@@ -319,8 +319,8 @@ export component ToneCurveEditor inherits VerticalLayout {
         for point[index] in ToneCurveState.points: Rectangle {
             x: plot.inset + point.x / 255 * plot.inner-width - self.width / 2;
             y: plot.inset + (1 - point.y / 255) * plot.inner-height - self.height / 2;
-            width: Metrics.curve-point-size;
-            height: Metrics.curve-point-size;
+            width: DevelopMetrics.curve-point-size;
+            height: DevelopMetrics.curve-point-size;
             border-radius: Metrics.outline-width;
             border-width: Metrics.outline-width;
             border-color: Palette.curve-point-outline;
@@ -331,8 +331,8 @@ export component ToneCurveEditor inherits VerticalLayout {
         if ToneCurveState.handle-x >= 0: Rectangle {
             x: plot.inset + ToneCurveState.handle-x / 255 * plot.inner-width - self.width / 2;
             y: plot.inset + (1 - ToneCurveState.handle-y / 255) * plot.inner-height - self.height / 2;
-            width: Metrics.curve-handle-size;
-            height: Metrics.curve-handle-size;
+            width: DevelopMetrics.curve-handle-size;
+            height: DevelopMetrics.curve-handle-size;
             border-radius: self.width / 2;
             border-width: Metrics.outline-width;
             border-color: Palette.curve-point-outline;
@@ -372,8 +372,8 @@ export component ToneCurveEditor inherits VerticalLayout {
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     ToneCurveState.press(plot.curve-x(self.mouse-x), plot.curve-y(self.mouse-y),
-                        Metrics.curve-grab / max(1px, plot.inner-width) * 255,
-                        Metrics.curve-grab / max(1px, plot.inner-height) * 255);
+                        DevelopMetrics.curve-grab / max(1px, plot.inner-width) * 255,
+                        DevelopMetrics.curve-grab / max(1px, plot.inner-height) * 255);
                 } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
                     || event.kind == PointerEventKind.cancel) {
                     ToneCurveState.release();
@@ -386,8 +386,8 @@ export component ToneCurveEditor inherits VerticalLayout {
             }
             double-clicked => {
                 ToneCurveState.double-clicked(plot.curve-x(self.mouse-x), plot.curve-y(self.mouse-y),
-                    Metrics.curve-grab / max(1px, plot.inner-width) * 255,
-                    Metrics.curve-grab / max(1px, plot.inner-height) * 255);
+                    DevelopMetrics.curve-grab / max(1px, plot.inner-width) * 255,
+                    DevelopMetrics.curve-grab / max(1px, plot.inner-height) * 255);
             }
         }
     }
@@ -396,11 +396,11 @@ export component ToneCurveEditor inherits VerticalLayout {
     // Lights | Highlights. A drag moves the nearest; a double-click resets
     // it.
     if ToneCurveState.channel == 0: strip := Rectangle {
-        property <length> inset: Metrics.curve-inset;
+        property <length> inset: DevelopMetrics.curve-inset;
         property <length> inner-width: self.width - 2 * self.inset;
         property <int> dragged: -1;
 
-        height: Metrics.curve-split-height;
+        height: DevelopMetrics.curve-split-height;
         accessible-role: groupbox;
         accessible-label: "Tone Curve Splits";
         accessible-description: "Shadows | Darks " + round(ToneCurveState.splits[0]) + " %, Darks | Lights "
@@ -430,8 +430,8 @@ export component ToneCurveEditor inherits VerticalLayout {
         for split[index] in ToneCurveState.splits: Path {
             x: strip.inset + split / 100 * strip.inner-width - self.width / 2;
             y: (parent.height - self.height) / 2;
-            width: Metrics.curve-split-handle;
-            height: Metrics.curve-split-handle;
+            width: DevelopMetrics.curve-split-handle;
+            height: DevelopMetrics.curve-split-handle;
             viewbox-width: 10;
             viewbox-height: 10;
             commands: "M 5 0 L 10 10 L 0 10 Z";

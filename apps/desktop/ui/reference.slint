@@ -4,7 +4,7 @@
 // it in Develop; it is off by default. Rust (src/library/reference.rs)
 // extracts the preview from the catalog's Previews.lrdata once, read only,
 // caches it in our preview cache and publishes it here.
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 
 export global ReferenceState {
     // The toggle (O); the pane shows while Develop does.
@@ -53,7 +53,7 @@ export component ReferencePane inherits Rectangle {
         x: Metrics.space-md;
         y: parent.height - self.height - Metrics.space-md;
         width: min(chip-text.preferred-width + 2 * Metrics.space-sm, parent.width - 2 * Metrics.space-md);
-        height: Metrics.viewport-chip-height;
+        height: DevelopMetrics.viewport-chip-height;
         border-radius: Metrics.radius-sm;
         background: Palette.viewport-chip;
         chip-text := Text {

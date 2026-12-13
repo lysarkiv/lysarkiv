@@ -10,7 +10,7 @@
 // collections that earlier imports stored with their links.
 import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Checkbox } from "toggles.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 
@@ -141,12 +141,12 @@ component CountRow inherits HorizontalLayout {
     spacing: Metrics.space-sm;
     Body {
         text: root.count.label;
-        width: Metrics.lightroom-label-width;
+        width: DialogMetrics.lightroom-label-width;
         overflow: elide;
     }
     Body {
         text: root.count.value;
-        width: Metrics.lightroom-number-width;
+        width: DialogMetrics.lightroom-number-width;
         horizontal-alignment: right;
     }
     Body {
@@ -169,14 +169,14 @@ component FieldRow inherits HorizontalLayout {
         color: root.heading ? Palette.muted : Palette.text;
         font-size: root.heading ? Metrics.font-sm : Metrics.font-body;
         font-weight: root.heading ? Metrics.weight-strong : Metrics.weight-normal;
-        width: Metrics.lightroom-label-width;
+        width: DialogMetrics.lightroom-label-width;
     }
     for value in [root.in-lightroom, root.conflicts, root.changes]: Text {
         text: value;
         color: root.heading ? Palette.muted : Palette.text;
         font-size: root.heading ? Metrics.font-sm : Metrics.font-body;
         font-weight: root.heading ? Metrics.weight-strong : Metrics.weight-normal;
-        width: Metrics.lightroom-number-width;
+        width: DialogMetrics.lightroom-number-width;
         horizontal-alignment: right;
     }
     Rectangle { horizontal-stretch: 1; }
@@ -216,8 +216,8 @@ component RootRow inherits VerticalLayout {
             clicked => { LightroomState.choose-root(root.folder.index); }
         }
         if LightroomState.root-choices.length > 0: Dropdown {
-            width: Metrics.lightroom-choose-width;
-            popup-width: Metrics.lightroom-choose-popup-width;
+            width: DialogMetrics.lightroom-choose-width;
+            popup-width: DialogMetrics.lightroom-choose-popup-width;
             items: LightroomState.root-choices;
             current: "Choose…";
             enabled: root.enabled;
@@ -267,7 +267,7 @@ export component LightroomDialog inherits Rectangle {
         }
 
         panel := Rectangle {
-            width: min(Metrics.lightroom-dialog-width, parent.width - 2 * Metrics.space-lg);
+            width: min(DialogMetrics.lightroom-dialog-width, parent.width - 2 * Metrics.space-lg);
             height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
             // Whole pixels, or a short dialog's text is clipped by one.
             x: round((parent.width - self.width) / 2 / 1px) * 1px;
@@ -324,7 +324,7 @@ export component LightroomDialog inherits Rectangle {
                 if LightroomState.has-report: PanelScrollView {
                     preferred-height: report.preferred-height;
                     max-height: report.preferred-height;
-                    min-height: Metrics.lightroom-report-min-height;
+                    min-height: DialogMetrics.lightroom-report-min-height;
                     vertical-stretch: 1;
                     accessible-role: list;
                     accessible-label: "Dry-Run Report";

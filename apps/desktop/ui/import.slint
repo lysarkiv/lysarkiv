@@ -4,7 +4,7 @@
 // and fills these in; every control runs a `library.import.*` command
 // (src/commands/import.rs).
 import { ScrollView } from "std-widgets.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Dropdown } from "dropdown.slint";
@@ -112,7 +112,7 @@ component FieldLabel inherits Text {
     font-size: Metrics.font-sm;
     font-weight: Metrics.weight-strong;
     vertical-alignment: center;
-    width: Metrics.import-label-width;
+    width: DialogMetrics.import-label-width;
 }
 
 // Copy's choices: where the copies go and how they are named.
@@ -155,7 +155,7 @@ component CopyPanel inherits VerticalLayout {
             index-selected(index) => {
                 Commands.run("library.import.organise", index == 0 ? "{\"preset\":\"date\"}" : index == 1 ? "{\"preset\":\"folder\"}" : "{\"preset\":\"keep\"}");
             }
-            width: Metrics.import-choice-width;
+            width: DialogMetrics.import-choice-width;
         }
         Field {
             enabled: ImportState.organise != 2;
@@ -182,7 +182,7 @@ component CopyPanel inherits VerticalLayout {
             index-selected(index) => {
                 Commands.run("library.import.rename", index == 0 ? "{\"preset\":\"original\"}" : "{\"preset\":\"template\"}");
             }
-            width: Metrics.import-choice-width;
+            width: DialogMetrics.import-choice-width;
         }
         Field {
             enabled: ImportState.rename == 1;
@@ -271,8 +271,8 @@ component Cell inherits Rectangle {
     in property <ImportTile> tile;
     x: root.tile.x;
     y: root.tile.y;
-    width: Metrics.import-cell-width;
-    height: Metrics.import-cell-height;
+    width: DialogMetrics.import-cell-width;
+    height: DialogMetrics.import-cell-height;
     accessible-role: checkbox;
     accessible-label: root.tile.name;
     accessible-description: root.tile.note != "" ? root.tile.note : root.tile.date;
@@ -303,7 +303,7 @@ component Cell inherits Rectangle {
             padding: Metrics.space-xs;
             spacing: 2px;
             Rectangle {
-                height: Metrics.import-thumb-height;
+                height: DialogMetrics.import-thumb-height;
                 background: Palette.background;
                 border-radius: Metrics.radius-sm;
                 if root.tile.has-image: Image {
@@ -391,8 +391,8 @@ export component ImportSheet inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Metrics.space-lg, (root.height - self.height) / 2);
-            width: min(Metrics.import-sheet-width, root.width - 2 * Metrics.space-lg);
-            height: min(Metrics.import-sheet-max-height, root.height - 2 * Metrics.space-lg);
+            width: min(DialogMetrics.import-sheet-width, root.width - 2 * Metrics.space-lg);
+            height: min(DialogMetrics.import-sheet-max-height, root.height - 2 * Metrics.space-lg);
             background: Palette.panel;
             border-radius: Metrics.radius-md;
             border-width: Metrics.divider-width;
@@ -418,7 +418,7 @@ export component ImportSheet inherits Rectangle {
                     spacing: Metrics.space-md;
                     // From.
                     VerticalLayout {
-                        width: Metrics.import-from-width;
+                        width: DialogMetrics.import-from-width;
                         spacing: Metrics.space-xs;
                         alignment: start;
                         // With only recent sources, RECENT heads the list alone.
@@ -429,7 +429,7 @@ export component ImportSheet inherits Rectangle {
                             spacing: Metrics.space-xs;
                             if source.first-recent: Heading {
                                 text: "RECENT";
-                                height: Metrics.import-header-height;
+                                height: DialogMetrics.import-header-height;
                             }
                             SourceRow {
                                 source: source;
@@ -502,7 +502,7 @@ export component ImportSheet inherits Rectangle {
                                 for heading in ImportState.headings: Heading {
                                     x: Metrics.space-sm;
                                     y: heading.y;
-                                    height: Metrics.import-header-height;
+                                    height: DialogMetrics.import-header-height;
                                     text: heading.label;
                                 }
                                 for tile in ImportState.tiles: Cell {
@@ -656,20 +656,20 @@ export component ImportStatus inherits Rectangle {
             accessible-id: "import.status.label";
         }
         if ImportState.running: Rectangle {
-            width: Metrics.progress-width;
+            width: DialogMetrics.progress-width;
             accessible-role: progress-indicator;
             accessible-label: "Import Progress";
             accessible-value: round(clamp(ImportState.status-progress, 0, 1) * 100) + "%";
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                height: Metrics.progress-height;
-                border-radius: Metrics.progress-height / 2;
+                height: DialogMetrics.progress-height;
+                border-radius: DialogMetrics.progress-height / 2;
                 background: Palette.border;
                 Rectangle {
                     x: 0px;
                     width: parent.width * clamp(ImportState.status-progress, 0, 1);
                     height: parent.height;
-                    border-radius: Metrics.progress-height / 2;
+                    border-radius: DialogMetrics.progress-height / 2;
                     background: Palette.accent;
                 }
             }

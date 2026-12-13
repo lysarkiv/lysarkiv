@@ -15,7 +15,7 @@ use slint::ComponentHandle;
 use super::{Harness, wait_for_grid};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
-use crate::{Metrics, Palette, install_library};
+use crate::{LibraryMetrics, Metrics, Palette, install_library};
 
 const SECTIONS: [&str; 4] = ["catalog", "folders", "collections", "keywords"];
 /// The pixel checks draw at a Retina scale, as the screenshots.
@@ -71,11 +71,12 @@ fn distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> u32 {
 /// The pixel in the caret's box (left of the row's name, at the row's
 /// depth) closest to `ink`, and how far it is from it, at `SCALE`.
 fn caret_ink(ui: &Harness, key: &str, depth: f32, ink: (u8, u8, u8)) -> u32 {
-    let metrics = ui.app.global::<Metrics>();
+    let metrics = ui.app.global::<LibraryMetrics>();
     let row = widgets::find(&ui.app, &format!("sidebar.{key}")).expect("row");
     let (left, top, _, height) = row.rect();
     let size = metrics.get_sidebar_caret_size();
-    let x0 = left + metrics.get_space_sm() + depth * metrics.get_sidebar_indent();
+    let x0 =
+        left + ui.app.global::<Metrics>().get_space_sm() + depth * metrics.get_sidebar_indent();
     let y0 = top + height - metrics.get_sidebar_row_height() / 2.0 - size / 2.0;
     let physical = |logical: f32| (logical * SCALE) as u32;
     let mut best = u32::MAX;
@@ -163,7 +164,7 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
     // heading after it taller by the gap; every heading fits.
     for (theme, larger) in modes {
         let stage = set_mode(&mut ui, theme, larger);
-        let metrics = app.global::<Metrics>();
+        let metrics = app.global::<LibraryMetrics>();
         let row_height = metrics.get_sidebar_row_height();
         let gap = metrics.get_sidebar_section_gap();
         assert!(gap >= 8.0, "{stage}: a clear gap, {gap}");
@@ -197,7 +198,8 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
     ui.set_scale(SCALE);
     for (theme, larger) in modes {
         let stage = set_mode(&mut ui, theme, larger);
-        let metrics = app.global::<Metrics>();
+        let metrics = app.global::<LibraryMetrics>();
+        let divider_width = app.global::<Metrics>().get_divider_width();
         let palette = app.global::<Palette>();
         let gap = metrics.get_sidebar_section_gap();
         let border = rgb(palette.get_border());
@@ -238,11 +240,11 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
     // The caret's column takes a click over the row's full height: at its
     // top and bottom edges it folds Rome away and opens it again.
     let caret_point = |fy: f32| {
-        let metrics = app.global::<Metrics>();
+        let metrics = app.global::<LibraryMetrics>();
         let row = widgets::find(&app, &format!("sidebar.{rome_key}")).expect("Rome's row");
         let (left, top, _, height) = row.rect();
         let x = left
-            + metrics.get_space_sm()
+            + app.global::<Metrics>().get_space_sm()
             + rome_depth * metrics.get_sidebar_indent()
             + metrics.get_sidebar_caret_size() / 2.0;
         (x, top + 1.0 + fy * (height - 2.0))
@@ -277,7 +279,9 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
     };
     let heading = widgets::find(&app, "sidebar.section.folders").expect("FOLDERS");
     let (left, top, width, height) = heading.rect();
-    let gap = app.global::<Metrics>().get_sidebar_section_gap();
+    let gap = app
+        .global::<crate::LibraryMetrics>()
+        .get_sidebar_section_gap();
     ui.click(left + width / 2.0, top + gap / 2.0);
     ui.render();
     assert!(sections_open(&library), "the gap is not the heading");

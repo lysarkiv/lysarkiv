@@ -7,7 +7,7 @@
 // viewport pixels. Lines and labels keep their screen size at any zoom
 // (#147); the circles are the spots, so they follow it.
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { DevelopSlider } from "develop-slider.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -87,12 +87,12 @@ component SpotCircle inherits Rectangle {
         width: parent.width + 2 * Metrics.outline-width;
         height: self.width;
         border-radius: self.width / 2;
-        border-width: Metrics.overlay-casing-width;
+        border-width: DevelopMetrics.overlay-casing-width;
         border-color: Palette.overlay-casing;
     }
     Rectangle {
         border-radius: self.width / 2;
-        border-width: Metrics.overlay-line-width;
+        border-width: DevelopMetrics.overlay-line-width;
         border-color: root.line;
     }
 }
@@ -128,7 +128,7 @@ export component SpotOverlay inherits Rectangle {
             viewbox-width: self.width / 1phx;
             viewbox-height: self.height / 1phx;
             stroke: Palette.overlay-casing;
-            stroke-width: Metrics.overlay-casing-width;
+            stroke-width: DevelopMetrics.overlay-casing-width;
             MoveTo { x: spot.x + layer.ux * spot.r; y: spot.y + layer.uy * spot.r; }
             LineTo { x: spot.sx - layer.ux * spot.sr; y: spot.sy - layer.uy * spot.sr; }
         }
@@ -142,7 +142,7 @@ export component SpotOverlay inherits Rectangle {
             viewbox-width: self.width / 1phx;
             viewbox-height: self.height / 1phx;
             stroke: Palette.spot-source;
-            stroke-width: Metrics.overlay-line-width;
+            stroke-width: DevelopMetrics.overlay-line-width;
             MoveTo { x: spot.x + layer.ux * spot.r; y: spot.y + layer.uy * spot.r; }
             LineTo { x: spot.sx - layer.ux * spot.sr; y: spot.sy - layer.uy * spot.sr; }
         }
@@ -200,7 +200,7 @@ component SpotSlider inherits HorizontalLayout {
         vertical-alignment: center;
     }
     DevelopSlider {
-        width: Metrics.spot-slider-width;
+        width: DevelopMetrics.spot-slider-width;
         accessible-label: root.label;
         accessible-id: "slider.spot." + root.id;
         enabled: root.enabled;
@@ -214,7 +214,7 @@ component SpotSlider inherits HorizontalLayout {
         reset => { root.reset(); }
     }
     Text {
-        min-width: Metrics.spot-value-min-width;
+        min-width: DevelopMetrics.spot-value-min-width;
         text: root.readout;
         font-family: Metrics.font-numeric;
         color: root.enabled ? Palette.text : Palette.faint;

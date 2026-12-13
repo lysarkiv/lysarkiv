@@ -5,7 +5,7 @@
 // src/commands/mod.rs); a click makes a tile active and a tile's × takes
 // it out of the survey.
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { CullState, FlagMark, TileBadges } from "culling.slint";
 
@@ -83,7 +83,7 @@ component SurveyCell inherits Rectangle {
             image-fit: contain;
             // The tile is labelled; its photo is decoration.
             accessible-role: none;
-            opacity: root.tile.flag < 0 ? Metrics.dimmed-opacity : 1.0;
+            opacity: root.tile.flag < 0 ? LibraryMetrics.dimmed-opacity : 1.0;
         }
         if !root.tile.has-image: Text {
             width: parent.width - 2 * Metrics.space-sm;
@@ -98,19 +98,19 @@ component SurveyCell inherits Rectangle {
 
     // The active photo's outline, just outside it.
     if root.tile.active: Rectangle {
-        x: frame.x - Metrics.current-border-width;
-        y: frame.y - Metrics.current-border-width;
-        width: frame.width + 2 * Metrics.current-border-width;
-        height: frame.height + 2 * Metrics.current-border-width;
-        border-width: Metrics.current-border-width;
+        x: frame.x - LibraryMetrics.current-border-width;
+        y: frame.y - LibraryMetrics.current-border-width;
+        width: frame.width + 2 * LibraryMetrics.current-border-width;
+        height: frame.height + 2 * LibraryMetrics.current-border-width;
+        border-width: LibraryMetrics.current-border-width;
         border-color: Palette.accent;
     }
 
     if root.tile.flag != 0: Rectangle {
         x: frame.x + Metrics.space-xs;
         y: frame.y + Metrics.space-xs;
-        width: Metrics.tile-flag-chip-size;
-        height: Metrics.tile-flag-chip-size;
+        width: LibraryMetrics.tile-flag-chip-size;
+        height: LibraryMetrics.tile-flag-chip-size;
         border-radius: Metrics.radius-sm;
         background: Palette.badge-scrim;
         FlagMark { flag: root.tile.flag; }
@@ -121,7 +121,7 @@ component SurveyCell inherits Rectangle {
         x: frame.x + Metrics.space-xs;
         y: frame.y + frame.height - self.height - Metrics.space-xs;
         width: min(caption.preferred-width, frame.width - 2 * Metrics.space-xs);
-        height: Metrics.viewport-chip-height;
+        height: DevelopMetrics.viewport-chip-height;
         border-radius: Metrics.radius-sm;
         background: Palette.viewport-chip;
 
@@ -130,13 +130,13 @@ component SurveyCell inherits Rectangle {
             padding-right: Metrics.space-sm;
             spacing: Metrics.space-sm;
             if root.tile.in-target: Rectangle {
-                width: Metrics.target-dot-size;
+                width: LibraryMetrics.target-dot-size;
                 accessible-role: text;
                 accessible-label: "In the target collection";
                 Rectangle {
-                    width: Metrics.target-dot-size;
-                    height: Metrics.target-dot-size;
-                    border-radius: Metrics.target-dot-size / 2;
+                    width: LibraryMetrics.target-dot-size;
+                    height: LibraryMetrics.target-dot-size;
+                    border-radius: LibraryMetrics.target-dot-size / 2;
                     background: Palette.accent-text;
                 }
             }
@@ -159,7 +159,7 @@ component SurveyCell inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 TileBadges {
-                    height: Metrics.badge-row-height;
+                    height: LibraryMetrics.badge-row-height;
                     flag: root.tile.flag;
                     rating: root.tile.rating;
                     label: root.tile.label;
@@ -177,8 +177,8 @@ component SurveyCell inherits Rectangle {
     Rectangle {
         x: frame.x + frame.width - self.width - Metrics.space-xs;
         y: frame.y + Metrics.space-xs;
-        width: Metrics.survey-remove-size;
-        height: Metrics.survey-remove-size;
+        width: LibraryMetrics.survey-remove-size;
+        height: LibraryMetrics.survey-remove-size;
         border-radius: self.width / 2;
         background: remove-touch.has-hover ? Palette.hover : Palette.badge-scrim;
         opacity: touch.has-hover || remove-touch.has-hover ? 1.0 : 0.0;
@@ -215,6 +215,6 @@ export component SurveyView inherits Rectangle {
     }
 
     public function report-viewport() {
-        SurveyState.viewport-changed(self.width, self.height, Metrics.survey-gap);
+        SurveyState.viewport-changed(self.width, self.height, LibraryMetrics.survey-gap);
     }
 }
