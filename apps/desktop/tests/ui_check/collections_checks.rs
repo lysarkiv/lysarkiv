@@ -658,7 +658,11 @@ pub(super) fn smart_collections_counts_editor_and_undo() {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(shown.ends_with("fixtures/raw"), "{shown}");
+    let value: Value = serde_json::from_str(&shown).expect("volume-relative folder choice");
+    assert!(
+        value["path"].as_str().unwrap().ends_with("fixtures/raw"),
+        "{shown}"
+    );
     assert_eq!(editor()["rows"][1]["value"], "1");
     smart.invoke_cancel();
     ui.render();

@@ -826,12 +826,24 @@ impl<'a> Compiler<'a> {
                     .unwrap_or("")
                     .trim_matches('/')
                     .to_owned();
+                let (low, high) = relative_subtree_bounds(&path);
+                // A path without its own folder row (an intermediate tree
+                // folder) only counts when it lies inside a catalogued root,
+                // so ancestors of a root stay unknown.
                 let known: bool = self.connection.query_row(
                     "SELECT CASE WHEN ?2 = ''
                          THEN EXISTS (SELECT 1 FROM volumes WHERE id = ?1)
                          ELSE EXISTS (SELECT 1 FROM folders WHERE volume_id = ?1
-                             AND relative_path = ?2) END",
-                    params![volume, path],
+                                 AND relative_path = ?2)
+                             OR EXISTS (SELECT 1 FROM library_roots WHERE volume_id = ?1
+                                 AND relative_path = ?2)
+                             OR (EXISTS (SELECT 1 FROM library_roots WHERE volume_id = ?1
+                                     AND (relative_path = ''
+                                         OR substr(?2, 1, length(relative_path) + 1)
+                                             = relative_path || '/'))
+                                 AND EXISTS (SELECT 1 FROM folders WHERE volume_id = ?1
+                                     AND relative_path >= ?3 AND relative_path < ?4)) END",
+                    params![volume, path, low, high],
                     |row| row.get(0),
                 )?;
                 let sql = if !known {
@@ -839,7 +851,6 @@ impl<'a> Compiler<'a> {
                 } else if path.is_empty() {
                     format!("f.volume_id = {volume}")
                 } else {
-                    let (low, high) = relative_subtree_bounds(&path);
                     let (path, low, high) = (self.bind(path), self.bind(low), self.bind(high));
                     format!(
                         "(f.volume_id = {volume} AND (f.relative_path = {path}

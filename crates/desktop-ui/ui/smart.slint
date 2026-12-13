@@ -26,7 +26,8 @@ export struct SmartRuleRow {
     op-items: [DropdownItem],
     // How many values the operator takes: 0, 1 or 2 (between).
     values: int,
-    // A choice (a dropdown of `value-items`) or text typed.
+    // A choice (a dropdown of `value-items`) or text typed. Folders use
+    // volume-relative choices from the catalog, including offline folders.
     choice: bool,
     value: string,
     value-label: string,
@@ -123,10 +124,11 @@ component RuleRowView inherits HorizontalLayout {
     }
     if root.rule.kind == "rule" && root.rule.values > 0 && root.rule.choice: Dropdown {
         horizontal-stretch: 1;
+        popup-width: root.rule.field == "folder" ? root.width : 0px;
         items: root.rule.value-items;
         current: root.rule.value-label;
         id-prefix: root.id + ".value";
-        accessible-label: "Value";
+        accessible-label: root.rule.field == "folder" ? "Folder" : "Value";
         accessible-id: root.id + ".value";
         selected(item) => { SmartState.set-value(root.index, item.id); }
     }

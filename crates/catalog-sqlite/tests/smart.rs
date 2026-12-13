@@ -431,6 +431,149 @@ fn place_and_link_rules() {
 }
 
 #[test]
+fn folder_choices_include_empty_roots_and_intermediate_folders_after_remount() {
+    let workspace = Workspace::new("folder-choices");
+    let (mut library, _) = catalog(&workspace);
+    let root = library.open_root(&workspace.0.join("photos")).unwrap();
+    let scan = library.begin_scan(root.id).unwrap();
+    let files: Vec<_> = ["trips/rome/g.raf", "trips-old/h.raf"]
+        .into_iter()
+        .map(|name| SourceFile {
+            path: workspace.0.join("photos").join(name),
+            identity: FileIdentity {
+                byte_size: 3,
+                modified_ns: 0,
+                change_token: name.into(),
+            },
+        })
+        .collect();
+    library.register(scan, &files).unwrap();
+    let (_, relative) = library
+        .locate(&workspace.0.join("photos/trips"))
+        .unwrap()
+        .unwrap();
+    let folders = one(
+        "folder",
+        "in",
+        json!({ "volume": root.volume.value(), "path": relative }),
+    );
+    library
+        .check_rules(&folders, None)
+        .expect("intermediate folder");
+    assert_eq!(matched(&library, &folders), ["g.raf"]);
+    assert_eq!(
+        matched(
+            &library,
+            &one(
+                "folder",
+                "not_in",
+                json!({ "volume": root.volume.value(), "path": relative })
+            )
+        )
+        .len(),
+        7,
+        "a common prefix is not a child"
+    );
+    let empty = library.open_root(&workspace.0.join("empty")).unwrap();
+    let (_, empty_path) = library.locate(&empty.path).unwrap().unwrap();
+    let empty_rule = one(
+        "folder",
+        "in",
+        json!({ "volume": empty.volume.value(), "path": empty_path }),
+    );
+    library
+        .check_rules(&empty_rule, None)
+        .expect("empty catalogued root");
+    assert!(matched(&library, &empty_rule).is_empty());
+    library
+        .set_volume_state(root.volume, catalog_sqlite::VolumeState::Offline)
+        .unwrap();
+    library
+        .set_volume_mount(root.volume, &workspace.0.join("new-mount"))
+        .unwrap();
+    library
+        .check_rules(&folders, None)
+        .expect("same place after remount");
+    assert_eq!(matched(&library, &folders), ["g.raf"]);
+    library
+        .check_rules(&empty_rule, None)
+        .expect("empty root after remount");
+    let unknown = one(
+        "folder",
+        "in",
+        json!({ "volume": root.volume.value(), "path": "not/catalogued" }),
+    );
+    assert!(library.check_rules(&unknown, None).is_err());
+}
+
+#[test]
+fn folder_rules_reject_ancestors_of_a_catalogued_root() {
+    let workspace = Workspace::new("folder-ancestors");
+    let (mut library, _) = catalog(&workspace);
+    let pictures = workspace.0.join("Users/tk/Pictures");
+    let root = library.open_root(&pictures).unwrap();
+    let scan = library.begin_scan(root.id).unwrap();
+    let file = SourceFile {
+        path: pictures.join("trips/2024/a.raf"),
+        identity: FileIdentity {
+            byte_size: 3,
+            modified_ns: 0,
+            change_token: "a".into(),
+        },
+    };
+    library.register(scan, &[file]).unwrap();
+    let rule = |path: &str| {
+        one(
+            "folder",
+            "in",
+            json!({ "volume": root.volume.value(), "path": path }),
+        )
+    };
+    let relative = |path: &std::path::Path| library.locate(path).unwrap().unwrap().1;
+
+    let trips = relative(&pictures.join("trips"));
+    library
+        .check_rules(&rule(&trips), None)
+        .expect("intermediate folder");
+    assert_eq!(matched(&library, &rule(&trips)), ["a.raf"]);
+
+    // `Users` as a stored volume path, and `/Users` as a legacy raw path
+    // resolved through `locate`, are both above the only catalogued root.
+    let users = relative(&workspace.0.join("Users"));
+    assert!(users.ends_with("Users"), "{users}");
+    let error = library.check_rules(&rule(&users), None).unwrap_err();
+    assert!(error.to_string().contains("there is no folder"), "{error}");
+    let users_bare = users.rsplit('/').next().unwrap();
+    assert!(library.check_rules(&rule(users_bare), None).is_err());
+    let tk = relative(&workspace.0.join("Users/tk"));
+    assert!(library.check_rules(&rule(&tk), None).is_err());
+
+    // Legacy raw absolute paths, as `rule_folder` resolves them: every real
+    // ancestor of the catalogued root (like `/Users` on a Mac home). A volume
+    // root resolves to "", the whole-volume rule main already accepts.
+    let mut checked = 0;
+    for raw in pictures.ancestors().skip(1) {
+        assert!(raw.is_absolute(), "{}", raw.display());
+        let (volume, path) = library.locate(raw).unwrap().expect("on a volume");
+        if path.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let raw_rule = one(
+            "folder",
+            "in",
+            json!({ "volume": volume.value(), "path": path }),
+        );
+        assert!(
+            library.check_rules(&raw_rule, None).is_err(),
+            "raw {} accepted as {path:?}",
+            raw.display()
+        );
+    }
+    assert!(checked >= 2, "too few raw ancestors checked: {checked}");
+}
+
+#[test]
 fn smart_collections_in_sets_count_and_refer_to_collections() {
     let workspace = Workspace::new("sets");
     let (mut library, ids) = catalog(&workspace);

@@ -43,11 +43,25 @@ schema change: v8's `collections.rules_json` holds the rules and
   channel the UI drains on its update tick (`drain_smart`); an editor count
   for rules changed since is dropped, and the grid reloads only when the
   smart source's members differ from the rows shown.
-- **Editor.** `ui/smart.slint` (`SmartState`): one row per rule with field,
+- **Editor.** `crates/desktop-ui/ui/smart.slint` (`SmartState`): one row per rule with field,
   operator and value controls shaped by the field (dropdown, text, number,
   date, range), groups one level deep, match any/all, and the live count.
   What is typed stays a `DraftRule` until counted or saved, when names and
   paths are looked up; errors name the rule and block Save.
+- **Folder picker (#247).** Folder choices use FOLDERS' catalog tree,
+  independent of its expanded rows, as **volume › relative path**. Empty
+  catalogued roots, intermediate folders and offline volumes are included;
+  SQL accepts roots and intermediate folders even without their own photos.
+  The draft choice ID is the serialized `{"volume": id, "path": "relative/path"}`
+  value, not a derived absolute path, so reopening and saving offline or
+  after a remount does not change it. An unavailable choice is shown as
+  unavailable rather than replaced by the first folder. No migration or
+  schema version is used: the library stays at v15, and existing stored
+  Folder rules already have this representation. Old raw-path control
+  input still resolves through `rules_from_value` before saving, and a
+  raw path passed to the editor's value callback is resolved too.
+  `cargo xtask control-demo --only smart-folders` captures the editor and
+  its open folder picker; headless checks live in `ui_check/smart_folder_checks.rs`.
 - **Undo.** Creating is a `CollectionOp::Created` step as for collections;
   editing rules is `CollectionOp::Rules { before, after }` ("Edit rules of
   Name"); delete and restore carry `rules_json` with the row.
