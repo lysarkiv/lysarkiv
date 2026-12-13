@@ -10,7 +10,7 @@
 // collections that earlier imports stored with their links.
 import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { Checkbox } from "toggles.slint";
-import { DialogMetrics, Metrics, Palette } from "theme.slint";
+import { Appearance, DialogMetrics, Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 
@@ -53,6 +53,14 @@ export global LightroomState {
     // Reading, re-matching or importing; the report waits.
     in property <bool> busy: false;
     in property <string> busy-label: "";
+    in property <string> progress-step;
+    in property <float> progress-done;
+    // Negative when there is no known total.
+    in property <float> progress-total: -1;
+    in property <string> progress-count;
+    in property <string> progress-detail;
+    in property <string> progress-elapsed;
+    in property <bool> cancellable;
     in property <bool> importing: false;
     // "Lightroom Catalog-v13.lrcat" and its folder.
     in property <string> catalog-name: "";
@@ -312,13 +320,53 @@ export component LightroomDialog inherits Rectangle {
                     }
                 }
 
-                if LightroomState.busy: Text {
-                    text: LightroomState.busy-label;
-                    color: Palette.text;
-                    font-size: Metrics.font-body;
-                    accessible-role: text;
-                    accessible-label: LightroomState.busy-label;
-                    accessible-id: "lightroom.busy";
+                if LightroomState.busy: VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    HorizontalLayout {
+                        Body {
+                            text: LightroomState.busy-label;
+                            horizontal-stretch: 1;
+                            accessible-role: text;
+                            accessible-label: LightroomState.busy-label;
+                            accessible-id: "lightroom.busy";
+                        }
+                        Body {
+                            text: LightroomState.progress-count;
+                            accessible-id: "lightroom.progress-count";
+                        }
+                    }
+                    if LightroomState.cancellable: Rectangle {
+                        height: DialogMetrics.progress-height;
+                        border-radius: DialogMetrics.progress-height / 2;
+                        background: Palette.border;
+                        accessible-role: progress-indicator;
+                        accessible-label: LightroomState.progress-step;
+                        accessible-value: LightroomState.progress-total < 0 ? "Working"
+                            : LightroomState.progress-count;
+                        accessible-id: "lightroom.progress";
+                        Rectangle {
+                            property <float> phase: Appearance.reduce-motion ? 0
+                                : mod(animation-tick() / 1ms, 1200) / 1200;
+                            x: LightroomState.progress-total < 0 ? parent.width * 0.75 * self.phase : 0px;
+                            width: parent.width * (LightroomState.progress-total < 0 ? 0.25
+                                : LightroomState.progress-total == 0 ? 1
+                                : clamp(LightroomState.progress-done / LightroomState.progress-total, 0, 1));
+                            height: parent.height;
+                            border-radius: DialogMetrics.progress-height / 2;
+                            background: Palette.accent;
+                        }
+                    }
+                    if LightroomState.progress-detail != "": Body {
+                        text: LightroomState.progress-detail;
+                        color: Palette.muted;
+                        overflow: elide;
+                        accessible-id: "lightroom.progress-detail";
+                    }
+                    if LightroomState.cancellable: Body {
+                        text: LightroomState.progress-elapsed;
+                        color: Palette.muted;
+                        accessible-id: "lightroom.progress-elapsed";
+                    }
                 }
 
                 if LightroomState.has-report: PanelScrollView {
@@ -548,7 +596,7 @@ export component LightroomDialog inherits Rectangle {
                         focusable: true;
                         compact: false;
                         text: "Cancel";
-                        enabled: !LightroomState.importing;
+                        enabled: !LightroomState.busy || LightroomState.cancellable;
                         accessible-id: "lightroom.close";
                         clicked => { LightroomState.close-dialog(); }
                     }

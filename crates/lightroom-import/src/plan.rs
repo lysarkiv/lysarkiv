@@ -20,6 +20,7 @@ use crate::develop::{
 };
 use crate::labels::{color_label, color_name};
 use crate::previews::PreviewState;
+use crate::progress::read_cancelled;
 use crate::roots::{self, RootVolume};
 use crate::smart::{Unmapped, map_smart};
 
@@ -667,6 +668,21 @@ impl Plan {
     /// Matches every importable image of `catalog` by its recorded path.
     /// Reads `library`, never writes it; never writes the disk.
     pub fn new(catalog: Catalog, library: &Library) -> Result<Self, CatalogError> {
+        Self::new_observed(
+            catalog,
+            library,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn new_observed(
+        catalog: Catalog,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Self, CatalogError> {
+        progress
+            .start("Preparing photos for matching", None)
+            .map_err(read_cancelled)?;
         let mut roots: Vec<RootPlan> = (0..catalog.roots.len())
             .map(|root| RootPlan {
                 root,
@@ -676,6 +692,7 @@ impl Plan {
         let mut virtual_copies = 0;
         let mut unsupported = BTreeMap::new();
         for (index, image) in catalog.images.iter().enumerate() {
+            progress.check_catalog()?;
             if image.is_virtual_copy() {
                 virtual_copies += 1;
                 continue;
@@ -718,10 +735,25 @@ impl Plan {
             placement: [TreeCounts::default(); 2],
             develop: None,
         };
+        let total = plan.roots.iter().map(|root| root.images.len() as u64).sum();
+        progress
+            .start("Matching photos to files on disk", Some(total))
+            .map_err(read_cancelled)?;
+        let mut candidates = Vec::with_capacity(plan.roots.len());
         for root in 0..plan.roots.len() {
-            plan.match_root(root, library)?;
+            candidates.push(plan.find_root(root, library, progress)?);
         }
-        plan.preview_placement(library)?;
+        progress
+            .start("Checking for photos already in this Library", Some(total))
+            .map_err(read_cancelled)?;
+        for (root, candidates) in candidates.into_iter().enumerate() {
+            plan.resolve_root(root, candidates, library, progress)?;
+        }
+        progress
+            .start("Preparing the summary", None)
+            .map_err(read_cancelled)?;
+        plan.preview_placement_observed(library, progress)?;
+        progress.check_catalog()?;
         Ok(plan)
     }
 
@@ -801,7 +833,11 @@ impl Plan {
             .collect()
     }
 
-    fn preview_placement(&mut self, library: &Library) -> Result<(), CatalogError> {
+    fn preview_placement_observed(
+        &mut self,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<(), CatalogError> {
         let catalog_path = absolute(&self.catalog.path);
         for unused in [false, true] {
             let (tree, _, collections) = self.lightroom_tree(unused);
@@ -815,7 +851,9 @@ impl Plan {
                 })
                 .collect();
             self.placement[usize::from(unused)] =
-                library.preview_lightroom_tree(&catalog_path, &tree, &photos)?;
+                library.preview_lightroom_tree_checked(&catalog_path, &tree, &photos, || {
+                    progress.check_catalog()
+                })?;
         }
         Ok(())
     }
@@ -828,11 +866,26 @@ impl Plan {
         folder: Option<PathBuf>,
         library: &Library,
     ) -> Result<(), CatalogError> {
+        self.remap_observed(
+            root,
+            folder,
+            library,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn remap_observed(
+        &mut self,
+        root: usize,
+        folder: Option<PathBuf>,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<(), CatalogError> {
         if let Some(plan) = self.roots.get_mut(root) {
             plan.replacement = folder;
             plan.pinned = None;
-            self.match_root(root, library)?;
-            self.preview_placement(library)?;
+            self.match_one(root, library, progress)?;
+            self.preview_placement_observed(library, progress)?;
         }
         Ok(())
     }
@@ -846,6 +899,21 @@ impl Plan {
         volume: VolumeId,
         library: &Library,
     ) -> Result<(), CatalogError> {
+        self.remap_to_volume_observed(
+            root,
+            volume,
+            library,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn remap_to_volume_observed(
+        &mut self,
+        root: usize,
+        volume: VolumeId,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<(), CatalogError> {
         let found = library
             .volume(volume)?
             .ok_or(CatalogError::UnknownVolume(volume))?;
@@ -853,8 +921,8 @@ impl Plan {
             let recorded = Path::new(&self.catalog.roots[plan.root].absolute_path);
             plan.replacement = Some(roots::path_on_volume(recorded, &found));
             plan.pinned = Some(volume);
-            self.match_root(root, library)?;
-            self.preview_placement(library)?;
+            self.match_one(root, library, progress)?;
+            self.preview_placement_observed(library, progress)?;
         }
         Ok(())
     }
@@ -867,7 +935,33 @@ impl Plan {
             .unwrap_or_else(|| PathBuf::from(&self.catalog.roots[plan.root].absolute_path))
     }
 
-    fn match_root(&mut self, root: usize, library: &Library) -> Result<(), CatalogError> {
+    fn match_one(
+        &mut self,
+        root: usize,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<(), CatalogError> {
+        let total = self.roots[root].images.len() as u64;
+        progress
+            .start("Matching photos to files on disk", Some(total))
+            .map_err(read_cancelled)?;
+        let candidates = self.find_root(root, library, progress)?;
+        progress
+            .start("Checking for photos already in this Library", Some(total))
+            .map_err(read_cancelled)?;
+        self.resolve_root(root, candidates, library, progress)?;
+        progress
+            .start("Preparing the summary", None)
+            .map_err(read_cancelled)?;
+        Ok(())
+    }
+
+    fn find_root(
+        &mut self,
+        root: usize,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Vec<(usize, PathBuf, bool)>, CatalogError> {
         let folder = self.root_folder(root);
         let plan = &mut self.roots[root];
         // A root pointed at a volume that is not connected is not looked
@@ -883,12 +977,13 @@ impl Plan {
             (false, Some(volume)) => Some(volume),
             (false, None) => roots::volume_of(&folder, library, None)?,
         };
-        let offline = plan.offline_volume().is_some();
         plan.matched.clear();
         plan.missing = 0;
         let mut directories: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
         let mut candidates = Vec::with_capacity(plan.images.len());
+        let folder_label = folder.to_string_lossy();
         for &index in &plan.images {
+            progress.check_catalog()?;
             let image = &self.catalog.images[index];
             let path = folder.join(image.path_from_root.trim_start_matches('/'));
             let on_disk = if plan.folder_found {
@@ -897,27 +992,48 @@ impl Plan {
                 None
             };
             candidates.push((index, on_disk.clone().unwrap_or(path), on_disk.is_some()));
+            progress
+                .advance(Some(&folder_label))
+                .map_err(read_cancelled)?;
         }
-        let paths: Vec<PathBuf> = candidates.iter().map(|(_, path, _)| path.clone()).collect();
-        let states = library.photo_states(&paths)?;
+        Ok(candidates)
+    }
+
+    fn resolve_root(
+        &mut self,
+        root: usize,
+        candidates: Vec<(usize, PathBuf, bool)>,
+        library: &Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<(), CatalogError> {
+        let plan = &mut self.roots[root];
+        let offline = plan.offline_volume().is_some();
+        // Bound each catalog lookup so cancellation does not wait for an
+        // entire large root after the filesystem pass.
         let previews = &self.catalog.previews;
-        for ((image, path, disk), current) in candidates.into_iter().zip(states) {
-            let found = match (disk, &current) {
-                (true, _) => Found::Disk,
-                (false, Some(_)) => Found::Catalog,
-                (false, None) if offline => Found::Offline,
-                (false, None) => {
-                    plan.missing += 1;
-                    continue;
-                }
-            };
-            plan.matched.push(Match {
-                image,
-                path,
-                found,
-                current,
-                preview: previews.state(self.catalog.images[image].id),
-            });
+        for batch in candidates.chunks(256) {
+            progress.check_catalog()?;
+            let paths: Vec<PathBuf> = batch.iter().map(|(_, path, _)| path.clone()).collect();
+            let states = library.photo_states(&paths)?;
+            for ((image, path, disk), current) in batch.iter().zip(states) {
+                progress.advance(None).map_err(read_cancelled)?;
+                let found = match (*disk, &current) {
+                    (true, _) => Found::Disk,
+                    (false, Some(_)) => Found::Catalog,
+                    (false, None) if offline => Found::Offline,
+                    (false, None) => {
+                        plan.missing += 1;
+                        continue;
+                    }
+                };
+                plan.matched.push(Match {
+                    image: *image,
+                    path: path.clone(),
+                    found,
+                    current,
+                    preview: previews.state(self.catalog.images[*image].id),
+                });
+            }
         }
         Ok(())
     }
@@ -937,12 +1053,22 @@ impl Plan {
     /// [`Self::report_with`] counts once [`Self::develop`] holds it. About
     /// 0.1 ms an image, so run it off the UI thread.
     pub fn scan_develop(&self) -> Result<DevelopScan, ReadError> {
+        self.scan_develop_observed(&crate::ReadObserver::new(
+            &std::sync::atomic::AtomicBool::new(false),
+            &|_| {},
+        ))
+    }
+
+    pub fn scan_develop_observed(
+        &self,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<DevelopScan, ReadError> {
         let images: Vec<usize> = self
             .roots
             .iter()
             .flat_map(|root| root.images.iter().copied())
             .collect();
-        DevelopScan::read(&self.catalog, &images)
+        DevelopScan::read_observed(&self.catalog, &images, progress)
     }
 
     /// [`Self::report`], and with `develop` the section on importing

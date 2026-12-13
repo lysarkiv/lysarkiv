@@ -778,6 +778,44 @@ fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_pa
 }
 
 #[test]
+fn cancelling_a_backfill_dry_run_rolls_back_its_tree_and_links() {
+    use lightroom_import::{ReadObserver, ReadProgress};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let workspace = Workspace::new("backfill-cancel");
+    let fixture = synthetic::create(&workspace.0).unwrap();
+    let mut library = library_with_our_values(&workspace, &fixture);
+    legacy_import(&mut library, &fixture, &fixture.catalog);
+    let backfill = Backfill::plan(&library).unwrap();
+    let before = format!("{:?}", library.legacy_lightroom_links().unwrap());
+    let counts = library.keyword_tree().unwrap();
+    let cancel = AtomicBool::new(false);
+    let report = |update: ReadProgress| {
+        if update.step == "Checking the linked photos in this Library" {
+            if update.done == 0 {
+                std::thread::sleep(Duration::from_millis(110));
+            } else {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    let result = backfill.run_observed(&mut library, false, &ReadObserver::new(&cancel, &report));
+    assert!(
+        matches!(result, Err(catalog_sqlite::CatalogError::Io(error))
+        if error.kind() == std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(
+        before,
+        format!("{:?}", library.legacy_lightroom_links().unwrap())
+    );
+    assert_eq!(
+        counts.keywords(),
+        library.keyword_tree().unwrap().keywords()
+    );
+}
+
+#[test]
 fn the_backfill_applies_stored_paths_with_the_catalog_to_tell_names_from_nesting() {
     let workspace = Workspace::new("backfill");
     let fixture = synthetic::create(&workspace.0).expect("fixture");

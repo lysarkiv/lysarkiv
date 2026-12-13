@@ -55,6 +55,7 @@ pub fn previews_beside(catalog: &Path) -> PathBuf {
 /// Why previews could not be read.
 #[derive(Debug)]
 pub enum PreviewsError {
+    Cancelled,
     /// The folder or its `previews.db` does not exist.
     NotFound(PathBuf),
     /// The folder is not one this version understands.
@@ -65,6 +66,7 @@ pub enum PreviewsError {
 impl fmt::Display for PreviewsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => write!(formatter, "Reading previews cancelled"),
             Self::NotFound(path) => write!(formatter, "{} not found", path.display()),
             Self::NotPreviews(reason) => {
                 write!(formatter, "not a Lightroom previews folder: {reason}")
@@ -332,9 +334,21 @@ impl Previews {
 
     /// Every recorded preview by image id.
     pub fn entries(&self) -> Result<HashMap<i64, PreviewEntry>, PreviewsError> {
+        self.entries_observed(None)
+    }
+
+    fn entries_observed(
+        &self,
+        progress: Option<&crate::ReadObserver<'_>>,
+    ) -> Result<HashMap<i64, PreviewEntry>, PreviewsError> {
         let mut statement = self.connection.prepare(ENTRY_QUERY)?;
         let mut entries = HashMap::new();
         for entry in statement.query_map([], entry_from_row)? {
+            if let Some(progress) = progress {
+                progress
+                    .advance(None)
+                    .map_err(|_| PreviewsError::Cancelled)?;
+            }
             if let Some(entry) = entry? {
                 entries.insert(entry.image_id, entry);
             }
@@ -407,12 +421,26 @@ impl PreviewIndex {
     /// Reads the previews beside `catalog`; never fails (a problem is
     /// recorded instead).
     pub fn read(catalog: &Path) -> Self {
+        // This observer cannot be cancelled.
+        Self::read_observed(
+            catalog,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+        .expect("an uncancellable preview read")
+    }
+
+    pub fn read_observed(
+        catalog: &Path,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Self, crate::ReadError> {
+        progress.start("Indexing Lightroom's previews", None)?;
         let folder = previews_beside(catalog);
         let opened = Previews::open(&folder).and_then(|previews| {
-            let entries = previews.entries()?;
+            let entries = previews.entries_observed(Some(progress))?;
             Ok((previews.version.clone(), entries))
         });
-        match opened {
+        progress.check()?;
+        Ok(match opened {
             Ok((version, entries)) => Self {
                 folder,
                 found: true,
@@ -429,7 +457,7 @@ impl PreviewIndex {
                 problem: Some(error.to_string()),
                 ..Self::default()
             },
-        }
+        })
     }
 
     /// The previews `previews.db` lists.

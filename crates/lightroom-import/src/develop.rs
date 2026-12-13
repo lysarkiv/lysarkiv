@@ -161,16 +161,35 @@ impl DevelopReader {
     }
 
     /// Every image's settings (the newest row each), in no set order.
-    pub fn each(&self, mut each: impl FnMut(LightroomDevelop)) -> Result<(), ReadError> {
+    pub fn each(&self, each: impl FnMut(LightroomDevelop)) -> Result<(), ReadError> {
+        self.each_observed(
+            each,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    fn each_observed(
+        &self,
+        mut each: impl FnMut(LightroomDevelop),
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<(), ReadError> {
+        let total = self.connection.query_row(
+            "SELECT COUNT(*) FROM (SELECT image FROM Adobe_imageDevelopSettings GROUP BY image)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        progress.start("Reading develop settings", Some(total as u64))?;
         let mut statement = self.connection.prepare(&format!(
             "{} WHERE d.id_local IN (SELECT MAX(id_local) FROM Adobe_imageDevelopSettings GROUP BY image)",
             self.select
         ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            progress.check()?;
             if let Some(develop) = develop_row(row)? {
                 each(develop);
             }
+            progress.advance(None)?;
         }
         Ok(())
     }
@@ -521,6 +540,19 @@ impl DevelopScan {
     /// Reads and converts the settings of `images` (indices into
     /// `catalog.images`) from `catalog`.
     pub fn read(catalog: &crate::Catalog, images: &[usize]) -> Result<Self, ReadError> {
+        Self::read_observed(
+            catalog,
+            images,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    pub fn read_observed(
+        catalog: &crate::Catalog,
+        images: &[usize],
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Self, ReadError> {
+        progress.start("Opening Lightroom's develop settings", None)?;
         let reader = DevelopReader::open(&catalog.path)?;
         let wanted: HashMap<i64, usize> = images
             .iter()
@@ -530,63 +562,66 @@ impl DevelopScan {
         let mut line_index: HashMap<String, u32> = HashMap::new();
         let mut field_index: HashMap<String, u32> = HashMap::new();
         let mut profile_index: HashMap<Vec<(u32, FieldOutcome)>, u32> = HashMap::new();
-        reader.each(|develop| {
-            let Some(&index) = wanted.get(&develop.image_id) else {
-                return;
-            };
-            let Ok(conversion) = develop.convert(None) else {
-                scan.unreadable += 1;
-                return;
-            };
-            let adjustments = conversion.preset.apply_to(&Adjustments::default());
-            let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
-            let not_carried = summary
-                .not_carried
-                .iter()
-                .map(|line| {
-                    *line_index.entry(line.clone()).or_insert_with(|| {
-                        scan.lines.push(line.clone());
-                        (scan.lines.len() - 1) as u32
+        reader.each_observed(
+            |develop| {
+                let Some(&index) = wanted.get(&develop.image_id) else {
+                    return;
+                };
+                let Ok(conversion) = develop.convert(None) else {
+                    scan.unreadable += 1;
+                    return;
+                };
+                let adjustments = conversion.preset.apply_to(&Adjustments::default());
+                let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
+                let not_carried = summary
+                    .not_carried
+                    .iter()
+                    .map(|line| {
+                        *line_index.entry(line.clone()).or_insert_with(|| {
+                            scan.lines.push(line.clone());
+                            (scan.lines.len() - 1) as u32
+                        })
                     })
-                })
-                .collect();
-            let mut profile: Vec<(u32, FieldOutcome)> = conversion
-                .fields
-                .iter()
-                .filter_map(|row| {
-                    let outcome = FieldOutcome::of(&row.outcome)?;
-                    let name = field_name(&row.field);
-                    let field = match field_index.get(name) {
-                        Some(&field) => field,
-                        None => {
-                            scan.fields.push(name.to_owned());
-                            let field = (scan.fields.len() - 1) as u32;
-                            field_index.insert(name.to_owned(), field);
-                            field
-                        }
-                    };
-                    Some((field, outcome))
-                })
-                .collect();
-            profile.sort_unstable();
-            profile.dedup();
-            let profile = *profile_index.entry(profile).or_insert_with_key(|profile| {
-                scan.profiles.push(profile.clone());
-                (scan.profiles.len() - 1) as u32
-            });
-            scan.images.insert(
-                index,
-                ScannedDevelop {
-                    edited: summary.edited,
-                    crop: summary.crop || summary.straighten,
-                    straighten: summary.straighten,
-                    masks: summary.masks,
-                    spots: summary.spots,
-                    not_carried,
-                    profile,
-                },
-            );
-        })?;
+                    .collect();
+                let mut profile: Vec<(u32, FieldOutcome)> = conversion
+                    .fields
+                    .iter()
+                    .filter_map(|row| {
+                        let outcome = FieldOutcome::of(&row.outcome)?;
+                        let name = field_name(&row.field);
+                        let field = match field_index.get(name) {
+                            Some(&field) => field,
+                            None => {
+                                scan.fields.push(name.to_owned());
+                                let field = (scan.fields.len() - 1) as u32;
+                                field_index.insert(name.to_owned(), field);
+                                field
+                            }
+                        };
+                        Some((field, outcome))
+                    })
+                    .collect();
+                profile.sort_unstable();
+                profile.dedup();
+                let profile = *profile_index.entry(profile).or_insert_with_key(|profile| {
+                    scan.profiles.push(profile.clone());
+                    (scan.profiles.len() - 1) as u32
+                });
+                scan.images.insert(
+                    index,
+                    ScannedDevelop {
+                        edited: summary.edited,
+                        crop: summary.crop || summary.straighten,
+                        straighten: summary.straighten,
+                        masks: summary.masks,
+                        spots: summary.spots,
+                        not_carried,
+                        profile,
+                    },
+                );
+            },
+            progress,
+        )?;
         Ok(scan)
     }
 }

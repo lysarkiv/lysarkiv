@@ -40,14 +40,14 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use catalog_sqlite::{Library, PhotoId, TreeCounts, VolumeId};
 use lightroom_import::{
     Applied, Backfill, BackfillReport, BackfillRun, Catalog, DevelopPolicy, DevelopSection, Plan,
-    Policy, PreviewReport, Report, TreeReport, color_name,
+    Policy, PreviewReport, ReadObserver, ReadProgress, Report, TreeReport, color_name,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -84,6 +84,9 @@ struct Running {
     thread: JoinHandle<Done>,
     /// Importing (the dialog cannot close) rather than reading.
     importing: bool,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<ReadProgress>>>,
+    started: std::time::Instant,
 }
 
 pub struct LightroomController {
@@ -106,6 +109,8 @@ pub struct LightroomController {
     backfill: Option<Backfill>,
     backfill_report: Option<BackfillReport>,
     running: Option<Running>,
+    cancelled: Vec<JoinHandle<Done>>,
+    poll: slint::Timer,
     wake_pending: Arc<AtomicBool>,
 }
 
@@ -128,6 +133,8 @@ impl LightroomController {
             backfill: None,
             backfill_report: None,
             running: None,
+            cancelled: Vec::new(),
+            poll: slint::Timer::default(),
             wake_pending: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -160,8 +167,8 @@ impl LightroomController {
             state.set_dialog_open(true);
         }
         self.publish();
-        self.spawn(false, "Reading the Lightroom catalog…", move || {
-            Done::Planned(read_plan(&catalog, &target))
+        self.spawn(false, "Opening the Lightroom catalog…", move |progress| {
+            Done::Planned(read_plan(&catalog, &target, progress))
         });
     }
 
@@ -189,15 +196,13 @@ impl LightroomController {
         self.spawn(
             false,
             "Reading the links to Lightroom and their catalogs…",
-            move || Done::BackfillPlanned(plan_backfill(&target)),
+            move |progress| Done::BackfillPlanned(plan_backfill(&target, progress)),
         );
     }
 
     /// Forgets the last dialog's state, for an import or the backfill.
     fn reset(&mut self, backfilling: bool) {
-        // A read still running for a dialog closed since finishes on its
-        // own; its result is dropped.
-        self.running = None;
+        self.cancel_read();
         self.plan = None;
         self.report = None;
         self.policy = Policy::default();
@@ -236,10 +241,10 @@ impl LightroomController {
             Some(folder) => format!("Looking for the photos in {}…", folder.display()),
             None => "Looking for the photos again…".to_owned(),
         };
-        self.spawn(false, &label, move || {
+        self.spawn(false, &label, move |progress| {
             let result = Library::open(&target)
                 .and_then(|library| {
-                    plan.remap(root, folder, &library)?;
+                    plan.remap_observed(root, folder, &library, progress)?;
                     Ok((plan, offline_volumes(&library)))
                 })
                 .map_err(|error| format!("Could not match the photos: {error}"));
@@ -267,10 +272,10 @@ impl LightroomController {
         self.spawn(
             false,
             &format!("Matching the photos on {name}…"),
-            move || {
+            move |progress| {
                 let result = Library::open(&target)
                     .and_then(|library| {
-                        plan.remap_to_volume(root, volume, &library)?;
+                        plan.remap_to_volume_observed(root, volume, &library, progress)?;
                         Ok((plan, offline_volumes(&library)))
                     })
                     .map_err(|error| format!("Could not match the photos: {error}"));
@@ -338,9 +343,9 @@ impl LightroomController {
             return;
         };
         self.rereport();
-        self.spawn(false, "Reading the develop settings…", move || {
+        self.spawn(false, "Reading the develop settings…", move |progress| {
             let started = std::time::Instant::now();
-            let result = match plan.scan_develop() {
+            let result = match plan.scan_develop_observed(progress) {
                 Ok(scan) => {
                     eprintln!(
                         "lightroom: read the develop settings of {} in {:.1}s",
@@ -425,7 +430,7 @@ impl LightroomController {
             "Importing {}…",
             photos(self.report.as_ref().map_or(0, Report::matched))
         );
-        self.spawn(true, &label, move || {
+        self.spawn(true, &label, move |_| {
             let result = Library::open(&target)
                 .and_then(|mut library| plan.apply_with(policy, unused, develop, &mut library))
                 .map_err(|error| format!("The import failed; nothing was changed: {error}"));
@@ -448,7 +453,7 @@ impl LightroomController {
                     .map_or(0, |report| report.photos)
             )
         );
-        self.spawn(true, &label, move || {
+        self.spawn(true, &label, move |_| {
             let result = Library::open(&target)
                 .and_then(|mut library| backfill.run(&mut library, true))
                 .map_err(|error| format!("Applying failed; nothing was changed: {error}"));
@@ -464,7 +469,7 @@ impl LightroomController {
         {
             return;
         }
-        self.running = None;
+        self.cancel_read();
         self.plan = None;
         self.report = None;
         self.source = None;
@@ -474,7 +479,16 @@ impl LightroomController {
             let state = app.global::<LightroomState>();
             state.set_dialog_open(false);
             state.set_busy(false);
+            state.set_cancellable(false);
             app.invoke_focus_current();
+        }
+    }
+
+    fn cancel_read(&mut self) {
+        self.poll.stop();
+        if let Some(running) = self.running.take() {
+            running.cancel.store(true, Ordering::Relaxed);
+            self.cancelled.push(running.thread);
         }
     }
 
@@ -482,24 +496,57 @@ impl LightroomController {
         &mut self,
         importing: bool,
         label: &str,
-        work: impl FnOnce() -> Done + Send + 'static,
+        work: impl FnOnce(&ReadObserver<'_>) -> Done + Send + 'static,
     ) {
         let notify = wake_notifier(self.app.clone(), Arc::clone(&self.wake_pending));
+        let progress = Arc::new(Mutex::new(None));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_progress = Arc::clone(&progress);
+        let worker_cancel = Arc::clone(&cancel);
         let thread = std::thread::Builder::new()
             .name("lightroom-import".to_owned())
             .spawn(move || {
-                let done = work();
+                let report = |update| {
+                    *worker_progress.lock().expect("Lightroom progress lock") = Some(update);
+                    notify();
+                };
+                let observer = ReadObserver::new(&worker_cancel, &report);
+                let done = work(&observer);
+                observer.finish();
                 notify();
                 done
             });
         match thread {
             Ok(thread) => {
-                self.running = Some(Running { thread, importing });
+                self.running = Some(Running {
+                    thread,
+                    importing,
+                    cancel,
+                    progress,
+                    started: std::time::Instant::now(),
+                });
+                let app = self.app.clone();
+                self.poll.start(
+                    slint::TimerMode::Repeated,
+                    std::time::Duration::from_millis(100),
+                    move || {
+                        if let Some(app) = app.upgrade() {
+                            app.global::<LightroomState>().invoke_wake();
+                        }
+                    },
+                );
                 if let Some(app) = self.app.upgrade() {
                     let state = app.global::<LightroomState>();
                     state.set_busy(true);
                     state.set_importing(importing);
                     state.set_busy_label(label.into());
+                    state.set_progress_step(label.into());
+                    state.set_progress_done(0.0);
+                    state.set_progress_total(-1.0);
+                    state.set_progress_count(SharedString::default());
+                    state.set_progress_detail(SharedString::default());
+                    state.set_progress_elapsed("Elapsed: 0 s".into());
+                    state.set_cancellable(!importing);
                 }
             }
             Err(error) => self.fail(format!("Could not start: {error}")),
@@ -507,10 +554,12 @@ impl LightroomController {
     }
 
     fn fail(&mut self, problem: String) {
+        self.poll.stop();
         if let Some(app) = self.app.upgrade() {
             let state = app.global::<LightroomState>();
             state.set_busy(false);
             state.set_importing(false);
+            state.set_cancellable(false);
             state.set_problem(problem.into());
         }
     }
@@ -520,6 +569,35 @@ impl LightroomController {
     /// runs.
     pub fn drain(&mut self) -> Option<Finished> {
         self.wake_pending.store(false, Ordering::Release);
+        self.cancelled.retain(|thread| !thread.is_finished());
+        if let Some(running) = &self.running
+            && let Some(app) = self.app.upgrade()
+        {
+            let state = app.global::<LightroomState>();
+            state.set_progress_elapsed(
+                format!("Elapsed: {} s", running.started.elapsed().as_secs()).into(),
+            );
+            if let Some(progress) = running
+                .progress
+                .lock()
+                .expect("Lightroom progress lock")
+                .take()
+            {
+                state.set_progress_step(progress.step.into());
+                state.set_busy_label(progress.step.into());
+                state.set_progress_done(progress.done as f32);
+                state.set_progress_total(progress.total.map_or(-1.0, |total| total as f32));
+                state.set_progress_count(
+                    match progress.total {
+                        Some(total) => format!("{} of {}", number(progress.done), number(total)),
+                        None if progress.done > 0 => number(progress.done),
+                        None => String::new(),
+                    }
+                    .into(),
+                );
+                state.set_progress_detail(progress.detail.into());
+            }
+        }
         if !self
             .running
             .as_ref()
@@ -528,6 +606,7 @@ impl LightroomController {
             return None;
         }
         let running = self.running.take()?;
+        self.poll.stop();
         let done = match running.thread.join() {
             Ok(done) => done,
             Err(_) => {
@@ -539,6 +618,7 @@ impl LightroomController {
             let state = app.global::<LightroomState>();
             state.set_busy(false);
             state.set_importing(false);
+            state.set_cancellable(false);
         }
         match done {
             Done::Planned(Ok((plan, volumes))) => {
@@ -605,9 +685,13 @@ impl LightroomController {
         }
     }
 
-    /// Blocks until the background thread has finished.
+    /// Blocks until the background threads, including cancelled reads,
+    /// have finished. Unlike shutdown, this does not request cancellation.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn wait(&mut self) -> Option<Finished> {
+        for thread in self.cancelled.drain(..) {
+            let _ = thread.join();
+        }
         while self
             .running
             .as_ref()
@@ -618,13 +702,17 @@ impl LightroomController {
         self.drain()
     }
 
-    /// Lets a running import finish (it is one transaction either way); a
-    /// read is abandoned.
+    /// Lets a transaction finish; cancels reads before joining them.
     pub fn shutdown(&mut self) {
-        if let Some(running) = self.running.take()
-            && running.importing
-        {
+        self.poll.stop();
+        if let Some(running) = self.running.take() {
+            if !running.importing {
+                running.cancel.store(true, Ordering::Relaxed);
+            }
             let _ = running.thread.join();
+        }
+        for thread in self.cancelled.drain(..) {
+            let _ = thread.join();
         }
     }
 
@@ -896,15 +984,25 @@ fn clear(state: &LightroomState<'_>) {
 
 /// Reads the links still in the first form (and their catalogs) and dry
 /// runs the backfill on a connection of its own.
-fn plan_backfill(target: &Path) -> Result<(Backfill, BackfillReport), String> {
+fn plan_backfill(
+    target: &Path,
+    progress: &ReadObserver<'_>,
+) -> Result<(Backfill, BackfillReport), String> {
     let started = std::time::Instant::now();
+    progress
+        .start("Opening this Library's catalog", None)
+        .map_err(|error| error.to_string())?;
     let mut library = Library::open(target)
         .map_err(|error| format!("Could not open the Library's catalog: {error}"))?;
-    let backfill =
-        Backfill::plan(&library).map_err(|error| format!("Could not read the links: {error}"))?;
+    let backfill = Backfill::plan_observed(&library, progress)
+        .map_err(|error| format!("Could not read the links: {error}"))?;
+    progress
+        .start("Preparing the summary", None)
+        .map_err(|error| error.to_string())?;
     let run = backfill
-        .run(&mut library, false)
+        .run_observed(&mut library, false, progress)
         .map_err(|error| format!("Could not plan the changes: {error}"))?;
+    progress.check().map_err(|error| error.to_string())?;
     eprintln!(
         "lightroom: backfill dry run of {} in {:.1}s",
         photos(run.report.photos),
@@ -914,12 +1012,19 @@ fn plan_backfill(target: &Path) -> Result<(Backfill, BackfillReport), String> {
 }
 
 /// Reads `catalog` and matches its photos against the catalog at `target`.
-fn read_plan(catalog: &Path, target: &Path) -> Result<Matched, String> {
+fn read_plan(
+    catalog: &Path,
+    target: &Path,
+    progress: &ReadObserver<'_>,
+) -> Result<Matched, String> {
     let started = std::time::Instant::now();
-    let lightroom = Catalog::read(catalog).map_err(|error| error.to_string())?;
+    let lightroom = Catalog::read_observed(catalog, progress).map_err(|error| error.to_string())?;
+    progress
+        .start("Opening this Library's catalog", None)
+        .map_err(|error| error.to_string())?;
     let library = Library::open(target)
         .map_err(|error| format!("Could not open the Library's catalog: {error}"))?;
-    let plan = Plan::new(lightroom, &library)
+    let plan = Plan::new_observed(lightroom, &library, progress)
         .map_err(|error| format!("Could not match the photos: {error}"))?;
     eprintln!(
         "lightroom: read {} ({} images) in {:.1}s",
@@ -927,7 +1032,12 @@ fn read_plan(catalog: &Path, target: &Path) -> Result<Matched, String> {
         plan.catalog.images.len(),
         started.elapsed().as_secs_f32()
     );
-    Ok((plan, offline_volumes(&library)))
+    progress
+        .start("Checking volumes that aren't connected", None)
+        .map_err(|error| error.to_string())?;
+    let volumes = offline_volumes(&library);
+    progress.check().map_err(|error| error.to_string())?;
+    Ok((plan, volumes))
 }
 
 /// The volumes that are not connected, by name (#227 step 5).

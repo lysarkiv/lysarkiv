@@ -52,6 +52,7 @@ pub mod develop;
 mod labels;
 mod plan;
 pub mod previews;
+mod progress;
 mod reference;
 pub mod roots;
 mod smart;
@@ -79,6 +80,7 @@ pub use previews::{
     PreviewEntry, PreviewIndex, PreviewSource, PreviewState, Previews, PreviewsError,
     previews_beside,
 };
+pub use progress::{ReadObserver, ReadProgress};
 pub use reference::{
     NoReference, Provenance, REFERENCE_LONG_EDGE, REFERENCE_PIPELINE_VERSION, Reference, Source,
     cached_reference, ensure_reference, preview_status, reference_link,
