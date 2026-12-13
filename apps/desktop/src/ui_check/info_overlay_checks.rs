@@ -34,7 +34,11 @@ fn overlay_library(name: &str) -> (Harness, Rc<RefCell<LibraryController>>, Path
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library
