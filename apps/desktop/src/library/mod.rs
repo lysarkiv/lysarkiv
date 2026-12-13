@@ -2516,6 +2516,7 @@ impl LibraryController {
             self.info_details = None;
             self.show_info(String::new(), Vec::new());
             self.publish_info_collections(None);
+            self.publish_info_overlay(None);
             return;
         };
         let id = photo.id.clone();
@@ -2541,13 +2542,24 @@ impl LibraryController {
             .as_ref()
             .and_then(|(_, details)| details.as_ref());
         let mut sections = info::sections(photo, details);
+        let overlay = crate::info_overlay::Facts::of(photo, &sections);
         let name = photo.file_name.clone();
         let id = photo.id.clone();
+        self.publish_info_overlay(Some((id.clone(), overlay)));
         if let Some(section) = self.lightroom_section(&id) {
             sections.push(section);
         }
         self.show_info(name, sections);
         self.publish_info_collections(Some(id));
+    }
+
+    /// The info overlay's values (#317): the Info panel's photo, over the
+    /// Loupe's or Develop's photo when the stage shows it.
+    fn publish_info_overlay(&self, photo: Option<(PhotoId, crate::info_overlay::Facts)>) {
+        if let Some(app) = self.app.upgrade() {
+            let on_stage = !app.global::<LibraryState>().get_active();
+            crate::info_overlay::set_photo(&app, photo, on_stage);
+        }
     }
 
     /// The Info panel's Lightroom section (#185) for a photo imported from

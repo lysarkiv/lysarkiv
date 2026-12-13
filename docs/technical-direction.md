@@ -6834,7 +6834,8 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   them in `CATALOG_PATH.layout`. Tab and Shift+Tab only toggle panels when
   the grid or the stage itself has focus; from a slider or a field they
   still move keyboard focus. The window's minimum size is 900x560.
-- **The Info panel (#191).** `view.info` (I; View ▸ Show Info) shows the
+- **The Info panel (#191).** `view.info` (I in the grid, Shift-I in the
+  Loupe; View ▸ Show Info Panel) shows the
   Library's read-only Info panel to the right of the grid: the current
   photo's Camera & Lens, Exposure, Capture, Fujifilm recipe, IPTC and File
   sections, from `Library::photo_details`. It starts hidden (unlike the
@@ -6846,6 +6847,26 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   #190) can place it without new wiring. `ui.inspect`'s `info` reports the
   same sections plus the details as recorded, also while the panel is
   hidden, and `info.edit {open, photos, fields}` the Edit Metadata fields.
+- **The info overlay (#317).** `view.info_overlay {show?}` (I in the Loupe
+  and Develop; View ▸ Info Overlay) cycles Off, Info 1 and Info 2: up to
+  three lines over the top left of the photo, under the status chip, in
+  `ui/info-overlay.slint`'s `InfoOverlay` inside `DevelopViewport`
+  (`info-overlay`, off in Compare and Survey and under the crop, spot and
+  mask tools). `src/info_overlay.rs` renders each line's template from
+  `Facts`, the Info panel's values (`library::info::value`) and the
+  culling, which `publish_info` passes on with the Info panel's photo; a
+  missing token drops out with the separator before it (and text before a
+  line's first token goes with that token), and a line with no value left
+  is dropped. It has its own small `{token}` parser rather than export
+  naming's (#298), whose tokens, sanitising and "unknown" fallbacks are
+  for file names. The mode is the session's; the templates and
+  `overlay.show` (`briefly`, a `slint::Timer` of
+  `Metrics.info-overlay-duration`, or `always`) are app preferences
+  (`info_overlay.template {info, line, template}`,
+  `info_overlay.briefly {enabled?}`), edited in Settings ▸ Info Overlay with
+  a live preview (`PreferencesState.preview`). Only changed template lines
+  are written, so better defaults reach everyone else. `ui.inspect`'s
+  `info_overlay` reports the mode, lines, both sets and the values.
 - **Editing metadata (#191, phase 2).** The Info panel's Edit Metadata
   disclosure (`info.edit {on?}`, Photo ▸ Edit Metadata) shows ten
   single-line fields bound to `InfoState.fields` (`InfoField {id, label,

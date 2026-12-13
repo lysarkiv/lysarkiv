@@ -1,0 +1,57 @@
+// The info overlay (#317): up to three lines of the photo's metadata over
+// the top left of the Loupe's and Develop's photo, under the status chip,
+// in the viewport-chip style. I cycles Off, Info 1 and Info 2; the lines
+// are chosen in Settings ▸ Info Overlay. Rust (src/info_overlay.rs)
+// renders the lines and fades it after a brief showing.
+
+import { Appearance, Metrics, Palette } from "theme.slint";
+
+export global InfoOverlayState {
+    // 0 off, 1 Info 1, 2 Info 2.
+    in property <int> mode: 0;
+    // The shown set's lines, without the empty ones.
+    in property <[string]> lines;
+    // False once a brief showing has faded.
+    in property <bool> shown: false;
+    // View ▸ Info Overlay's checks. Rust keeps them in step with `mode`; a
+    // click flips its own item's first, so the item sets it back after
+    // running the command.
+    in-out property <bool> off-checked: true;
+    in-out property <bool> info1-checked: false;
+    in-out property <bool> info2-checked: false;
+}
+
+export component InfoOverlay inherits Rectangle {
+    in property <length> widest: Metrics.info-overlay-max-width;
+    property <bool> on: InfoOverlayState.mode != 0 && InfoOverlayState.lines.length > 0;
+    width: min(column.preferred-width, root.widest);
+    height: column.preferred-height;
+    border-radius: Metrics.radius-sm;
+    background: Palette.viewport-chip;
+    opacity: root.on && InfoOverlayState.shown ? 1 : 0;
+    animate opacity {
+        duration: Appearance.reduce-motion ? 0ms : Metrics.info-overlay-fade;
+        easing: ease-out;
+    }
+    // Gone once faded, so screen readers and the control channel only
+    // find it while it shows.
+    visible: root.on && self.opacity > 0;
+
+    column := VerticalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: 0px;
+        for line[index] in InfoOverlayState.lines: Text {
+            text: line;
+            color: index == 0 ? Palette.text : Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: index == 0 ? Metrics.weight-strong : 400;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: line;
+            accessible-id: "info_overlay.line." + (index + 1);
+        }
+    }
+}

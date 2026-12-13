@@ -12,6 +12,7 @@ use slint::winit_030::WinitWindowAccessor;
 
 use crate::appearance::{self, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
+use crate::info_overlay::{self, LINES};
 use crate::{AppWindow, Appearance, Commands, PreferencesState, SettingsWindow};
 
 pub(crate) mod native_menu;
@@ -38,11 +39,43 @@ pub fn path() -> Option<PathBuf> {
         .or_else(|| develop_settings::presets::user_data_dir().map(|dir| dir.join("preferences")))
 }
 
+/// The info overlay's template keys (#317), `overlay.info1.line1` to
+/// `overlay.info2.line3`, with their set and line.
+fn overlay_keys() -> impl Iterator<Item = (String, usize, usize)> {
+    (0..2).flat_map(|set| {
+        (0..LINES).map(move |line| {
+            (
+                format!("overlay.info{}.line{}", set + 1, line + 1),
+                set,
+                line,
+            )
+        })
+    })
+}
+
+fn known_key(key: &str) -> bool {
+    matches!(
+        key,
+        "appearance" | "appearance.text" | "launch" | "overlay.show"
+    ) || overlay_keys().any(|(name, _, _)| name == key)
+}
+
+/// A template as the file keeps it: one line, without surrounding spaces
+/// (the parser trims values).
+fn template_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Preferences {
     theme: Theme,
     larger_text: bool,
     launch_import: bool,
+    /// Info 1's and Info 2's lines (#317).
+    overlay: [[String; LINES]; 2],
+    /// Whether the overlay shows briefly when the photo changes, or
+    /// always.
+    overlay_briefly: bool,
     version: u32,
     preserved: Vec<String>,
 }
@@ -53,6 +86,8 @@ impl Default for Preferences {
             theme: Theme::default(),
             larger_text: false,
             launch_import: false,
+            overlay: info_overlay::default_templates(),
+            overlay_briefly: true,
             version: 1,
             preserved: Vec::new(),
         }
@@ -82,7 +117,7 @@ impl Preferences {
                 }
                 return Err("expected key=value".into());
             };
-            if matches!(key.trim(), "appearance" | "appearance.text" | "launch") {
+            if known_key(key.trim()) {
                 prefs.preserved.retain(|line| {
                     !line
                         .split_once('=')
@@ -109,7 +144,16 @@ impl Preferences {
                     prefs.launch_import = false;
                     prefs.preserved.push(line.to_owned());
                 }
-                _ => prefs.preserved.push(line.to_owned()),
+                ("overlay.show", "briefly") => prefs.overlay_briefly = true,
+                ("overlay.show", "always") => prefs.overlay_briefly = false,
+                ("overlay.show", _) => {
+                    prefs.overlay_briefly = true;
+                    prefs.preserved.push(line.to_owned());
+                }
+                (key, template) => match overlay_keys().find(|(name, _, _)| name == key) {
+                    Some((_, set, line)) => prefs.overlay[set][line] = template.to_owned(),
+                    None => prefs.preserved.push(line.to_owned()),
+                },
             }
         }
         Ok(prefs)
@@ -141,6 +185,12 @@ impl Preferences {
             std::fs::create_dir_all(parent)?;
         }
         let mut text = "preferences=1\n".to_owned();
+        // Only changed templates are kept, so the defaults can improve.
+        let defaults = info_overlay::default_templates();
+        let templates: Vec<(String, &str)> = overlay_keys()
+            .filter(|(_, set, line)| self.overlay[*set][*line] != defaults[*set][*line])
+            .map(|(key, set, line)| (key, self.overlay[set][line].as_str()))
+            .collect();
         for (key, value) in [
             ("appearance", self.theme.name()),
             (
@@ -155,7 +205,18 @@ impl Preferences {
                     "reopen"
                 },
             ),
-        ] {
+            (
+                "overlay.show",
+                if self.overlay_briefly {
+                    "briefly"
+                } else {
+                    "always"
+                },
+            ),
+        ]
+        .into_iter()
+        .chain(templates.iter().map(|(key, value)| (key.as_str(), *value)))
+        {
             if !self.preserved.iter().any(|line| {
                 line.split_once('=')
                     .is_some_and(|(name, _)| name.trim() == key)
@@ -199,6 +260,7 @@ impl Preferences {
         appearance::apply_text_size(app, self.larger_text);
         app.global::<PreferencesState>()
             .set_launch_import(self.launch_import);
+        info_overlay::set_templates(app, &self.overlay, self.overlay_briefly);
         with_window(|window| self.apply_window(window));
     }
 
@@ -209,9 +271,16 @@ impl Preferences {
         window
             .global::<Appearance>()
             .set_larger_text(self.larger_text);
-        window
-            .global::<PreferencesState>()
-            .set_launch_import(self.launch_import);
+        let state = window.global::<PreferencesState>();
+        state.set_launch_import(self.launch_import);
+        state.set_overlay_briefly(self.overlay_briefly);
+        let lines = |set: usize| -> slint::ModelRc<slint::SharedString> {
+            let lines: Vec<slint::SharedString> =
+                self.overlay[set].iter().map(|line| line.into()).collect();
+            slint::ModelRc::new(slint::VecModel::from(lines))
+        };
+        state.set_info1(lines(0));
+        state.set_info2(lines(1));
     }
 }
 
@@ -267,6 +336,19 @@ impl Controller {
                     app.global::<Commands>().invoke_run(id, params);
                 }
             });
+            let weak = app.as_weak();
+            window.on_template_committed(move |info, line, template| {
+                if let Some(app) = weak.upgrade() {
+                    let params = json!({"info": info, "line": line, "template": template.as_str()});
+                    app.global::<Commands>()
+                        .invoke_run("info_overlay.template".into(), params.to_string().into());
+                }
+            });
+            window
+                .global::<PreferencesState>()
+                .on_preview(|first, second, third, _| {
+                    info_overlay::preview(&[first.into(), second.into(), third.into()]).into()
+                });
             let weak = window.as_weak();
             window.on_dismiss(move || {
                 if let Some(window) = weak.upgrade()
@@ -280,6 +362,7 @@ impl Controller {
         }
         let window = self.window.as_ref().expect("created");
         self.preferences.apply_window(window);
+        info_overlay::publish_preview(app);
         window
             .global::<Appearance>()
             .set_reduce_motion(app.global::<Appearance>().get_reduce_motion());
@@ -407,6 +490,77 @@ pub fn install(
             Ok(())
         },
     );
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "info_overlay.template",
+            "Info Overlay Line",
+            "Set one line of Info 1 or Info 2, the info overlay's sets (#317), remembered \
+             app-wide: text with tokens such as {filename}, {camera} or {exposure}; a missing \
+             value drops out with its separator, and an empty line leaves no gap.",
+        )
+        .param(ParamSpec::required(
+            "info",
+            ParamKind::Integer { min: 1, max: 2 },
+            "1 for Info 1, 2 for Info 2.",
+        ))
+        .param(ParamSpec::required(
+            "line",
+            ParamKind::Integer {
+                min: 1,
+                max: LINES as i64,
+            },
+            "The line, 1 to 3.",
+        ))
+        .param(ParamSpec::required(
+            "template",
+            ParamKind::Text,
+            "The line's template; empty for none.",
+        )),
+        || true,
+        move |_, params| {
+            let index = |name: &str| {
+                params
+                    .integer(name)
+                    .and_then(|value| usize::try_from(value - 1).ok())
+            };
+            let (Some(set), Some(line)) = (index("info"), index("line")) else {
+                return Err("info and line are required".into());
+            };
+            let template = template_line(params.text("template").unwrap_or_default());
+            if let Some(app) = weak.upgrade() {
+                let key = format!("overlay.info{}.line{}", set + 1, line + 1);
+                handler.borrow_mut().change(&app, &key, |prefs| {
+                    prefs.overlay[set][line] = template;
+                })?;
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "info_overlay.briefly",
+            "Show Info Overlay Briefly",
+            "Show the info overlay for a few seconds when the photo changes or I is pressed, \
+             or always (#317), remembered app-wide.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "Briefly (true) or always (false); toggles when omitted.",
+        )),
+        || true,
+        move |_, params| {
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, "overlay.show", |prefs| {
+                    prefs.overlay_briefly =
+                        params.bool("enabled").unwrap_or(!prefs.overlay_briefly);
+                })?;
+            }
+            Ok(())
+        },
+    );
     let weak = app.as_weak();
     registry.register(
         CommandSpec::new(
@@ -443,6 +597,19 @@ pub fn inspect() -> serde_json::Value {
             },
             "larger_text": window.global::<Appearance>().get_larger_text(),
             "launch_import": window.global::<PreferencesState>().get_launch_import(),
+            "info_overlay": {
+                "show": if window.global::<PreferencesState>().get_overlay_briefly() {
+                    "briefly"
+                } else {
+                    "always"
+                },
+                "info1": slint::Model::iter(&window.global::<PreferencesState>().get_info1())
+                    .map(|line| line.to_string())
+                    .collect::<Vec<_>>(),
+                "info2": slint::Model::iter(&window.global::<PreferencesState>().get_info2())
+                    .map(|line| line.to_string())
+                    .collect::<Vec<_>>(),
+            },
         })
     })
     .unwrap_or_else(|| json!({ "visible": false, "open_requests": OPEN_REQUESTS.get() }))
@@ -477,6 +644,60 @@ mod tests {
                 }
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn info_overlay_keys_round_trip_and_only_changed_lines_are_written() {
+        let dir = workspace("overlay");
+        let path = dir.join("preferences");
+        let defaults = Preferences::default();
+        defaults.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("overlay.show=briefly\n"), "{text}");
+        assert!(
+            !text.contains("overlay.info"),
+            "defaults are implied: {text}"
+        );
+        assert_eq!(Preferences::load(&path, None).unwrap(), defaults);
+
+        let mut prefs = Preferences {
+            overlay_briefly: false,
+            ..Preferences::default()
+        };
+        // Separators, an `=`, an emptied line and a literal brace.
+        prefs.overlay[0][0] = "{camera} · {lens} = {focal}".to_owned();
+        prefs.overlay[0][2] = String::new();
+        prefs.overlay[1][1] = "{film_sim} | {process} {not a token".to_owned();
+        prefs.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("overlay.show=always\n"));
+        assert!(text.contains("overlay.info1.line1={camera} · {lens} = {focal}\n"));
+        assert!(text.contains("overlay.info1.line3=\n"));
+        assert!(!text.contains("overlay.info1.line2="));
+        assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+
+        // Typed values are kept on one line, trimmed as the file reads.
+        assert_eq!(template_line("  {iso}\n{shutter} \r"), "{iso} {shutter}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_overlay_timing_is_preserved_and_falls_back_to_briefly() {
+        let text = "preferences=1\noverlay.show=sometimes\noverlay.info3.line1={iso}\n";
+        let prefs = Preferences::parse(text).unwrap();
+        assert!(prefs.overlay_briefly);
+        assert_eq!(prefs.overlay, info_overlay::default_templates());
+        assert_eq!(
+            prefs.preserved,
+            ["overlay.show=sometimes", "overlay.info3.line1={iso}"]
+        );
+        let dir = workspace("overlay-unknown");
+        let path = dir.join("preferences");
+        prefs.write(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("overlay.show=sometimes\n"), "{saved}");
+        assert!(!saved.contains("overlay.show=briefly"), "{saved}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

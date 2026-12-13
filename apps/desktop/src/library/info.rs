@@ -435,8 +435,8 @@ pub fn report(
     })
 }
 
-/// The value of `label` in section `title`, for tests.
-#[cfg(test)]
+/// The value of `label` in section `title` (the info overlay's tokens,
+/// src/info_overlay.rs, and tests).
 pub fn value<'a>(sections: &'a [Section], title: &str, label: &str) -> Option<&'a str> {
     sections
         .iter()

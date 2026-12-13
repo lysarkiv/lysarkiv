@@ -1267,6 +1267,9 @@ impl Host {
         // problem banner's message, or null.
         inspected["help"] = crate::help::inspect(app);
         inspected["settings"] = crate::preferences::inspect();
+        // The info overlay (#317): the mode (off, info1, info2), whether it
+        // shows, its lines, both sets' templates and lines, and the values.
+        inspected["info_overlay"] = crate::info_overlay::inspect(app);
         inspected["problem"] = crate::help::inspect_problem(app);
         // The Tone Curve (#248): the shown channel, the target tool, the
         // edited channels, splits and stored points; null outside Develop.

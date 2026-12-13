@@ -228,6 +228,12 @@
 //!    order (the stand-in stays until a complete frame replaces it, #196),
 //!    Space's `view.toggle_zoom` zooms in and back to Fit, and it returns
 //!    to the grid, in Graphite and in Warm.
+//!    `loupe-info-1.png` and `loupe-info-2.png`: the Loupe's info overlay
+//!    (#317, I) shows Info 1 (file name, date and time, dimensions) and
+//!    Info 2 (camera and lens, exposure) over the top left of the photo,
+//!    set to always show; `settings-info-overlay.png`: Settings ▸ Info
+//!    Overlay with both sets' templates and previews (`--only
+//!    info-overlay` runs this alone).
 //! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
 //!    hard-linked into `survey/`, one of them edited, in the first launch)
 //!    N-up at 1440×900 first thing in the second launch, each tile sharp
@@ -387,6 +393,7 @@ impl Options {
                             | "relaunch"
                             | "settings"
                             | "appearance"
+                            | "info-overlay"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -1197,6 +1204,7 @@ fn demo(
     if photos >= 2 {
         steps.time("06 compare", || compare(&mut client))?;
         steps.time("11 loupe", || loupe(&mut client))?;
+        steps.time("11 info overlay", || info_overlay(&mut client))?;
     }
 
     // 7. Survey's folder; the second launch surveys it.
@@ -2226,6 +2234,77 @@ fn loupe(client: &mut Client) -> Result<(), Box<dyn Error>> {
     let grid = client.call("ui.inspect", json!({}))?;
     check(grid["mode"] == "library", "the Loupe returns to the grid")?;
     eprintln!("loupe: shown, rated, stepped, zoomed, graphite and warm");
+    Ok(())
+}
+
+/// The Loupe's info overlay (#317): Info 1 and Info 2 over the first
+/// photo, always shown for the screenshots, and Settings ▸ Info Overlay.
+/// Ends in the grid with the overlay off and shown briefly again.
+fn info_overlay(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+        client.execute("view.grid", json!({}))?;
+    }
+    let grid = client.call("ui.inspect", json!({}))?;
+    check(
+        grid["info_overlay"]["visible"] == false,
+        "no info overlay in the grid",
+    )?;
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("view.loupe", json!({}))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.execute("info_overlay.briefly", json!({ "enabled": false }))?;
+    for (show, name) in [("info1", "loupe-info-1"), ("info2", "loupe-info-2")] {
+        // I cycles Off, Info 1, Info 2: one press per set.
+        client.execute("view.info_overlay", json!({}))?;
+        let shot = client.screenshot(name)?;
+        let overlay = &shot["inspect"]["info_overlay"];
+        let lines = overlay["lines"].as_array().map_or(0, Vec::len);
+        check(
+            overlay["mode"] == show && overlay["visible"] == true && (1..=3).contains(&lines),
+            &format!("I shows {show} over the Loupe's photo: {overlay}"),
+        )?;
+        let file = shot["inspect"]["file"].as_str().unwrap_or_default();
+        if show == "info1" {
+            check(
+                overlay["lines"][0]
+                    .as_str()
+                    .is_some_and(|line| !line.is_empty() && file.ends_with(line)),
+                &format!("Info 1 starts with the file name of {file}: {overlay}"),
+            )?;
+        } else {
+            check(
+                overlay["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .all(|line| !line.contains('{') && line.trim() == line),
+                &format!("Info 2's missing values collapse: {overlay}"),
+            )?;
+        }
+    }
+    client.execute("view.info_overlay", json!({}))?;
+    let off = client.call("ui.inspect", json!({}))?;
+    check(
+        off["info_overlay"]["mode"] == "off" && off["info_overlay"]["visible"] == false,
+        "a third I turns it off",
+    )?;
+    client.execute("app.settings", json!({}))?;
+    let shot = client.call(
+        "ui.screenshot",
+        json!({ "name": "settings-info-overlay", "window": "settings" }),
+    )?;
+    let settings = &shot["inspect"]["settings"];
+    check(
+        settings["visible"] == true
+            && settings["info_overlay"]["show"] == "always"
+            && settings["info_overlay"]["info1"][0] == "{filename}",
+        &format!("Settings shows the Info Overlay section: {settings}"),
+    )?;
+    client.execute("info_overlay.briefly", json!({ "enabled": true }))?;
+    client.execute("app.settings", json!({ "shown": false }))?;
+    client.execute("view.grid", json!({}))?;
+    eprintln!("info overlay: Info 1, Info 2, off, and Settings");
     Ok(())
 }
 
@@ -9845,6 +9924,8 @@ fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(),
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     if step == "settings" {
         app_settings(&mut client)?;
+    } else if step == "info-overlay" {
+        info_overlay(&mut client)?;
     } else if step == "appearance" {
         client.execute("library.open", json!({}))?;
         client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;

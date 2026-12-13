@@ -45,6 +45,7 @@ pub fn install_callbacks(
             }
         },
     );
+    crate::info_overlay::install(app, &editor.commands);
     crate::commands::collections::install(&editor.commands, app, library, editor, layout);
     crate::commands::keywords::install(app, library);
 
