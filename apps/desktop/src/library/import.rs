@@ -35,9 +35,9 @@ use catalog_sqlite::{
     ImportChoice, ImportTwin, Library, PhotoImport, PhotoImportId, PhotoImportMode, ScanOutcome,
 };
 use library_index::{
-    Candidate, ImportHandle, MountSource, ScanProgress, Skipped, SyncChange, candidate_preview,
-    fingerprint, free_space_for, list_candidates, subfolders_of, suspected_duplicate,
-    with_deadline,
+    Candidate, ImportHandle, Mount, MountSource, PROBE_DEADLINE, ScanProgress, Skipped, SyncChange,
+    ask_system_until, candidate_preview, fingerprint, free_space_for, list_candidates,
+    subfolders_of, suspected_duplicate, touch_path,
 };
 use raw_loader::RawDecoder;
 use render_core::export::{CaptureTime, NamingFacts};
@@ -46,7 +46,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer
 
 use super::collections::Source;
 use super::previews::format_bytes;
-use super::{LibraryController, count_label, folder_name, group_digits, volumes};
+use super::{LibraryController, count_label, folder_name, group_digits};
 use crate::help::tilde;
 use crate::{ImportHeading, ImportSource, ImportState, ImportTile};
 use copy::{CopyJob, CopyMessage, CopyPlan, CopyRun, Eject, ImportSettings};
@@ -498,7 +498,7 @@ pub(super) struct Importing {
 }
 
 impl Importing {
-    pub(super) fn new(app: &crate::AppWindow) -> Self {
+    pub(super) fn new(app: &crate::AppWindow, mounts: &dyn MountSource) -> Self {
         let (sender, receiver) = mpsc::channel();
         let tiles = Rc::new(VecModel::default());
         app.global::<ImportState>().set_tiles(tiles.clone().into());
@@ -514,7 +514,7 @@ impl Importing {
             tiles,
             settings: ImportSettings::default(),
             settings_path: None,
-            mounts: user_mounts(),
+            mounts: user_mounts(mounts),
             offer: None,
         }
     }
@@ -591,7 +591,7 @@ impl LibraryController {
                 started: Instant::now(),
                 listed: None,
                 places: self.recent_places(),
-                mounts: user_mounts(),
+                mounts: user_mounts(self.mounts.as_ref()),
             });
             if let Some(app) = self.app.upgrade() {
                 app.global::<ImportState>().set_viewport_y(0.0);
@@ -624,28 +624,25 @@ impl LibraryController {
     }
 
     /// Lists the user's volumes and finds the cards on a background
-    /// thread (each volume is asked with a deadline).
+    /// thread, from the mount table and the system's description of each
+    /// disk: no volume is read (#308).
     fn find_volumes(&self, opened: u64) {
         let sender = self.importing.sender.clone();
         let notify = Arc::clone(&self.notify);
+        let source = Arc::clone(&self.mounts);
         let spawned = thread::Builder::new()
             .name("import-volumes".to_owned())
             .spawn(move || {
-                let mounts = volumes::DesktopMounts.mounts().unwrap_or_default();
+                let mounts = source.mounts().unwrap_or_default();
                 let mut found = Vec::new();
                 for mount in mounts.into_iter().filter(|mount| mount.is_user_volume()) {
                     let kind = if mount.is_network() {
                         PlaceKind::Share
                     } else {
-                        let path = mount.path.clone();
-                        let card = with_deadline(CARD_CHECK, move || {
-                            volumes::removable_media(&path) || path.join("DCIM").is_dir()
-                        });
-                        match card {
-                            Some(true) => PlaceKind::Card,
-                            Some(false) => PlaceKind::Disk,
-                            // A volume that does not answer is not offered.
-                            None => continue,
+                        if is_card(&source, &mount) {
+                            PlaceKind::Card
+                        } else {
+                            PlaceKind::Disk
                         }
                     };
                     found.push(Place {
@@ -670,7 +667,7 @@ impl LibraryController {
     /// with the sheet open, for cards again if a volume was mounted or
     /// unmounted; otherwise, whether a card was mounted, to offer it.
     pub fn poll_import_volumes(&mut self) {
-        let mounts = user_mounts();
+        let mounts = user_mounts(self.mounts.as_ref());
         if let Some(sheet) = self.importing.sheet.as_mut() {
             if mounts != sheet.mounts {
                 sheet.mounts = mounts.clone();
@@ -708,21 +705,18 @@ impl LibraryController {
     fn find_cards(&self, added: Vec<PathBuf>) {
         let sender = self.importing.sender.clone();
         let notify = Arc::clone(&self.notify);
+        let source = Arc::clone(&self.mounts);
         let spawned = thread::Builder::new()
             .name("import-cards".to_owned())
             .spawn(move || {
-                let cards: Vec<Place> = added
+                let mounts = source.mounts().unwrap_or_default();
+                let cards: Vec<Place> = mounts
                     .into_iter()
-                    .filter(|path| {
-                        let path = path.clone();
-                        with_deadline(CARD_CHECK, move || {
-                            volumes::removable_media(&path) || path.join("DCIM").is_dir()
-                        }) == Some(true)
-                    })
-                    .map(|path| Place {
+                    .filter(|mount| added.contains(&mount.path) && is_card(&source, mount))
+                    .map(|mount| Place {
                         kind: PlaceKind::Card,
-                        name: folder_name(&path),
-                        path,
+                        name: folder_name(&mount.path),
+                        path: mount.path,
                     })
                     .collect();
                 if !cards.is_empty() {
@@ -985,12 +979,13 @@ impl LibraryController {
         }
         let sender = self.importing.sender.clone();
         let notify = Arc::clone(&self.notify);
+        let table = self.mounts.mounts().unwrap_or_default();
         let spawned = thread::Builder::new()
             .name("import-list".to_owned())
             .spawn(move || {
                 list_on_thread(
                     generation,
-                    &source,
+                    resolve_source(&table, &source),
                     subfolders,
                     catalog_path.as_deref(),
                     &cancel,
@@ -1370,7 +1365,8 @@ impl LibraryController {
         // Made and measured on a thread: a share that stopped answering
         // must not hang the app.
         let probe = destination.clone();
-        let space = with_deadline(SPACE_CHECK, move || {
+        let table = self.mounts.mounts().unwrap_or_default();
+        let space = touch_path(&table, &destination, SPACE_CHECK, move || {
             std::fs::create_dir_all(&probe)
                 .map(|()| free_space_for(&probe))
                 .map_err(|error| error.to_string())
@@ -2095,9 +2091,21 @@ impl LibraryController {
     }
 }
 
+/// Whether `mount` is a memory card, as the system describes it
+/// ([`MountSource::memory_card`]). Nothing on the volume is read, so no
+/// disk, stuck or not, is touched by listing the volumes (#308); a disk
+/// whose description does not come in time is offered as a disk.
+fn is_card(source: &Arc<dyn MountSource>, mount: &Mount) -> bool {
+    let (source, asked) = (Arc::clone(source), mount.clone());
+    ask_system_until(&mount.key(), CARD_CHECK, None, move || {
+        source.memory_card(&asked)
+    })
+    .unwrap_or(false)
+}
+
 /// The user volumes' mount points, from the mount table alone.
-fn user_mounts() -> Vec<PathBuf> {
-    volumes::DesktopMounts
+fn user_mounts(source: &dyn MountSource) -> Vec<PathBuf> {
+    source
         .mounts()
         .unwrap_or_default()
         .into_iter()
@@ -2106,35 +2114,45 @@ fn user_mounts() -> Vec<PathBuf> {
         .collect()
 }
 
-/// The listing thread: resolves `source`, opens its own catalog
+/// Resolves the folder to list, touching its volume through the guard: a
+/// volume that does not answer is reported, and not asked again while it
+/// is stuck (#308).
+fn resolve_source(mounts: &[Mount], source: &Path) -> Result<PathBuf, String> {
+    let asked = source.to_path_buf();
+    let found = touch_path(mounts, source, PROBE_DEADLINE, move || {
+        std::fs::canonicalize(&asked).map(|resolved| {
+            let folder = resolved.is_dir();
+            (resolved, folder)
+        })
+    });
+    match found {
+        None => Err(format!("{} is not responding", source.display())),
+        Some(Ok((resolved, true))) => Ok(resolved),
+        Some(Ok(_)) => Err(format!("{} is not a folder", source.display())),
+        Some(Err(error)) => Err(format!("Could not open {}: {error}", source.display())),
+    }
+}
+
+/// The listing thread: given the resolved source, opens its own catalog
 /// connection, then sends the candidates a folder at a time, each noted
 /// if the catalog has it, and queues their previews.
 fn list_on_thread(
     generation: u64,
-    source: &Path,
+    resolved: Result<PathBuf, String>,
     subfolders: bool,
     catalog_path: Option<&Path>,
     cancel: &AtomicBool,
     jobs: &Jobs,
     send: &dyn Fn(Message),
 ) {
-    let resolved = match std::fs::canonicalize(source) {
-        Ok(resolved) if resolved.is_dir() => resolved,
-        Ok(_) => {
-            send(Message::ListDone {
-                generation,
-                resolved: None,
-                unlisted: Vec::new(),
-                result: Err(format!("{} is not a folder", source.display())),
-            });
-            return;
-        }
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
         Err(error) => {
             send(Message::ListDone {
                 generation,
                 resolved: None,
                 unlisted: Vec::new(),
-                result: Err(format!("Could not open {}: {error}", source.display())),
+                result: Err(error),
             });
             return;
         }

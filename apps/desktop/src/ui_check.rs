@@ -32,6 +32,7 @@ use super::*;
 
 mod colour_grading_checks;
 mod colour_mixer_checks;
+mod fake_mounts;
 mod flag_toggle_checks;
 mod folder_checks;
 mod help_checks;
@@ -2616,7 +2617,11 @@ fn every_interactive_element_has_a_role_and_a_label() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let _export = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();
@@ -4985,7 +4990,11 @@ fn lens_crop_harness(name: &str) -> (Harness, PathBuf, Rc<RefCell<LibraryControl
         dynamic_range: None,
         chromatic: false,
     });
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, None)));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        None,
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     settings_sync::install(&ui.app, &library, &ui.editor);
     ui.editor.sync_ui(&ui.app);
     assert!(ui.app.global::<LensState>().get_available());
@@ -6149,7 +6158,11 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -6298,7 +6311,11 @@ fn the_library_indexes_every_fixture_format_nefs_included() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -6565,6 +6582,7 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     let library = Rc::new(RefCell::new(LibraryController::new(
         &ui.app,
         Some(paths.clone()),
+        crate::ui_check::fake_mounts::fake_mounts(),
     )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
@@ -6703,7 +6721,11 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     // A relaunch reads the same culling back from the catalog.
     library.borrow_mut().shutdown();
     drop(library);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("reopen");
     browse::show_grid(&ui.app, &library);
@@ -6740,7 +6762,11 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -6965,7 +6991,11 @@ fn reset_geometry_of_the_library_selection_is_one_library_step() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -7067,7 +7097,11 @@ fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
     let developed_dir = workspace.join("cache/thumbnails/developed");
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -7197,7 +7231,11 @@ fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -7423,7 +7461,11 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -7635,7 +7677,11 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -7838,7 +7884,11 @@ fn survey_keys_clicks_culling_removal_develop_and_back() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -8211,7 +8261,11 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        let library = Rc::new(RefCell::new(LibraryController::new(
+            &ui.app,
+            Some(paths),
+            crate::ui_check::fake_mounts::fake_mounts(),
+        )));
         library.borrow_mut().set_caps_lock_probe(|| false);
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -8871,7 +8925,11 @@ fn linked_compare_panes_glide_together() {
     let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
     install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -8950,7 +9008,11 @@ fn compare_swap_and_pick_with_linked_panes_on_the_develop_pool() {
 
     let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -9180,7 +9242,11 @@ fn library_bench() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "cold");
@@ -9191,7 +9257,11 @@ fn library_bench() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "warm");
@@ -9202,7 +9272,11 @@ fn library_bench() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "developed");
@@ -9245,7 +9319,11 @@ fn library_round_trip_keeps_the_scroll_position_and_selection() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&folder).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -9325,16 +9403,15 @@ const SESSION_PHOTOS: usize = 120;
 /// [`open_files::BUDGET`]: crate::open_files::BUDGET
 #[test]
 fn a_long_library_session_stays_within_the_open_file_budget() {
-    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-        .args([
-            "ui_check::long_library_session",
-            "--exact",
-            "--ignored",
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .output()
-        .expect("run the session");
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    command.args([
+        "ui_check::long_library_session",
+        "--exact",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture",
+    ]);
+    let output = run_within(command, SESSION_LIMIT).unwrap_or_else(|failed| panic!("{failed}"));
     let (stdout, stderr) = (
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -9347,6 +9424,112 @@ fn a_long_library_session_stays_within_the_open_file_budget() {
     {
         eprintln!("{line}");
     }
+}
+
+/// How long the long session may take before it counts as hung (#309); it
+/// takes well under a minute on a quiet machine.
+const SESSION_LIMIT: Duration = Duration::from_secs(900);
+
+/// Runs `command` to completion, or for at most `limit`: past it the child
+/// is killed and the error holds what it wrote so far. The child is not
+/// waited for after the kill (it may be stuck in the kernel), only polled
+/// briefly.
+fn run_within(
+    mut command: std::process::Command,
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::Mutex;
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not start {command:?}: {error}"))?;
+    let collect = |pipe: Option<Box<dyn Read + Send>>| {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let reader = pipe.map(|mut pipe| {
+            let written = Arc::clone(&written);
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(read @ 1..) = pipe.read(&mut chunk) {
+                    written.lock().unwrap().extend_from_slice(&chunk[..read]);
+                }
+            })
+        });
+        (written, reader)
+    };
+    let (stdout, stdout_reader) = collect(
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+    let (stderr, stderr_reader) = collect(
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+    let written = |buffer: &Mutex<Vec<u8>>| buffer.lock().unwrap().clone();
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                for reader in [stdout_reader, stderr_reader].into_iter().flatten() {
+                    let _ = reader.join();
+                }
+                return Ok(std::process::Output {
+                    status,
+                    stdout: written(&stdout),
+                    stderr: written(&stderr),
+                });
+            }
+            Ok(None) if started.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => break,
+            Err(error) => return Err(format!("could not wait for {command:?}: {error}")),
+        }
+    }
+    let killed = child.kill();
+    let gone = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < gone && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Whatever was in flight when it died.
+    std::thread::sleep(Duration::from_millis(100));
+    Err(format!(
+        "{command:?} ran past {limit:?} and was killed ({killed:?})\n\
+         --- stdout ---\n{}\n--- stderr ---\n{}",
+        String::from_utf8_lossy(&written(&stdout)),
+        String::from_utf8_lossy(&written(&stderr)),
+    ))
+}
+
+#[test]
+fn a_hanging_child_fails_within_its_limit() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "echo started; echo trouble >&2; exec sleep 60"]);
+    let started = Instant::now();
+    let failed = run_within(command, Duration::from_secs(1)).expect_err("the child hangs");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(failed.contains("ran past"), "{failed}");
+    assert!(failed.contains("started"), "its stdout: {failed}");
+    assert!(failed.contains("trouble"), "its stderr: {failed}");
+
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "echo done"]);
+    let output = run_within(command, Duration::from_secs(30)).expect("a quick child");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
 }
 
 /// [`SESSION_PHOTOS`] photos indexed, scrolled through, a run of them
@@ -9390,7 +9573,11 @@ fn long_library_session() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -9532,7 +9719,11 @@ fn library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consist
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&folder).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -9666,7 +9857,11 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
     let out = workspace.join("out");
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let export = export::install(&ui.app, &library, &ui.editor);
     export.borrow_mut().run_at_normal_priority();
@@ -9867,7 +10062,11 @@ fn export_profiles_and_export_with() {
 
     let mut ui = Harness::start(&catalog);
     ui.editor.presets.borrow_mut().set_root(Some(&data));
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let export = export::install(&ui.app, &library, &ui.editor);
     export.borrow_mut().run_at_normal_priority();
@@ -10419,7 +10618,11 @@ fn export_writes_keywords_with_their_hierarchy_or_leaves_only() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let export = export::install(&ui.app, &library, &ui.editor);
     export.borrow_mut().run_at_normal_priority();
@@ -10573,7 +10776,11 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();
@@ -11046,7 +11253,11 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        let library = Rc::new(RefCell::new(LibraryController::new(
+            &ui.app,
+            Some(paths),
+            crate::ui_check::fake_mounts::fake_mounts(),
+        )));
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         browse::show_grid(&ui.app, &library);
         ui.render();
@@ -11164,7 +11375,11 @@ fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        let library = Rc::new(RefCell::new(LibraryController::new(
+            &ui.app,
+            Some(paths),
+            crate::ui_check::fake_mounts::fake_mounts(),
+        )));
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         browse::show_grid(&ui.app, &library);
         ui.render();
@@ -12876,7 +13091,11 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     }
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -13319,7 +13538,11 @@ fn splitters_resize_the_side_panel_and_filmstrip_per_view_and_are_remembered() {
             cache_dir: workspace.join("cache"),
         };
         let mut ui = Harness::start(&catalog);
-        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        let library = Rc::new(RefCell::new(LibraryController::new(
+            &ui.app,
+            Some(paths),
+            crate::ui_check::fake_mounts::fake_mounts(),
+        )));
         library.borrow_mut().set_caps_lock_probe(|| false);
         browse::install_callbacks(&ui.app, &library, &ui.editor);
         library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -13676,7 +13899,11 @@ fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
     };
     let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -13751,7 +13978,11 @@ fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
@@ -13962,7 +14193,11 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
     };
     let before_files = originals(());
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -14264,7 +14499,11 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().open_folder(&fixtures).expect("reopen");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !library.borrow().is_idle() || library.borrow().photos().len() < 3 {
@@ -14305,7 +14544,11 @@ fn loupe_library(
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -15218,7 +15461,11 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let lightroom = Rc::clone(&installed.lightroom);
@@ -15653,7 +15900,11 @@ fn lightroom_backfill_dry_runs_applies_and_undoes_as_one_step() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let lightroom = Rc::clone(&installed.lightroom);
@@ -15877,7 +16128,11 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
         .collect();
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -16267,7 +16522,11 @@ fn smart_collections_counts_editor_and_undo() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -16550,7 +16809,11 @@ fn keyword_tree_sidebar_dialogs_and_undo() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");
@@ -16981,7 +17244,11 @@ fn ui_rollout_screenshots() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();

@@ -17,6 +17,10 @@ use super::{LibraryController, Source, grid, path_order};
 /// as its current photo alone.
 const KEPT_SELECTION: usize = 2_000;
 
+/// How long reopening may wait, on the UI thread, to learn whether the
+/// last folder is still there before giving up on it.
+const RESUME_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// What the grid showed and where.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridPlace {
@@ -334,9 +338,21 @@ impl LibraryController {
                     format!("The folder {name} is on {volume}, which is offline")
                 })?;
                 // A share's folder is not looked at here: a share whose
-                // server went away can hang; the scan finds out.
-                if kind != Some(VolumeKind::Network) && !path.is_dir() {
-                    return Err(gone());
+                // server went away can hang; the scan finds out. A disk's
+                // is, on the UI thread, so only through the volume guard
+                // and briefly: a drive stuck in the kernel must not hang
+                // the launch (#308).
+                if kind != Some(VolumeKind::Network) {
+                    match super::volumes::is_folder(&self.mounts, &path, RESUME_CHECK) {
+                        Some(true) => {}
+                        Some(false) => return Err(gone()),
+                        None => {
+                            return Err(format!(
+                                "The folder {name} is on {}, which is not responding",
+                                self.holding_volume_name(volume, &path)
+                            ));
+                        }
+                    }
                 }
                 Ok(Source::Folder(path))
             }
@@ -358,6 +374,22 @@ impl LibraryController {
                 .known_keyword(id.value())
                 .map(Source::Keyword)
                 .map_err(|_| "The keyword is gone".to_owned()),
+        }
+    }
+
+    /// What to call the volume holding `path` (catalogued as `id`): the
+    /// mounted disk's name when the folder is on a disk mounted inside the
+    /// catalogued volume, else the catalog's name for it.
+    fn holding_volume_name(&self, id: VolumeId, path: &Path) -> String {
+        let mounted = self
+            .mounts
+            .mounts()
+            .ok()
+            .and_then(|table| library_index::mount_of(&table, path).cloned())
+            .filter(|mount| mount.is_user_volume());
+        match mounted {
+            Some(mount) => super::folder_name(&mount.path),
+            None => self.volume_name(id),
         }
     }
 
@@ -383,8 +415,13 @@ impl LibraryController {
         if volume.kind == VolumeKind::System {
             return Ok(Some(volume.kind));
         }
-        let mounted = library_index::mount_table().map_or(true, |mounts| {
-            mounts.iter().any(|mount| mount.path == volume.mount_path)
+        // The mount table only (no I/O), from the Library's mount source; a
+        // volume already known not to respond counts as away (#308).
+        let mounted = self.mounts.mounts().map_or(true, |mounts| {
+            mounts.iter().any(|mount| {
+                mount.path == volume.mount_path
+                    && !library_index::volume_not_responding(&mount.key())
+            })
         });
         if mounted {
             Ok(Some(volume.kind))

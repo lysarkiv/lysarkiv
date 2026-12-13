@@ -41,6 +41,7 @@ impl FakeMounts {
             read_only: false,
             local: false,
             hidden: false,
+            fsid: 0,
         });
     }
 

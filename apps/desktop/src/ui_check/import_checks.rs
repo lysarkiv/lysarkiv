@@ -133,7 +133,11 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     };
 
     let mut ui = Harness::start(&catalog_path);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let _installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();
@@ -435,7 +439,11 @@ fn import_copy_copies_verified_never_over_a_file_and_knows_what_it_imported() {
     };
 
     let mut ui = Harness::start(&catalog_path);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let _installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();

@@ -110,6 +110,7 @@ fn quitting_during_thumbnail_moves_leaves_every_row_naming_its_file() {
         read_only: false,
         local: false,
         hidden: false,
+        fsid: 0,
     });
     let catalog: PathBuf = base.join("catalog.sqlite3");
     let source: Arc<dyn MountSource> = mounts.clone();

@@ -50,8 +50,8 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   selection and grid scroll. It keeps them next to the catalog
   (`CATALOG_PATH.session`) whenever they change and at quit, so a crash
   still restores.
-  - A folder or volume that is gone or offline gives way to **All
-    Photos**, with a note on the status line. A collection or keyword
+  - A folder or volume that is gone, offline or not responding gives
+    way to **All Photos**, with a note on the status line. A collection or keyword
     that was deleted does too.
   - If the current photo is gone, the nearest one in the source is
     selected instead.
@@ -509,6 +509,13 @@ nas*), so it can tell a photo that is away from one that is gone:
   catalog. When the disk or share is back, the photos are available again
   by themselves and an open folder is checked again. The status line says
   which volume is away, e.g. *photo on nas is not connected*.
+
+  A disk or share that stops answering (a sleeping NAS, a failing disk)
+  says **not responding** in the sidebar. The app asks it once and then
+  leaves it alone until it answers again or is ejected and connected
+  again; the rest of the Library keeps working, and **Quit** still
+  closes the app. Disks the catalog has no folders on are never asked at
+  all, so a stuck drive you are not using cannot slow the app down.
 - **MISSING** (dimmed, in red): the volume is here but the file was not
   found when its folder was last scanned, e.g. it was moved to the Bin.
   The status line counts them (*2 missing*).
