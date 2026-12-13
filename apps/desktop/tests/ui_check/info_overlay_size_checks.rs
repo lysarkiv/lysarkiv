@@ -38,14 +38,18 @@ fn drawn(ui: &Harness) -> Drawn {
     }
 }
 
-/// The left edge of the zoom bar's first button.
-fn zoom_buttons_left(ui: &Harness) -> f32 {
-    widgets::list(&ui.app)
-        .into_iter()
-        .find(|widget| widget.label.as_deref() == Some("Fit"))
-        .expect("the zoom bar's Fit button")
+/// The zoom bar's left edge.
+fn zoom_bar_left(ui: &Harness) -> f32 {
+    widgets::find(&ui.app, "develop.zoom_bar")
+        .expect("the zoom bar")
         .rect()
         .0
+}
+
+/// The card's padding beside the lines at `font` px: Metrics.space-sm in
+/// proportion to the type.
+fn padding(font: f32) -> f32 {
+    8.0 * font / 11.0
 }
 
 fn set_size(ui: &mut Harness, size: &str) -> Drawn {
@@ -91,7 +95,17 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
     let viewport = widgets::find(&app, "develop.viewport")
         .expect("viewport")
         .rect();
-    let room = |ui: &Harness, drawn: &Drawn| zoom_buttons_left(ui) - SPACE_MD - drawn.right;
+    // The gap between the card's right edge and the zoom bar. The
+    // viewport leaves Metrics.space-md there.
+    let room =
+        |ui: &Harness, drawn: &Drawn, font: f32| zoom_bar_left(ui) - (drawn.right + padding(font));
+    let sizes = |small, medium, large| {
+        [
+            ("small", small, 11.0),
+            ("medium", medium, 14.0),
+            ("large", large, 18.0),
+        ]
+    };
 
     let small = set_size(&mut ui, "small");
     ui.snapshot("info-overlay-size-1-small");
@@ -127,29 +141,27 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
         "Medium is wider"
     );
     assert!(large.right - large.left <= 1130.0);
-    for (name, drawn) in [("small", &small), ("medium", &medium), ("large", &large)] {
+    for (name, drawn, font) in sizes(&small, &medium, &large) {
         eprintln!(
-            "{name}: lines {:?}, {:.1} px wide, {:.1} px before the Fit button",
+            "{name}: lines {:?}, {:.1} px wide, {:.1} px before the zoom bar",
             drawn.heights,
             drawn.right - drawn.left,
-            room(&ui, drawn)
+            room(&ui, drawn, font)
         );
     }
-    // The whole card, with its padding: Metrics.space-sm in proportion to
-    // the type (11, 14 and 18 px).
-    let card = |drawn: &Drawn, font: f32| drawn.right - drawn.left + 2.0 * 8.0 * font / 11.0;
+    // The whole card, with its padding.
+    let card = |drawn: &Drawn, font: f32| drawn.right - drawn.left + 2.0 * padding(font);
     assert!(
         card(&large, 18.0) >= card(&medium, 14.0) - 0.5,
         "Large is no narrower: {} {}",
         card(&large, 18.0),
         card(&medium, 14.0)
     );
-    for (name, drawn) in [("small", &small), ("medium", &medium), ("large", &large)] {
-        // The card's padding is beyond the lines' edge.
+    for (name, drawn, font) in sizes(&small, &medium, &large) {
         assert!(
-            room(&ui, drawn) >= 11.0,
-            "{name} leaves room before the zoom bar: {}",
-            room(&ui, drawn)
+            room(&ui, drawn, font) >= SPACE_MD - 0.5,
+            "{name} leaves space-md before the zoom bar: {}",
+            room(&ui, drawn, font)
         );
         assert!(drawn.left > viewport.0, "{name} starts in the viewport");
     }
@@ -161,7 +173,12 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
         narrow.right - narrow.left < large.right - large.left,
         "narrower in a narrow window"
     );
-    assert!(room(&ui, &narrow) >= 11.0, "{}", room(&ui, &narrow));
+    // Long enough to fill all the room there is: exactly space-md.
+    let gap = room(&ui, &narrow, 18.0);
+    assert!(
+        (gap - SPACE_MD).abs() <= 0.5,
+        "Large fills the room up to space-md before the zoom bar: {gap}"
+    );
     ui.snapshot("info-overlay-size-4-large-narrow");
     ui.resize(WIDTH, HEIGHT);
 

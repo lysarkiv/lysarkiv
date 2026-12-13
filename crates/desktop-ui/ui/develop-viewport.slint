@@ -400,6 +400,9 @@ export component DevelopViewport inherits Rectangle {
         border-radius: Metrics.radius-sm;
         background: Palette.viewport-chip;
         visible: root.ready && !root.cropping;
+        accessible-role: groupbox;
+        accessible-label: "Zoom";
+        accessible-id: root.pane == 0 ? "develop.zoom_bar" : "compare.zoom_bar";
 
         zoom-row := HorizontalLayout {
             padding: Metrics.toolbar-spacing;
