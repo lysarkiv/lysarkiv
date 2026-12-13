@@ -1,0 +1,155 @@
+use super::*;
+
+pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
+    let client = demo.client.as_mut().expect("connected demo");
+    lightroom(client, &demo.dir.join("lightroom"))
+}
+
+/// `01-info.png` (#191): the grid's Info panel, shown and hidden again.
+/// File ▸ Import Lightroom Catalog… (#185) on a synthetic catalog: the
+/// dry run, a moved root, and Cancel, which writes nothing.
+fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let fixture = lightroom_import::synthetic::create(dir)?;
+    let catalog = fs::read(&fixture.catalog)?;
+    let before = client.call("ui.inspect", json!({}))?;
+    let photos = before["library"]["photos"].clone();
+    let path = |path: &Path| -> Result<String, Box<dyn Error>> {
+        Ok(path
+            .to_str()
+            .ok_or("the fixture path is not UTF-8")?
+            .to_owned())
+    };
+    client.execute("lightroom.open", json!({ "path": path(&fixture.catalog)? }))?;
+    let shot = client.screenshot("01-lightroom")?;
+    let state = &shot["inspect"]["lightroom"];
+    let count = |state: &Value, label: &str| {
+        state["counts"][label]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    eprintln!(
+        "lightroom: {} in the catalog, {} found, {} missing, {} virtual copies",
+        count(state, "In the catalog"),
+        count(state, "Found on disk"),
+        count(state, "Missing"),
+        count(state, "Virtual copies"),
+    );
+    check(
+        state["dialog_open"] == true && state["has_report"] == true && state["busy"] == false,
+        "the Lightroom dialog shows its dry-run report",
+    )?;
+    check(
+        count(state, "Found on disk") == "3" && count(state, "Missing") == "2",
+        "the dry run finds 3 photos by path and misses 2",
+    )?;
+    check(
+        count(state, "Virtual copies") == "1" && count(state, "Other formats") == "1",
+        "the dry run reports the virtual copy and the JPEG",
+    )?;
+    check(
+        state["fields"]["Keywords"]["changes"] == "2",
+        "the dry run counts the keywords it would import",
+    )?;
+    check(
+        state["import_label"] == "Import 3 Photos",
+        "the import button counts the photos",
+    )?;
+    client.check_labelled("the Lightroom import dialog")?;
+    let inside = client.call("ui.widgets", json!({ "contains": "lightroom" }))?;
+    let window = &shot["inspect"]["window"];
+    let scale = number(&window["scale_factor"]).unwrap_or(1.0);
+    let (width, height) = (
+        number(&window["width"]).unwrap_or(0.0) / scale,
+        number(&window["height"]).unwrap_or(0.0) / scale,
+    );
+    for widget in inside["widgets"].as_array().into_iter().flatten() {
+        let rect = &widget["rect"];
+        let (x, y) = (
+            number(&rect["x"]).unwrap_or(-1.0),
+            number(&rect["y"]).unwrap_or(-1.0),
+        );
+        let right = x + number(&rect["width"]).unwrap_or(0.0);
+        let bottom = y + number(&rect["height"]).unwrap_or(0.0);
+        check(
+            x >= 0.0 && y >= 0.0 && right <= width + 0.5 && bottom <= height + 0.5,
+            &format!("{} fits the {width:.0}x{height:.0} window", widget["id"]),
+        )?;
+    }
+
+    let moved = state["roots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|root| root["recorded"] == fixture.moved_root.as_str())
+        .and_then(|root| root["index"].as_i64())
+        .ok_or("the dry run lists the moved root")?;
+    client.execute(
+        "lightroom.remap",
+        json!({ "index": moved, "path": path(&fixture.moved)? }),
+    )?;
+    let shot = client.screenshot("01-lightroom-remapped")?;
+    let state = &shot["inspect"]["lightroom"];
+    check(
+        count(state, "Found on disk") == "4" && state["import_label"] == "Import 4 Photos",
+        "choosing the moved root's folder matches one more photo",
+    )?;
+    let tree =
+        |state: &Value, label: &str| state["tree"][label].as_str().unwrap_or_default().to_owned();
+    eprintln!(
+        "lightroom: {} keywords ({} unused), {} collections, {} smart",
+        tree(state, "Keywords"),
+        tree(state, "Unused keywords"),
+        tree(state, "Collections"),
+        tree(state, "Smart collections"),
+    );
+    check(
+        tree(state, "Keywords") == "6"
+            && tree(state, "Collections") == "4"
+            && tree(state, "Smart collections") == "2",
+        "the dry run counts Lightroom's keyword tree and collections",
+    )?;
+    client.execute("lightroom.unused", json!({ "include": true }))?;
+    let with_unused = client.call("ui.inspect", json!({}))?;
+    check(
+        tree(&with_unused["lightroom"], "Keywords") == "8"
+            && with_unused["lightroom"]["include_unused"] == true,
+        "\"Also import unused keywords\" adds the 2 unused keywords",
+    )?;
+    client.execute("lightroom.unused", json!({ "include": false }))?;
+
+    client.execute("lightroom.cancel", json!({}))?;
+    let after = client.call("ui.inspect", json!({}))?;
+    check(
+        after["lightroom"]["dialog_open"] == false,
+        "Cancel closes the dialog",
+    )?;
+    check(
+        after["library"]["photos"] == photos,
+        "Cancel adds no photos",
+    )?;
+    check(
+        fs::read(&fixture.catalog)? == catalog,
+        "the Lightroom catalog is unchanged",
+    )?;
+
+    // The backfill: no earlier import here, so nothing to apply.
+    client.execute("lightroom.backfill", json!({}))?;
+    let mut backfill = client.call("ui.inspect", json!({}))?;
+    for _ in 0..100 {
+        if backfill["lightroom"]["busy"] == false {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        backfill = client.call("ui.inspect", json!({}))?;
+    }
+    check(
+        backfill["lightroom"]["backfill"] == true
+            && backfill["lightroom"]["problem"]
+                .as_str()
+                .is_some_and(|problem| problem.starts_with("Nothing to apply")),
+        "Apply Lightroom Collections and Keywords finds nothing to apply",
+    )?;
+    client.execute("lightroom.cancel", json!({}))?;
+    Ok(())
+}
