@@ -207,9 +207,9 @@ registry! {
         noise_reduction: ("noise_reduction", None, ["noise-reduction"]);
         process: ("03 process", Outdated, ["process"]);
         compare: ("06 compare", Pair, []);
-        loupe: ("11 loupe", Pair, []);
-        info_overlay: ("11 info overlay", Pair, ["info-overlay"]);
-        survey_folder: ("07 survey folder", None, []);
+        loupe: ("11 loupe", Pair, ["survey-folder"]);
+        info_overlay: ("11 info overlay", Pair, ["info-overlay", "survey-folder"]);
+        survey_folder: ("07 survey folder", None, ["survey-folder"]);
         offline: ("offline", None, ["offline"]);
     }
     launches {

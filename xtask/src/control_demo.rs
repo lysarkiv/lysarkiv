@@ -243,7 +243,8 @@
 //!    Overlay with both sets' templates and previews (`--only
 //!    info-overlay` runs this alone).
 //! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
-//!    hard-linked into `survey/`, one of them edited, in the first launch)
+//!    hard-linked into `survey/`, one of them edited, in the first launch;
+//!    `--only survey-folder` runs the Loupe, the info overlay and that)
 //!    N-up at 1440×900 first thing in the second launch, each tile sharp
 //!    (its preview at least the tile's physical size) and the process's
 //!    peak resident memory within its budget, its open files within

@@ -423,7 +423,20 @@ impl Host {
                 self.editor
                     .commands
                     .execute(id, &arguments)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| match error {
+                        // Which of Open in Develop's conditions failed, at
+                        // the moment of the refusal.
+                        crate::commands::CommandError::Disabled(ref command)
+                            if command == "library.open" =>
+                        {
+                            let conditions =
+                                crate::commands::library::OpenConditions::of(app, &self.library);
+                            let message = format!("{error}: {}", conditions.to_json());
+                            eprintln!("control: {message}");
+                            message
+                        }
+                        error => error.to_string(),
+                    })?;
                 Ok(Answer::Now(json!({ "executed": id })))
             }
             "ui.widgets" => {

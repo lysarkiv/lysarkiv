@@ -42,7 +42,7 @@ pub(super) fn survey_folder(
     )?;
     // An edited photo: its tile renders its settings.
     client.execute("library.select", json!({ "index": 1 }))?;
-    client.execute("library.open", json!({}))?;
+    open_selected(client)?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     client.execute(
         "develop.set",
@@ -56,4 +56,59 @@ pub(super) fn survey_folder(
     )?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     Ok(())
+}
+
+/// Opens the selected grid photo in Develop once the app has settled
+/// after the selection. Logs what the app shows just before (the mode, the
+/// source, the selection, the photo's availability and whether Open in
+/// Develop is enabled). A refusal still fails the step, with that state,
+/// the state just after and the app's report of which of Open in Develop's
+/// conditions failed; nothing is retried.
+fn open_selected(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let before = open_state(client, &settled["inspect"])?;
+    eprintln!("survey folder: before Open in Develop: {before}");
+    if let Err(error) = client.execute("library.open", json!({})) {
+        let inspect = client.call("ui.inspect", json!({}))?;
+        let after = open_state(client, &inspect)?;
+        eprintln!("survey folder: Open in Develop refused: {error}; after: {after}");
+        return Err(format!(
+            "the survey folder's photo 2 could not be opened in Develop: {error}; \
+             before: {before}; after: {after}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// What decides whether Open in Develop runs, as `ui.inspect` and
+/// `commands.list` show it (a null `library` means the Library was
+/// borrowed when inspected).
+fn open_state(client: &mut Client, inspect: &Value) -> Result<Value, Box<dyn Error>> {
+    let commands = client.call("commands.list", json!({}))?;
+    let open_enabled = commands
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|command| command["id"] == "library.open")
+        .map(|command| command["enabled"].clone());
+    let library = &inspect["library"];
+    let current = &library["current"];
+    Ok(json!({
+        "mode": inspect["mode"],
+        "survey": !inspect["survey"].is_null(),
+        "source": library["source"],
+        "library_borrowed": library.is_null(),
+        "status": library["status"],
+        "idle": library["idle"],
+        "shown": library["shown"],
+        "selected": library["selected"],
+        "selection": library["selection"],
+        "current": {
+            "file": current["file"],
+            "availability": current["availability"],
+            "index_state": current["index_state"],
+        },
+        "open_enabled": open_enabled,
+    }))
 }
