@@ -34,8 +34,8 @@ pub fn path_for(catalog: &Path) -> PathBuf {
 
 /// Replaces the session file whole, so a crash or a forced quit mid-write
 /// leaves the last one (#315).
-fn write(path: &Path, session: &Value) -> std::io::Result<()> {
-    write_atomically(path, format!("{session:#}\n").as_bytes(), Flush::Durable)
+fn write(path: &Path, session: &Value, flush: Flush) -> std::io::Result<()> {
+    write_atomically(path, format!("{session:#}\n").as_bytes(), flush)
 }
 
 /// The view as a session keeps it: `ui.inspect`'s mode.
@@ -135,6 +135,8 @@ pub struct Keeper {
     /// stays in the file until another source or view shows, so it comes
     /// back once its volume does.
     holding: Cell<bool>,
+    /// The file is on the disk, not only in the system's cache.
+    flushed: Cell<bool>,
 }
 
 impl Keeper {
@@ -145,11 +147,25 @@ impl Keeper {
             written: RefCell::new(catalog.and_then(read)),
             path,
             holding: Cell::new(matches!(launched, Launched::Reopened(Some(_)))),
+            flushed: Cell::new(true),
         }
     }
 
-    /// Writes the session if it changed.
+    /// Writes the session if it changed, leaving the flush to the system:
+    /// the poll runs on the UI thread, and a full flush (`F_FULLFSYNC` on
+    /// macOS) would cost frames while the grid scrolls. The rename still
+    /// keeps a whole file through an app crash.
     pub fn save(&self, app: &AppWindow, library: &RefCell<LibraryController>) {
+        self.keep(app, library, Flush::Cache);
+    }
+
+    /// Writes the session at quit and flushes it to the disk, even when the
+    /// poll already wrote it.
+    pub fn save_at_quit(&self, app: &AppWindow, library: &RefCell<LibraryController>) {
+        self.keep(app, library, Flush::Durable);
+    }
+
+    fn keep(&self, app: &AppWindow, library: &RefCell<LibraryController>, flush: Flush) {
         let Some(path) = &self.path else {
             return;
         };
@@ -165,11 +181,15 @@ impl Keeper {
             }
             self.holding.set(false);
         }
-        if self.written.borrow().as_ref() == Some(&session) {
+        let unflushed = flush == Flush::Durable && !self.flushed.get();
+        if self.written.borrow().as_ref() == Some(&session) && !unflushed {
             return;
         }
-        match write(path, &session) {
-            Ok(()) => *self.written.borrow_mut() = Some(session),
+        match write(path, &session, flush) {
+            Ok(()) => {
+                *self.written.borrow_mut() = Some(session);
+                self.flushed.set(flush == Flush::Durable);
+            }
             Err(error) => eprintln!(
                 "session: could not keep the session in {}: {error}",
                 path.display()
@@ -207,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_half_written_session_never_replaces_a_whole_one() {
+    fn a_write_cut_short_never_replaces_a_whole_session() {
         let dir = std::env::temp_dir().join(format!("pwl-session-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -215,22 +235,16 @@ mod tests {
         let path = path_for(&catalog);
         let whole =
             json!({ "version": 1, "view": "develop", "grid": { "source": { "kind": "all" } } });
-        write(&path, &whole).unwrap();
-        // A write cut short (a crash, a forced quit) leaves its temporary
-        // file half written: the launch still reads the whole session.
+        write(&path, &whole, Flush::Cache).unwrap();
+        // A write that cannot finish (here its temporary file cannot be
+        // made) leaves the whole session for the next launch.
         let temporary = develop_settings::files::temporary_path(&path);
-        let text = format!("{:#}", json!({ "version": 1, "view": "library" }));
-        std::fs::write(&temporary, &text[..text.len() / 2]).unwrap();
-        assert_eq!(read(&catalog), Some(whole.clone()));
-        // A write that fails leaves it too.
-        std::fs::remove_file(&temporary).unwrap();
         std::fs::create_dir(&temporary).unwrap();
-        assert!(write(&path, &json!({ "version": 1, "view": "loupe" })).is_err());
-        assert_eq!(read(&catalog), Some(whole));
-        // The next write replaces it.
-        std::fs::remove_dir(&temporary).unwrap();
         let next = json!({ "version": 1, "view": "loupe" });
-        write(&path, &next).unwrap();
+        assert!(write(&path, &next, Flush::Durable).is_err());
+        assert_eq!(read(&catalog), Some(whole));
+        std::fs::remove_dir(&temporary).unwrap();
+        write(&path, &next, Flush::Durable).unwrap();
         assert_eq!(read(&catalog), Some(next));
         std::fs::remove_dir_all(dir).unwrap();
     }

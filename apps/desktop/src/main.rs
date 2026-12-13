@@ -456,7 +456,7 @@ fn run_window(
     app.run()?;
     let mut quitting = quit::Timer::start();
     drop(keeping);
-    keeper.save(&app, &library);
+    keeper.save_at_quit(&app, &library);
     drop(control);
     timer.stop();
     profile_folders.stop();

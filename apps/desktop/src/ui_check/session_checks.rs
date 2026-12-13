@@ -36,7 +36,7 @@ fn launch(catalog: &Path) -> (Harness, Rc<RefCell<LibraryController>>) {
 
 /// Quits: keeps the session as `run_window` does after the event loop.
 fn quit(ui: Harness, library: Rc<RefCell<LibraryController>>, catalog: &Path) {
-    session::Keeper::new(Some(catalog), &Launched::Nothing).save(&ui.app, &library);
+    session::Keeper::new(Some(catalog), &Launched::Nothing).save_at_quit(&ui.app, &library);
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
@@ -257,6 +257,8 @@ fn a_relaunch_falls_back_to_all_photos_when_the_folder_is_offline_or_gone() {
         // back to once the share does.
         let keeper = session::Keeper::new(Some(&catalog), &launched);
         keeper.save(&ui.app, &library);
+        assert_eq!(saved(), before);
+        keeper.save_at_quit(&ui.app, &library);
         assert_eq!(saved(), before);
         library.borrow_mut().shutdown();
     });
