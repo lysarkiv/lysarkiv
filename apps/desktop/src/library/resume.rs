@@ -383,8 +383,13 @@ impl LibraryController {
         if volume.kind == VolumeKind::System {
             return Ok(Some(volume.kind));
         }
-        let mounted = library_index::mount_table().map_or(true, |mounts| {
-            mounts.iter().any(|mount| mount.path == volume.mount_path)
+        // The mount table only (no I/O), from the Library's mount source; a
+        // volume already known not to respond counts as away (#308).
+        let mounted = self.mounts.mounts().map_or(true, |mounts| {
+            mounts.iter().any(|mount| {
+                mount.path == volume.mount_path
+                    && !library_index::volume_not_responding(&mount.key())
+            })
         });
         if mounted {
             Ok(Some(volume.kind))

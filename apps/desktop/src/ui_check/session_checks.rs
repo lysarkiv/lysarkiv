@@ -28,7 +28,11 @@ fn launch(catalog: &Path) -> (Harness, Rc<RefCell<LibraryController>>) {
         cache_dir: catalog.with_extension("cache"),
     };
     let ui = Harness::start(catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     (ui, library)
