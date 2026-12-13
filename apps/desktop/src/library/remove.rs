@@ -14,8 +14,16 @@
 //! where the Trash put them, if they are still there and nothing has taken
 //! their names, then restores those photos' rows (culling, settings,
 //! metadata, collections, keywords and snapshots); what cannot come back
-//! is reported. Moving runs on the UI thread: a rename per file, a few
-//! milliseconds a photo (logged).
+//! is reported. A few files move at once; from [`BACKGROUND_FROM`] files
+//! on, the moves (and an undo's moves back) run on a worker thread with
+//! their progress in the status line, and the catalog change and the undo
+//! step follow on the UI thread when they are done. Undo, redo and another
+//! removal wait for them.
+//!
+//! Remove from Catalog keeps each photo's file out of later scans (an
+//! exclusion of its own, until its folder is added again or the removal is
+//! undone), so the next sync does not catalogue it again. A photo Move to
+//! Trash removed needs none: its file is gone.
 //!
 //! Delete Rejected Photos… acts on every rejected photo of the source,
 //! including those the filter hides (Lightroom's Delete Rejected Photos
@@ -27,26 +35,100 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use catalog_sqlite::{Availability, Flag, PhotoId, RemovalSummary, RemovedPhotos};
-use library_index::{NoTrash, PhotoFiles, Trash, Trashed, photo_files, put_back, trash_photos};
+use library_index::{
+    NoTrash, PhotoFiles, Trash, Trashed, TrashedPhoto, photo_files, put_back, trash_photos,
+};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use super::relink::RemoveScope;
 use super::system_trash::SystemTrash;
+use super::thumbnails::Notify;
 use super::{LibraryController, LibraryStep, count_label, group_digits};
 use crate::RemovePhotosState;
 
 /// File names the dialog lists before "and N more".
 const NAMES_SHOWN: usize = 3;
 
-/// The Trash and the open dialog.
+/// From this many files, moving to the Trash (or back) runs on a worker
+/// thread. A move takes a few milliseconds, more on a network share.
+pub const BACKGROUND_FROM: usize = 24;
+
+/// The Trash, the open dialog and the files moving.
 pub(super) struct Removing {
     trash: Arc<dyn Trash>,
     dialog: Option<RemoveDialog>,
+    background_from: usize,
+    job: Option<TrashJob>,
+}
+
+/// Files moving on the worker thread.
+struct TrashJob {
+    work: Work,
+    /// The files to move, and how many have.
+    files: usize,
+    done: Arc<AtomicUsize>,
+    shown: usize,
+    receiver: mpsc::Receiver<Moved>,
+    started: Instant,
+}
+
+enum Work {
+    /// Move to Trash, or its redo.
+    Trash(TrashWork),
+    /// An undo moving the files back.
+    PutBack(TrashStep),
+}
+
+/// Photos to move to the Trash, and those that cannot go.
+struct TrashWork {
+    targets: Vec<Target>,
+    unmoved: Vec<(PhotoId, Unmoved)>,
+    /// How many photos were asked for.
+    asked: usize,
+    /// The step a redo moves again.
+    redo: Option<TrashStep>,
+}
+
+/// What the worker thread did.
+enum Moved {
+    Trashed(Vec<io::Result<TrashedPhoto>>),
+    PutBack(PutBack),
+}
+
+/// The photos whose originals came back, and the files that could not.
+type PutBack = (Vec<Target>, Vec<(PathBuf, io::Error)>);
+
+/// What an undo (or redo) of Move to Trash did.
+pub(super) enum TrashUndo {
+    /// Done, with a note on what could not come back (or move).
+    Done(Option<String>),
+    /// Moving on the worker thread; the status line says so. The step
+    /// is undone (or redone) when the files have moved.
+    Started,
+}
+
+/// A Trash that counts the files it is given and wakes the UI thread.
+struct Counted<'a> {
+    trash: &'a dyn Trash,
+    done: &'a AtomicUsize,
+    notify: Option<&'a Notify>,
+}
+
+impl Trash for Counted<'_> {
+    fn trash(&self, path: &Path) -> io::Result<PathBuf> {
+        let moved = self.trash.trash(path);
+        self.done.fetch_add(1, Ordering::Relaxed);
+        if let Some(notify) = self.notify {
+            notify();
+        }
+        moved
+    }
 }
 
 impl Default for Removing {
@@ -61,6 +143,8 @@ impl Default for Removing {
         Self {
             trash,
             dialog: None,
+            background_from: BACKGROUND_FROM,
+            job: None,
         }
     }
 }
@@ -186,6 +270,28 @@ impl LibraryController {
         self.removing.trash = trash;
     }
 
+    /// Moves `files` or more on the worker thread ([`BACKGROUND_FROM`]):
+    /// ui_check's way to the worker with a few.
+    #[cfg(test)]
+    pub fn set_trash_background_from(&mut self, files: usize) {
+        self.removing.background_from = files.max(1);
+    }
+
+    /// Whether files are moving to or from the Trash.
+    pub fn trash_busy(&self) -> bool {
+        self.removing.job.is_some()
+    }
+
+    /// An error while files are moving: undo, redo and removals wait.
+    pub(super) fn trash_idle(&self) -> Result<(), String> {
+        match &self.removing.job {
+            None => Ok(()),
+            Some(_) => {
+                Err("files are still moving to or from the Trash; try again when done".to_owned())
+            }
+        }
+    }
+
     /// The source's rejected photos, shown or filtered out, and how many
     /// the filter hides.
     fn rejected(&self) -> (Vec<PhotoId>, usize) {
@@ -237,6 +343,7 @@ impl LibraryController {
     /// Opens the dialog for `which`.
     pub fn open_photo_removal(&mut self, which: &PhotosToRemove) -> Result<(), String> {
         self.commit_pending()?;
+        self.trash_idle()?;
         let (photos, hidden) = self.photos_to_remove(which)?;
         let summary = self.removal_summary(&photos)?;
         let rejected = matches!(which, PhotosToRemove::Rejected);
@@ -434,6 +541,7 @@ impl LibraryController {
 
     fn move_to_trash(&mut self, photos: &[PhotoId]) -> Result<String, String> {
         self.commit_pending()?;
+        self.trash_idle()?;
         let mut targets = Vec::new();
         let mut unmoved = Vec::new();
         for id in photos {
@@ -448,14 +556,189 @@ impl LibraryController {
                 Availability::Missing => unmoved.push((id.clone(), Unmoved::NotFound)),
             }
         }
-        let started = Instant::now();
-        let mut run = self.trash_and_remove(&targets)?;
+        Ok(self.start_trash(TrashWork {
+            targets,
+            unmoved,
+            asked: photos.len(),
+            redo: None,
+        }))
+    }
+
+    /// Moves `work`'s photos to the Trash: at once when they are few,
+    /// otherwise on the worker thread. The status line's text.
+    fn start_trash(&mut self, work: TrashWork) -> String {
+        let paths: Vec<PathBuf> = work
+            .targets
+            .iter()
+            .map(|target| target.path.clone())
+            .collect();
+        let files: usize = photo_files(&paths)
+            .iter()
+            .map(|files| 1 + files.companions.len())
+            .sum();
+        let photos: Vec<(PathBuf, Option<u64>)> = work
+            .targets
+            .iter()
+            .map(|target| (target.path.clone(), target.byte_size))
+            .collect();
+        let trash = Arc::clone(&self.removing.trash);
+        if files < self.removing.background_from {
+            let started = Instant::now();
+            let results = trash_photos(trash.as_ref(), &photos);
+            return self.trashed(work, results, started);
+        }
+        let status = moving_status(work.targets.len(), 0, files);
+        let notify = Arc::clone(&self.notify);
+        self.spawn_job(Work::Trash(work), files, status, move |done| {
+            let counted = Counted {
+                trash: trash.as_ref(),
+                done,
+                notify: Some(&notify),
+            };
+            let results = trash_photos(&counted, &photos);
+            notify();
+            Moved::Trashed(results)
+        })
+    }
+
+    /// Runs `moves` on the worker thread; its result comes back through
+    /// [`Self::drain_trash`].
+    fn spawn_job(
+        &mut self,
+        work: Work,
+        files: usize,
+        status: String,
+        moves: impl FnOnce(&AtomicUsize) -> Moved + Send + 'static,
+    ) -> String {
+        let (sender, receiver) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&done);
+        let notify = Arc::clone(&self.notify);
+        let spawned = std::thread::Builder::new()
+            .name("library-trash".to_owned())
+            .spawn(move || {
+                let _ = sender.send(moves(&counter));
+                notify();
+            });
+        if let Err(error) = spawned {
+            return format!("could not start moving the files: {error}");
+        }
+        self.removing.job = Some(TrashJob {
+            work,
+            files,
+            done,
+            shown: 0,
+            receiver,
+            started: Instant::now(),
+        });
+        self.notice = Some(status.clone());
+        self.update_ui();
+        status
+    }
+
+    /// Applies what the worker thread did: progress in the status line
+    /// while it moves, then the catalog change and the undo step.
+    pub(super) fn drain_trash(&mut self) -> bool {
+        let Some(job) = self.removing.job.as_mut() else {
+            return false;
+        };
+        let moved = match job.receiver.try_recv() {
+            Ok(moved) => moved,
+            Err(mpsc::TryRecvError::Empty) => {
+                let done = job.done.load(Ordering::Relaxed);
+                if done == job.shown {
+                    return false;
+                }
+                job.shown = done;
+                self.notice = Some(match &job.work {
+                    Work::Trash(work) => moving_status(work.targets.len(), done, job.files),
+                    Work::PutBack(step) => putting_back_status(step, done, job.files),
+                });
+                return true;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.removing.job = None;
+                self.notice = Some("moving the files stopped unexpectedly".to_owned());
+                return true;
+            }
+        };
+        let job = self.removing.job.take().expect("a job");
+        let status = match (job.work, moved) {
+            (Work::Trash(work), Moved::Trashed(results)) => {
+                let redo = work.redo.clone();
+                let status = self.trashed(work, results, job.started);
+                match redo {
+                    Some(step) => {
+                        let current = matches!(
+                            self.history.redo_step(),
+                            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
+                        );
+                        if current {
+                            self.history.redone();
+                        }
+                        self.previews_changed();
+                        format!(
+                            "Redid {}",
+                            noted(step.label, (!status.is_empty()).then_some(status))
+                        )
+                    }
+                    None => status,
+                }
+            }
+            (Work::PutBack(step), Moved::PutBack(put_back)) => {
+                eprintln!(
+                    "library: put back {} photos from the Trash in {} ms",
+                    put_back.0.len(),
+                    job.started.elapsed().as_millis()
+                );
+                let undone = self.put_back_done(&step, put_back);
+                match undone {
+                    Ok(note) => {
+                        let current = matches!(
+                            self.history.undo_step(),
+                            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
+                        );
+                        if current {
+                            self.history.undone();
+                        }
+                        self.previews_changed();
+                        format!("Undid {}", noted(step.label.clone(), note))
+                    }
+                    Err(error) => error,
+                }
+            }
+            _ => unreachable!("each job sends its own result"),
+        };
+        self.notice = Some(status);
+        self.update_ui();
+        true
+    }
+
+    /// The catalog half of a Move to Trash (or its redo) once `results`
+    /// are in: removes the photos whose originals moved and records (or
+    /// re-arms) the undo step. The status line's text.
+    fn trashed(
+        &mut self,
+        work: TrashWork,
+        results: Vec<io::Result<TrashedPhoto>>,
+        started: Instant,
+    ) -> String {
+        let TrashWork {
+            targets,
+            mut unmoved,
+            asked,
+            redo,
+        } = work;
         eprintln!(
             "library: moved {} of {} photos to the Trash in {} ms",
-            run.moved.len(),
-            photos.len(),
+            results.iter().filter(|result| result.is_ok()).count(),
+            asked,
             started.elapsed().as_millis()
         );
+        let mut run = match self.remove_trashed(&targets, results) {
+            Ok(run) => run,
+            Err(error) => return error,
+        };
         unmoved.append(&mut run.unmoved);
         let moved = run.moved.len();
         let files: usize = run.moved.iter().map(|photo| photo.files.len()).sum();
@@ -465,16 +748,43 @@ impl LibraryController {
             if self.selected.as_ref().is_some_and(|id| gone.contains(id)) {
                 self.selected = None;
             }
-            let label = format!("Move to Trash ({})", title_count(moved));
-            self.record_step(LibraryStep::Trash(TrashStep {
-                label,
-                state: Rc::new(RefCell::new(TrashState {
-                    moved: run.moved,
-                    removed: Some(removed),
-                    back: Vec::new(),
-                })),
-            }));
+            match &redo {
+                Some(step) => {
+                    let mut state = step.state.borrow_mut();
+                    state.back.clear();
+                    state.removed = Some(removed);
+                    state.moved = std::mem::take(&mut run.moved);
+                }
+                None => {
+                    let label = format!("Move to Trash ({})", title_count(moved));
+                    self.record_step(LibraryStep::Trash(TrashStep {
+                        label,
+                        state: Rc::new(RefCell::new(TrashState {
+                            moved: std::mem::take(&mut run.moved),
+                            removed: Some(removed),
+                            back: Vec::new(),
+                        })),
+                    }));
+                }
+            }
             self.after_removal();
+        } else if let Some(step) = &redo {
+            step.state.borrow_mut().back.clear();
+        }
+        if redo.is_some() {
+            let mut note = Vec::new();
+            if !unmoved.is_empty() {
+                note.push(format!(
+                    "{} could not be moved ({})",
+                    count_label(unmoved.len(), "photo"),
+                    reasons(&unmoved)
+                ));
+            }
+            if !run.left.is_empty() {
+                note.push(left_note(&run.left).trim_start_matches("; ").to_owned());
+            }
+            self.update_ui();
+            return note.join("; ");
         }
         let mut status = match moved {
             0 => "Moved no photo to the Trash".to_owned(),
@@ -500,20 +810,19 @@ impl LibraryController {
             self.offer_catalog_removal(&unmoved);
         }
         self.update_ui();
-        Ok(status)
+        status
     }
 
-    /// Moves `targets` to the Trash and removes from the catalog those
-    /// whose originals moved. If the catalog cannot remove them, their
-    /// files are put back.
-    fn trash_and_remove(&mut self, targets: &[Target]) -> Result<TrashRun, String> {
-        let trash = Arc::clone(&self.removing.trash);
-        let photos: Vec<(PathBuf, Option<u64>)> = targets
-            .iter()
-            .map(|target| (target.path.clone(), target.byte_size))
-            .collect();
+    /// Removes from the catalog the photos of `targets` whose originals
+    /// moved (`results`). If the catalog cannot remove them, their files
+    /// are put back.
+    fn remove_trashed(
+        &mut self,
+        targets: &[Target],
+        results: Vec<io::Result<TrashedPhoto>>,
+    ) -> Result<TrashRun, String> {
         let mut run = TrashRun::default();
-        for (target, result) in targets.iter().zip(trash_photos(trash.as_ref(), &photos)) {
+        for (target, result) in targets.iter().zip(results) {
             match result {
                 Ok(photo) => {
                     run.left.extend(photo.left);
@@ -554,7 +863,7 @@ impl LibraryController {
                 Ok(run)
             }
             Err(error) => {
-                let (_, problems) = put_all_back(&run.moved);
+                let (_, problems) = put_all_back(&run.moved, &|| {});
                 Err(if problems.is_empty() {
                     format!("{error}; their files were put back")
                 } else {
@@ -564,12 +873,40 @@ impl LibraryController {
         }
     }
 
-    /// Moves a Move to Trash's files back and restores the rows of the
-    /// photos whose originals came back. A note on what could not.
-    pub(super) fn undo_trash(&mut self, step: &TrashStep) -> Result<Option<String>, String> {
+    /// Moves a Move to Trash's files back (on the worker thread when there
+    /// are many) and restores the rows of the photos whose originals came
+    /// back.
+    pub(super) fn undo_trash(&mut self, step: &TrashStep) -> Result<TrashUndo, String> {
+        self.trash_idle()?;
+        let moved = step.state.borrow().moved.clone();
+        let files: usize = moved.iter().map(|photo| photo.files.len()).sum();
+        if files < self.removing.background_from {
+            let put_back = put_all_back(&moved, &|| {});
+            return self.put_back_done(step, put_back).map(TrashUndo::Done);
+        }
+        let status = putting_back_status(step, 0, files);
+        let notify = Arc::clone(&self.notify);
+        self.spawn_job(Work::PutBack(step.clone()), files, status, move |done| {
+            let progress = || {
+                done.fetch_add(1, Ordering::Relaxed);
+                notify();
+            };
+            Moved::PutBack(put_all_back(&moved, &progress))
+        });
+        Ok(TrashUndo::Started)
+    }
+
+    /// Restores the rows of the photos whose originals came back. If that
+    /// fails the step stays to be undone again: the files already back
+    /// count as put back then. A note on what could not come back.
+    fn put_back_done(
+        &mut self,
+        step: &TrashStep,
+        (back, problems): PutBack,
+    ) -> Result<Option<String>, String> {
         let mut state = step.state.borrow_mut();
-        let (back, problems) = put_all_back(&state.moved);
         let ids: Vec<PhotoId> = back.iter().map(|target| target.id.clone()).collect();
+        let mut conflicts = Vec::new();
         if let Some(removed) = &state.removed
             && !ids.is_empty()
         {
@@ -577,11 +914,12 @@ impl LibraryController {
                 .catalog
                 .as_mut()
                 .map_err(|error| format!("the Library is unavailable: {error}"))?;
-            catalog
+            conflicts = catalog
                 .restore_removed(&removed.only(&ids))
                 .map_err(|error| {
                     format!("the files were put back, but their photos could not be: {error}")
-                })?;
+                })?
+                .conflicts;
         }
         let lost = state.moved.len() - back.len();
         state.back = back;
@@ -599,31 +937,27 @@ impl LibraryController {
         if !problems.is_empty() {
             note.push(problem_note(&problems));
         }
+        note.extend(conflict_note(&conflicts));
         Ok((!note.is_empty()).then(|| note.join("; ")))
     }
 
-    /// Moves the photos an undo brought back to the Trash again.
-    pub(super) fn redo_trash(&mut self, step: &TrashStep) -> Result<Option<String>, String> {
+    /// Moves the photos an undo brought back to the Trash again: at once
+    /// (with a note on what could not move), or on the worker thread.
+    pub(super) fn redo_trash(&mut self, step: &TrashStep) -> Result<TrashUndo, String> {
+        self.trash_idle()?;
         let targets = step.state.borrow().back.clone();
-        let mut run = self.trash_and_remove(&targets)?;
-        let mut state = step.state.borrow_mut();
-        state.back.clear();
-        state.removed = run.removed.take();
-        state.moved = std::mem::take(&mut run.moved);
-        drop(state);
-        self.after_removal();
-        let mut note = Vec::new();
-        if !run.unmoved.is_empty() {
-            note.push(format!(
-                "{} could not be moved ({})",
-                count_label(run.unmoved.len(), "photo"),
-                reasons(&run.unmoved)
-            ));
-        }
-        if !run.left.is_empty() {
-            note.push(left_note(&run.left).trim_start_matches("; ").to_owned());
-        }
-        Ok((!note.is_empty()).then(|| note.join("; ")))
+        let asked = targets.len();
+        let status = self.start_trash(TrashWork {
+            targets,
+            unmoved: Vec::new(),
+            asked,
+            redo: Some(step.clone()),
+        });
+        Ok(if self.removing.job.is_some() {
+            TrashUndo::Started
+        } else {
+            TrashUndo::Done((!status.is_empty()).then_some(status))
+        })
     }
 
     /// The dialog, and the menu's counts.
@@ -673,15 +1007,18 @@ impl LibraryController {
     }
 }
 
-/// Moves every file of `moved` back, each photo's original first. The
-/// photos whose originals came back, and the files that could not.
-fn put_all_back(moved: &[MovedPhoto]) -> (Vec<Target>, Vec<(PathBuf, io::Error)>) {
+/// Moves every file of `moved` back, each photo's original first, calling
+/// `progress` after each. The photos whose originals came back, and the
+/// files that could not.
+fn put_all_back(moved: &[MovedPhoto], progress: &dyn Fn()) -> PutBack {
     let mut back = Vec::new();
     let mut problems = Vec::new();
     for photo in moved {
         let mut original_back = false;
         for (index, file) in photo.files.iter().enumerate() {
-            match put_back(file) {
+            let result = put_back(file);
+            progress();
+            match result {
                 Ok(()) => original_back |= index == 0,
                 Err(error) => {
                     eprintln!(
@@ -718,6 +1055,50 @@ fn problem_note(problems: &[(PathBuf, io::Error)]) -> String {
             String::new()
         }
     )
+}
+
+/// "Moving 120 photos to the Trash… 40 of 360 files".
+fn moving_status(photos: usize, done: usize, files: usize) -> String {
+    format!(
+        "Moving {} to the Trash… {} of {} files",
+        count_label(photos, "photo"),
+        group_digits(done),
+        group_digits(files)
+    )
+}
+
+/// "Putting 120 photos back from the Trash… 40 of 360 files".
+fn putting_back_status(step: &TrashStep, done: usize, files: usize) -> String {
+    format!(
+        "Putting {} back from the Trash… {} of {} files",
+        count_label(step.state.borrow().moved.len(), "photo"),
+        group_digits(done),
+        group_digits(files)
+    )
+}
+
+/// "2 photos could not come back: another photo is catalogued at A.RAF,
+/// B.RAF", for an undo whose photos' places a scan or an import took.
+pub(super) fn conflict_note(conflicts: &[String]) -> Option<String> {
+    if conflicts.is_empty() {
+        return None;
+    }
+    let listed: Vec<&str> = conflicts
+        .iter()
+        .take(NAMES_SHOWN)
+        .map(String::as_str)
+        .collect();
+    let more = conflicts.len() - listed.len();
+    Some(format!(
+        "{} could not come back: another photo is catalogued at {}{}",
+        count_label(conflicts.len(), "photo"),
+        listed.join(", "),
+        if more > 0 {
+            format!(" and {} more", group_digits(more))
+        } else {
+            String::new()
+        }
+    ))
 }
 
 /// "; 1 file that goes with them stayed: A.xmp (…)".

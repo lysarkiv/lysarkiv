@@ -791,6 +791,7 @@ impl LibraryController {
         changed |= self.drain_relink();
         changed |= self.drain_import();
         changed |= self.drain_smart();
+        changed |= self.drain_trash();
         // Once per drain, not per event: a scan sends many small batches.
         if indexed {
             self.refilter();
@@ -1761,6 +1762,7 @@ impl LibraryController {
     /// change. `Ok(None)` when there is nothing to undo.
     pub fn undo(&mut self) -> Result<Option<Undone>, String> {
         self.commit_pending()?;
+        self.trash_idle()?;
         let Some(step) = self.history.undo_step().cloned() else {
             return Ok(None);
         };
@@ -1798,13 +1800,17 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Remove(step) => {
-                self.undo_remove(step)?;
+                note = self.undo_remove(step)?;
                 Vec::new()
             }
-            LibraryStep::Trash(step) => {
-                note = self.undo_trash(step)?;
-                Vec::new()
-            }
+            LibraryStep::Trash(step) => match self.undo_trash(step)? {
+                remove::TrashUndo::Done(done) => {
+                    note = done;
+                    Vec::new()
+                }
+                // Undone when the files are back (`drain_trash`).
+                remove::TrashUndo::Started => return Ok(None),
+            },
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::remove_written(&step.written));
                 Vec::new()
@@ -1825,6 +1831,7 @@ impl LibraryController {
 
     pub fn redo(&mut self) -> Result<Option<Undone>, String> {
         self.commit_pending()?;
+        self.trash_idle()?;
         let Some(step) = self.history.redo_step().cloned() else {
             return Ok(None);
         };
@@ -1865,10 +1872,13 @@ impl LibraryController {
                 self.redo_remove(step)?;
                 Vec::new()
             }
-            LibraryStep::Trash(step) => {
-                note = self.redo_trash(step)?;
-                Vec::new()
-            }
+            LibraryStep::Trash(step) => match self.redo_trash(step)? {
+                remove::TrashUndo::Done(done) => {
+                    note = done;
+                    Vec::new()
+                }
+                remove::TrashUndo::Started => return Ok(None),
+            },
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::restore_written(&step.written)?);
                 Vec::new()
@@ -2546,6 +2556,7 @@ impl LibraryController {
             && self.survey.is_idle()
             && !self.reference.loading()
             && self.smart.is_idle()
+            && !self.trash_busy()
     }
 
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {

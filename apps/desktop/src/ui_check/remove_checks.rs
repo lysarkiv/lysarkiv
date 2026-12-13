@@ -5,13 +5,18 @@
 //! redone; Esc cancels; Move to Trash takes a RAW+JPEG pair's JPEG and the
 //! XMP sidecars along and its undo moves them back; a photo whose volume
 //! has no Trash is not moved and Remove from Catalog is offered for it; and
-//! an undo after the Trash was emptied says what could not come back. The
-//! file handling itself is checked in `library-index` (`trash.rs`).
+//! an undo after the Trash was emptied says what could not come back.
+//! Photos removed from the catalog stay out when their folder is
+//! synchronised; a file put back by hand (as Finder's Put Back does) still
+//! lets the undo restore its photo; and with many files the moves run on
+//! the worker thread, with progress in the status line. The file handling
+//! itself is checked in `library-index` (`trash.rs`).
 
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use catalog_sqlite::{Flag, Library, PhotoId};
 use library_index::FolderTrash;
@@ -51,6 +56,24 @@ fn id_of(library: &RefCell<LibraryController>, name: &str) -> PhotoId {
 fn select(library: &RefCell<LibraryController>, wanted: &[&str]) {
     let ids: Vec<PhotoId> = wanted.iter().map(|name| id_of(library, name)).collect();
     library.borrow_mut().select_ids(&ids, &ids[0]);
+}
+
+fn wait_until(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    what: &str,
+    done: impl Fn(&LibraryController) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        if done(&library.borrow()) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn files_in(folder: &Path) -> Vec<String> {
@@ -185,6 +208,17 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     );
     let catalog = Library::open(&catalog_path).expect("catalog");
     assert!(catalog.photo(&ids[0]).expect("read").is_none());
+    // Synchronising the folder does not bring them back: their files are
+    // kept out of scans until the removal is undone.
+    run("library.folder.sync", json!({ "folder": shoot })).expect("sync");
+    assert!(status().contains("Synchronising"), "{}", status());
+    wait_until(&mut ui, &library, "the sync", |library| {
+        library.is_idle()
+            && library.inspect_folders()["scans"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert_eq!(names(&library), ["d.pef"]);
 
     // One undo puts all three back, culling and all; redo removes them.
     run("library.undo", json!({})).expect("undo");
@@ -330,6 +364,72 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     );
     assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
     assert!(shoot.join("a.JPG").exists() && shoot.join("a.xmp").exists());
+
+    // Put back by hand (as Finder's Put Back does): undo finds the file
+    // already back and restores the photo.
+    run(
+        "library.photos.remove",
+        json!({ "mode": "trash", "ids": [ids[2].as_str()] }),
+    )
+    .expect("trash c");
+    ui.render();
+    assert_eq!(names(&library), ["b.pef", "d.pef"]);
+    std::fs::rename(trash_dir.join("c.pef"), shoot.join("c.pef")).expect("put back by hand");
+    run("library.undo", json!({})).expect("undo after Put Back");
+    ui.render();
+    assert_eq!(
+        status(),
+        "Undid Move to Trash (1 Photo)",
+        "nothing is reported missing"
+    );
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+
+    // Many files move on the worker thread, with progress in the status
+    // line; undo and redo wait for them, and the undo's moves back run
+    // there too.
+    library.borrow_mut().set_trash_background_from(1);
+    run(
+        "library.photos.remove",
+        json!({ "mode": "trash", "ids": [ids[1].as_str()] }),
+    )
+    .expect("trash b on the worker thread");
+    assert!(
+        status().starts_with("Moving 1 photo to the Trash…"),
+        "{}",
+        status()
+    );
+    wait_until(&mut ui, &library, "the move", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(
+        status(),
+        "Moved 1 photo to the Trash (with 1 file that went with them)"
+    );
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    assert!(!shoot.join("b.pef").exists() && !shoot.join("b.pef.xmp").exists());
+    run("library.undo", json!({})).expect("undo on the worker thread");
+    assert!(
+        status().starts_with("Putting 1 photo back from the Trash…"),
+        "{}",
+        status()
+    );
+    wait_until(&mut ui, &library, "the move back", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(status(), "Undid Move to Trash (1 Photo)");
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    assert!(shoot.join("b.pef").exists() && shoot.join("b.pef.xmp").exists());
+    run("library.redo", json!({})).expect("redo on the worker thread");
+    wait_until(&mut ui, &library, "the redo", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(status(), "Redid Move to Trash (1 Photo)");
+    assert_eq!(names(&library), ["c.pef", "d.pef"]);
+    run("library.undo", json!({})).expect("undo once more");
+    wait_until(&mut ui, &library, "the last move back", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
 
     // The fixture is untouched.
     assert!(fixture.exists());

@@ -5071,7 +5071,15 @@ being touched. Nothing on disk is changed.
   `remove_photos` deletes the photos and the catalogued roots at or below
   a removed folder or volume, and returns everything it deleted.
   `restore_removed` puts it back. The snapshot lives in the
-  `LibraryStep::Remove` undo step for the session.
+  `LibraryStep::Remove` undo step for the session. The app removes with
+  `remove_photos_keeping_files_out` (#316): each removed photo outside a
+  removed root gets a file-level `import_excluded` row (`subtree = 0`,
+  `excluded = 1`), so the next sync does not catalogue the file again;
+  the rows it replaced are in `RemovedPhotos` and undo puts them back.
+  Adding the folder again (`include_left_out`) lets the files in.
+  `restore_removed` returns `Restored`, with the file names of photos
+  that could not come back because another photo is catalogued at their
+  place; undo's status line names them.
 - **Delete Rejected Photos… and Move to Trash (#316).** The one place the
   app changes originals, and only by moving them to the Trash:
   - `library_index::Trash` is the seam: `SystemTrash` (macOS
@@ -5082,17 +5090,28 @@ being touched. Nothing on disk is changed.
     `cfg(test)`. Nothing ever deletes a file.
   - `photo_files` gives a photo's companions: its XMP sidecars and, for a
     RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
-    `trash_photo` checks the original is still a regular file of the
-    catalogued size, moves it first, then the companions.
+    `trash_photos` checks each original is still a regular file of the
+    catalogued size and moves the originals first, then the companions
+    (worked out again once the originals have moved, so a shared one
+    stays with a photo that stays).
   - Only the photos whose originals moved leave the catalog, through
     `remove_photos`; offline, missing or Trash-less photos stay and the
     dialog then offers Remove from Catalog for them. If the catalog step
     fails, the files are put back.
-  - `LibraryStep::Trash` holds the trashed URLs and the removal snapshot.
-    Undo moves each original back (if it is still in the Trash and its
-    name is free) and restores just those photos with
-    `RemovedPhotos::only`; what could not come back is in the status line.
-    Redo moves them to the Trash again.
+  - `LibraryStep::Trash` holds the trashed URLs (with each file's size,
+    mtime, device and inode) and the removal snapshot. Undo moves each
+    original back (if the same file is still in the Trash and its name is
+    free; the same file already back, after Finder's Put Back or an undo
+    whose catalog half failed, counts as back) and restores just those
+    photos with `RemovedPhotos::only`; what could not come back is in the
+    status line. Redo moves them to the Trash again. Move to Trash
+    removes with `remove_photos` (no exclusion: the files are gone).
+  - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
+    run on a `library-trash` thread; `drain_trash` shows "k of N files"
+    in the status line and, when they are done, applies the catalog
+    change and records (or undoes, or redoes) the step on the UI thread.
+    `SystemTrash` wraps each call in an autorelease pool. Undo, redo and
+    removals refuse while files move, and `is_idle` waits for them.
   - Delete Rejected acts on every rejected photo of the source, before the
     filter, as Lightroom does; the dialog says how many the filter hides.
   - `library.photos.remove` (`mode`, `rejected`, `ids`, `answer`) runs it;

@@ -932,6 +932,7 @@ impl LibraryController {
     /// file is touched), as one undoable step.
     pub fn remove_from_catalog(&mut self, plan: RemovalPlan) -> Result<String, String> {
         self.commit_pending()?;
+        self.trash_idle()?;
         if plan.photos.is_empty() && plan.roots.is_empty() {
             return Err("nothing to remove".to_owned());
         }
@@ -941,7 +942,7 @@ impl LibraryController {
             .map_err(|error| format!("the Library is unavailable: {error}"))?;
         let started = Instant::now();
         let removed = catalog
-            .remove_photos(&plan.photos, &plan.roots)
+            .remove_photos_keeping_files_out(&plan.photos, &plan.roots)
             .map_err(|error| format!("could not remove the photos: {error}"))?;
         eprintln!(
             "library: removed {} photos and {} catalogued folders in {} ms",
@@ -985,16 +986,17 @@ impl LibraryController {
         self.catalog_changed();
     }
 
-    pub(super) fn undo_remove(&mut self, step: &RemoveStep) -> Result<(), String> {
+    /// Puts removed photos back; a note on those that could not come back.
+    pub(super) fn undo_remove(&mut self, step: &RemoveStep) -> Result<Option<String>, String> {
         let catalog = self
             .catalog
             .as_mut()
             .map_err(|error| format!("the Library is unavailable: {error}"))?;
-        catalog
+        let restored = catalog
             .restore_removed(&step.state.borrow().removed)
             .map_err(|error| format!("could not put the photos back: {error}"))?;
         self.catalog_changed();
-        Ok(())
+        Ok(super::remove::conflict_note(&restored.conflicts))
     }
 
     pub(super) fn redo_remove(&mut self, step: &RemoveStep) -> Result<(), String> {
@@ -1004,7 +1006,7 @@ impl LibraryController {
             .map_err(|error| format!("the Library is unavailable: {error}"))?;
         let mut state = step.state.borrow_mut();
         let removed = catalog
-            .remove_photos(&state.photos, &state.roots)
+            .remove_photos_keeping_files_out(&state.photos, &state.roots)
             .map_err(|error| format!("could not remove the photos: {error}"))?;
         state.removed = removed;
         drop(state);

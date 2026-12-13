@@ -293,9 +293,11 @@ every missing photo.
 catalog, and with them their culling, edits, keywords and collection
 memberships. The files stay on disk. The confirmation says what would be
 lost. A folder's or volume's right-click menu removes it with everything
-below it; Missing Photos' menu has **Remove All from Catalog…**. Relinking
-and removing are each one undo step; **Edit ▸ Undo** restores a removal
-while the app is open.
+below it; Missing Photos' menu has **Remove All from Catalog…**. A removed
+photo whose file is still there stays out of the catalog when its folder is
+synchronised; importing it again with **File ▸ Import Photos…** brings it
+back as a new photo. Relinking and removing are each one undo
+step; **Edit ▸ Undo** restores a removal while the app is open.
 
 **Selecting**
 
@@ -669,7 +671,8 @@ offers:
 
 - **Remove from Catalog** (the default, **Return**): the photos leave the
   catalog with their culling, edits, keywords, collection memberships and
-  snapshots. The files stay on disk.
+  snapshots. The files stay on disk, and synchronising the folder does not
+  bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
   sidecars and, for a RAW+JPEG pair, the JPEG, and the photo leaves the
   catalog. Nothing is ever deleted: empty the Trash yourself when you are
@@ -686,9 +689,12 @@ them from the catalog instead (**Keep** leaves them).
 Either choice is one undo step (**Cmd-Z** in the Library, or **Photo ▸ Undo
 Library Step**): it puts the photos back in the catalog with everything
 they had and, after Move to Trash, moves their files back from the Trash.
-A photo whose original is no longer in the Trash (or whose folder is gone,
-or whose name is taken) stays out of the catalog, and the undo's status line
-says so; a sidecar or JPEG that cannot come back is reported the same way. This is the one place the
+A file you already put back with Finder's **Put Back** counts as back. With
+many files, moving them (and an undo's moving back) runs in the background,
+with progress in the status line; undo waits until it is done. A photo
+whose original is no longer in the Trash (or whose folder is gone, or whose
+name is taken) stays out of the catalog, and the undo's status line says
+so; a sidecar or JPEG that cannot come back is reported the same way. This is the one place the
 app changes your files; originals are otherwise only read.
 
 ## Loupe

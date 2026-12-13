@@ -233,6 +233,30 @@ pub struct RemovedPhotos {
     /// Catalogued folders removed with them.
     pub roots: usize,
     snapshot: Snapshot,
+    /// The files kept out of later scans, for undo to let in again.
+    left_out: Vec<LeftOut>,
+}
+
+/// A removed photo's file, excluded so a scan does not catalogue it again
+/// (#316), with the exclusion row it replaced.
+#[derive(Clone, Debug, PartialEq)]
+struct LeftOut {
+    photo: PhotoId,
+    volume: i64,
+    relative: String,
+    /// `(subtree, excluded, recorded_unix_ms)`.
+    before: Option<(bool, bool, i64)>,
+}
+
+/// What [`Library::restore_removed`] put back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// Photos back in the catalog.
+    pub photos: usize,
+    /// The file names of photos that could not come back: another photo
+    /// is catalogued at the same place (a scan or an import found the file
+    /// again since).
+    pub conflicts: Vec<String>,
 }
 
 impl RemovedPhotos {
@@ -253,6 +277,12 @@ impl RemovedPhotos {
             count: snapshot.row_count("photos"),
             roots: 0,
             snapshot,
+            left_out: self
+                .left_out
+                .iter()
+                .filter(|left| keep.contains(&left.photo))
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -400,9 +430,11 @@ fn snapshot_photos(connection: &Connection, ids: &[PhotoId]) -> Result<Snapshot,
 
 /// Writes `snapshot` back, table by table. A row that no longer fits (its
 /// collection was deleted since, say) is left out; a photo whose scan is
-/// gone keeps no scan. Returns how many photo rows came back.
-fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<usize, CatalogError> {
-    let mut photos = 0;
+/// gone keeps no scan. A photo that cannot come back (another is
+/// catalogued at its place) is reported by file name, and the rows keyed
+/// by it stay out with it.
+fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, CatalogError> {
+    let mut restored = Restored::default();
     for rows in &snapshot.tables {
         let columns = rows
             .columns
@@ -419,6 +451,7 @@ fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<usize, Catalo
             rows.table
         ))?;
         let seen_scan = rows.columns.iter().position(|column| column == "seen_scan");
+        let file_name = rows.columns.iter().position(|column| column == "file_name");
         for row in &rows.rows {
             let mut inserted = statement.execute(params_from_iter(row.iter())).is_ok();
             if !inserted
@@ -429,12 +462,22 @@ fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<usize, Catalo
                 row[position] = Value::Null;
                 inserted = statement.execute(params_from_iter(row.iter())).is_ok();
             }
-            if inserted && rows.table == "photos" {
-                photos += 1;
+            if rows.table != "photos" {
+                continue;
+            }
+            if inserted {
+                restored.photos += 1;
+            } else {
+                restored
+                    .conflicts
+                    .push(match file_name.map(|position| &row[position]) {
+                        Some(Value::Text(name)) => name.clone(),
+                        _ => "a photo".to_owned(),
+                    });
             }
         }
     }
-    Ok(photos)
+    Ok(restored)
 }
 
 /// The lowest folder holding every one of `relatives`.
@@ -1232,11 +1275,34 @@ impl Library {
     /// Removes `ids` (and the catalogued folders `roots`) from the catalog,
     /// never touching a file, in one transaction. Everything keyed by them
     /// goes with them and is kept in the result, for
-    /// [`Self::restore_removed`].
+    /// [`Self::restore_removed`]. A later scan catalogues a file still
+    /// there again: for photos whose files went to the Trash (#316).
     pub fn remove_photos(
         &mut self,
         ids: &[PhotoId],
         roots: &[RootId],
+    ) -> Result<RemovedPhotos, CatalogError> {
+        self.remove(ids, roots, false)
+    }
+
+    /// As [`Self::remove_photos`], for Remove from Catalog: the files of
+    /// the photos outside `roots` stay where they are, so each is excluded
+    /// from later scans (an exclusion row of its own, as an Add import
+    /// leaves an unchecked photo), until its folder is added again or the
+    /// removal is undone (#316).
+    pub fn remove_photos_keeping_files_out(
+        &mut self,
+        ids: &[PhotoId],
+        roots: &[RootId],
+    ) -> Result<RemovedPhotos, CatalogError> {
+        self.remove(ids, roots, true)
+    }
+
+    fn remove(
+        &mut self,
+        ids: &[PhotoId],
+        roots: &[RootId],
+        keep_out: bool,
     ) -> Result<RemovedPhotos, CatalogError> {
         let transaction = self.connection.transaction()?;
         let mut snapshot = Snapshot::default();
@@ -1261,10 +1327,27 @@ impl Library {
         }
         snapshot.extend(snapshot_photos(&transaction, ids)?);
         stage_ids(&transaction, ids)?;
+        let mut places: Vec<(PhotoId, i64, String)> = Vec::new();
+        if keep_out {
+            let mut statement = transaction.prepare(
+                "SELECT p.id, f.volume_id, f.relative_path, p.file_name
+                 FROM photos p JOIN folders f ON f.id = p.folder_id
+                 WHERE p.id IN (SELECT id FROM temp.relink_ids)",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    PhotoId(row.get(0)?),
+                    row.get::<_, i64>(1)?,
+                    join_relative(&row.get::<_, String>(2)?, &row.get::<_, String>(3)?),
+                ))
+            })?;
+            places = rows.collect::<Result<_, _>>()?;
+        }
         transaction.execute(
             "DELETE FROM photos WHERE id IN (SELECT id FROM temp.relink_ids)",
             [],
         )?;
+        let mut removed_roots: Vec<(i64, String)> = Vec::new();
         for root in roots {
             // What an Add import left out there goes too: added again, the
             // folder brings in everything.
@@ -1293,8 +1376,40 @@ impl Library {
                     .tables
                     .push(read_rows(&transaction, "import_excluded", &within, &[])?);
                 delete_exclusions_within(&transaction, VolumeId(volume), &relative)?;
+                removed_roots.push((volume, relative));
             }
             transaction.execute("DELETE FROM library_roots WHERE id = ?1", [root.value()])?;
+        }
+        // A photo inside a removed catalogued folder needs no exclusion:
+        // nothing scans there any more.
+        let now = unix_time_ms();
+        let mut left_out = Vec::new();
+        for (photo, volume, relative) in places {
+            if removed_roots.iter().any(|(root_volume, root)| {
+                *root_volume == volume && relative_within(&relative, root)
+            }) {
+                continue;
+            }
+            let before = transaction
+                .query_row(
+                    "SELECT subtree, excluded, recorded_unix_ms FROM import_excluded
+                     WHERE volume_id = ?1 AND relative_path = ?2",
+                    params![volume, relative],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO import_excluded
+                     (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
+                 VALUES (?1, ?2, 0, 1, ?3)",
+                params![volume, relative, now],
+            )?;
+            left_out.push(LeftOut {
+                photo,
+                volume,
+                relative,
+                before,
+            });
         }
         let count = snapshot.row_count("photos");
         transaction.commit()?;
@@ -1303,13 +1418,29 @@ impl Library {
             count,
             roots: roots.len(),
             snapshot,
+            left_out,
         })
     }
 
     /// Puts photos removed by [`Self::remove_photos`] back, with
-    /// everything keyed by them. Returns how many came back.
-    pub fn restore_removed(&mut self, removed: &RemovedPhotos) -> Result<usize, CatalogError> {
+    /// everything keyed by them, and lets their files in again. Says how
+    /// many came back, and which could not.
+    pub fn restore_removed(&mut self, removed: &RemovedPhotos) -> Result<Restored, CatalogError> {
         let transaction = self.connection.transaction()?;
+        for left in &removed.left_out {
+            transaction.execute(
+                "DELETE FROM import_excluded WHERE volume_id = ?1 AND relative_path = ?2",
+                params![left.volume, left.relative],
+            )?;
+            if let Some((subtree, excluded, recorded)) = left.before {
+                transaction.execute(
+                    "INSERT INTO import_excluded
+                         (volume_id, relative_path, subtree, excluded, recorded_unix_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![left.volume, left.relative, subtree, excluded, recorded],
+                )?;
+            }
+        }
         let restored = restore(&transaction, &removed.snapshot)?;
         transaction.commit()?;
         Ok(restored)

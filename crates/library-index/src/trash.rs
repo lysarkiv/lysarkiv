@@ -361,9 +361,17 @@ fn trash_original(
 /// in the Trash and nothing has taken its name or removed its folder;
 /// otherwise it stays in the Trash and the error says why (`NotFound` for
 /// a file no longer in the Trash, or another file in its place there;
-/// `AlreadyExists` for a name taken).
+/// `AlreadyExists` for a name taken). The same file already back where it
+/// was (Finder's Put Back, or an earlier undo whose catalog half failed)
+/// is `Ok` and nothing moves.
 pub fn put_back(file: &Trashed) -> io::Result<()> {
     let gone = || io::Error::new(io::ErrorKind::NotFound, "no longer in the Trash");
+    if file.stamp.is_some()
+        && fs::symlink_metadata(&file.original)
+            .is_ok_and(|metadata| file.stamp.as_ref() == Some(&FileStamp::of(&metadata)))
+    {
+        return Ok(());
+    }
     match fs::symlink_metadata(&file.trashed) {
         Ok(metadata) => {
             if file.stamp.as_ref() != Some(&FileStamp::of(&metadata)) {
@@ -625,5 +633,25 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(!raf.exists());
         assert_eq!(fs::read_to_string(&moved.trashed).unwrap(), "another photo");
+    }
+
+    #[test]
+    fn a_file_already_back_counts_as_put_back() {
+        let temp = Temp::new("already");
+        let trash = FolderTrash::new(temp.0.join("Trash")).expect("trash");
+        let raf = temp.file("shoot/A.RAF", "raw");
+        let moved = Trashed::record(raf.clone(), trash.trash(&raf).expect("trash"));
+        // Finder's Put Back: the same file, renamed back.
+        fs::rename(&moved.trashed, &raf).expect("put back by hand");
+        put_back(&moved).expect("already back");
+        assert_eq!(fs::read_to_string(&raf).unwrap(), "raw");
+        // Again, as an undo retried after its catalog half failed.
+        put_back(&moved).expect("still back");
+        assert_eq!(fs::read_to_string(&raf).unwrap(), "raw");
+        // Another file at its place is not it.
+        fs::remove_file(&raf).expect("remove");
+        temp.file("shoot/A.RAF", "raw");
+        let error = put_back(&moved).expect_err("another file");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 }

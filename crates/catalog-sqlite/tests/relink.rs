@@ -659,7 +659,10 @@ fn removing_photos_from_the_catalog_is_undoable() {
         0
     );
 
-    assert_eq!(library.restore_removed(&removed).expect("restore"), 3);
+    assert_eq!(
+        library.restore_removed(&removed).expect("restore").photos,
+        3
+    );
     assert_eq!(library.photo_count().expect("count"), 6);
     assert_eq!(photo(&library, &trip.old[2]).keywords.assigned, vec![rome]);
     assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
@@ -686,7 +689,7 @@ fn some_removed_photos_can_be_put_back_without_the_others() {
     let some = removed.only(&[trip.old[0].clone(), trip.old[2].clone()]);
     assert_eq!(some.count, 2);
     assert_eq!(some.photos, [trip.old[0].clone(), trip.old[2].clone()]);
-    assert_eq!(library.restore_removed(&some).expect("restore"), 2);
+    assert_eq!(library.restore_removed(&some).expect("restore").photos, 2);
     assert_eq!(library.photo_count().expect("count"), 5);
     assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
     assert!(has_settings(&trip.workspace, &trip.old[0]));
@@ -697,8 +700,57 @@ fn some_removed_photos_can_be_put_back_without_the_others() {
     );
     // The rest come back later on their own.
     let rest = removed.only(&[trip.old[1].clone()]);
-    assert_eq!(library.restore_removed(&rest).expect("restore"), 1);
+    assert_eq!(library.restore_removed(&rest).expect("restore").photos, 1);
     assert_eq!(library.photo_count().expect("count"), 6);
+}
+
+/// Remove from Catalog (#316) keeps a photo whose file stays out of later
+/// scans; undo lets it in again with its work.
+#[test]
+fn a_photo_removed_from_the_catalog_stays_out_until_undone() {
+    let workspace = Workspace::new("keep-out");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    library.set_flag(&ids[1..], Flag::Rejected).expect("reject");
+    develop(&workspace, &ids[1]);
+
+    let removed = library
+        .remove_photos_keeping_files_out(&ids[1..], &[])
+        .expect("remove");
+    assert_eq!(removed.count, 1);
+    assert_eq!(scan(&mut library, &folder, &files, 1), ids[..1]);
+    assert_eq!(library.photo_count().expect("count"), 1);
+    assert!(library.photo(&ids[1]).expect("query").is_none());
+
+    let restored = library.restore_removed(&removed).expect("restore");
+    assert_eq!(restored.photos, 1);
+    assert!(restored.conflicts.is_empty());
+    assert_eq!(photo(&library, &ids[1]).culling.flag, Flag::Rejected);
+    assert!(has_settings(&workspace, &ids[1]));
+    // Let in again: the next scan finds it as the same photo.
+    assert_eq!(scan(&mut library, &folder, &files, 1), ids);
+    assert_eq!(library.photo_count().expect("count"), 2);
+}
+
+/// A removed photo whose place a scan catalogued again cannot come back;
+/// undo says which.
+#[test]
+fn a_removed_photo_whose_place_is_taken_is_reported() {
+    let workspace = Workspace::new("taken");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    let removed = library.remove_photos(&ids, &[]).expect("remove");
+    let again = scan(&mut library, &folder, &files, 1);
+    assert_ne!(again, ids, "Move to Trash's removal leaves no exclusion");
+
+    let restored = library.restore_removed(&removed).expect("restore");
+    assert_eq!(restored.photos, 0);
+    assert_eq!(restored.conflicts, ["a.raf"]);
+    assert_eq!(library.photo_count().expect("count"), 1);
 }
 
 /// Catalog costs for a 10,000-photo move: detection while recording the

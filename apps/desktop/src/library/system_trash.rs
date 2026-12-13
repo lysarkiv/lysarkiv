@@ -15,42 +15,47 @@ pub struct SystemTrash;
 #[cfg(target_os = "macos")]
 impl Trash for SystemTrash {
     fn trash(&self, path: &Path) -> io::Result<PathBuf> {
-        use objc2_foundation::{NSFileManager, NSURL};
-
-        // Cocoa error codes (FoundationErrors.h).
-        const NO_SUCH_FILE: isize = 4;
-        const NO_PERMISSION: isize = 513;
-        const VOLUME_READ_ONLY: isize = 642;
-        const FEATURE_UNSUPPORTED: isize = 3328;
-
-        let url = NSURL::from_file_path(path)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
-        let manager = NSFileManager::defaultManager();
-        let mut resulting = None;
-        if let Err(error) =
-            manager.trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
-        {
-            let cocoa = error.domain().to_string() == "NSCocoaErrorDomain";
-            let kind = match error.code() {
-                FEATURE_UNSUPPORTED | VOLUME_READ_ONLY if cocoa => {
-                    return Err(library_index::no_trash());
-                }
-                NO_SUCH_FILE if cocoa => io::ErrorKind::NotFound,
-                NO_PERMISSION if cocoa => io::ErrorKind::PermissionDenied,
-                _ => io::ErrorKind::Other,
-            };
-            return Err(io::Error::new(
-                kind,
-                error.localizedDescription().to_string(),
-            ));
-        }
-        // Moved: say where, so Undo can move it back. Without that it is
-        // still in the Trash, where the Finder's Put Back finds it.
-        resulting
-            .and_then(|url| url.to_file_path())
-            .filter(|trashed| trashed.symlink_metadata().is_ok())
-            .ok_or_else(|| io::Error::other("moved to the Trash, but the Trash did not say where"))
+        // Many files move on a worker thread: what Cocoa autoreleases for
+        // each is released with it.
+        objc2::rc::autoreleasepool(|_| trash_item(path))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn trash_item(path: &Path) -> io::Result<PathBuf> {
+    use objc2_foundation::{NSFileManager, NSURL};
+
+    // Cocoa error codes (FoundationErrors.h).
+    const NO_SUCH_FILE: isize = 4;
+    const NO_PERMISSION: isize = 513;
+    const VOLUME_READ_ONLY: isize = 642;
+    const FEATURE_UNSUPPORTED: isize = 3328;
+
+    let url = NSURL::from_file_path(path)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
+    let manager = NSFileManager::defaultManager();
+    let mut resulting = None;
+    if let Err(error) = manager.trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting)) {
+        let cocoa = error.domain().to_string() == "NSCocoaErrorDomain";
+        let kind = match error.code() {
+            FEATURE_UNSUPPORTED | VOLUME_READ_ONLY if cocoa => {
+                return Err(library_index::no_trash());
+            }
+            NO_SUCH_FILE if cocoa => io::ErrorKind::NotFound,
+            NO_PERMISSION if cocoa => io::ErrorKind::PermissionDenied,
+            _ => io::ErrorKind::Other,
+        };
+        return Err(io::Error::new(
+            kind,
+            error.localizedDescription().to_string(),
+        ));
+    }
+    // Moved: say where, so Undo can move it back. Without that it is
+    // still in the Trash, where the Finder's Put Back finds it.
+    resulting
+        .and_then(|url| url.to_file_path())
+        .filter(|trashed| trashed.symlink_metadata().is_ok())
+        .ok_or_else(|| io::Error::other("moved to the Trash, but the Trash did not say where"))
 }
 
 #[cfg(not(target_os = "macos"))]
