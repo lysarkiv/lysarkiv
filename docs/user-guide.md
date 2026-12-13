@@ -652,9 +652,11 @@ The Loupe (**E**, or **View ▸ Loupe**) shows one photo large with its edits
 applied and no develop controls, for looking and culling. **E** opens it
 from the Library, Develop, Compare and Survey.
 
-- The [Info panel](#info-panel) is on the right (**Tab** or **I** hides
-  it) and the filmstrip below; click a filmstrip thumbnail to show that
-  photo.
+- The [Info panel](#info-panel) is on the right (**Tab** or **Shift-I**
+  hides it) and the filmstrip below; click a filmstrip thumbnail to show
+  that photo.
+- **I** cycles the [info overlay](#info-overlay) over the photo: **Off**,
+  **Info 1**, **Info 2**.
 - Zoom and pan as in [Develop](#zoom-and-pan). **Space** toggles the zoom
   as **Z** does: Fit and 100 %, or the last zoom used.
 - **Left** and **Right** step through the grid's filtered order. The
@@ -668,9 +670,9 @@ from the Library, Develop, Compare and Survey.
 
 ## Info panel
 
-**I** (**View ▸ Show Info**) shows or hides the current photo's read-only
-metadata: beside the grid in the Library (hidden at first), and as the
-Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
+**I** in the grid and **Shift-I** in the Loupe (**View ▸ Show Info
+Panel**) show or hide the current photo's read-only metadata: beside the
+grid in the Library (hidden at first), and as the Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
 **Capture**, the **Fujifilm Recipe** for a RAF (film simulation, grain,
 colour chrome, white balance and shift, tone, sharpness, noise reduction
 and dynamic range) or the **Nikon Picture Control** for a NEF (its name,
@@ -682,6 +684,36 @@ has no pinned reference file, **Camera & Lens** has a
 without the in-file lens corrections a validated camera gets, except a
 Fujifilm camera's, whose embedded lens profile applies to every RAF (see
 [Supported cameras and files](../README.md#supported-cameras-and-files)).
+
+### Info overlay
+
+In the Loupe and Develop, **I** (**View ▸ Info Overlay**) shows up to three
+lines of the photo's metadata over the top left of the photo, under the
+edit-summary chip, and cycles **Off**, **Info 1** and **Info 2**. By
+default it shows for a few seconds when you press **I** or move to another
+photo, then fades (a cut with Reduce Motion on); choose **Always show** in
+**Settings ▸ Info Overlay** to keep it up. It hides while the crop, spot or
+mask tool is open, and in Compare and Survey. The choice of set lasts for
+the session; the grid has no overlay, and its **I** stays the Info panel's.
+
+**Settings ▸ Info Overlay** chooses each set's lines, with a live preview
+of the current photo (a sample photo when there is none). Type text and
+tokens: `{filename}`, `{folder}`, `{date}`, `{time}`, `{camera}`, `{lens}`,
+`{focal}`, `{aperture}`, `{shutter}`, `{iso}`, `{exposure}` (shutter,
+aperture, ISO and focal length), `{dimensions}`, `{rating}` (stars),
+`{flag}` (Pick or Rejected), `{label}`, `{keywords}`, `{title}`,
+`{caption}`, `{copyright}`, `{film_sim}` (a Fujifilm RAF's film
+simulation) and `{process}` (the photo's process version). The values are
+the Info panel's. A token the photo has no value for drops out with the
+separator before it (`{camera} · {lens}` is just the camera without a
+lens), text before a line's first token goes with that token, and a line
+with nothing to show leaves no gap. Return or leaving a field saves it. The
+defaults are:
+
+| Set | Line 1 | Line 2 | Line 3 |
+|---|---|---|---|
+| **Info 1** | `{filename}` | `{date} {time}` | `{dimensions}` |
+| **Info 2** | `{camera} · {lens}` | `{exposure}` | `{rating} {flag}` |
 
 ### Editing metadata
 
@@ -1763,7 +1795,7 @@ panel and the filmstrip.
 - **Tab** hides or shows the side panel (the grid's Library sidebar,
   Develop's panel, the Loupe's Info panel, the crop tool's panel) and
   **Shift-Tab** every panel (header, side panel and filmstrip). **View ▸ Show Header**, **Show Side Panel**,
-  **Show Info** and **Show Filmstrip** pick them one by one.
+  **Show Info Panel** and **Show Filmstrip** pick them one by one.
 - Drag the edge of the side panel or the filmstrip to resize it.
 - The Library, Compare, the Loupe and Develop each remember their own
   panels and sizes, next to the catalog.
@@ -1779,9 +1811,14 @@ panel and the filmstrip.
 - **At Launch**, in the Settings window, chooses what a launch without a photo or
   folder shows: **Reopen where I left off** (the default) or **Show the
   import screen**. See [Opening photos and the catalog](#opening-photos-and-the-catalog).
+- **Info Overlay**, in the Settings window, sets the lines of the Loupe's
+  and Develop's [info overlay](#info-overlay) and whether it shows briefly
+  when changing photos or always.
 - These preferences live in
   `~/Library/Application Support/Photo Workflow Lab/preferences`, a small
-  versioned `key=value` file. On the first launch without that file, the
+  versioned `key=value` file (`overlay.info1.line1` to
+  `overlay.info2.line3` keep changed overlay lines, `overlay.show` is
+  `briefly` or `always`). On the first launch without that file, the
   current catalog's old appearance, text-size and launch choices are adopted
   once. Later catalogs cannot override them. Layout files keep panel layout
   only; old preference lines are harmless and disappear when layout is saved.
@@ -1869,7 +1906,8 @@ Where a key works:
 | **Esc** | Keep one photo selected | Grid | Grid (or cancel the white balance picker or the Tone Curve's target adjustment) | Grid | Grid |
 | **C** | Compare | Compare | Compare | Grid | — |
 | **N** | Survey | Survey | — | — | Grid |
-| **I** | Info | Info | — | — | — |
+| **I** | Info panel | [Info overlay](#info-overlay): Off, Info 1, Info 2 | Info overlay | — | — |
+| **Shift-I** | — | Info panel | — | — | — |
 | Arrows | Select (Shift extends), Home/End, PageUp/PageDown | **Left**/**Right** step | **Left**/**Right** step | **Left**/**Right** candidate; **Shift** chooses the side | Move the active photo, Home/End |
 | **B** / **Shift-B** | Target collection (Shift: and move on) | Target collection | Target collection | Target collection (active side) | Target collection (active photo) |
 | **Tab** | Library sidebar | Side panel | Side panel | Active side | — |
@@ -1938,7 +1976,7 @@ text.
 | **File** | Import Photos…, Import Lightroom Catalog…, Export…, Export with ▸ *profile* |
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
-| **Photo Workflow Lab** | Settings… (Cmd-,): Appearance, Larger Text, At Launch |
+| **Photo Workflow Lab** | Settings… (Cmd-,): Appearance, Larger Text, At Launch, Info Overlay |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step; Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections |
-| **View** | Before / After, Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
+| **View** | Before / After, Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Info Overlay ▸ Off / Info 1 / Info 2, Show Lightroom Reference, Show Header, Show Side Panel, Show Info Panel, Show Filmstrip, Hide All Panels |
 | **Help** | Photo Workflow Lab User Guide, Keyboard Shortcuts, Command Line Tool… |

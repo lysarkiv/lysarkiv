@@ -364,8 +364,10 @@ const LOUPE_KEYS: &[KeyBinding] = &[
     key("loupe", "G", "view.grid", ""),
     with_shift("loupe", "Tab", "view.toggle_panels", ""),
     key("loupe", "Tab", "view.side_panel", ""),
-    // The Loupe's side panel is its Info panel: I toggles it as in the grid.
-    key("loupe", "I", "view.info", ""),
+    // The Loupe's side panel is its Info panel: Shift-I toggles it (I in
+    // the grid); I cycles the info overlay, Off, Info 1 and Info 2 (#317).
+    with_shift("loupe", "I", "view.info", ""),
+    key("loupe", "I", "view.info_overlay", ""),
     key("loupe", "Backtab", "view.toggle_panels", ""),
     // B toggles the photos in the target collection (#228); Shift-B moves
     // on afterwards.
@@ -400,6 +402,9 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", ".", "crop.rotate", r#"{"clockwise":true}"#),
     key("develop", "C", "library.compare", ""),
     key("develop", "E", "view.loupe", ""),
+    // I cycles the info overlay as in the Loupe (#317); Develop has no
+    // Info panel for Shift-I.
+    key("develop", "I", "view.info_overlay", ""),
     with_shift("develop", "Tab", "view.toggle_panels", ""),
     key("develop", "Tab", "view.side_panel", ""),
     key("develop", "Backtab", "view.toggle_panels", ""),

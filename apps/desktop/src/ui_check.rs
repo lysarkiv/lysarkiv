@@ -37,6 +37,7 @@ mod folder_checks;
 mod help_checks;
 mod icon_checks;
 mod import_checks;
+mod info_overlay_checks;
 mod lightroom_checks;
 mod offline_checks;
 mod preferences_checks;
@@ -74,7 +75,7 @@ impl Platform for HeadlessPlatform {
             Ok(self.window.clone())
         } else {
             let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-            window.set_size(PhysicalSize::new(480, 420));
+            window.set_size(PhysicalSize::new(720, 640));
             Ok(window)
         }
     }
@@ -13732,7 +13733,7 @@ fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// #191: the grid's Info panel (View ▸ Show Info, I) starts hidden, shows
+/// #191: the grid's Info panel (View ▸ Show Info Panel, I) starts hidden, shows
 /// the current photo's metadata in sections (the Fujifilm recipe only for
 /// Fujifilm files), takes its width from the grid and fits a 13" screen;
 /// `ui.inspect`'s `info` reports what it shows, also while hidden.
@@ -14935,15 +14936,16 @@ fn the_loupe_fits_a_13_inch_screen_and_keeps_its_own_panels() {
     ui.press_key(Key::Tab);
     ui.render();
     assert!(shown(&ui, "info"));
-    // I (View ▸ Show Info) toggles the same panel, and the grid keeps its
-    // own Info panel's choice (hidden by default).
+    // Shift-I (View ▸ Show Info Panel; I in the grid, #317) toggles the
+    // same panel, and the grid keeps its own Info panel's choice (hidden
+    // by default).
     assert!(layout_state.get_info());
     assert!(commands.is_enabled("view.info"));
-    ui.key('i');
+    ui.shortcut(&[Key::Shift], 'I');
     ui.render();
     assert!(!shown(&ui, "info"));
     assert!(!layout_state.get_side_panel() && !layout_state.get_info());
-    ui.key('i');
+    ui.shortcut(&[Key::Shift], 'I');
     ui.render();
     assert!(shown(&ui, "info") && layout_state.get_side_panel());
     ui.key('g');

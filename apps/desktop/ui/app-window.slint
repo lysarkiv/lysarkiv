@@ -37,6 +37,7 @@ import { PresetImportCount, PresetImportDialog, PresetImportRow, PresetImportSta
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
+import { InfoOverlayState } from "info-overlay.slint";
 import { CollectionChip, CollectionDialog, CollectionPicker, CollectionState, PickerRow, SidebarRow } from "collections.slint";
 import { KeywordDialog, KeywordPick, KeywordState } from "keywords.slint";
 import { RelinkRow, RelinkSheet, RelinkState } from "relink.slint";
@@ -46,7 +47,7 @@ import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -677,6 +678,42 @@ export component AppWindow inherits Window {
                 }
             }
             // Lightroom's own preview beside our develop (#185).
+            // A few lines of metadata over the Loupe's or Develop's
+            // photo (#317); I cycles Off, Info 1 and Info 2.
+            Menu {
+                title: "Info Overlay  (I)";
+                enabled: Commands.is-enabled("view.info_overlay");
+                MenuItem {
+                    title: "Off";
+                    enabled: Commands.is-enabled("view.info_overlay");
+                    checkable: true;
+                    checked <=> InfoOverlayState.off-checked;
+                    activated => {
+                        Commands.run("view.info_overlay", "{\"show\":\"off\"}");
+                        InfoOverlayState.off-checked = InfoOverlayState.mode == 0;
+                    }
+                }
+                MenuItem {
+                    title: "Info 1";
+                    enabled: Commands.is-enabled("view.info_overlay");
+                    checkable: true;
+                    checked <=> InfoOverlayState.info1-checked;
+                    activated => {
+                        Commands.run("view.info_overlay", "{\"show\":\"info1\"}");
+                        InfoOverlayState.info1-checked = InfoOverlayState.mode == 1;
+                    }
+                }
+                MenuItem {
+                    title: "Info 2";
+                    enabled: Commands.is-enabled("view.info_overlay");
+                    checkable: true;
+                    checked <=> InfoOverlayState.info2-checked;
+                    activated => {
+                        Commands.run("view.info_overlay", "{\"show\":\"info2\"}");
+                        InfoOverlayState.info2-checked = InfoOverlayState.mode == 2;
+                    }
+                }
+            }
             MenuItem {
                 title: "Show Lightroom Reference  (O)";
                 enabled: Commands.is-enabled("view.reference");
@@ -703,9 +740,10 @@ export component AppWindow inherits Window {
                 checked <=> LayoutState.side-panel;
                 activated => { Commands.run("view.side_panel", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
             }
-            // The grid's metadata panel (#191).
+            // The grid's and the Loupe's metadata panel (#191); in the
+            // grid I shows it too.
             MenuItem {
-                title: "Show Info  (I)";
+                title: "Show Info Panel  (Shift+I)";
                 enabled: Commands.is-enabled("view.info");
                 checkable: true;
                 checked <=> LayoutState.info;
@@ -814,6 +852,7 @@ export component AppWindow inherits Window {
                                         pane: 0;
                                         accessible-id: CompareState.active ? "compare.select" : "develop.viewport";
                                         highlighted: CompareState.active && CompareState.active-pane == 0;
+                                        info-overlay: !CompareState.active && !SurveyState.active;
                                         caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
                                             + (CompareState.active ? CompareState.select-name : "");
                                         texture <=> root.viewport-texture;

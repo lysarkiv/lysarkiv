@@ -14,6 +14,7 @@ mod edits;
 mod export;
 mod guides;
 mod help;
+mod info_overlay;
 mod launch;
 mod layout;
 mod library;
@@ -141,7 +142,7 @@ keywords follow its file until they are changed here. Every change is one
 Library undo step.
 
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
-edits applied and no develop controls, the Info panel beside it (Tab or I
+edits applied and no develop controls, the Info panel beside it (Tab or Shift-I
 hides it) and the filmstrip below. Zoom and pan as in Develop (click, Z, F,
 Cmd-0/1/2, pinch); Space or Z toggles Fit and 100 % (or the last zoom used);
 Enter, Esc or G returns to the grid, D opens
@@ -183,11 +184,13 @@ Tab shows or hides the side panel (the Library sidebar, Develop's panel, or
 the Loupe's Info panel)
 and Shift-Tab every panel (the header, the side panel and the filmstrip);
 View > Show Header, Show Side Panel and Show Filmstrip choose them one by
-one. I (View > Show Info) shows or hides the Info panel, the photo's
-read-only metadata: beside the grid (hidden at first), or the Loupe's side
-panel. The Library, Compare, the Loupe and Develop each remember their own
+one. I in the grid and Shift-I in the Loupe (View > Show Info Panel) show
+or hide the Info panel, the photo's read-only metadata: beside the grid
+(hidden at first), or the Loupe's side panel. In the Loupe and Develop, I
+(View > Info Overlay) cycles a few lines of it over the photo: Off, Info 1,
+Info 2, chosen in Settings > Info Overlay. The Library, Compare, the Loupe and Develop each remember their own
 panels, in CATALOG_PATH.layout. Photo Workflow Lab > Settings… (Cmd-,) keeps
-Appearance, Larger Text and At Launch app-wide in Application Support's
+Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
 Photo Workflow Lab/preferences file.
 
 The catalog holds the Library and every photo's develop settings and undo
@@ -996,6 +999,7 @@ impl Editor {
         sync_lens(app, &edits, self.develop.lens_profiles());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());
         app.set_process_version(process_number(edits.process_version()));
+        info_overlay::set_process(app, edits.photo_id(), edits.process_version().number());
         app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
         let history = edits.document().history();
         app.set_can_undo(history.can_undo());

@@ -428,6 +428,11 @@ export global Metrics {
     out property <length> cull-status-spacing: 3px;
     // How long Develop's culling toast stays up (#190).
     out property <duration> toast-duration: 1200ms;
+    // The info overlay (#317): how long it shows when shown briefly, its
+    // fade (a cut with Reduce Motion), and its widest.
+    out property <duration> info-overlay-duration: 3000ms;
+    out property <duration> info-overlay-fade: 400ms;
+    out property <length> info-overlay-max-width: 480px;
 
     // The Loupe's Info panel (loupe.slint, #190): a row's height and its
     // label column.

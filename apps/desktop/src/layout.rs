@@ -17,7 +17,8 @@
 //! closed levels, its open keyword levels and the target collection are
 //! kept here too.
 //!
-//! The grid's Info panel (#191, View ▸ Show Info, I) is a panel of the
+//! The grid's Info panel (#191, View ▸ Show Info Panel, I in the grid,
+//! Shift-I in the Loupe) is a panel of the
 //! Library view like the header, but starts hidden: [`Panels::ALL`], what
 //! a view shows by default and what Shift+Tab brings back when it hid
 //! nothing, leaves it out.
@@ -92,7 +93,7 @@ impl View {
     }
 
     /// Where `panel`'s choice is kept: the Loupe's Info panel (#191) is its
-    /// side panel, so Tab, I and View ▸ Show Info toggle one panel, shown
+    /// side panel, so Tab, Shift-I and View ▸ Show Info Panel toggle one panel, shown
     /// by default.
     fn slot(self, panel: Panel) -> Panel {
         match (self, panel) {
@@ -788,11 +789,12 @@ pub fn install(
     panel_command(
         "view.info",
         Panel::Info,
-        "Show Info",
+        "Show Info Panel",
         "Shows or hides the Info panel (#191): the current photo's camera, exposure, \
          capture, Fujifilm recipe or Nikon Picture Control, IPTC and file metadata, with Edit Metadata (`info.edit`) \
-         for its descriptive fields (I; toggles without `shown`). In the grid it starts \
-         hidden; in the Loupe it is the side panel (#190).",
+         for its descriptive fields (I in the grid, Shift-I in the Loupe, where I cycles the \
+         info overlay; toggles without `shown`). In the grid it starts hidden; in the Loupe \
+         it is the side panel (#190).",
     );
     panel_command(
         "view.filmstrip",

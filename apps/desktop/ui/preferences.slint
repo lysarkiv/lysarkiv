@@ -1,8 +1,21 @@
 import { Button, DialogKeys } from "button.slint";
+import { Field } from "field.slint";
 import { Appearance, Metrics, Palette, Theme } from "theme.slint";
 
 export global PreferencesState {
     in-out property <bool> launch-import: false;
+    // The info overlay's sets (#317): Info 1's and Info 2's three line
+    // templates, and whether it shows briefly or always.
+    in property <[string]> info1: ["", "", ""];
+    in property <[string]> info2: ["", "", ""];
+    in property <bool> overlay-briefly: true;
+    // The photo the previews describe, and a count that changes with its
+    // values, so the previews update.
+    in property <string> preview-photo;
+    in property <int> preview-revision;
+    // The lines three templates give for the current photo (a sample
+    // without one), one per line; the int is preview-revision.
+    pure callback preview(string, string, string, int) -> string;
 }
 
 component Section inherits Rectangle {
@@ -22,16 +35,96 @@ component Section inherits Rectangle {
     }
 }
 
+// A template line: shows the saved template, and saves it on Return or
+// when it loses focus.
+component TemplateField inherits Field {
+    in property <string> value;
+    callback commit(string);
+    text: root.value;
+    font-size: Metrics.font-sm;
+    placeholder-text: "No line";
+    changed value => { self.text = self.value; }
+    accepted(text) => {
+        if text != root.value {
+            root.commit(text);
+        }
+    }
+    changed has-focus => {
+        if !self.has-focus && self.text != root.value {
+            root.commit(self.text);
+        }
+    }
+}
+
+// One info set's lines and their preview.
+component InfoSet inherits VerticalLayout {
+    in property <int> info;
+    in property <[string]> lines;
+    callback commit(int, string);
+    spacing: 6px;
+    horizontal-stretch: 1;
+    Text {
+        text: "Info " + root.info;
+        color: Palette.text;
+        font-weight: 600;
+    }
+    first := TemplateField {
+        value: root.lines[0];
+        accessible-label: "Info " + root.info + " line 1";
+        accessible-id: "settings.info" + root.info + ".line1";
+        commit(text) => { root.commit(1, text); }
+    }
+    second := TemplateField {
+        value: root.lines[1];
+        accessible-label: "Info " + root.info + " line 2";
+        accessible-id: "settings.info" + root.info + ".line2";
+        commit(text) => { root.commit(2, text); }
+    }
+    third := TemplateField {
+        value: root.lines[2];
+        accessible-label: "Info " + root.info + " line 3";
+        accessible-id: "settings.info" + root.info + ".line3";
+        commit(text) => { root.commit(3, text); }
+    }
+    // As the overlay shows it, as the templates are typed.
+    Rectangle {
+        background: Palette.viewport-chip;
+        border-radius: Metrics.radius-sm;
+        min-height: preview.preferred-height + 2 * Metrics.space-xs;
+        HorizontalLayout {
+            padding-left: Metrics.space-sm;
+            padding-right: Metrics.space-sm;
+            padding-top: Metrics.space-xs;
+            padding-bottom: Metrics.space-xs;
+            preview := Text {
+                property <string> lines: PreferencesState.preview(first.text, second.text,
+                    third.text, PreferencesState.preview-revision);
+                text: self.lines == "" ? "Nothing to show" : self.lines;
+                color: self.lines == "" ? Palette.faint : Palette.text;
+                font-size: Metrics.font-sm;
+                wrap: no-wrap;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: "Info " + root.info + " preview";
+                accessible-value: self.lines;
+                accessible-id: "settings.info" + root.info + ".preview";
+            }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     title: "Settings";
-    preferred-width: 480px;
-    preferred-height: 420px;
-    min-width: 480px;
-    min-height: 420px;
+    preferred-width: 720px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 640px;
     background: Palette.background;
     default-font-family: Metrics.font-family;
     default-font-size: Metrics.font-body;
     callback run(string, string);
+    // Info `int`'s line `int` (from 1) is now `string` (#317).
+    callback template-committed(int, int, string);
     callback dismiss();
     public function focus-settings() { keys.focus(); }
 
@@ -57,58 +150,109 @@ export component SettingsWindow inherits Window {
         VerticalLayout {
             padding: 20px;
             spacing: 16px;
-            Section {
-                title: "Appearance";
-                HorizontalLayout {
-                    spacing: 8px;
-                    Button {
-                        text: "Graphite";
-                        accessible-id: "settings.graphite";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: Appearance.theme == Theme.graphite;
-                        clicked => { root.run("appearance.theme", "{\"name\":\"graphite\"}"); }
+            HorizontalLayout {
+                spacing: 16px;
+                Section {
+                    horizontal-stretch: 1;
+                    title: "Appearance";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            text: "Graphite";
+                            accessible-id: "settings.graphite";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: Appearance.theme == Theme.graphite;
+                            clicked => { root.run("appearance.theme", "{\"name\":\"graphite\"}"); }
+                        }
+                        Button {
+                            text: "Warm";
+                            accessible-id: "settings.warm";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: Appearance.theme == Theme.warm;
+                            clicked => { root.run("appearance.theme", "{\"name\":\"warm\"}"); }
+                        }
                     }
                     Button {
-                        text: "Warm";
-                        accessible-id: "settings.warm";
+                        text: "Larger Text";
+                        accessible-id: "settings.larger-text";
                         focusable: true;
                         compact: false;
                         checkable: true;
-                        checked: Appearance.theme == Theme.warm;
-                        clicked => { root.run("appearance.theme", "{\"name\":\"warm\"}"); }
+                        checked: Appearance.larger-text;
+                        clicked => { root.run("appearance.larger_text", ""); }
                     }
                 }
-                Button {
-                    text: "Larger Text";
-                    accessible-id: "settings.larger-text";
-                    focusable: true;
-                    compact: false;
-                    checkable: true;
-                    checked: Appearance.larger-text;
-                    clicked => { root.run("appearance.larger_text", ""); }
+                Section {
+                    horizontal-stretch: 1;
+                    title: "At Launch";
+                    Button {
+                        text: "Reopen where I left off";
+                        accessible-id: "settings.reopen";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: !PreferencesState.launch-import;
+                        clicked => { root.run("app.at_launch", "{\"open\":\"reopen\"}"); }
+                    }
+                    Button {
+                        text: "Show the import screen";
+                        accessible-id: "settings.import";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: PreferencesState.launch-import;
+                        clicked => { root.run("app.at_launch", "{\"open\":\"import\"}"); }
+                    }
                 }
             }
+            // What I shows over the Loupe's and Develop's photo (#317).
             Section {
-                title: "At Launch";
-                Button {
-                    text: "Reopen where I left off";
-                    accessible-id: "settings.reopen";
-                    focusable: true;
-                    compact: false;
-                    checkable: true;
-                    checked: !PreferencesState.launch-import;
-                    clicked => { root.run("app.at_launch", "{\"open\":\"reopen\"}"); }
+                title: "Info Overlay";
+                HorizontalLayout {
+                    spacing: 16px;
+                    InfoSet {
+                        info: 1;
+                        lines: PreferencesState.info1;
+                        commit(line, text) => { root.template-committed(1, line, text); }
+                    }
+                    InfoSet {
+                        info: 2;
+                        lines: PreferencesState.info2;
+                        commit(line, text) => { root.template-committed(2, line, text); }
+                    }
                 }
-                Button {
-                    text: "Show the import screen";
-                    accessible-id: "settings.import";
-                    focusable: true;
-                    compact: false;
-                    checkable: true;
-                    checked: PreferencesState.launch-import;
-                    clicked => { root.run("app.at_launch", "{\"open\":\"import\"}"); }
+                Text {
+                    text: "Tokens: {filename} {folder} {date} {time} {camera} {lens} {focal} {aperture} {shutter} {iso} {exposure} {dimensions} {rating} {flag} {label} {keywords} {title} {caption} {copyright} {film_sim} {process}. A missing value drops out with its separator; an empty line leaves no gap."
+                        + (PreferencesState.preview-photo == "" ? " Previews show a sample photo." : " Previews show " + PreferencesState.preview-photo + ".");
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button {
+                        text: "Show briefly when changing photos";
+                        accessible-id: "settings.overlay.briefly";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: PreferencesState.overlay-briefly;
+                        clicked => { root.run("info_overlay.briefly", "{\"enabled\":true}"); }
+                    }
+                    Button {
+                        text: "Always show";
+                        accessible-id: "settings.overlay.always";
+                        focusable: true;
+                        compact: false;
+                        checkable: true;
+                        checked: !PreferencesState.overlay-briefly;
+                        clicked => { root.run("info_overlay.briefly", "{\"enabled\":false}"); }
+                    }
                 }
             }
             Text {
