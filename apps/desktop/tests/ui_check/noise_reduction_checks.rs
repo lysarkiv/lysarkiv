@@ -15,7 +15,7 @@ use slint::{ComponentHandle, LogicalPosition, Model};
 
 use super::{Harness, scroll_panel_to};
 use crate::develop::detail_preview_name;
-use crate::{ControlRow, DetailPreview};
+use crate::{ControlRow, DetailPreview, NoiseReductionState};
 
 const IDS: [(&str, &str, f32); 6] = [
     ("detail.noise_luminance", "Luminance", 0.0),
@@ -123,6 +123,14 @@ fn noise_reduction_rows_preview_set_and_undo() {
     assert_eq!(ui.steps().0, steps + 2);
     assert!(detail(&ui).noise_color > 25.0);
 
+    // The heading starts collapsed and then names what is changed.
+    assert!(crate::layout::COLLAPSED_BY_DEFAULT.contains(&"noise_reduction"));
+    let summary = ui.app.global::<NoiseReductionState>().get_summary();
+    assert!(
+        summary.starts_with("Luminance ") && summary.contains(" · Colour "),
+        "{summary}"
+    );
+
     // The command names the mode, and the UI global follows it.
     run("view.detail_preview", json!({ "mode": "noise" })).expect("noise");
     assert_eq!(mode(&ui), "noise");
@@ -190,5 +198,65 @@ fn noise_reduction_needs_process_17() {
     }
     // Sharpening keeps working on process 16.
     assert!(row(&ui, "detail.sharpen_amount").enabled);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Before process 17 the panel offers Update to Current Process exactly
+/// once: on the Noise Reduction heading from process 6, even where the row
+/// above it is Presence ▸ Detail needing process 9 (processes 6–8), and on
+/// Sharpening's before process 6.
+#[test]
+fn one_update_button_on_every_older_process() {
+    let workspace = workspace("noise-update");
+    let catalog = workspace.join("catalog.sqlite3");
+    let processes = [
+        (ProcessVersion::V2, "sharpening"),
+        (ProcessVersion::V5, "sharpening"),
+        (ProcessVersion::V6, "noise_reduction"),
+        (ProcessVersion::V7, "noise_reduction"),
+        (ProcessVersion::V8, "noise_reduction"),
+        (ProcessVersion::V9, "noise_reduction"),
+        (ProcessVersion::V16, "noise_reduction"),
+    ];
+    let source = |process: ProcessVersion| workspace.join(format!("v{}.pef", process.number()));
+    {
+        let mut edits = EditCatalog::open(&catalog).expect("catalog");
+        for (process, _) in processes {
+            std::fs::write(source(process), b"raw").expect("source");
+            let document = EditDocument::new(
+                develop_settings::DevelopSettings {
+                    process_version: process,
+                    ..develop_settings::DevelopSettings::default()
+                },
+                EditHistory::default(),
+            );
+            let photo = edits.photo_for_source(&source(process)).expect("photo");
+            edits.save(&photo, &document).expect("save");
+        }
+    }
+    let mut ui = Harness::new(&catalog, &source(processes[0].0));
+    for (process, heading) in processes {
+        ui.open(&source(process));
+        ui.render();
+        let headings: Vec<String> = ui
+            .app
+            .get_sections()
+            .iter()
+            .filter(|span| span.offers_update)
+            .map(|span| span.heading_id.to_string())
+            .collect();
+        let rows: Vec<String> = ui
+            .editor
+            .controls
+            .iter()
+            .filter(|row| row.offers_update)
+            .map(|row| row.id.to_string())
+            .collect();
+        assert_eq!(
+            (headings, rows),
+            (vec![heading.to_owned()], vec![]),
+            "{process:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&workspace);
 }

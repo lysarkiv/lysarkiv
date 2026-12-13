@@ -50,6 +50,11 @@ Both parts run in the spatial stage, in the same place on the CPU
   3 % more pixels per 512² tile. The GPU test renders a frame in tiles
   and whole and finds no seam, and renders it twice and finds the same
   bytes.
+- **Panel.** Noise Reduction is its own heading below Presence,
+  collapsed at first so the panel still fits a 13" screen; closed, it
+  names the controls away from their defaults. Before process 17 the
+  heading offers **Update**, the panel's only one (a heading offers it
+  unless the heading above does too).
 - **Preview.** Holding Option/Alt while dragging a Luminance slider, or
   `view.detail_preview` `noise`, shows the smoothed share in greys (white
   is smoothed most). It is a view mode: not an edit, and never exported.

@@ -398,6 +398,12 @@ export global LensState {
     in property <string> summary: "";
 }
 
+// Detail ▸ Noise Reduction (#321): what its collapsed heading says is
+// changed, as "Luminance 40 · Colour 60"; "" at its defaults.
+export global NoiseReductionState {
+    in property <string> summary: "";
+}
+
 // The Light heading's read-only note on the camera's dynamic range setting
 // (#174): at DR 200 % or 400 % the camera exposed the RAW one or two stops
 // darker, and process 8 adds that baseline back.
@@ -1108,6 +1114,19 @@ export component DevelopPanel inherits Rectangle {
                                     overflow: elide;
                                     accessible-role: text;
                                     accessible-id: "develop.lens.summary";
+                                }
+                                // A collapsed Noise Reduction heading names what
+                                // is changed (#321).
+                                if !expanded && span.heading-id == "noise_reduction" && NoiseReductionState.summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: NoiseReductionState.summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.noise_reduction.summary";
                                 }
                                 // A collapsed Calibration heading names the
                                 // primaries changed (#249).

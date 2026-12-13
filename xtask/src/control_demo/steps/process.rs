@@ -107,7 +107,7 @@ fn presence_on_older_process(
         let widget = found.first().ok_or_else(|| format!("no slider.{id}"))?;
         Ok(widget["enabled"] != false)
     };
-    client.execute("view.grid", json!({}))?;
+    to_grid(client)?;
     let mut found = false;
     for index in 0..photos {
         client.execute("library.select", json!({ "index": index }))?;
@@ -197,7 +197,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     const AMOUNT: &str = "slider.detail.sharpen_amount";
     const BUTTON: &str = "develop.update_process";
     let latest = ProcessVersion::LATEST.number();
-    client.execute("view.grid", json!({}))?;
+    to_grid(client)?;
     let mut found = false;
     for index in 0..photos {
         client.execute("library.select", json!({ "index": index }))?;
@@ -337,6 +337,15 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
 /// Whether every control reads its default: zero, or the neutral white
 /// balance while As Shot shows the photo's own.
 /// The controls whose default is not 0: process 6's sharpening (#127).
+/// Shows the grid, from Develop or the Loupe; `--only process` starts
+/// there already, where `view.grid` is disabled.
+fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+        client.execute("view.grid", json!({}))?;
+    }
+    Ok(())
+}
+
 fn nonzero_default(id: &str) -> Option<f64> {
     match id {
         "detail.sharpen_amount" => Some(40.0),

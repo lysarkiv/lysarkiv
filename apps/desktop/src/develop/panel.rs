@@ -130,6 +130,19 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
         .as_any()
         .downcast_ref::<VecModel<SectionSpan>>()
         .filter(|_| same_layout);
+    // A heading that needs a newer process offers the update unless the
+    // heading before it does too. It compares the headings' own rows, not
+    // the previous row, which may be a disclosure row needing another
+    // process (Presence ▸ Detail before process 9 above Noise Reduction,
+    // #321).
+    let offers = |first: usize| {
+        let previous = runs
+            .iter()
+            .take_while(|&&(start, _)| start < first)
+            .last()
+            .map(|&(start, _)| &rows[start]);
+        rows[first].needs_process > 0 && previous.is_none_or(|head| head.needs_process == 0)
+    };
     let span_of = |first: usize, count: usize, model: slint::ModelRc<ControlRow>| {
         let head = &rows[first];
         SectionSpan {
@@ -140,8 +153,7 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
             heading_id: head.heading_id.clone(),
             head_id: head.id.clone(),
             needs_process: head.needs_process,
-            offers_update: head.needs_process > 0
-                && (first == 0 || rows[first - 1].needs_process == 0),
+            offers_update: offers(first),
             hosts_disclosure: head.hosts_disclosure,
             disclosure_on_heading: head.disclosure_on_heading,
             disclosure_edited: head.disclosure_edited,

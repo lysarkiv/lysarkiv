@@ -112,6 +112,8 @@ pub const COLOR_MIXER: &str = "color_mixer";
 pub const EFFECTS_DETAIL: &str = "effects_detail";
 /// Effects ▸ Grain (#265): the disclosure its group's sub-heading opens.
 pub const EFFECTS_GRAIN: &str = "effects_grain";
+/// Detail ▸ Noise Reduction's heading (#321), collapsed at first.
+pub const NOISE_REDUCTION_HEADING: &str = "noise_reduction";
 
 /// A heading's disclosure: compact rows a heading shows or hides, which
 /// cost the panel no row while closed.
@@ -894,6 +896,19 @@ impl EditController {
             parts.push(format!("Defringe {defringe}"));
         }
         parts.join(" · ")
+    }
+
+    /// What a collapsed Noise Reduction heading says (#321): the controls
+    /// away from their defaults, as "Luminance 40 · Colour 60"; "" at the
+    /// defaults.
+    pub fn noise_reduction_summary(&self) -> String {
+        let adjustments = &self.document.live().adjustments;
+        CONTROLS
+            .iter()
+            .filter(|spec| spec.is_noise_reduction() && !spec.is_default(adjustments))
+            .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments))))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     /// What a collapsed Effects heading says (#189, #265): what is changed

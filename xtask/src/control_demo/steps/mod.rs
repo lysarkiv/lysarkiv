@@ -155,11 +155,11 @@ macro_rules! registry {
 // An empty name runs inside its group without a second timer.
 registry! {
     primary {
-        library: ("", Library, []);
+        library: ("", Library, ["panels"]);
         info: ("info", Library, []);
         grid_return: ("grid return", Library, ["grid-return"]);
         lightroom: ("lightroom", Library, []);
-        culling: ("", Culling, []);
+        culling: ("", Culling, ["panels"]);
         filter: ("filter", Culling, []);
         collections: ("collections", Culling, []);
         folders: ("folders", Culling, []);
@@ -168,8 +168,8 @@ registry! {
         relink: ("relink", None, ["relink"]);
         import: ("import", None, ["import"]);
         import_copy: ("import copy", None, ["import"]);
-        develop_open: ("open", Develop, []);
-        panels: ("panels", Develop, []);
+        develop_open: ("open", Develop, ["panels"]);
+        panels: ("panels", Develop, ["panels"]);
         panes: ("panes", Develop, []);
         crop: ("crop", Develop, []);
         crop_panel: ("crop_panel", Develop, []);
@@ -205,7 +205,7 @@ registry! {
         nef: ("nef", None, ["nef", "export-profiles"]);
         tiers: ("tiers", None, ["tiers"]);
         noise_reduction: ("noise_reduction", None, ["noise-reduction"]);
-        process: ("03 process", Outdated, []);
+        process: ("03 process", Outdated, ["process"]);
         compare: ("06 compare", Pair, []);
         loupe: ("11 loupe", Pair, []);
         info_overlay: ("11 info overlay", Pair, ["info-overlay"]);

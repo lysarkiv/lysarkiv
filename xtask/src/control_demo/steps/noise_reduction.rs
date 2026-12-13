@@ -70,10 +70,13 @@ fn noise_reduction(client: &mut Client, dir: &Path, folder: &Path) -> Result<(),
     client.execute("library.open", json!({}))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     client.execute("develop.set", json!({ "light.exposure": PUSH_EV }))?;
-    client.execute(
-        "develop.section",
-        json!({ "section": "sharpening", "expanded": true }),
-    )?;
+    // Noise Reduction starts collapsed (#321); its heading opens it.
+    for section in ["sharpening", "noise_reduction"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": true }),
+        )?;
+    }
     show_panel_row(client, &format!("slider.{SMOOTHNESS}"))?;
     client.execute("view.zoom", json!({ "preset": "full" }))?;
     let before = client.screenshot("03-noise-before")?;
