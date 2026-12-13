@@ -44,7 +44,10 @@ The headless hooks (synthetic photos and profiles, pinned motion) are plain
 library functions that do nothing until a check calls them. Test mode
 (isolated preferences, no Trash, no browser or Finder) is a runtime switch,
 `photo_workflow_desktop::test_support::enable()`, which `tests/checks.rs`
-turns on as its binary loads. There is no Cargo feature for it, so the app
+turns on as its binary loads. It does this with a constructor in the init
+section on macOS, Linux and Android (ELF) and Windows; other targets fail to
+compile. The check wrapper, `Harness::start` and the `test_mode_is_on` test
+assert that test mode is on. There is no Cargo feature for it, so the app
 binary that `cargo test` builds behaves like the shipped one.
 `diagnostics-overlay` stays on `photo-workflow-desktop`.
 

@@ -108,6 +108,7 @@ impl Harness {
     /// Develop controller is never installed: the software renderer has no
     /// wgpu device.
     pub(super) fn start(catalog: &Path) -> Self {
+        crate::assert_test_mode();
         crate::preferences::set_test_path(catalog.with_extension("preferences"));
         // As `main` does: the checks run in parallel, and macOS starts
         // processes with a soft limit of 256 descriptors (#180).

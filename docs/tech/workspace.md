@@ -10,7 +10,7 @@ and checks share its generated Rust instead of compiling it again under
 `cfg(test)`. The UI crate excludes generated code from the empty lib-test
 target that `clippy --all-targets` requests. Rust-only app edits reuse its
 cached output. See [desktop build units](../development.md#desktop-build-units)
-for commands and the checks' test mode.
+for commands and the checks' test mode (macOS, Linux/Android and Windows).
 
 ## Tentative wider workspace
 
