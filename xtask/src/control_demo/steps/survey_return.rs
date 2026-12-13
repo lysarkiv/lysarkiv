@@ -20,7 +20,8 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     }
     client.execute("library.open_folder", json!({ "path": folder }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
-    client.execute("view.info", json!({ "shown": true }))?;
+    client.execute("view.info", json!({ "shown": false }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     client.execute("library.select", json!({ "index": 90 }))?;
     client.execute("library.select", json!({ "index": 91, "extend": true }))?;
     let before = client.screenshot("01-survey-return-before")?;
@@ -39,8 +40,13 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     )?;
     check_visible(client, 91)?;
 
-    client.execute("library.select", json!({ "index": 15 }))?;
+    // Keep the viewport at 90 while adding the distant photo, then make
+    // 90 current again by toggling it out and back into the selection.
+    client.execute("library.select", json!({ "index": 90 }))?;
+    client.execute("library.select", json!({ "index": 15, "toggle": true }))?;
     client.execute("library.select", json!({ "index": 90, "toggle": true }))?;
+    client.execute("library.select", json!({ "index": 90, "toggle": true }))?;
+    check_visible(client, 90)?;
     client.execute("library.survey", json!({}))?;
     client.execute("survey.activate", json!({ "index": 0 }))?;
     client.execute("survey.end", json!({}))?;
