@@ -82,6 +82,21 @@ and two file extensions. They do not support a broad compatibility claim. Any
 additional RAW, ICC, DCP, camera-profile, metadata, or trusted-reference output
 requires its own entry and redistribution review before it is committed.
 
+### Cached Fujifilm X-T2 noise-reduction evaluation input (#321)
+
+| Field | Record |
+|---|---|
+| Local storage | Corpus cache only, never committed; registered in `xtask/raw-corpus.json` |
+| Published path | `compressed/X-T2_ISO_400_Bitdepth_14_22 MiB.RAF` |
+| Authoritative set | <https://rawdb.dnglab.org/api/sets/Fujifilm/X-T2> |
+| Published license | CC0 1.0; RawDB's contribution policy described above |
+| Attribution limits | No uploader identity in the public set record |
+| Size | 23,346,352 bytes |
+| SHA-256 | `f756ad5be551a8b3e1b503a8a6f7e8e637fba519c0b0f8c79dd58e94b0287602` |
+| Acquired | 2026-12-13; downloaded bytes matched the set's size and hash |
+| Scope | Native ISO 400 and explicitly simulated higher-ISO comparisons of original classical noise-reduction candidates; no camera validation promotion |
+| Record | [Noise reduction evaluation](../tech/noise-reduction-evaluation.md) |
+
 ### Generated GPU viewport pixels
 
 | Field | Record |

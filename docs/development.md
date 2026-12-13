@@ -95,7 +95,7 @@ from RawDB, waiting out a rate limit's `Retry-After` and retrying
 connection errors within 15 minutes of wall-clock time per file.
 Only CC0 files belong in the manifest; a body is promoted to Validated
 either by committing one as a fixture with a pinned develop, or by pinning
-its corpus entry's develop (#281). A cold run downloads 23 files (430 MB);
+its corpus entry's develop (#281). A cold run downloads 24 files (453 MB);
 a cached one takes about 25 s.
 
 `photo-workflow-desktop --commands` prints every command (id, label, menu,

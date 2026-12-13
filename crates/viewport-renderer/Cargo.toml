@@ -17,3 +17,5 @@ wgpu.workspace = true
 
 [dev-dependencies]
 camera-profiles = { path = "../camera-profiles" }
+png.workspace = true
+raw-loader = { path = "../raw-loader" }

@@ -217,6 +217,15 @@
       }
     },
     {
+      "maker": "Fujifilm",
+      "model": "X-T2",
+      "path": "compressed/X-T2_ISO_400_Bitdepth_14_22 MiB.RAF",
+      "size": 23346352,
+      "sha256": "f756ad5be551a8b3e1b503a8a6f7e8e637fba519c0b0f8c79dd58e94b0287602",
+      "license": "CC0 1.0",
+      "expect": "opens"
+    },
+    {
       "maker": "Nikon",
       "model": "D200",
       "path": "raw_modes/NIKON D200_ISO_200_12bits_Uncompressed.NEF",
