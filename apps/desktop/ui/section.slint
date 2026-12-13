@@ -3,7 +3,7 @@
 // disclosure. Shared with the style lab's chosen card (apps/style-lab), so
 // the lab and the app cannot drift.
 
-import { Appearance, Metrics, Motion, Palette } from "theme.slint";
+import { Appearance, DevelopMetrics, Metrics, Motion, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
 // A caret that points down while open and right while closed: Phosphor's
@@ -14,8 +14,8 @@ export component Caret inherits Rectangle {
     in property <color> ink: Palette.muted;
     in property <duration> duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
 
-    width: Metrics.caret-size;
-    height: Metrics.caret-size;
+    width: DevelopMetrics.caret-size;
+    height: DevelopMetrics.caret-size;
     Icon {
         icon: Icons.caret-down;
         size: root.width;
@@ -48,7 +48,7 @@ export component SectionHeading inherits Rectangle {
     out property <bool> hovered: touch.has-hover || root.show-hover;
     property <color> ink: root.hovered ? Palette.text : Palette.muted;
 
-    height: Metrics.section-heading-height;
+    height: DevelopMetrics.section-heading-height;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.expanded ? "Collapse" : "Expand";
@@ -82,7 +82,7 @@ export component SectionHeading inherits Rectangle {
             animate color { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
             font-size: Metrics.font-sm;
             font-weight: Metrics.weight-strong;
-            letter-spacing: Metrics.heading-tracking;
+            letter-spacing: DevelopMetrics.heading-tracking;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -96,7 +96,7 @@ export component SectionHeading inherits Rectangle {
 // The space between two sections: a gap whose last pixel is a hairline,
 // right above the next heading.
 export component SectionRule inherits VerticalLayout {
-    padding-top: Metrics.section-gap - Metrics.divider-width;
+    padding-top: DevelopMetrics.section-gap - Metrics.divider-width;
     Rectangle {
         height: Metrics.divider-width;
         background: Palette.border;

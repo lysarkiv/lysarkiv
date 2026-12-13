@@ -1578,6 +1578,36 @@ pub fn default_catalog_path() -> Option<PathBuf> {
     develop_settings::presets::user_data_dir().map(|data| data.join("catalog.sqlite3"))
 }
 
+pub(crate) fn sync_process_and_history(app: &crate::AppWindow, edits: &EditController) {
+    app.set_process_version(process_number(edits.process_version()));
+    crate::info_overlay::set_process(app, edits.photo_id(), edits.process_version().number());
+    app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
+    let history = edits.document().history();
+    app.set_can_undo(history.can_undo());
+    app.set_can_redo(history.can_redo());
+    app.set_undo_label(menu_label("Undo", edits.undo_label()).into());
+    app.set_redo_label(menu_label("Redo", edits.redo_label()).into());
+    let mut label = format!("History {}/{}", history.cursor(), history.len());
+    if let Some(next) = edits.undo_label() {
+        label.push_str(&format!(" | last: {next}"));
+    }
+    if let Some(warning) = edits.warning() {
+        label.push_str(&format!("\n{warning}"));
+    }
+    app.set_history_label(label.into());
+}
+
+fn process_number(process: develop_settings::ProcessVersion) -> i32 {
+    i32::try_from(process.number()).unwrap_or(i32::MAX)
+}
+
+fn menu_label(verb: &str, step: Option<&str>) -> String {
+    match step {
+        Some(step) => format!("{verb} {step}"),
+        None => verb.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,14 @@
 //! `ui.inspect` (#30): what the app shows and how the renderer is doing, as
 //! JSON. Durations are in milliseconds.
 
+pub(super) mod develop;
+pub(super) mod diagnostics;
+pub(super) mod library;
+pub(super) mod lightroom_state;
+pub(super) mod output;
+pub(super) mod tools;
+pub(super) mod view_state;
+
 use std::time::Duration;
 
 use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoFilter};
@@ -403,6 +411,16 @@ pub fn framing(framing: &Framing) -> Value {
         "lens_profile": framing.lens().is_some(),
         "outline_outside": outside,
     })
+}
+
+fn extend(report: &mut Value, fields: Value) {
+    let Value::Object(fields) = fields else {
+        unreachable!("an inspection area contributes an object");
+    };
+    report
+        .as_object_mut()
+        .expect("inspection object")
+        .extend(fields);
 }
 
 #[cfg(test)]

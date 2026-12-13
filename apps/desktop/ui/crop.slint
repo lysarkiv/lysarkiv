@@ -9,7 +9,7 @@
 // and reports input in physical viewport pixels. The panel's controls run
 // registered commands (`crop.*`).
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { DevelopSlider } from "develop-slider.slint";
@@ -90,16 +90,16 @@ export component CropOverlay inherits Rectangle {
     property <length> bottom: CropState.y1 * 1phx;
     property <length> crop-width: root.right - root.left;
     property <length> crop-height: root.bottom - root.top;
-    property <length> handle: Metrics.crop-handle-size;
+    property <length> handle: DevelopMetrics.crop-handle-size;
     property <color> dim: Palette.crop-dim;
     property <color> line: Palette.crop-line;
     property <color> grid: Palette.crop-grid;
     // Thirds and Golden Ratio draw two lines each way, at `fraction` from
-    // either end; Grid draws even cells of about Metrics.crop-grid-cell.
+    // either end; Grid draws even cells of about DevelopMetrics.crop-grid-cell.
     property <bool> two-lines: CropState.overlay == "thirds" || CropState.overlay == "golden";
-    property <float> fraction: CropState.overlay == "golden" ? Metrics.crop-golden-fraction : 1 / 3;
-    property <int> columns: max(1, round(root.crop-width / Metrics.crop-grid-cell));
-    property <int> rows: max(1, round(root.crop-height / Metrics.crop-grid-cell));
+    property <float> fraction: CropState.overlay == "golden" ? DevelopMetrics.crop-golden-fraction : 1 / 3;
+    property <int> columns: max(1, round(root.crop-width / DevelopMetrics.crop-grid-cell));
+    property <int> rows: max(1, round(root.crop-height / DevelopMetrics.crop-grid-cell));
 
     // Dimmed outside the crop.
     Rectangle { x: 0px; y: 0px; width: parent.width; height: max(0px, root.top); background: root.dim; }
@@ -187,7 +187,7 @@ export component CropOverlay inherits Rectangle {
 
 // A crop panel row's label, in the Develop rows' label column.
 component RowLabel inherits Text {
-    width: Metrics.control-label-width;
+    width: DevelopMetrics.control-label-width;
     color: Palette.text;
     font-size: Metrics.font-body;
     vertical-alignment: center;
@@ -269,8 +269,8 @@ export component RotateCursor inherits Rectangle {
             + (8 + (x - 8) * sin(root.turn) + (y - 8) * cos(root.turn))
     }
 
-    width: Metrics.rotate-cursor-size;
-    height: Metrics.rotate-cursor-size;
+    width: DevelopMetrics.rotate-cursor-size;
+    height: DevelopMetrics.rotate-cursor-size;
     accessible-role: image;
     accessible-label: "Rotate";
     accessible-description: "Drag to straighten about the crop's centre";
@@ -284,7 +284,7 @@ export component RotateCursor inherits Rectangle {
         commands: root.commands;
         fill: transparent;
         stroke: Palette.overlay-casing;
-        stroke-width: Metrics.overlay-casing-width;
+        stroke-width: DevelopMetrics.overlay-casing-width;
     }
     Path {
         width: parent.width;
@@ -294,7 +294,7 @@ export component RotateCursor inherits Rectangle {
         commands: root.commands;
         fill: transparent;
         stroke: Palette.crop-line;
-        stroke-width: Metrics.overlay-line-width;
+        stroke-width: DevelopMetrics.overlay-line-width;
     }
 }
 
@@ -320,7 +320,7 @@ export component CropSection inherits VerticalLayout {
     // The heading: Reset Crop is the crop alone, Reset Geometry everything
     // the panel shows (#169).
     HorizontalLayout {
-        height: Metrics.control-row-height;
+        height: DevelopMetrics.control-row-height;
         spacing: Metrics.space-xs;
         Text {
             horizontal-stretch: 1;
@@ -328,7 +328,7 @@ export component CropSection inherits VerticalLayout {
             color: Palette.muted;
             font-size: Metrics.font-sm;
             font-weight: Metrics.weight-strong;
-            letter-spacing: Metrics.heading-tracking;
+            letter-spacing: DevelopMetrics.heading-tracking;
             vertical-alignment: center;
         }
         VerticalLayout {
@@ -352,7 +352,7 @@ export component CropSection inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: Metrics.control-row-height;
+        height: DevelopMetrics.control-row-height;
         spacing: Metrics.space-sm;
         RowLabel { text: "Aspect"; }
         HorizontalLayout {
@@ -414,7 +414,7 @@ export component CropSection inherits VerticalLayout {
     }
 
     if CropState.custom-open: HorizontalLayout {
-        height: Metrics.control-row-height;
+        height: DevelopMetrics.control-row-height;
         spacing: Metrics.space-sm;
         RowLabel { text: "Ratio"; }
         HorizontalLayout {
@@ -449,7 +449,7 @@ export component CropSection inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: Metrics.control-row-height;
+        height: DevelopMetrics.control-row-height;
         spacing: Metrics.space-sm;
         RowLabel {
             text: "Angle";
@@ -480,7 +480,7 @@ export component CropSection inherits VerticalLayout {
             reset => { CropState.straighten-reset(); }
         }
         Text {
-            width: Metrics.control-value-width;
+            width: DevelopMetrics.control-value-width;
             text: (CropState.straighten > 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
             font-family: Metrics.font-numeric;
             color: CropState.straighten == 0 ? Palette.muted : Palette.text;
@@ -493,8 +493,8 @@ export component CropSection inherits VerticalLayout {
 
     // The angle's tools, under its slider.
     HorizontalLayout {
-        height: Metrics.control-row-height;
-        padding-left: Metrics.control-label-width + Metrics.space-sm;
+        height: DevelopMetrics.control-row-height;
+        padding-left: DevelopMetrics.control-label-width + Metrics.space-sm;
         spacing: Metrics.space-xs;
         alignment: start;
         VerticalLayout {
@@ -524,7 +524,7 @@ export component CropSection inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: Metrics.control-row-height;
+        height: DevelopMetrics.control-row-height;
         spacing: Metrics.space-sm;
         RowLabel { text: "Rotate"; }
         HorizontalLayout {
@@ -574,7 +574,7 @@ export component CropSection inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: Metrics.control-row-height;
+        height: DevelopMetrics.control-row-height;
         spacing: Metrics.space-sm;
         RowLabel { text: "Overlay"; }
         VerticalLayout {

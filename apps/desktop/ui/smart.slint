@@ -6,7 +6,7 @@
 // (src/library/smart.rs) owns the rules: every change goes through a
 // callback, and the rows come back rebuilt when their shape changes.
 import { Field } from "field.slint";
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -80,14 +80,14 @@ component RuleRowView inherits HorizontalLayout {
     in property <SmartRuleRow> rule;
     in property <int> index;
     property <string> id: "smart.rule." + root.index;
-    height: Metrics.smart-row-height;
-    padding-left: root.rule.depth * Metrics.sidebar-indent;
-    padding-top: (Metrics.smart-row-height - Metrics.dropdown-height) / 2;
-    padding-bottom: (Metrics.smart-row-height - Metrics.dropdown-height) / 2;
+    height: LibraryMetrics.smart-row-height;
+    padding-left: root.rule.depth * LibraryMetrics.sidebar-indent;
+    padding-top: (LibraryMetrics.smart-row-height - Metrics.dropdown-height) / 2;
+    padding-bottom: (LibraryMetrics.smart-row-height - Metrics.dropdown-height) / 2;
     spacing: Metrics.space-xs;
 
     if root.rule.kind == "group": Dropdown {
-        width: Metrics.smart-field-width;
+        width: LibraryMetrics.smart-field-width;
         items: SmartState.match-items;
         current: root.rule.match-label;
         id-prefix: root.id + ".match";
@@ -104,7 +104,7 @@ component RuleRowView inherits HorizontalLayout {
     }
 
     if root.rule.kind == "rule": Dropdown {
-        width: Metrics.smart-field-width - root.rule.depth * Metrics.sidebar-indent;
+        width: LibraryMetrics.smart-field-width - root.rule.depth * LibraryMetrics.sidebar-indent;
         items: SmartState.field-items;
         current: root.rule.field-label;
         id-prefix: root.id + ".field";
@@ -113,7 +113,7 @@ component RuleRowView inherits HorizontalLayout {
         selected(item) => { SmartState.set-field(root.index, item.id); }
     }
     if root.rule.kind == "rule": Dropdown {
-        width: Metrics.smart-op-width;
+        width: LibraryMetrics.smart-op-width;
         items: root.rule.op-items;
         current: root.rule.op-label;
         id-prefix: root.id + ".op";
@@ -162,7 +162,7 @@ component RuleRowView inherits HorizontalLayout {
         accepted => { SmartState.confirm(); }
     }
     if root.rule.kind == "rule" && root.rule.unit != "": Dropdown {
-        width: Metrics.smart-unit-width;
+        width: LibraryMetrics.smart-unit-width;
         items: SmartState.unit-items;
         current: root.rule.unit-label;
         id-prefix: root.id + ".unit";
@@ -219,7 +219,7 @@ export component SmartDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Metrics.space-md, (root.height - self.height) / 2);
-            width: min(Metrics.smart-dialog-width, root.width - 2 * Metrics.space-md);
+            width: min(LibraryMetrics.smart-dialog-width, root.width - 2 * Metrics.space-md);
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;
@@ -244,7 +244,7 @@ export component SmartDialog inherits Rectangle {
                 if SmartState.naming: HorizontalLayout {
                     spacing: Metrics.space-sm;
                     Text {
-                        width: Metrics.collection-label-width;
+                        width: LibraryMetrics.collection-label-width;
                         text: "Name";
                         color: Palette.muted;
                         font-size: Metrics.font-body;
@@ -287,7 +287,7 @@ export component SmartDialog inherits Rectangle {
                         vertical-alignment: center;
                     }
                     Dropdown {
-                        width: Metrics.smart-unit-width;
+                        width: LibraryMetrics.smart-unit-width;
                         items: SmartState.match-items;
                         current: SmartState.match-label;
                         id-prefix: "smart.dialog.match";
@@ -304,8 +304,8 @@ export component SmartDialog inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    height: min(Metrics.smart-rules-max-height,
-                        max(1, SmartState.rows.length) * Metrics.smart-row-height + 2 * Metrics.space-xs);
+                    height: min(LibraryMetrics.smart-rules-max-height,
+                        max(1, SmartState.rows.length) * LibraryMetrics.smart-row-height + 2 * Metrics.space-xs);
                     border-radius: Metrics.radius-sm;
                     background: Palette.background;
                     accessible-role: list;

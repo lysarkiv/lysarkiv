@@ -2,7 +2,7 @@
 // sequence (the filtered grid) as one row of thumbnails. Rust (src/library/filmstrip.rs)
 // recycles the slots, like the grid's; a click opens that photo.
 import { ScrollView } from "std-widgets.slint";
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { CullState, FlagMark, TileBadges } from "culling.slint";
 import { TargetBadge } from "collections.slint";
 
@@ -48,14 +48,14 @@ export global FilmstripState {
 
 component StripTile inherits Rectangle {
     in property <FilmstripTile> tile;
-    in property <length> size: Metrics.strip-thumb-size;
+    in property <length> size: LibraryMetrics.strip-thumb-size;
     x: root.tile.x;
-    y: Metrics.strip-tile-top;
+    y: LibraryMetrics.strip-tile-top;
     width: root.size;
     height: root.size;
     visible: root.tile.shown;
     border-radius: Metrics.radius-sm;
-    border-width: root.tile.current ? Metrics.current-border-width : Metrics.divider-width;
+    border-width: root.tile.current ? LibraryMetrics.current-border-width : Metrics.divider-width;
     border-color: root.tile.current ? Palette.accent : touch.has-hover ? Palette.muted : Palette.border;
     background: Palette.raised;
     // A list item named after the file, with its culling (#104).
@@ -69,13 +69,13 @@ component StripTile inherits Rectangle {
     accessible-action-default => { FilmstripState.clicked(root.tile.index); }
 
     if root.tile.has-image: Image {
-        x: Metrics.strip-inset;
-        y: Metrics.strip-inset;
-        width: parent.width - 2 * Metrics.strip-inset;
-        height: parent.height - 2 * Metrics.strip-inset;
+        x: LibraryMetrics.strip-inset;
+        y: LibraryMetrics.strip-inset;
+        width: parent.width - 2 * LibraryMetrics.strip-inset;
+        height: parent.height - 2 * LibraryMetrics.strip-inset;
         source: root.tile.image;
         image-fit: contain;
-        opacity: root.tile.dimmed ? Metrics.dimmed-opacity : 1.0;
+        opacity: root.tile.dimmed ? LibraryMetrics.dimmed-opacity : 1.0;
         // The tile is labelled; its thumbnail is decoration.
         accessible-role: none;
     }
@@ -91,32 +91,32 @@ component StripTile inherits Rectangle {
         wrap: word-wrap;
     }
     if root.tile.flag != 0: Rectangle {
-        x: parent.width - self.width - Metrics.strip-inset;
-        y: Metrics.strip-inset;
-        width: Metrics.strip-flag-chip-size;
-        height: Metrics.strip-flag-chip-size;
+        x: parent.width - self.width - LibraryMetrics.strip-inset;
+        y: LibraryMetrics.strip-inset;
+        width: LibraryMetrics.strip-flag-chip-size;
+        height: LibraryMetrics.strip-flag-chip-size;
         border-radius: Metrics.radius-sm;
         background: Palette.badge-scrim;
         FlagMark { flag: root.tile.flag; }
     }
     if root.tile.in-target: TargetBadge {
-        x: Metrics.strip-inset;
-        y: Metrics.strip-inset;
-        width: Metrics.strip-flag-chip-size;
-        height: Metrics.strip-flag-chip-size;
+        x: LibraryMetrics.strip-inset;
+        y: LibraryMetrics.strip-inset;
+        width: LibraryMetrics.strip-flag-chip-size;
+        height: LibraryMetrics.strip-flag-chip-size;
     }
     if root.tile.rating > 0 || root.tile.label > 0: Rectangle {
-        x: parent.width - self.width - Metrics.strip-inset;
-        y: parent.height - self.height - Metrics.strip-inset;
-        width: badges.preferred-width + 2 * Metrics.strip-inset;
-        height: Metrics.strip-badge-height;
+        x: parent.width - self.width - LibraryMetrics.strip-inset;
+        y: parent.height - self.height - LibraryMetrics.strip-inset;
+        width: badges.preferred-width + 2 * LibraryMetrics.strip-inset;
+        height: LibraryMetrics.strip-badge-height;
         border-radius: Metrics.radius-sm;
         background: Palette.badge-scrim;
         badges := TileBadges {
-            x: Metrics.strip-inset;
-            y: (Metrics.strip-badge-height - Metrics.badge-row-height) / 2;
+            x: LibraryMetrics.strip-inset;
+            y: (LibraryMetrics.strip-badge-height - LibraryMetrics.badge-row-height) / 2;
             width: self.preferred-width;
-            height: Metrics.badge-row-height;
+            height: LibraryMetrics.badge-row-height;
             flag: root.tile.flag;
             rating: root.tile.rating;
             label: root.tile.label;
@@ -129,11 +129,11 @@ component StripTile inherits Rectangle {
 
 export component Filmstrip inherits Rectangle {
     // Thumbnails scale with the strip's height (#160): at the default
-    // height they are Metrics.strip-thumb-size.
-    out property <length> thumb-size: max(Metrics.strip-thumb-size, root.height - (Metrics.filmstrip-height - Metrics.strip-thumb-size));
+    // height they are LibraryMetrics.strip-thumb-size.
+    out property <length> thumb-size: max(LibraryMetrics.strip-thumb-size, root.height - (LibraryMetrics.filmstrip-height - LibraryMetrics.strip-thumb-size));
 
     background: Palette.panel;
-    preferred-height: Metrics.filmstrip-height;
+    preferred-height: LibraryMetrics.filmstrip-height;
 
     // Public so Rust can ask once its callbacks exist (`init` runs before).
     public function report-viewport() {
@@ -143,17 +143,17 @@ export component Filmstrip inherits Rectangle {
 
     Text {
         x: Metrics.space-sm;
-        y: Metrics.strip-label-top;
-        height: Metrics.strip-label-height - Metrics.strip-label-top;
+        y: LibraryMetrics.strip-label-top;
+        height: LibraryMetrics.strip-label-height - LibraryMetrics.strip-label-top;
         text: "FILMSTRIP  " + FilmstripState.label;
         color: Palette.muted;
         font-size: Metrics.font-sm;
         vertical-alignment: center;
     }
     strip := ScrollView {
-        y: Metrics.strip-label-height;
+        y: LibraryMetrics.strip-label-height;
         width: parent.width;
-        height: parent.height - Metrics.strip-label-height;
+        height: parent.height - LibraryMetrics.strip-label-height;
         accessible-role: list;
         accessible-label: "Filmstrip";
         accessible-id: "filmstrip";

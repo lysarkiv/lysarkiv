@@ -233,6 +233,28 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+// Assert at compile time so a duplicate, gap or stale version fails even
+// without running the catalog tests.
+const _: () = {
+    let mut previous = 0;
+    let mut index = 0;
+    while index < MIGRATIONS.len() {
+        let migration = &MIGRATIONS[index];
+        if matches!(migration.component.as_bytes(), b"library") {
+            assert!(
+                migration.version == previous + 1,
+                "library migrations must be contiguous"
+            );
+            previous = migration.version;
+        }
+        index += 1;
+    }
+    assert!(
+        previous == LIBRARY_COMPONENT_VERSION,
+        "library version must match its last migration"
+    );
+};
+
 /// Brings every component up to this build's version. Refuses a database
 /// written by a newer build. Before changing a catalog that already holds
 /// data, copies it to a timestamped backup next to `path`.

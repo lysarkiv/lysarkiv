@@ -5,7 +5,7 @@
 // shows through. The edges sit beside the line, not under it. Only the
 // drawing is thin: hit reach is Rust's (`guides.rs`, `ruler.rs`).
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Palette } from "theme.slint";
 
 // From (ax, ay) to (bx, by) in physical pixels of the element it covers.
 export component OverlayLine inherits Rectangle {
@@ -21,7 +21,7 @@ export component OverlayLine inherits Rectangle {
     property <float> y1: root.by * 1phx / 1px;
     property <float> length: max(0.001, sqrt((self.x1 - self.x0) * (self.x1 - self.x0) + (self.y1 - self.y0) * (self.y1 - self.y0)));
     // The edges' centres, either side of the line's.
-    property <float> offset: (Metrics.guide-line-width + Metrics.guide-edge-width) / 2 / 1px;
+    property <float> offset: (DevelopMetrics.guide-line-width + DevelopMetrics.guide-edge-width) / 2 / 1px;
     property <float> nx: -(self.y1 - self.y0) / self.length * self.offset;
     property <float> ny: (self.x1 - self.x0) / self.length * self.offset;
 
@@ -33,7 +33,7 @@ export component OverlayLine inherits Rectangle {
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
         stroke: Palette.guide-edge;
-        stroke-width: Metrics.guide-edge-width;
+        stroke-width: DevelopMetrics.guide-edge-width;
         commands: "M " + (root.x0 + root.nx) + " " + (root.y0 + root.ny) + " L " + (root.x1 + root.nx) + " " + (root.y1 + root.ny)
             + " M " + (root.x0 - root.nx) + " " + (root.y0 - root.ny) + " L " + (root.x1 - root.nx) + " " + (root.y1 - root.ny);
     }
@@ -45,7 +45,7 @@ export component OverlayLine inherits Rectangle {
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
         stroke: root.line-color;
-        stroke-width: Metrics.guide-line-width;
+        stroke-width: DevelopMetrics.guide-line-width;
         MoveTo { x: root.x0; y: root.y0; }
         LineTo { x: root.x1; y: root.y1; }
     }
@@ -57,9 +57,9 @@ export component OverlayEnd inherits Rectangle {
     in property <float> cx;
     in property <float> cy;
     in property <color> line-color: Palette.guide-line;
-    property <length> size: Metrics.guide-end-size;
-    property <length> edge: Metrics.guide-edge-width;
-    property <length> line: Metrics.guide-line-width;
+    property <length> size: DevelopMetrics.guide-end-size;
+    property <length> edge: DevelopMetrics.guide-edge-width;
+    property <length> line: DevelopMetrics.guide-line-width;
     x: root.cx * 1phx - root.size / 2;
     y: root.cy * 1phx - root.size / 2;
     width: root.size;

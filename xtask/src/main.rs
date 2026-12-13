@@ -4,6 +4,7 @@ mod alignment;
 mod bench;
 mod bundle;
 mod control_demo;
+mod docs_tables;
 mod format_drift;
 mod help;
 mod icon;
@@ -43,6 +44,9 @@ Commands:
   help-html [DIR]
       Render the User Guide as the bundle's offline help into DIR
       (target/help by default), to preview it without a bundle.
+  docs-tables [--check]
+      Update the guide's menu table and the control method table. --check
+      reports stale tables without writing them.
   style-lab [--run] [all|export|measure|record] [--out DIR] [--size 13in|27in]
       The style lab (#260): candidate fonts, sliders, buttons, focus,
       icons, section rhythm, std widgets and motion for the Develop UI
@@ -150,6 +154,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some("bundle-mac") => bundle::run(bundle::Options::parse(arguments)?),
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
         Some("control") => control_demo::request(arguments),
+        Some("docs-tables") => docs_tables::run(arguments),
         Some("raw-corpus") => raw_corpus::run(arguments),
         Some("style-lab") => style_lab(arguments),
         Some("help-html") => {

@@ -1,0 +1,57 @@
+## Panels, layout and appearance
+
+The layout fits a 13" laptop (the window's minimum is 900 × 560): a slim
+header with the **Library**, **Loupe** and **Develop** buttons, the side
+panel and the filmstrip.
+
+- **Tab** hides or shows the side panel (the grid's Library sidebar,
+  Develop's panel, the Loupe's Info panel, the crop tool's panel) and
+  **Shift-Tab** every panel (header, side panel and filmstrip). **View ▸ Show Header**, **Show Side Panel**,
+  **Show Info Panel** and **Show Filmstrip** pick them one by one.
+- Drag the edge of the side panel or the filmstrip to resize it.
+- The Library, Compare, the Loupe and Develop each remember their own
+  panels and sizes, next to the catalog.
+- **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) opens a separate window
+  for app-wide preferences. Its **Appearance** section chooses **Graphite** (neutral
+  greys, the default) or **Warm** (warm charcoal with an amber accent).
+- **Larger Text**, in the same section, sets the app's text one step
+  larger (13 px for labels and values instead of 12), with a wider value
+  column beside each slider. Every Develop, crop and mask control still
+  fits a 13" MacBook's screen's width (the Develop panel scrolls for its
+  lower sections). Like the theme, it applies at once and is
+  remembered for every catalog.
+- **At Launch**, in the Settings window, chooses what a launch without a photo or
+  folder shows: **Reopen where I left off** (the default) or **Show the
+  import screen**. See [Opening photos and the catalog](opening-photos.md#opening-photos-and-the-catalog).
+- **Info Overlay**, in the Settings window, sets the lines of the Loupe's
+  and Develop's [info overlay](info-panel.md#info-overlay) and whether it shows briefly
+  when changing photos or always.
+- These preferences live in
+  `~/Library/Application Support/Photo Workflow Lab/preferences`, a small
+  versioned `key=value` file (`overlay.info1.line1` to
+  `overlay.info2.line3` keep changed overlay lines, `overlay.show` is
+  `briefly` or `always`). On the first launch without that file, the
+  current catalog's old appearance, text-size and launch choices are adopted
+  once. Later catalogs cannot override them. Layout files keep panel layout
+  only; old preference lines are harmless and disappear when layout is saved.
+  Changes apply and save immediately; close the window or press **Esc** when done.
+  Unknown preferences are preserved when other choices change. A preferences
+  file from a newer app version is read without being overwritten; update the
+  app before changing its preferences.
+- The app's icons are [Phosphor Icons](https://phosphoricons.com) (MIT
+  License), drawn in the theme's colours. Each Develop heading has one.
+  An icon-only button names what it does to VoiceOver, and Undo, Redo
+  and the White Balance and colour pickers also say it, with their keys,
+  when the pointer rests on them.
+- Buttons, dropdowns, sliders and switches show a ring in the accent
+  colour when you reach them with **Tab** or an arrow key, never when you
+  click. **Space** or **Return** presses a focused button or opens a
+  focused dropdown.
+- A dropdown opens on its current choice. It shows up to sixteen rows and
+  scrolls past that, with the wheel or the keys: **Up**/**Down** move one
+  row from the current choice, **Page Up**/**Page
+  Down** sixteen, **Home**/**End** go to the first or last, **Return** or
+  **Space** chooses and **Esc** closes it.
+- In the Export, Lightroom and Preset Import dialogs, **Tab** and
+  **Shift-Tab** go round the dialog's own controls and never reach the
+  window behind it.

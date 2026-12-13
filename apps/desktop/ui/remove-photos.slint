@@ -2,7 +2,7 @@
 // (the default; Return) or Move to Trash, the one place the app moves
 // originals. Rust (src/library/remove.rs) fills it in; the buttons run
 // `library.photos.remove` and Esc cancels.
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -55,7 +55,7 @@ export component RemovePhotosDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Metrics.space-lg, (root.height - self.height) / 3);
-            width: Metrics.export-dialog-width;
+            width: DialogMetrics.export-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;

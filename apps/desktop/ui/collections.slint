@@ -8,7 +8,7 @@
 // and the Info panel's Collections row.
 import { ListView } from "std-widgets.slint";
 import { Field } from "field.slint";
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow } from "settings-sync.slint";
@@ -93,7 +93,7 @@ export struct CollectionChip {
 export global CollectionState {
     in property <[SidebarRow]> rows;
     // The index of each section's heading row, in order (#314): the
-    // headings after the first are taller, by Metrics.sidebar-section-gap.
+    // headings after the first are taller, by LibraryMetrics.sidebar-section-gap.
     in property <[int]> heading-rows;
     // The row the sidebar's keys are on (Up, Down, Left, Right, Return).
     in-out property <int> highlighted: -1;
@@ -168,15 +168,15 @@ export global CollectionState {
 // The ● of a photo in the target collection, on a scrim so it reads on
 // any thumbnail.
 export component TargetBadge inherits Rectangle {
-    width: Metrics.target-badge-size;
-    height: Metrics.target-badge-size;
+    width: LibraryMetrics.target-badge-size;
+    height: LibraryMetrics.target-badge-size;
     border-radius: Metrics.radius-sm;
     background: Palette.badge-scrim;
     accessible-role: text;
     accessible-label: "In the target collection";
     Rectangle {
-        width: Metrics.label-dot-size;
-        height: Metrics.label-dot-size;
+        width: LibraryMetrics.label-dot-size;
+        height: LibraryMetrics.label-dot-size;
         border-radius: self.width / 2;
         background: Palette.accent-text;
     }
@@ -202,9 +202,9 @@ component SidebarRowView inherits Rectangle {
     // Each section heading after the first has a gap above it, with a
     // hairline, so CATALOG, FOLDERS, COLLECTIONS and KEYWORDS read apart
     // (#314); the row itself sits below the gap.
-    property <length> gap-above: root.section && root.index > 0 ? Metrics.sidebar-section-gap : 0px;
+    property <length> gap-above: root.section && root.index > 0 ? LibraryMetrics.sidebar-section-gap : 0px;
 
-    height: Metrics.sidebar-row-height + root.gap-above;
+    height: LibraryMetrics.sidebar-row-height + root.gap-above;
     accessible-role: list-item;
     accessible-label: root.entry.name;
     accessible-description: (root.entry.count != "" ? root.entry.count + (root.entry.count == "1" ? " photo" : " photos") : "")
@@ -225,7 +225,7 @@ component SidebarRowView inherits Rectangle {
 
     if root.gap-above > 0: Rectangle {
         x: Metrics.space-sm;
-        y: root.gap-above - Metrics.sidebar-rule-inset - Metrics.divider-width;
+        y: root.gap-above - LibraryMetrics.sidebar-rule-inset - Metrics.divider-width;
         width: parent.width - 2 * Metrics.space-sm;
         height: Metrics.divider-width;
         background: Palette.border;
@@ -233,7 +233,7 @@ component SidebarRowView inherits Rectangle {
 
     Rectangle {
         y: root.gap-above;
-        height: Metrics.sidebar-row-height;
+        height: LibraryMetrics.sidebar-row-height;
         border-radius: Metrics.radius-sm;
         border-width: root.focused && CollectionState.highlighted == root.index ? Metrics.outline-width : 0px;
         border-color: Palette.accent;
@@ -243,7 +243,7 @@ component SidebarRowView inherits Rectangle {
 
     touch := TouchArea {
         y: root.gap-above;
-        height: Metrics.sidebar-row-height;
+        height: LibraryMetrics.sidebar-row-height;
         clicked => { root.clicked(); }
         changed has-hover => {
             if (!self.has-hover) {
@@ -272,8 +272,8 @@ component SidebarRowView inherits Rectangle {
 
     if root.filter: HorizontalLayout {
         y: root.gap-above;
-        height: Metrics.sidebar-row-height;
-        padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
+        height: LibraryMetrics.sidebar-row-height;
+        padding-left: Metrics.space-sm + root.entry.depth * LibraryMetrics.sidebar-indent;
         padding-right: Metrics.space-sm;
         padding-top: 1px;
         padding-bottom: 1px;
@@ -290,19 +290,19 @@ component SidebarRowView inherits Rectangle {
 
     if !root.filter: HorizontalLayout {
         y: root.gap-above;
-        height: Metrics.sidebar-row-height;
-        padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
+        height: LibraryMetrics.sidebar-row-height;
+        padding-left: Metrics.space-sm + root.entry.depth * LibraryMetrics.sidebar-indent;
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-xs;
         // The disclosure caret (#314): on-selected on the current row, as
         // its name, and the text's ink elsewhere, never the faint muted it
         // was. Its column is the click target, the row's full height.
         Rectangle {
-            width: Metrics.sidebar-caret-size + Metrics.space-xs;
+            width: LibraryMetrics.sidebar-caret-size + Metrics.space-xs;
             if root.entry.expandable: Icon {
                 x: 0px;
                 icon: root.entry.expanded ? Icons.caret-down : Icons.caret-right;
-                size: Metrics.sidebar-caret-size;
+                size: LibraryMetrics.sidebar-caret-size;
                 ink: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.muted : Palette.text;
             }
             if root.entry.expandable: TouchArea {
@@ -388,14 +388,14 @@ component SidebarRowView inherits Rectangle {
         // A volume being scanned: three dots, one lit in turn.
         if root.entry.busy: HorizontalLayout {
             alignment: center;
-            spacing: Metrics.spinner-gap;
+            spacing: LibraryMetrics.spinner-gap;
             property <int> phase: CollectionState.reduce-motion ? -1 : Math.mod(CollectionState.spin-phase, 3);
             for dot in 3: VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: Metrics.spinner-dot-size;
-                    height: Metrics.spinner-dot-size;
-                    border-radius: Metrics.spinner-dot-size / 2;
+                    width: LibraryMetrics.spinner-dot-size;
+                    height: LibraryMetrics.spinner-dot-size;
+                    border-radius: LibraryMetrics.spinner-dot-size / 2;
                     background: root.entry.current ? Palette.on-selected
                         : dot == phase ? Palette.accent-text : Palette.faint;
                 }
@@ -403,16 +403,16 @@ component SidebarRowView inherits Rectangle {
         }
         // ●: the target collection.
         if root.entry.target: Rectangle {
-            width: Metrics.target-dot-size;
+            width: LibraryMetrics.target-dot-size;
             Rectangle {
-                width: Metrics.target-dot-size;
-                height: Metrics.target-dot-size;
-                border-radius: Metrics.target-dot-size / 2;
+                width: LibraryMetrics.target-dot-size;
+                height: LibraryMetrics.target-dot-size;
+                border-radius: LibraryMetrics.target-dot-size / 2;
                 background: root.entry.current ? Palette.on-selected : Palette.accent-text;
             }
         }
         if root.entry.count != "" || !root.section: Text {
-            min-width: Metrics.sidebar-count-width;
+            min-width: LibraryMetrics.sidebar-count-width;
             text: root.entry.count;
             color: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.faint : Palette.muted;
             font-size: Metrics.font-sm;
@@ -421,7 +421,7 @@ component SidebarRowView inherits Rectangle {
             accessible-role: none;
         }
         if root.entry.filterable: Rectangle {
-            width: Metrics.sidebar-add-size;
+            width: LibraryMetrics.sidebar-add-size;
             border-radius: Metrics.radius-sm;
             background: find-touch.has-hover ? Palette.hover : transparent;
             accessible-role: button;
@@ -438,7 +438,7 @@ component SidebarRowView inherits Rectangle {
             }
         }
         if root.entry.addable: Rectangle {
-            width: Metrics.sidebar-add-size;
+            width: LibraryMetrics.sidebar-add-size;
             border-radius: Metrics.radius-sm;
             background: add-touch.has-hover ? Palette.hover : transparent;
             accessible-role: button;
@@ -470,7 +470,7 @@ component SidebarRowView inherits Rectangle {
     add-menu := PopupWindow {
         x: root.width - self.width;
         y: root.height;
-        width: Metrics.collection-menu-width;
+        width: LibraryMetrics.collection-menu-width;
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
@@ -503,7 +503,7 @@ component SidebarRowView inherits Rectangle {
         triggered => { root.hint-due = true; }
     }
     if root.hint-due && touch.has-hover: HoverHint {
-        x: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
+        x: Metrics.space-sm + root.entry.depth * LibraryMetrics.sidebar-indent;
         y: -self.height - Metrics.hint-offset;
         text: root.entry.hint;
     }
@@ -511,7 +511,7 @@ component SidebarRowView inherits Rectangle {
     keyword-menu := PopupWindow {
         x: touch.mouse-x;
         y: touch.mouse-y;
-        width: Metrics.collection-menu-width;
+        width: LibraryMetrics.collection-menu-width;
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
@@ -559,7 +559,7 @@ component SidebarRowView inherits Rectangle {
     place-menu := PopupWindow {
         x: touch.mouse-x;
         y: touch.mouse-y;
-        width: Metrics.collection-menu-width;
+        width: LibraryMetrics.collection-menu-width;
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
@@ -618,7 +618,7 @@ component SidebarRowView inherits Rectangle {
     missing-menu := PopupWindow {
         x: touch.mouse-x;
         y: touch.mouse-y;
-        width: Metrics.collection-menu-width;
+        width: LibraryMetrics.collection-menu-width;
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
@@ -633,7 +633,7 @@ component SidebarRowView inherits Rectangle {
     menu := PopupWindow {
         x: touch.mouse-x;
         y: touch.mouse-y;
-        width: Metrics.collection-menu-width;
+        width: LibraryMetrics.collection-menu-width;
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
@@ -715,7 +715,7 @@ export component LibrarySidebar inherits Rectangle {
     // first, up to and including the row.
     function gaps-above(index: int) -> length {
         let headings = CollectionState.heading-rows;
-        Metrics.sidebar-section-gap * (
+        LibraryMetrics.sidebar-section-gap * (
             (headings.length > 1 && index >= headings[1] ? 1 : 0)
             + (headings.length > 2 && index >= headings[2] ? 1 : 0)
             + (headings.length > 3 && index >= headings[3] ? 1 : 0)
@@ -723,11 +723,11 @@ export component LibrarySidebar inherits Rectangle {
     }
 
     function reveal() {
-        let top = CollectionState.highlighted * Metrics.sidebar-row-height + root.gaps-above(CollectionState.highlighted);
+        let top = CollectionState.highlighted * LibraryMetrics.sidebar-row-height + root.gaps-above(CollectionState.highlighted);
         if (top < -list.viewport-y) {
             list.viewport-y = -top;
-        } else if (top + Metrics.sidebar-row-height > -list.viewport-y + list.visible-height) {
-            list.viewport-y = -(top + Metrics.sidebar-row-height - list.visible-height);
+        } else if (top + LibraryMetrics.sidebar-row-height > -list.viewport-y + list.visible-height) {
+            list.viewport-y = -(top + LibraryMetrics.sidebar-row-height - list.visible-height);
         }
     }
 
@@ -737,7 +737,7 @@ export component LibrarySidebar inherits Rectangle {
     property <int> reveal-serial: CollectionState.reveal-serial;
 
     Timer {
-        interval: Metrics.spinner-step;
+        interval: LibraryMetrics.spinner-step;
         running: CollectionState.busy && !CollectionState.reduce-motion;
         triggered => { CollectionState.spin-phase += 1; }
     }
@@ -797,7 +797,7 @@ component DialogField inherits HorizontalLayout {
     in property <string> label;
     spacing: Metrics.space-sm;
     Text {
-        width: Metrics.collection-label-width;
+        width: LibraryMetrics.collection-label-width;
         text: root.label;
         color: Palette.muted;
         font-size: Metrics.font-body;
@@ -839,7 +839,7 @@ export component CollectionDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            width: Metrics.collection-dialog-width;
+            width: LibraryMetrics.collection-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;
@@ -953,7 +953,7 @@ component PickerRowView inherits Rectangle {
     in property <PickerRow> item;
     in property <int> index;
     property <bool> highlighted: CollectionState.picker-highlighted == root.index;
-    height: Metrics.sidebar-row-height;
+    height: LibraryMetrics.sidebar-row-height;
     border-radius: Metrics.radius-sm;
     background: root.highlighted ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
     accessible-role: list-item;
@@ -1001,7 +1001,7 @@ export component CollectionPicker inherits Rectangle {
     Rectangle {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        width: Metrics.collection-dialog-width;
+        width: LibraryMetrics.collection-dialog-width;
         height: panel.preferred-height;
         background: Palette.panel;
         border-radius: Metrics.radius-md;
@@ -1059,7 +1059,7 @@ export component CollectionPicker inherits Rectangle {
                 }
             }
             Rectangle {
-                height: Metrics.collection-picker-height;
+                height: LibraryMetrics.collection-picker-height;
                 border-radius: Metrics.radius-sm;
                 background: Palette.background;
                 if CollectionState.picker-rows.length == 0: Text {
@@ -1113,7 +1113,7 @@ export component InfoCollections inherits VerticalLayout {
     HorizontalLayout {
         spacing: Metrics.space-sm;
         Text {
-            width: Metrics.info-label-width;
+            width: LibraryMetrics.info-label-width;
             text: "Collections";
             color: Palette.muted;
             font-size: Metrics.font-sm;
@@ -1127,8 +1127,8 @@ export component InfoCollections inherits VerticalLayout {
             vertical-alignment: center;
         }
         Rectangle {
-            width: Metrics.sidebar-add-size;
-            height: Metrics.sidebar-add-size;
+            width: LibraryMetrics.sidebar-add-size;
+            height: LibraryMetrics.sidebar-add-size;
             border-radius: Metrics.radius-sm;
             background: add-touch.has-hover ? Palette.hover : Palette.raised;
             accessible-role: button;
@@ -1145,7 +1145,7 @@ export component InfoCollections inherits VerticalLayout {
         }
     }
     for chip in CollectionState.info-collections: HorizontalLayout {
-        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        padding-left: LibraryMetrics.info-label-width + Metrics.space-sm;
         spacing: Metrics.space-xs;
         Text {
             horizontal-stretch: 1;
@@ -1156,8 +1156,8 @@ export component InfoCollections inherits VerticalLayout {
             overflow: elide;
         }
         Rectangle {
-            width: Metrics.sidebar-add-size;
-            height: Metrics.sidebar-add-size;
+            width: LibraryMetrics.sidebar-add-size;
+            height: LibraryMetrics.sidebar-add-size;
             border-radius: Metrics.radius-sm;
             background: remove-touch.has-hover ? Palette.hover : transparent;
             accessible-role: button;
@@ -1175,7 +1175,7 @@ export component InfoCollections inherits VerticalLayout {
         }
     }
     if CollectionState.info-more > 0: HorizontalLayout {
-        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        padding-left: LibraryMetrics.info-label-width + Metrics.space-sm;
         Text {
             text: "+ " + CollectionState.info-more + " more";
             color: Palette.muted;

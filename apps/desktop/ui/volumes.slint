@@ -2,7 +2,7 @@
 // name or a new disk UUID holds a known volume's photos. Rust
 // (src/library/mod.rs) fills it in from the volume monitor; the answers run
 // `library.volume.identify`, which remembers them.
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
 
@@ -42,7 +42,7 @@ export component VolumeQuestionDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Metrics.space-lg, (root.height - self.height) / 3);
-            width: Metrics.export-dialog-width;
+            width: DialogMetrics.export-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;

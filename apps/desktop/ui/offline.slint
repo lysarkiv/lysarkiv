@@ -4,7 +4,7 @@
 // original is offline. Rust (src/library/offline_view.rs) publishes both;
 // the sheet's controls run `library.previews.*`.
 import { ScrollView } from "std-widgets.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -78,8 +78,8 @@ export global OfflinePreviewsState {
 // offline"…
 export component OfflineChip inherits Rectangle {
     in property <string> text;
-    width: min(chip-text.preferred-width + 2 * Metrics.space-sm, Metrics.offline-notice-width);
-    height: Metrics.viewport-chip-height;
+    width: min(chip-text.preferred-width + 2 * Metrics.space-sm, DialogMetrics.offline-notice-width);
+    height: DevelopMetrics.viewport-chip-height;
     border-radius: Metrics.radius-sm;
     background: Palette.viewport-chip;
     accessible-role: AccessibleRole.text;
@@ -97,7 +97,7 @@ export component OfflineChip inherits Rectangle {
 
 // Develop's read-only notice, with Connect for a share.
 export component OfflineNotice inherits Rectangle {
-    width: min(Metrics.offline-notice-width, notice-row.preferred-width);
+    width: min(DialogMetrics.offline-notice-width, notice-row.preferred-width);
     height: notice-row.preferred-height;
     border-radius: Metrics.radius-md;
     background: Palette.overlay-chip;
@@ -117,7 +117,7 @@ export component OfflineNotice inherits Rectangle {
             font-size: Metrics.font-body;
             vertical-alignment: center;
             wrap: word-wrap;
-            max-width: Metrics.offline-notice-width - Metrics.dialog-button-min-width - 3 * Metrics.space-md;
+            max-width: DialogMetrics.offline-notice-width - DialogMetrics.dialog-button-min-width - 3 * Metrics.space-md;
         }
         if OfflineViewState.connectable: Button {
             compact: false;
@@ -200,7 +200,7 @@ component PolicySegment inherits Rectangle {
     in property <OfflineChoice> choice;
     in property <string> id;
     callback clicked();
-    height: Metrics.offline-segment-height;
+    height: DialogMetrics.offline-segment-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.divider-width;
     border-color: root.choice.current ? Palette.accent : Palette.border;
@@ -377,7 +377,7 @@ export component OfflinePreviewsSheet inherits Rectangle {
         sheet := Rectangle {
             x: (root.width - self.width) / 2;
             y: max(Metrics.space-lg, (root.height - self.height) / 4);
-            width: Metrics.offline-sheet-width;
+            width: DialogMetrics.offline-sheet-width;
             height: min(panel.preferred-height, root.height - 2 * Metrics.space-lg);
             background: Palette.panel;
             border-radius: Metrics.radius-md;
@@ -408,9 +408,9 @@ export component OfflinePreviewsSheet inherits Rectangle {
                     font-size: Metrics.font-body;
                 }
                 if OfflinePreviewsState.volumes.length > 0: ScrollView {
-                    min-height: min(Metrics.offline-volume-height, volumes.preferred-height);
+                    min-height: min(DialogMetrics.offline-volume-height, volumes.preferred-height);
                     preferred-height: volumes.preferred-height;
-                    max-height: Metrics.offline-volumes-max-height;
+                    max-height: DialogMetrics.offline-volumes-max-height;
                     volumes := VerticalLayout {
                         spacing: Metrics.space-sm;
                         for row[index] in OfflinePreviewsState.volumes: VolumeSection {

@@ -3,7 +3,7 @@
 // control registry), and the cards that label each variant A, B, C.
 // Colours and sizes come from the app's theme only.
 
-import { Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { DevelopMetrics, LabMetrics, Metrics, Palette } from "../../desktop/ui/theme.slint";
 import { DropdownItem } from "../../desktop/ui/dropdown.slint";
 
 // A Develop control as the registry describes it, with a value to show.
@@ -52,19 +52,19 @@ export global LabData {
     // panel's title bar, the open histogram, the collapsed Presets heading
     // and the scroll view's padding: as adjustments.slint lays them out.
     out property <length> panel-budget: 891px - 2 * Metrics.header-height
-        - (2 * Metrics.space-xs + Metrics.section-heading-height + Metrics.histogram-height)
-        - (Metrics.space-xs + Metrics.section-heading-height + Metrics.space-md);
+        - (2 * Metrics.space-xs + DevelopMetrics.section-heading-height + DevelopMetrics.histogram-height)
+        - (Metrics.space-xs + DevelopMetrics.section-heading-height + Metrics.space-md);
     pure public function heading-cost(rhythm: int) -> length {
         if rhythm == 1 {
-            return Metrics.section-heading-height + Metrics.section-gap;
+            return DevelopMetrics.section-heading-height + DevelopMetrics.section-gap;
         }
         if rhythm == 2 {
-            return Metrics.lab-heading-band + Metrics.section-gap;
+            return LabMetrics.lab-heading-band + DevelopMetrics.section-gap;
         }
-        Metrics.lab-heading-tight
+        LabMetrics.lab-heading-tight
     }
     pure public function panel-height(rhythm: int) -> length {
-        self.section-count * self.heading-cost(rhythm) + self.row-count * Metrics.control-row-height
+        self.section-count * self.heading-cost(rhythm) + self.row-count * DevelopMetrics.control-row-height
     }
 }
 
@@ -80,7 +80,7 @@ export global LabState {
     in-out property <bool> eased: true;
     // The knob follows the pointer exactly (false) or glides after it.
     in-out property <bool> smooth-knob: false;
-    // Shift slows a drag to Metrics.lab-fine-factor.
+    // Shift slows a drag to LabMetrics.lab-fine-factor.
     in-out property <bool> fine-adjust: true;
     // Sections open and close at once (false) or grow.
     in-out property <bool> animated-expand: true;

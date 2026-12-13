@@ -1,7 +1,7 @@
 // Culling (#53): flag, star and colour-label badges for grid tiles and the
 // Develop view, and the global that carries culling keys, menu commands and
 // the culling undo state between Slint and Rust (src/library/culling.rs).
-import { Metrics, Palette } from "theme.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
 // One photo's culling as badges: flag -1 reject, 0 none, 1 pick; rating
@@ -23,7 +23,7 @@ export global CullState {
     in property <CullInfo> develop;
     // Develop shows no culling chip (#190): a culling key there says what
     // it did in a short toast over the photo ("Pick", "3 Stars"), which
-    // Rust hides again after Metrics.toast-duration.
+    // Rust hides again after LibraryMetrics.toast-duration.
     in property <string> toast: "";
     in property <bool> toast-visible: false;
     in property <bool> can-undo: false;
@@ -63,7 +63,7 @@ export global CullState {
 export component Star inherits Icon {
     in property <bool> filled: true;
     in property <color> color: Palette.text;
-    size: Metrics.star-size;
+    size: LibraryMetrics.star-size;
     icon: root.filled ? Icons.star-fill : Icons.star;
     ink: root.filled ? root.color : Palette.faint;
 }
@@ -72,8 +72,8 @@ export component Star inherits Icon {
 // any thumbnail).
 export component FlagMark inherits Rectangle {
     in property <int> flag;
-    width: Metrics.flag-mark-size;
-    height: Metrics.flag-mark-size;
+    width: LibraryMetrics.flag-mark-size;
+    height: LibraryMetrics.flag-mark-size;
 
     if root.flag > 0: Icon {
         size: parent.width;
@@ -93,19 +93,19 @@ export component TileBadges inherits HorizontalLayout {
     in property <int> flag;
     in property <int> rating;
     in property <int> label;
-    spacing: Metrics.badge-spacing;
+    spacing: LibraryMetrics.badge-spacing;
     alignment: end;
 
     if root.label > 0: Rectangle {
-        width: Metrics.label-dot-size;
-        height: Metrics.label-dot-size;
-        y: (Metrics.badge-row-height - Metrics.label-dot-size) / 2;
-        border-radius: Metrics.label-dot-size / 2;
+        width: LibraryMetrics.label-dot-size;
+        height: LibraryMetrics.label-dot-size;
+        y: (LibraryMetrics.badge-row-height - LibraryMetrics.label-dot-size) / 2;
+        border-radius: LibraryMetrics.label-dot-size / 2;
         background: CullState.label-color(root.label);
     }
-    if root.label > 0 && root.rating > 0: Rectangle { width: Metrics.badge-spacing; }
+    if root.label > 0 && root.rating > 0: Rectangle { width: LibraryMetrics.badge-spacing; }
     for index in root.rating: Star {
-        y: (Metrics.badge-row-height - Metrics.star-size) / 2;
+        y: (LibraryMetrics.badge-row-height - LibraryMetrics.star-size) / 2;
         color: Palette.text;
     }
 }
@@ -117,7 +117,7 @@ export component DevelopCullStatus inherits Rectangle {
     in property <CullInfo> info;
     border-radius: Metrics.radius-sm;
     background: Palette.viewport-chip;
-    height: Metrics.cull-status-height;
+    height: LibraryMetrics.cull-status-height;
     width: row.preferred-width;
     visible: root.info.available;
     accessible-role: text;
@@ -127,7 +127,7 @@ export component DevelopCullStatus inherits Rectangle {
     row := HorizontalLayout {
         padding-left: Metrics.space-sm;
         padding-right: Metrics.space-sm;
-        spacing: Metrics.cull-status-spacing;
+        spacing: LibraryMetrics.cull-status-spacing;
         alignment: start;
 
         VerticalLayout {
@@ -152,9 +152,9 @@ export component DevelopCullStatus inherits Rectangle {
         if root.info.label > 0: VerticalLayout {
             alignment: center;
             Rectangle {
-                width: Metrics.label-dot-size;
-                height: Metrics.label-dot-size;
-                border-radius: Metrics.label-dot-size / 2;
+                width: LibraryMetrics.label-dot-size;
+                height: LibraryMetrics.label-dot-size;
+                border-radius: LibraryMetrics.label-dot-size / 2;
                 background: CullState.label-color(root.info.label);
             }
         }
@@ -166,15 +166,15 @@ export component DevelopCullStatus inherits Rectangle {
         }
         // The target collection's dot, as in the sidebar.
         if root.info.in-target: Rectangle {
-            width: Metrics.space-sm + Metrics.target-dot-size;
+            width: Metrics.space-sm + LibraryMetrics.target-dot-size;
             accessible-role: text;
             accessible-label: "In the target collection";
             accessible-id: "cull.status.target";
             Rectangle {
                 x: Metrics.space-sm;
-                width: Metrics.target-dot-size;
-                height: Metrics.target-dot-size;
-                border-radius: Metrics.target-dot-size / 2;
+                width: LibraryMetrics.target-dot-size;
+                height: LibraryMetrics.target-dot-size;
+                border-radius: LibraryMetrics.target-dot-size / 2;
                 background: Palette.accent-text;
             }
         }
@@ -195,7 +195,7 @@ export component CullToast inherits Rectangle {
     in property <string> message;
     border-radius: Metrics.radius-sm;
     background: Palette.viewport-chip;
-    height: Metrics.cull-status-height;
+    height: LibraryMetrics.cull-status-height;
     width: label.preferred-width + 2 * Metrics.space-md;
     accessible-role: text;
     accessible-label: root.message;

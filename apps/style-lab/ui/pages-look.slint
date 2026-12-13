@@ -3,7 +3,7 @@
 // real Develop labels and values from the control registry.
 
 import { Button as StdButton } from "std-widgets.slint";
-import { Metrics, Palette } from "../../desktop/ui/theme.slint";
+import { DevelopMetrics, LabMetrics, Metrics, Palette } from "../../desktop/ui/theme.slint";
 // C (buttons, std widgets) and B (focus) as the app draws them (#264), so
 // the lab and the app cannot drift.
 import { Button, ButtonKind } from "../../desktop/ui/button.slint";
@@ -45,7 +45,7 @@ component StateRow inherits HorizontalLayout {
     in property <int> focus-style: root.variant == 0 ? 0 : LabState.focus-style;
     spacing: Metrics.space-sm;
     Caption {
-        width: Metrics.control-label-width;
+        width: DevelopMetrics.control-label-width;
         text: root.state;
     }
     PanelSample {
@@ -70,7 +70,7 @@ component FontSample inherits VerticalLayout {
     in property <length> small;
     in property <length> body;
     in property <length> title;
-    in property <length> value-width: Metrics.control-value-width;
+    in property <length> value-width: DevelopMetrics.control-value-width;
     spacing: Metrics.space-md;
 
     Group {
@@ -118,7 +118,7 @@ component FontSample inherits VerticalLayout {
             ]: VerticalLayout {
                 property <string> control-id: column[1] > 1000 ? "white_balance.temperature" : column[4] < -100 ? "white_balance.tint" : "light.exposure";
                 for value in column: Text {
-                    width: Metrics.control-value-width * 1.4;
+                    width: DevelopMetrics.control-value-width * 1.4;
                     text: LabData.format(parent.control-id, value);
                     color: Palette.text;
                     font-family: root.numeric;
@@ -184,7 +184,7 @@ export component FontPage inherits VerticalLayout {
             title: "Inter, same sizes";
             note: "Inter 4.1 at 11 / 12 / 14 px; values in Inter's tabular figures, in a 60 px column (today 50 px).";
             FontSample {
-                value-width: Metrics.value-width;
+                value-width: DevelopMetrics.value-width;
                 family: Metrics.font-family;
                 numeric: Metrics.font-numeric;
                 small: Metrics.font-sm;
@@ -197,7 +197,7 @@ export component FontPage inherits VerticalLayout {
             title: "Inter, one step larger";
             note: "Inter 4.1 at 12 / 13 / 15 px; tabular values in a 66 px column. Easier to read; the track is shorter.";
             FontSample {
-                value-width: Metrics.value-width-larger;
+                value-width: DevelopMetrics.value-width-larger;
                 family: Metrics.font-family;
                 numeric: Metrics.font-numeric;
                 small: Metrics.type-sm-larger;
@@ -322,13 +322,13 @@ export component SlidersPage inherits VerticalLayout {
 
 // A cell of the state table, as wide as the widest button in it.
 component Cell inherits Rectangle {
-    width: Metrics.lab-state-cell-width;
-    height: Metrics.lab-icon-button-16;
+    width: LabMetrics.lab-state-cell-width;
+    height: LabMetrics.lab-icon-button-16;
     @children
 }
 
 component StateHeader inherits Caption {
-    width: Metrics.lab-state-cell-width;
+    width: LabMetrics.lab-state-cell-width;
     horizontal-alignment: left;
 }
 
@@ -341,7 +341,7 @@ component ButtonGrid inherits VerticalLayout {
             spacing: Metrics.space-sm;
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: ""; }
+                Caption { width: LabMetrics.lab-state-label-width; text: ""; }
                 StateHeader { text: "Default"; }
                 StateHeader { text: "Hover"; }
                 StateHeader { text: "Pressed"; }
@@ -351,7 +351,7 @@ component ButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Primary"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Primary"; }
                 Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; } }
                 Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; show-hover: true; } }
                 Cell { LabButton { variant: root.variant; kind: "primary"; text: "Done"; show-pressed: true; } }
@@ -361,7 +361,7 @@ component ButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Secondary"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Secondary"; }
                 Cell { LabButton { variant: root.variant; text: "Reset"; } }
                 Cell { LabButton { variant: root.variant; text: "Reset"; show-hover: true; } }
                 Cell { LabButton { variant: root.variant; text: "Reset"; show-pressed: true; } }
@@ -371,7 +371,7 @@ component ButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Ghost"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Ghost"; }
                 Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; } }
                 Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; show-hover: true; } }
                 Cell { LabButton { variant: root.variant; kind: "ghost"; text: "Cancel"; show-pressed: true; } }
@@ -381,7 +381,7 @@ component ButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Icon"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Icon"; }
                 Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; } }
                 Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-hover: true; } }
                 Cell { LabButton { variant: root.variant; kind: "icon"; icon: PhosphorRegular.crop; text: "Crop"; show-pressed: true; } }
@@ -442,7 +442,7 @@ component AppButtonGrid inherits VerticalLayout {
             spacing: Metrics.space-sm;
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: ""; }
+                Caption { width: LabMetrics.lab-state-label-width; text: ""; }
                 StateHeader { text: "Default"; }
                 StateHeader { text: "Hover"; }
                 StateHeader { text: "Pressed"; }
@@ -452,7 +452,7 @@ component AppButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Primary"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Primary"; }
                 Cell { Button { kind: ButtonKind.primary; text: "Done"; } }
                 Cell { Button { kind: ButtonKind.primary; text: "Done"; show-hover: true; } }
                 Cell { Button { kind: ButtonKind.primary; text: "Done"; show-pressed: true; } }
@@ -462,7 +462,7 @@ component AppButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Secondary"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Secondary"; }
                 Cell { Button { text: "Reset"; } }
                 Cell { Button { text: "Reset"; show-hover: true; } }
                 Cell { Button { text: "Reset"; show-pressed: true; } }
@@ -472,7 +472,7 @@ component AppButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Ghost"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Ghost"; }
                 Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; } }
                 Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; show-hover: true; } }
                 Cell { Button { kind: ButtonKind.ghost; text: "Cancel"; show-pressed: true; } }
@@ -482,7 +482,7 @@ component AppButtonGrid inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: Metrics.space-xs;
-                Caption { width: Metrics.lab-state-label-width; text: "Icon"; }
+                Caption { width: LabMetrics.lab-state-label-width; text: "Icon"; }
                 Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; } }
                 Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; show-hover: true; } }
                 Cell { Button { kind: ButtonKind.icon; icon: root.crop-icon; accessible-label: "Crop"; show-pressed: true; } }

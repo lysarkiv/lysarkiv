@@ -7,7 +7,7 @@
 // ease or not per LabState.eased. Keyboard: Tab focuses (a ring shows),
 // Space or Return presses.
 
-import { Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
+import { DialogMetrics, LabMetrics, Metrics, Motion, Palette } from "../../desktop/ui/theme.slint";
 import { LabState } from "lab-common.slint";
 
 // A Phosphor icon (256-unit path commands), filled in `ink`.
@@ -51,7 +51,7 @@ export component LabButton inherits Rectangle {
     property <bool> ghost: root.kind == "ghost" || root.kind == "icon";
     property <bool> square: root.kind == "icon";
     property <length> side: !root.square ? (root.compact ? Metrics.button-compact : Metrics.button-regular)
-        : root.icon-size > Metrics.icon-size ? Metrics.lab-icon-button-20 : Metrics.lab-icon-button-16;
+        : root.icon-size > Metrics.icon-size ? LabMetrics.lab-icon-button-20 : LabMetrics.lab-icon-button-16;
 
     property <brush> fill: !root.enabled ? (root.primary ? Palette.accent-fill.with-alpha(0.35) : root.ghost || root.variant == 1 ? transparent : Palette.raised)
         : root.primary ? (root.down ? Palette.accent-pressed : root.hovered ? Palette.accent-hover : Palette.accent-fill)
@@ -74,7 +74,7 @@ export component LabButton inherits Rectangle {
     }
 
     width: root.square ? root.side : max(label.preferred-width + (root.icon != "" ? root.icon-size + Metrics.space-xs : 0px)
-        + 2 * (root.compact ? Metrics.space-sm : Metrics.space-md), root.compact ? 0px : Metrics.dialog-button-min-width);
+        + 2 * (root.compact ? Metrics.space-sm : Metrics.space-md), root.compact ? 0px : DialogMetrics.dialog-button-min-width);
     height: root.side;
     border-radius: root.variant == 2 ? Metrics.button-radius : Metrics.radius-sm;
     background: root.fill;
@@ -86,7 +86,7 @@ export component LabButton inherits Rectangle {
     // C settles a little under the finger.
     transform-scale: root.variant == 2 && root.down ? 0.96 : 1;
     animate transform-scale { duration: LabState.press-duration; easing: Motion.ease-press; }
-    drop-shadow-blur: root.focused && root.focus-style == 2 ? Metrics.lab-focus-glow-blur : 0px;
+    drop-shadow-blur: root.focused && root.focus-style == 2 ? LabMetrics.lab-focus-glow-blur : 0px;
     drop-shadow-color: Palette.lab-focus-glow;
     accessible-role: button;
     accessible-label: root.text;
@@ -217,7 +217,7 @@ export component LabSwitch inherits Rectangle {
                 background: root.checked ? (root.down ? Palette.accent-pressed : root.hovered ? Palette.accent-hover : Palette.switch-on)
                     : root.down ? Palette.pressed : root.hovered ? Palette.muted : Palette.switch-off;
                 animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
-                drop-shadow-blur: root.focused && root.focus-style == 2 ? Metrics.lab-focus-glow-blur : 0px;
+                drop-shadow-blur: root.focused && root.focus-style == 2 ? LabMetrics.lab-focus-glow-blur : 0px;
                 drop-shadow-color: Palette.lab-focus-glow;
                 if root.focused && root.focus-style == 1: Rectangle {
                     property <length> grow: Metrics.focus-gap + Metrics.focus-width;

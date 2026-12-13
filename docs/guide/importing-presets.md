@@ -1,0 +1,72 @@
+### Importing presets
+
+**Import Presets…** (the Presets heading's **⋯**, or the **Photo**
+menu) imports develop presets: PWL's own (exported from another Mac, say)
+and Lightroom Classic and Camera Raw presets, which become PWL presets.
+Choose a preset file or a folder (read with its subfolders, where files
+ending `.json`, `.lrtemplate` or `.xmp` are considered). Each file's format
+is read from its content, not its name: a preset pack whose Lightroom
+templates are named `.json` imports like any `.lrtemplate`. The formats:
+
+- **PWL**: a preset saved or exported by Photo Workflow Lab (`.json`).
+- **lrtemplate**: Lightroom Classic's own presets (its presets folder, or a
+  preset pack), whatever the file is named.
+- **XMP**: Camera Raw's `Settings` folder, or presets exported from newer
+  Lightroom.
+
+The files are only read: nothing in them is run, and they are never
+changed. A file that is none of these (JSON that is not a preset, say) is
+listed as **unknown** with why it cannot be read.
+
+A review opens before anything is written, also when nothing can be
+imported: a folder without presets, or a file that cannot be read, says
+why at the top of the review.
+
+- **Presets**: how many were found, how many will be imported, and how
+  many have nothing to import (they only set tools PWL does not have, or
+  nothing at all) or were imported already.
+- **Groups**: each pack becomes a group, named after its folder (an `.xmp`
+  preset's own group, if it names one; a lone PWL preset goes into **My
+  Looks**). Each preset's row shows its format. Click a group to see its presets
+  and a preset to see every field it holds: its value, and whether it was
+  **mapped** onto a PWL control, **approximated** (with why, such as a
+  value outside PWL's range), **skipped** (with why: a tool PWL does not
+  have yet, a per-photo value such as a crop or a lens profile), or
+  **neutral** (a tool PWL lacks, left at the value that changes nothing).
+- **Missing tools**: the tools PWL does not have yet that the presets use,
+  and how many presets use each (creative profiles, dehaze, noise
+  reduction, …).
+- **Into group** puts every preset in one group of your choosing instead.
+
+**Import N Presets** writes them as normal PWL presets. A preset sets
+only what the Lightroom preset held, so a preset that only lifts the
+blacks leaves the rest of the photo alone, and a Tone Curve preset that
+holds only the RGB curve leaves the colour curves alone. The same preset
+is never imported twice; a different preset with a name already in the
+group gets a " 2". The import is one Library undo step (**Cmd-Z** in the
+Library, or **Photo ▸ Undo Import Presets** anywhere), which
+removes the presets it wrote unless you have changed them since; redo
+writes them again.
+
+What carries across: the Basic panel (white balance, Exposure, Contrast,
+Highlights, Shadows, Whites, Blacks, Texture, Clarity, Vibrance,
+Saturation), the Tone Curve (parametric and point curves, RGB and per
+channel), HSL / Colour Mixer and Black & White mix, Colour Grading and split
+toning (an older preset's split toning tint gets Blending 100, as Lightroom
+gives it), Calibration,
+sharpening, Defringe's amounts, lens vignetting and the post-crop
+vignette, grain (Amount, Size and Roughness), and the Black & White
+switch. The Lightroom fields' names (such as
+`ToneCurvePV2012Red` or `HueAdjustmentOrange`) are shown as written, so
+you can check them against the preset.
+
+When a preset action fails (a file that is not a preset, a folder that
+cannot be written), a red banner at the bottom of the window says why,
+in the Library and in Develop alike, until you dismiss it (**×**) or the
+next preset action works. The log has it too.
+
+From the command line, `pwl presets import <file or folder> --dry-run`
+prints the same review, and without `--dry-run` imports the presets
+(`--group NAME`, `--to FOLDER`, `--verbose` for every field); see
+[Command line](help-and-the-command-line.md#command-line) and
+[`apps/render-cli`](../../apps/render-cli/README.md).

@@ -4,7 +4,7 @@
 //!
 //! Every action runs a `develop.preset.*` command, so the control channel
 //! and the tests drive the section as a click does. A preview (a preset
-//! under the pointer for `Metrics.preset-hover-delay`, or highlighted by
+//! under the pointer for `DevelopMetrics.preset-hover-delay`, or highlighted by
 //! the arrow keys, or its Amount being dragged) is the open photo's live
 //! state only: nothing is recorded, and any other edit drops it first
 //! ([`crate::edits::EditController::preview_preset`]).

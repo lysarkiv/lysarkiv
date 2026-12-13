@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 /// The thumbnails' size at the strip's default height (logical pixels):
-/// `Metrics.strip-thumb-size`.
+/// `LibraryMetrics.strip-thumb-size`.
 pub const THUMB: f32 = 56.0;
 /// Space before the first thumbnail and between two.
 pub const PAD: f32 = 6.0;

@@ -3,15 +3,12 @@
 //! is one undo step, named Unflag in the Undo menu, the status line and
 //! Develop's toast, and auto-advance moves on as it did before.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use catalog_sqlite::{Culling, Flag, PhotoId};
 use slint::ComponentHandle;
 use slint::platform::Key;
 
 use super::{Harness, three_fixtures, tile_at, wait_for_grid};
-use crate::library::{self, LibraryController};
+use crate::library;
 use crate::{CullState, LibraryState, browse};
 
 #[test]
@@ -28,11 +25,7 @@ fn flags_toggle_off_on_one_photo_and_a_batch_as_one_undo_step() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     library.borrow_mut().open_folder(&fixtures).expect("open");

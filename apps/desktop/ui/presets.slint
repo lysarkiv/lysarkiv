@@ -5,7 +5,7 @@
 // `develop.preset.*` for every action here.
 
 import { Field } from "field.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { HeadingIcons, Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, LayoutState } from "layout.slint";
@@ -136,8 +136,8 @@ component HeadingButton inherits Rectangle {
     callback clicked();
     property <bool> hint-due: false;
 
-    width: Metrics.section-heading-height;
-    height: Metrics.section-heading-height;
+    width: DevelopMetrics.section-heading-height;
+    height: DevelopMetrics.section-heading-height;
     border-radius: Metrics.radius-sm;
     background: touch.has-hover && root.enabled ? Palette.hover : transparent;
     accessible-role: button;
@@ -237,7 +237,7 @@ component PresetRowView inherits Rectangle {
     property <bool> previewed: false;
     property <bool> readable: root.item.error == "";
 
-    height: Metrics.preset-row-height;
+    height: DevelopMetrics.preset-row-height;
     border-radius: Metrics.radius-sm;
     background: root.highlighted ? Palette.selected
         : touch.has-hover && !root.group ? Palette.hover : transparent;
@@ -272,7 +272,7 @@ component PresetRowView inherits Rectangle {
     }
     // Resting on a preset previews it on the photo (#188).
     Timer {
-        interval: Metrics.preset-hover-delay;
+        interval: DevelopMetrics.preset-hover-delay;
         running: touch.has-hover && !root.group && root.readable && !root.previewed && root.enabled;
         triggered => {
             root.previewed = true;
@@ -281,7 +281,7 @@ component PresetRowView inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.group ? 0px : Metrics.preset-indent;
+        padding-left: root.group ? 0px : DevelopMetrics.preset-indent;
         padding-right: Metrics.space-xs;
         spacing: Metrics.space-xs;
         if root.group: Icon {
@@ -323,7 +323,7 @@ component PresetRowView inherits Rectangle {
             }
         }
         if !root.group && !root.renaming: Text {
-            max-width: root.width * Metrics.preset-summary-share;
+            max-width: root.width * DevelopMetrics.preset-summary-share;
             text: root.item.status != "" ? root.item.status : root.item.summary;
             color: root.highlighted ? Palette.on-selected
                 : root.item.status != "" ? Palette.danger : Palette.muted;
@@ -349,7 +349,7 @@ component PresetRowView inherits Rectangle {
     menu := PopupWindow {
         x: root.width - self.width;
         y: root.height;
-        width: Metrics.preset-menu-width;
+        width: DevelopMetrics.preset-menu-width;
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
@@ -550,7 +550,7 @@ export component PresetsSection inherits VerticalLayout {
             actions := PopupWindow {
                 x: parent.width - self.width;
                 y: parent.height;
-                width: Metrics.preset-menu-width;
+                width: DevelopMetrics.preset-menu-width;
                 MenuPanel { }
                 VerticalLayout {
                     padding: Metrics.space-xs;
@@ -598,7 +598,7 @@ export component PresetsSection inherits VerticalLayout {
                     enabled: root.enabled;
                 }
                 if PresetState.rows.length == 0: Text {
-                    min-height: Metrics.preset-row-height;
+                    min-height: DevelopMetrics.preset-row-height;
                     text: PresetState.empty-text;
                     color: Palette.faint;
                     font-size: Metrics.font-sm;
@@ -638,7 +638,7 @@ component DialogField inherits HorizontalLayout {
     in property <string> label;
     spacing: Metrics.space-sm;
     Text {
-        width: Metrics.preset-label-width;
+        width: DevelopMetrics.preset-label-width;
         text: root.label;
         color: Palette.muted;
         font-size: Metrics.font-body;
@@ -678,7 +678,7 @@ export component PresetDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            width: Metrics.preset-dialog-width;
+            width: DevelopMetrics.preset-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;

@@ -6,7 +6,7 @@
 //! three line templates chosen in the Settings window (app-wide
 //! preferences, src/preferences.rs), such as `{camera} · {lens}`. With
 //! "Show briefly when changing photos" (the default) it shows for
-//! `Metrics.info-overlay-duration` after a photo change or a cycle, then
+//! `LibraryMetrics.info-overlay-duration` after a photo change or a cycle, then
 //! fades; "Always show" keeps it up.
 //!
 //! A template is text and `{token}`s ([`TOKENS`]). The values are the Info
@@ -602,7 +602,7 @@ pub fn set_process(app: &AppWindow, photo: Option<&PhotoId>, process: u32) {
     }
 }
 
-/// Shows the overlay, for `Metrics.info-overlay-duration` when it shows
+/// Shows the overlay, for `LibraryMetrics.info-overlay-duration` when it shows
 /// briefly.
 fn show(app: &AppWindow) {
     let (briefly, serial) = STATE.with(|state| {
@@ -615,7 +615,9 @@ fn show(app: &AppWindow) {
     if !briefly {
         return;
     }
-    let millis = app.global::<crate::Metrics>().get_info_overlay_duration();
+    let millis = app
+        .global::<crate::LibraryMetrics>()
+        .get_info_overlay_duration();
     let duration = Duration::from_millis(u64::try_from(millis).unwrap_or_default());
     let weak = app.as_weak();
     slint::Timer::single_shot(duration, move || {

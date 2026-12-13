@@ -3,7 +3,7 @@
 // Develop panel, the crop panel's corrections (#177) and the Masks panel
 // (#198).
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button } from "button.slint";
 import { DevelopSlider } from "develop-slider.slint";
@@ -134,12 +134,12 @@ export component ControlLine inherits HorizontalLayout {
     callback control-reset(string);
 
     property <bool> sub: root.control.disclosure >= 0;
-    height: sub ? Metrics.sub-control-row-height : Metrics.control-row-height;
-    padding-left: sub ? Metrics.sub-control-indent : 0px;
+    height: sub ? DevelopMetrics.sub-control-row-height : DevelopMetrics.control-row-height;
+    padding-left: sub ? DevelopMetrics.sub-control-indent : 0px;
     spacing: Metrics.space-sm;
     Text {
         // Indented, so the sliders still line up.
-        width: Metrics.control-label-width - (sub ? Metrics.sub-control-indent : 0px);
+        width: DevelopMetrics.control-label-width - (sub ? DevelopMetrics.sub-control-indent : 0px);
         text: root.control.short-label;
         color: root.control.enabled ? (sub ? Palette.muted : Palette.text) : Palette.faint;
         font-size: sub ? Metrics.font-sm : Metrics.font-body;
@@ -201,7 +201,7 @@ export component ControlLine inherits HorizontalLayout {
         }
     }
     if !root.control.offers-update: Text {
-        width: Metrics.control-value-width;
+        width: DevelopMetrics.control-value-width;
         text: root.control.display;
         font-family: Metrics.font-numeric;
         // Sliders B (#264): muted at its default, the text colour once
@@ -214,7 +214,7 @@ export component ControlLine inherits HorizontalLayout {
     }
     // A disabled sub-control offers the update in its value's place (#140).
     if root.control.offers-update: VerticalLayout {
-        width: Metrics.control-value-width;
+        width: DevelopMetrics.control-value-width;
         alignment: center;
         Button {
             text: "Update";

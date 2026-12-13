@@ -3,7 +3,7 @@
 **Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
 Steps 1 (Volumes, #232) to 5 (Lightroom roots and offline import) are
 implemented; see
-[technical-direction.md](../technical-direction.md#folders-and-the-library-sidebar-227-step-2)
+[technical-direction.md](../tech/folders-and-the-library-sidebar.md#folders-and-the-library-sidebar-227-step-2)
 for what step 2 deferred (Volume Info…, Remove from Catalog…, Find Missing
 Folder…, the rows' ⋯ button and the sidebar's filter field) and its
 measurements. He took every recommended answer except
@@ -298,7 +298,7 @@ under it, keeping their photos.
 *Superseded by #305:* **File ▸ Import Photos…** (Shift-Cmd-I) replaced
 Open Folder…, Open Recent and Add Folder to Catalog…; its Add mode adds
 the checked photos of a folder or card as described here. See
-[Importing photos](../technical-direction.md#importing-photos-305).
+[Importing photos](../tech/importing-photos.md#importing-photos-305).
 
 ## Volumes
 

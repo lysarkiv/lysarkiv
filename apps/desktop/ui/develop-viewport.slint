@@ -3,7 +3,7 @@
 // in Rust; this file only reports input (in physical viewport pixels) and
 // shows the state Rust publishes through `DevelopInput`.
 
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Button } from "button.slint";
 import { Icon, Icons } from "icon.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
@@ -389,7 +389,7 @@ export component DevelopViewport inherits Rectangle {
     if root.info-overlay && !root.cropping && !root.spotting && !root.masking: InfoOverlay {
         x: Metrics.space-md;
         y: status-line.visible ? status-line.y + status-line.height + Metrics.space-xs : Metrics.space-md;
-        widest: max(0px, min(Metrics.info-overlay-max-width,
+        widest: max(0px, min(LibraryMetrics.info-overlay-max-width,
             parent.width - 3 * Metrics.space-md - zoom-bar.width));
     }
 
@@ -411,7 +411,7 @@ export component DevelopViewport inherits Rectangle {
                 Icon { icon: Icons.magnifying-glass; ink: Palette.muted; }
             }
             Text {
-                min-width: Metrics.zoom-label-min-width;
+                min-width: DevelopMetrics.zoom-label-min-width;
                 text: root.zoom-label;
                 font-family: Metrics.font-numeric;
                 color: root.draft ? Palette.muted : Palette.text;
@@ -420,7 +420,7 @@ export component DevelopViewport inherits Rectangle {
                 vertical-alignment: center;
             }
             fit-button := Button {
-                width: Metrics.zoom-button-width;
+                width: DevelopMetrics.zoom-button-width;
                 text: "Fit";
                 highlighted: root.active-preset == "fit";
                 clicked => {
@@ -429,7 +429,7 @@ export component DevelopViewport inherits Rectangle {
                 }
             }
             half-button := Button {
-                width: Metrics.zoom-button-width;
+                width: DevelopMetrics.zoom-button-width;
                 text: "1:2";
                 highlighted: root.active-preset == "half";
                 clicked => {
@@ -438,7 +438,7 @@ export component DevelopViewport inherits Rectangle {
                 }
             }
             full-button := Button {
-                width: Metrics.zoom-button-width;
+                width: DevelopMetrics.zoom-button-width;
                 text: "100%";
                 highlighted: root.active-preset == "full";
                 clicked => {
@@ -457,7 +457,7 @@ export component DevelopViewport inherits Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: Metrics.space-md + zoom-bar.height + Metrics.space-xs;
         width: zoom-keys-text.preferred-width + 2 * Metrics.space-sm;
-        height: root.show-zoom-keys ? Metrics.viewport-tag-height : 0px;
+        height: root.show-zoom-keys ? DevelopMetrics.viewport-tag-height : 0px;
         visible: root.show-zoom-keys;
         border-radius: Metrics.radius-sm;
         background: Palette.raised;
@@ -474,8 +474,8 @@ export component DevelopViewport inherits Rectangle {
     if root.draft: Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: zoom-keys.y + zoom-keys.height + (root.show-zoom-keys ? Metrics.space-xs : 0px);
-        width: Metrics.draft-tag-width;
-        height: Metrics.viewport-tag-height;
+        width: DevelopMetrics.draft-tag-width;
+        height: DevelopMetrics.viewport-tag-height;
         border-radius: Metrics.radius-sm;
         background: Palette.raised;
         Text {
@@ -492,7 +492,7 @@ export component DevelopViewport inherits Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: parent.height - self.height - Metrics.space-md;
         width: min(caption-text.preferred-width + 2 * Metrics.space-sm, parent.width / 2);
-        height: Metrics.viewport-chip-height;
+        height: DevelopMetrics.viewport-chip-height;
         border-radius: Metrics.radius-sm;
         background: Palette.viewport-chip;
         caption-text := Text {
@@ -511,7 +511,7 @@ export component DevelopViewport inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
-        border-width: Metrics.current-border-width;
+        border-width: LibraryMetrics.current-border-width;
         border-color: Palette.accent;
     }
 

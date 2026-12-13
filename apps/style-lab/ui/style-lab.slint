@@ -15,7 +15,7 @@ import "../../../assets/fonts/inter/InterNum-Medium.ttf";
 import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
 
 import { Palette as StdPalette } from "std-widgets.slint";
-import { Appearance, Metrics, Palette, Theme } from "../../desktop/ui/theme.slint";
+import { Appearance, LabMetrics, Metrics, Palette, Theme } from "../../desktop/ui/theme.slint";
 import { DropdownItem } from "../../desktop/ui/dropdown.slint";
 import { LabControl, LabData, LabSectionData, LabState } from "lab-common.slint";
 import { LabButton } from "lab-controls.slint";
@@ -28,8 +28,8 @@ export { Appearance, DropdownItem, LabControl, LabData, LabSectionData, LabState
 
 // The pointer drawn into recordings: an arrow, tip at (x, y).
 component RecordedPointer inherits Path {
-    width: Metrics.lab-pointer-width;
-    height: Metrics.lab-pointer-height;
+    width: LabMetrics.lab-pointer-width;
+    height: LabMetrics.lab-pointer-height;
     viewbox-width: 14;
     viewbox-height: 20;
     commands: "M 1 1 L 1 16 L 5 12 L 8 19 L 10 18 L 7 11 L 12 11 Z";
@@ -190,9 +190,9 @@ export component LabBench inherits Window {
             // The variant and what the recording does, beside the panel,
             // where the recording's crop includes it.
             caption := VerticalLayout {
-                x: parent.width - Metrics.lab-bench-caption-width;
+                x: parent.width - LabMetrics.lab-bench-caption-width;
                 y: Metrics.space-lg;
-                width: Metrics.lab-bench-caption-width - Metrics.space-md;
+                width: LabMetrics.lab-bench-caption-width - Metrics.space-md;
                 spacing: Metrics.space-xs;
                 Text {
                     text: ["A", "B", "C"][root.variant] + "  ·  " + ["Instant", "Quick ease", "Smooth"][root.variant];

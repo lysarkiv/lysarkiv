@@ -1,4 +1,4 @@
-//! The bundle's offline help (#255): `docs/user-guide.md` rendered to
+//! The bundle's offline help (#255): the guide index and topics rendered to
 //! `Contents/Resources/Help/user-guide.html`, its Keyboard shortcuts
 //! section to `keyboard-shortcuts.html`, and the guide's images. The app's
 //! Help menu opens them in the default browser; nothing is fetched.
@@ -15,6 +15,7 @@ use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 pub const USER_GUIDE: &str = "user-guide.html";
 pub const SHORTCUTS: &str = "keyboard-shortcuts.html";
 const SHORTCUTS_HEADING: &str = "## Keyboard shortcuts";
+const SHORTCUTS_TOPIC: &str = "guide/keyboard-shortcuts.md";
 const REPOSITORY: &str = "https://github.com/tkjaer/photo-workflow-lab/blob/main/";
 
 /// System colours only, light or dark as macOS is.
@@ -43,16 +44,42 @@ enum Page {
 
 /// Writes the help pages for the guide in `docs` into `out`.
 pub fn write(docs: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
-    let guide = fs::read_to_string(docs.join("user-guide.md"))
-        .map_err(|error| format!("read {}: {error}", docs.join("user-guide.md").display()))?;
-    let shortcuts = shortcuts_section(&guide).ok_or("the guide has no Keyboard shortcuts")?;
+    let read = |file: &str| {
+        let path = docs.join(file);
+        fs::read_to_string(&path).map_err(|error| format!("read {}: {error}", path.display()))
+    };
+    let guide = read("user-guide.md")?;
+    let mut topics = Vec::new();
+    for event in Parser::new(&guide) {
+        if let Event::Start(Tag::Link { dest_url, .. }) = event
+            && let Some((file, _)) = dest_url.split_once('#')
+            && is_topic(file)
+            && !topics.iter().any(|topic| topic == file)
+        {
+            topics.push(file.to_owned());
+        }
+    }
+    if !topics.iter().any(|topic| topic == SHORTCUTS_TOPIC) {
+        return Err("the guide index has no Keyboard shortcuts topic".into());
+    }
+    let mut slugs = Vec::new();
+    let mut body = render(&guide, Page::Guide, "", &mut slugs);
+    let mut shortcuts = None;
+    for file in topics {
+        let topic = read(&file)?;
+        body.push_str(&render(&topic, Page::Guide, "guide/", &mut slugs));
+        if file == SHORTCUTS_TOPIC {
+            let section = shortcuts_section(&topic).ok_or("the guide has no Keyboard shortcuts")?;
+            shortcuts = Some(render(section, Page::Shortcuts, "guide/", &mut Vec::new()));
+        }
+    }
     fs::create_dir_all(out)?;
     fs::write(
         out.join(USER_GUIDE),
         page(
             "Photo Workflow Lab User Guide",
             &format!("<nav><a href=\"{SHORTCUTS}\">Keyboard shortcuts</a></nav>\n"),
-            &render(&guide, Page::Guide),
+            &body,
         ),
     )?;
     fs::write(
@@ -60,7 +87,9 @@ pub fn write(docs: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         page(
             "Keyboard shortcuts — Photo Workflow Lab",
             &format!("<nav><a href=\"{USER_GUIDE}\">Photo Workflow Lab User Guide</a></nav>\n"),
-            &render(shortcuts, Page::Shortcuts),
+            shortcuts
+                .as_deref()
+                .ok_or("the guide has no Keyboard shortcuts")?,
         ),
     )?;
     let images = docs.join("img");
@@ -108,10 +137,15 @@ fn escape(text: &str) -> String {
 }
 
 /// The Markdown as HTML, with heading anchors and links rewritten.
-fn render(markdown: &str, on: Page) -> String {
+fn render(markdown: &str, on: Page, directory: &str, slugs: &mut Vec<String>) -> String {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    let mut events: Vec<Event> = Parser::new_ext(markdown, options).collect();
-    let mut slugs = Vec::new();
+    let mut events: Vec<Event> = Parser::new_ext(markdown, options)
+        .filter(|event| {
+            // The index's compatibility anchors point into topic files on
+            // GitHub. The actual headings are on this page in offline Help.
+            !matches!(event, Event::InlineHtml(tag) if directory.is_empty() && (tag.starts_with("<a name=") || tag.as_ref() == "</a>"))
+        })
+        .collect();
     let mut at = 0;
     while at < events.len() {
         if let Event::Start(Tag::Heading { id: None, .. }) = &events[at] {
@@ -123,13 +157,15 @@ fn render(markdown: &str, on: Page) -> String {
                     _ => {}
                 }
             }
-            let slug = unique(slug(&text), &mut slugs);
+            let slug = unique(slug(&text), slugs);
             if let Event::Start(Tag::Heading { id, .. }) = &mut events[at] {
                 *id = Some(CowStr::from(slug));
             }
         }
-        if let Event::Start(Tag::Link { dest_url, .. }) = &mut events[at] {
-            *dest_url = CowStr::from(link(dest_url, on));
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) =
+            &mut events[at]
+        {
+            *dest_url = CowStr::from(link(dest_url, on, directory));
         }
         at += 1;
     }
@@ -167,8 +203,8 @@ fn unique(slug: String, taken: &mut Vec<String>) -> String {
 /// Where a link in the guide goes in the help: its own anchors stay (on
 /// the shortcuts page they go to the guide), the guide is the HTML page,
 /// images are beside it, other files are on GitHub.
-fn link(dest: &str, on: Page) -> String {
-    if dest.contains("://") || dest.starts_with("mailto:") || dest.starts_with("img/") {
+fn link(dest: &str, on: Page, directory: &str) -> String {
+    if dest.contains("://") || dest.starts_with("mailto:") {
         return dest.to_owned();
     }
     if let Some(anchor) = dest.strip_prefix('#') {
@@ -181,12 +217,8 @@ fn link(dest: &str, on: Page) -> String {
         Some((path, anchor)) => (path, format!("#{anchor}")),
         None => (dest, String::new()),
     };
-    if path == "user-guide.md" {
-        return format!("{USER_GUIDE}{anchor}");
-    }
-    // Relative to docs/.
-    let mut parts: Vec<&str> = vec!["docs"];
-    for part in path.split('/') {
+    let mut parts = vec!["docs"];
+    for part in directory.split('/').chain(path.split('/')) {
         match part {
             "" | "." => {}
             ".." => {
@@ -195,7 +227,24 @@ fn link(dest: &str, on: Page) -> String {
             part => parts.push(part),
         }
     }
-    format!("{REPOSITORY}{}{anchor}", parts.join("/"))
+    let path = parts.join("/");
+    let local = path.strip_prefix("docs/").unwrap_or("");
+    if local.starts_with("img/") {
+        return format!("{local}{anchor}");
+    }
+    if local == "user-guide.md" || is_topic(local) {
+        return if on == Page::Guide && !anchor.is_empty() {
+            anchor
+        } else {
+            format!("{USER_GUIDE}{anchor}")
+        };
+    }
+    format!("{REPOSITORY}{path}{anchor}")
+}
+
+fn is_topic(path: &str) -> bool {
+    path.strip_prefix("guide/")
+        .is_some_and(|file| file.ends_with(".md") && !file.contains('/'))
 }
 
 #[cfg(test)]
@@ -217,19 +266,29 @@ mod tests {
 
     #[test]
     fn links_stay_in_the_help_or_go_to_github() {
-        assert_eq!(link("#library", Page::Guide), "#library");
-        assert_eq!(link("#presets", Page::Shortcuts), "user-guide.html#presets");
-        assert_eq!(link("img/develop.jpg", Page::Guide), "img/develop.jpg");
+        assert_eq!(link("#library", Page::Guide, ""), "#library");
         assert_eq!(
-            link("../README.md#supported-cameras-and-files", Page::Guide),
+            link("presets.md#presets", Page::Shortcuts, "guide/"),
+            "user-guide.html#presets"
+        );
+        assert_eq!(
+            link("../img/develop.jpg", Page::Guide, "guide/"),
+            "img/develop.jpg"
+        );
+        assert_eq!(
+            link(
+                "../../README.md#supported-cameras-and-files",
+                Page::Guide,
+                "guide/"
+            ),
             "https://github.com/tkjaer/photo-workflow-lab/blob/main/README.md#supported-cameras-and-files"
         );
         assert_eq!(
-            link("development.md", Page::Guide),
+            link("../development.md", Page::Guide, "guide/"),
             "https://github.com/tkjaer/photo-workflow-lab/blob/main/docs/development.md"
         );
         assert_eq!(
-            link("https://example.com/a", Page::Guide),
+            link("https://example.com/a", Page::Guide, "guide/"),
             "https://example.com/a"
         );
     }
@@ -252,6 +311,13 @@ mod tests {
                 !href.contains(".md") || href.starts_with(REPOSITORY),
                 "{href} is not in the help"
             );
+            if let Some(anchor) = href.strip_prefix('#') {
+                assert!(
+                    guide.contains(&format!("id=\"{anchor}\""))
+                        || guide.contains(&format!("name=\"{anchor}\"")),
+                    "missing target {href}"
+                );
+            }
         }
         assert!(shortcuts.contains("<h2 id=\"keyboard-shortcuts\">"));
         assert!(!shortcuts.contains("<h2 id=\"menus\">"), "one section");

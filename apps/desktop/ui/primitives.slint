@@ -1,4 +1,4 @@
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 
 export enum AvailabilityStatus {
     available,
@@ -34,7 +34,7 @@ export component StatusLine inherits Rectangle {
     property <bool> chip: root.compact && root.availability-status != AvailabilityStatus.unavailable;
     // The width the chip needs.
     out property <length> chip-width: label-text.preferred-width + 2 * Metrics.space-sm;
-    height: root.chip ? Metrics.viewport-chip-height : Metrics.bar-height;
+    height: root.chip ? DevelopMetrics.viewport-chip-height : Metrics.bar-height;
     border-radius: Metrics.radius-sm;
     background: root.availability-status == AvailabilityStatus.unavailable ? Palette.danger-surface
         : root.chip ? Palette.viewport-chip : Palette.raised;

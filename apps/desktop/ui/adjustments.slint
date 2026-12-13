@@ -1,4 +1,4 @@
-import { Metrics, Palette } from "theme.slint";
+import { DevelopMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { HeadingIcons, Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign, LayoutState } from "layout.slint";
@@ -63,8 +63,8 @@ component ClippingTriangle inherits Rectangle {
     callback toggle();
     callback hovered(bool);
 
-    width: Metrics.clipping-target-size;
-    height: Metrics.clipping-target-size;
+    width: DevelopMetrics.clipping-target-size;
+    height: DevelopMetrics.clipping-target-size;
     border-radius: Metrics.radius-sm;
     border-width: root.on ? Metrics.outline-width : 0px;
     border-color: Palette.clipping-shown;
@@ -80,8 +80,8 @@ component ClippingTriangle inherits Rectangle {
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: Metrics.clipping-triangle-size;
-        height: Metrics.clipping-triangle-size;
+        width: DevelopMetrics.clipping-triangle-size;
+        height: DevelopMetrics.clipping-triangle-size;
         viewbox-width: 10;
         viewbox-height: 10;
         fill: root.clipped ? root.lit : Palette.clipping-unlit;
@@ -146,7 +146,7 @@ component MixerSwatch inherits Rectangle {
     in property <bool> shown;
     in property <bool> edited;
 
-    width: Metrics.mixer-swatch-size;
+    width: DevelopMetrics.mixer-swatch-size;
     accessible-role: button;
     accessible-label: root.label;
     accessible-description: root.edited ? "Shows the " + root.label + " band's sliders (changed)" : "Shows the " + root.label + " band's sliders";
@@ -161,15 +161,15 @@ component MixerSwatch inherits Rectangle {
     }
     Rectangle {
         y: (parent.height - self.height) / 2;
-        height: Metrics.mixer-swatch-size;
+        height: DevelopMetrics.mixer-swatch-size;
         border-radius: Metrics.radius-sm;
         background: root.enabled ? root.swatch : root.swatch.with-alpha(0.35);
-        border-width: root.shown ? Metrics.mixer-swatch-ring : 0px;
+        border-width: root.shown ? DevelopMetrics.mixer-swatch-ring : 0px;
         border-color: Palette.mixer-selected;
     }
     if root.edited: Rectangle {
-        y: (parent.height + Metrics.mixer-swatch-size) / 2 + Metrics.mixer-swatch-gap;
-        height: Metrics.mixer-edited-mark;
+        y: (parent.height + DevelopMetrics.mixer-swatch-size) / 2 + DevelopMetrics.mixer-swatch-gap;
+        height: DevelopMetrics.mixer-edited-mark;
         background: Palette.mixer-edited;
     }
     TouchArea {
@@ -192,7 +192,7 @@ component MixerBar inherits HorizontalLayout {
     padding-bottom: Metrics.space-xs;
     height: Metrics.widget-row-height + Metrics.space-xs;
     HorizontalLayout {
-        spacing: Metrics.mixer-swatch-gap;
+        spacing: DevelopMetrics.mixer-swatch-gap;
         for band[index] in [
             { id: "red", label: "Red", swatch: Palette.mixer-red },
             { id: "orange", label: "Orange", swatch: Palette.mixer-orange },
@@ -298,8 +298,8 @@ component GradingBar inherits HorizontalLayout {
         }
         // A changed range carries a dot, as the Tone Curve's channels do.
         if ColourGradingState.edited[index]: Rectangle {
-            width: Metrics.spinner-dot-size;
-            height: Metrics.spinner-dot-size;
+            width: LibraryMetrics.spinner-dot-size;
+            height: LibraryMetrics.spinner-dot-size;
             x: (parent.width - self.width) / 2;
             y: parent.height - self.height - Metrics.toolbar-spacing / 2;
             border-radius: self.width / 2;
@@ -581,7 +581,7 @@ component DisclosureToggle inherits Rectangle {
     in property <bool> edited: false;
     callback toggled();
 
-    min-height: Metrics.group-heading-height;
+    min-height: DevelopMetrics.group-heading-height;
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: root.text;
@@ -638,7 +638,7 @@ component GroupHeading inherits Rectangle {
     property <bool> hint-due: false;
     property <bool> hovered: false;
 
-    height: Metrics.group-heading-height;
+    height: DevelopMetrics.group-heading-height;
 
     // Beneath the children, so a toggle at the right takes its own clicks.
     // Only one that opens its group takes clicks; either shows its hint.
@@ -740,7 +740,7 @@ component GroupTitle inherits GroupHeading {
 // Lens's profile switch (#92), its own row above Distortion in the Develop
 // panel and the crop panel (#177, #204).
 component LensProfileCheck inherits HintedCheckBox {
-    height: Metrics.group-heading-height;
+    height: DevelopMetrics.group-heading-height;
     text: "Profile corrections";
     // Two-way, as BlackWhiteState.checked (#113).
     checked <=> LensState.checked;
@@ -909,13 +909,13 @@ export component DevelopPanel inherits Rectangle {
                         alignment: center;
                         Rectangle {
                             width: max(self.height, badge.preferred-width + 2 * Metrics.space-xs);
-                            height: Metrics.mask-badge-size;
+                            height: DevelopMetrics.mask-badge-size;
                             border-radius: self.height / 2;
                             background: root.masking ? Palette.accent-fill : Palette.hover;
                             badge := Text {
                                 text: MaskState.count;
                                 color: root.masking ? Palette.on-accent : Palette.muted;
-                                font-size: Metrics.mask-badge-font;
+                                font-size: DevelopMetrics.mask-badge-font;
                                 font-weight: Metrics.weight-strong;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -977,13 +977,13 @@ export component DevelopPanel inherits Rectangle {
                         accessible-id: "develop.section.histogram";
                         toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
                     }
-                    // Short (Metrics.histogram-height); collapsed, every control
+                    // Short (DevelopMetrics.histogram-height); collapsed, every control
                     // fits on a 13" screen (#106).
                     histogram := SectionBody {
                         open: expanded;
                         if histogram.mounted: Rectangle { height: Metrics.space-xs; }
                         if histogram.mounted: Rectangle {
-                            height: Metrics.histogram-height;
+                            height: DevelopMetrics.histogram-height;
                             background: Palette.histogram-background;
                             border-radius: Metrics.radius-sm;
                             Image {
@@ -998,8 +998,8 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-id: "develop.histogram";
                             }
                             ClippingTriangle {
-                                x: Metrics.clipping-target-margin;
-                                y: Metrics.clipping-target-margin;
+                                x: DevelopMetrics.clipping-target-margin;
+                                y: DevelopMetrics.clipping-target-margin;
                                 right: false;
                                 clipped: HistogramState.shadows-clipped;
                                 lit: HistogramState.shadows-color;
@@ -1010,8 +1010,8 @@ export component DevelopPanel inherits Rectangle {
                                 hovered(on) => { HistogramState.hover("shadows", on); }
                             }
                             ClippingTriangle {
-                                x: parent.width - self.width - Metrics.clipping-target-margin;
-                                y: Metrics.clipping-target-margin;
+                                x: parent.width - self.width - DevelopMetrics.clipping-target-margin;
+                                y: DevelopMetrics.clipping-target-margin;
                                 right: true;
                                 clipped: HistogramState.highlights-clipped;
                                 lit: HistogramState.highlights-color;
@@ -1089,7 +1089,7 @@ export component DevelopPanel inherits Rectangle {
                                 // panel no row, collapsed or not.
                                 if span.heading-id == "light" && DynamicRangeState.shown: HintedNote {
                                     horizontal-stretch: 1;
-                                    height: Metrics.section-heading-height;
+                                    height: DevelopMetrics.section-heading-height;
                                     text: DynamicRangeState.text;
                                     description: DynamicRangeState.description;
                                     hint-width: root.width - 2 * Metrics.space-md;
@@ -1282,7 +1282,7 @@ export component DevelopPanel inherits Rectangle {
                                                 enabled: root.enabled;
                                             }
                                             if swatches.mounted && !ColourMixerState.available: Text {
-                                                height: Metrics.sub-control-row-height;
+                                                height: DevelopMetrics.sub-control-row-height;
                                                 text: "Off while the photo is black & white";
                                                 color: Palette.muted;
                                                 font-size: Metrics.font-sm;
@@ -1361,7 +1361,7 @@ export component DevelopPanel inherits Rectangle {
                                             padding-bottom: Metrics.space-xs;
                                             height: Metrics.widget-row-height + Metrics.space-xs;
                                             Text {
-                                                width: Metrics.control-label-width;
+                                                width: DevelopMetrics.control-label-width;
                                                 text: "Input";
                                                 color: Palette.text;
                                                 font-size: Metrics.font-body;
@@ -1393,7 +1393,7 @@ export component DevelopPanel inherits Rectangle {
                                                 padding-bottom: Metrics.space-xs;
                                                 height: Metrics.widget-row-height + Metrics.space-xs;
                                                 Text {
-                                                    width: Metrics.control-label-width;
+                                                    width: DevelopMetrics.control-label-width;
                                                     text: "Style";
                                                     color: Palette.text;
                                                     font-size: Metrics.font-body;
@@ -1512,12 +1512,12 @@ export component DevelopPanel inherits Rectangle {
                             spacing: Metrics.space-xs;
                             Text {
                                 horizontal-stretch: 1;
-                                height: Metrics.group-heading-height;
+                                height: DevelopMetrics.group-heading-height;
                                 text: row.section;
                                 color: Palette.muted;
                                 font-size: Metrics.font-sm;
                                 font-weight: Metrics.weight-strong;
-                                letter-spacing: Metrics.heading-tracking;
+                                letter-spacing: DevelopMetrics.heading-tracking;
                                 vertical-alignment: center;
                                 accessible-role: text;
                                 accessible-label: row.section;

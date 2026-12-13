@@ -188,7 +188,7 @@ impl Pane {
         let metrics = app.global::<Metrics>();
         match self {
             Self::Side => metrics.get_panel_width(),
-            Self::Filmstrip => metrics.get_filmstrip_height(),
+            Self::Filmstrip => app.global::<crate::LibraryMetrics>().get_filmstrip_height(),
         }
     }
 

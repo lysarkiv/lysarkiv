@@ -9,7 +9,7 @@
 // shows in the next frame. A Button never toggles itself: a checkable one
 // shows `checked`, which Rust keeps.
 
-import { Metrics, Motion, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Motion, Palette } from "theme.slint";
 import { HintAlign, HoverHint } from "layout.slint";
 import { Icon } from "icon.slint";
 
@@ -126,7 +126,7 @@ export component Button inherits Rectangle {
     property <length> icon-size: root.compact ? Metrics.icon-size : Metrics.icon-size-large;
     property <length> pad: root.segment ? Metrics.space-xs : root.compact ? Metrics.space-sm : Metrics.space-md;
     property <length> content-width: root.square ? root.side
-        : max(row.preferred-width, root.compact ? 0px : Metrics.dialog-button-min-width);
+        : max(row.preferred-width, root.compact ? 0px : DialogMetrics.dialog-button-min-width);
     property <color> ink: !root.enabled ? Palette.faint
         : root.primary ? Palette.on-accent
         : root.highlighted ? Palette.on-selected

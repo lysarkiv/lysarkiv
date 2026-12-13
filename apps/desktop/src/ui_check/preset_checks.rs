@@ -3,7 +3,6 @@
 //! catalog and Library, with the presets folder in a temporary directory
 //! (never the user's).
 
-use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -14,7 +13,7 @@ use slint::ComponentHandle;
 use super::{Harness, grid_ids, three_fixtures, wait_for_grid};
 use crate::commands::CommandError;
 use crate::control::widgets;
-use crate::library::{self, LibraryController};
+use crate::library;
 use crate::{LibraryState, PresetState, install_library, layout};
 
 fn value(adjustments: &develop_settings::Adjustments, id: ControlId) -> f32 {
@@ -37,11 +36,7 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();
@@ -338,11 +333,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     ui.editor.presets.borrow_mut().set_root(Some(&root));
     let installed = install_library(&ui.app, &library, &ui.editor);
@@ -696,11 +687,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     ui.editor.presets.borrow_mut().set_root(Some(&root));
     let installed = install_library(&ui.app, &library, &ui.editor);
@@ -992,11 +979,7 @@ fn the_amount_names_what_switches_at_any_amount() {
     };
 
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(
-        &ui.app,
-        Some(paths),
-        crate::ui_check::fake_mounts::fake_mounts(),
-    )));
+    let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     ui.editor
         .presets

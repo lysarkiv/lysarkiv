@@ -8,7 +8,7 @@
 // that cannot be read or holds no presets shows why as the problem.
 
 import { Button, ButtonKind, DialogKeys } from "button.slint";
-import { Metrics, Palette } from "theme.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Field } from "field.slint";
@@ -83,12 +83,12 @@ component CountRow inherits HorizontalLayout {
     spacing: Metrics.space-sm;
     Body {
         text: root.count.label;
-        width: Metrics.lightroom-label-width;
+        width: DialogMetrics.lightroom-label-width;
         overflow: elide;
     }
     Body {
         text: root.count.value;
-        width: Metrics.lightroom-number-width;
+        width: DialogMetrics.lightroom-number-width;
         horizontal-alignment: right;
     }
     Body {
@@ -105,7 +105,7 @@ component ReviewRow inherits Rectangle {
     in property <int> index;
     property <bool> field: root.item.kind == "field";
     property <length> indent: root.item.kind == "group" ? 0px
-        : root.field ? 2 * Metrics.preset-import-indent : Metrics.preset-import-indent;
+        : root.field ? 2 * DialogMetrics.preset-import-indent : DialogMetrics.preset-import-indent;
 
     height: Metrics.list-row-height;
     border-radius: Metrics.radius-sm;
@@ -133,7 +133,7 @@ component ReviewRow inherits Rectangle {
         }
         Body {
             text: root.item.label;
-            width: Metrics.preset-import-name-width - root.indent;
+            width: DialogMetrics.preset-import-name-width - root.indent;
             font-weight: root.item.kind == "group" ? Metrics.weight-strong : Metrics.weight-normal;
             color: root.field ? Palette.muted : Palette.text;
             overflow: elide;
@@ -141,13 +141,13 @@ component ReviewRow inherits Rectangle {
         // A field's value, or a preset's format.
         if root.item.kind != "group": Body {
             text: root.item.value;
-            width: Metrics.lightroom-number-width;
+            width: DialogMetrics.lightroom-number-width;
             color: root.field ? Palette.text : Palette.muted;
             overflow: elide;
         }
         Body {
             text: root.item.status;
-            width: Metrics.preset-import-kind-width;
+            width: DialogMetrics.preset-import-kind-width;
             color: root.item.warn ? Palette.danger : Palette.muted;
             overflow: elide;
         }
@@ -190,7 +190,7 @@ export component PresetImportDialog inherits Rectangle {
         }
 
         panel := Rectangle {
-            width: min(Metrics.preset-import-dialog-width, parent.width - 2 * Metrics.space-lg);
+            width: min(DialogMetrics.preset-import-dialog-width, parent.width - 2 * Metrics.space-lg);
             height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
             x: round((parent.width - self.width) / 2 / 1px) * 1px;
             y: max(Metrics.space-lg, round((parent.height - self.height) / 3 / 1px) * 1px);
@@ -233,7 +233,7 @@ export component PresetImportDialog inherits Rectangle {
                 PanelScrollView {
                     preferred-height: report.preferred-height;
                     max-height: report.preferred-height;
-                    min-height: Metrics.lightroom-report-min-height;
+                    min-height: DialogMetrics.lightroom-report-min-height;
                     vertical-stretch: 1;
                     accessible-role: list;
                     accessible-label: "Dry-Run Review";
