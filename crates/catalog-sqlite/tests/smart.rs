@@ -507,6 +507,49 @@ fn folder_choices_include_empty_roots_and_intermediate_folders_after_remount() {
 }
 
 #[test]
+fn folder_rules_reject_ancestors_of_a_catalogued_root() {
+    let workspace = Workspace::new("folder-ancestors");
+    let (mut library, _) = catalog(&workspace);
+    let pictures = workspace.0.join("Users/tk/Pictures");
+    let root = library.open_root(&pictures).unwrap();
+    let scan = library.begin_scan(root.id).unwrap();
+    let file = SourceFile {
+        path: pictures.join("trips/2024/a.raf"),
+        identity: FileIdentity {
+            byte_size: 3,
+            modified_ns: 0,
+            change_token: "a".into(),
+        },
+    };
+    library.register(scan, &[file]).unwrap();
+    let rule = |path: &str| {
+        one(
+            "folder",
+            "in",
+            json!({ "volume": root.volume.value(), "path": path }),
+        )
+    };
+    let relative = |path: &std::path::Path| library.locate(path).unwrap().unwrap().1;
+
+    let trips = relative(&pictures.join("trips"));
+    library
+        .check_rules(&rule(&trips), None)
+        .expect("intermediate folder");
+    assert_eq!(matched(&library, &rule(&trips)), ["a.raf"]);
+
+    // `Users` as a stored volume path, and `/Users` as a legacy raw path
+    // resolved through `locate`, are both above the only catalogued root.
+    let users = relative(&workspace.0.join("Users"));
+    assert!(users.ends_with("Users"), "{users}");
+    let error = library.check_rules(&rule(&users), None).unwrap_err();
+    assert!(error.to_string().contains("there is no folder"), "{error}");
+    let users_bare = users.rsplit('/').next().unwrap();
+    assert!(library.check_rules(&rule(users_bare), None).is_err());
+    let tk = relative(&workspace.0.join("Users/tk"));
+    assert!(library.check_rules(&rule(&tk), None).is_err());
+}
+
+#[test]
 fn smart_collections_in_sets_count_and_refer_to_collections() {
     let workspace = Workspace::new("sets");
     let (mut library, ids) = catalog(&workspace);
