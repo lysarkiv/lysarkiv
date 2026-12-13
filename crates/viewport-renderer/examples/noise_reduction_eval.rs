@@ -5,6 +5,8 @@
 mod cpu;
 #[path = "noise_reduction/gpu.rs"]
 mod gpu;
+#[path = "noise_reduction/native.rs"]
+mod native;
 #[path = "noise_reduction/report.rs"]
 mod report;
 #[cfg(test)]
@@ -23,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = PathBuf::from("target/noise-evaluation");
     let mut inputs = Vec::new();
     let mut full = None;
+    let mut native = Vec::new();
     let mut repeats = 9;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -30,6 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--out" => out = args.next().ok_or("--out needs a directory")?.into(),
             "--input" => inputs.push(PathBuf::from(
                 args.next().ok_or("--input needs a RAW file")?,
+            )),
+            "--native" => native.push(PathBuf::from(
+                args.next().ok_or("--native needs a RAW file")?,
             )),
             "--full" => full = Some(PathBuf::from(args.next().ok_or("--full needs a RAW file")?)),
             "--repeats" => repeats = args.next().ok_or("--repeats needs a number")?.parse()?,
@@ -77,7 +83,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     gpu.wait();
     for algorithm in Algorithm::ALL {
-        let times = benchmark(&gpu, std::slice::from_ref(&input), algorithm, repeats);
+        let times = benchmark(
+            &gpu,
+            std::slice::from_ref(&input),
+            algorithm,
+            cpu::noise(3200, 1.0),
+            repeats,
+        );
         println!(
             "timing\ttile544\t{}\twall_median_ms\t{:.4}\twall_min_ms\t{:.4}\twall_max_ms\t{:.4}\tgpu_median_ms\t{:.4}\treach\t{}",
             algorithm.name(),
@@ -89,45 +101,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if let Some(path) = full {
-        let camera = RawDecoder.decode(&path)?;
-        let source = MosaicSource::for_process(camera, ProcessVersion::V16)?;
-        let d = source.developed_dimensions();
-        let mut tiles = Vec::new();
-        let start = Instant::now();
-        // Keep the real renderer's 512-core / 16-halo allocation, including
-        // smaller border tiles. Preparation/upload is outside NR timing.
-        for y in (0..d.height()).step_by(512) {
-            for x in (0..d.width()).step_by(512) {
-                let (left, top) = (x.saturating_sub(16), y.saturating_sub(16));
-                let (right, bottom) = ((x + 528).min(d.width()), (y + 528).min(d.height()));
-                let region =
-                    source.develop_region(PixelRect::new(left, top, right - left, bottom - top))?;
-                tiles.push(gpu.upload(&Frame {
-                    width: (right - left) as usize,
-                    height: (bottom - top) as usize,
-                    rgb: region.pixels().to_vec(),
-                }));
-            }
+        let source = MosaicSource::for_process(RawDecoder.decode(&path)?, ProcessVersion::V16)?;
+        full_frame(&gpu, &source, cpu::noise(3200, 1.0), "full", repeats)?;
+    }
+    if !native.is_empty() {
+        native::ladder(&gpu, &native, |source, sigma, label| {
+            full_frame(&gpu, source, sigma, label, repeats)
+        })?;
+    }
+    Ok(())
+}
+
+/// Times one tiled full frame. Keeps the real renderer's 512-core /
+/// 16-halo allocation, including smaller border tiles; preparation/upload is
+/// outside NR timing.
+fn full_frame(
+    gpu: &Gpu,
+    source: &MosaicSource,
+    sigma: [f32; 3],
+    label: &str,
+    repeats: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let d = source.developed_dimensions();
+    let mut tiles = Vec::new();
+    let start = Instant::now();
+    for y in (0..d.height()).step_by(512) {
+        for x in (0..d.width()).step_by(512) {
+            let (left, top) = (x.saturating_sub(16), y.saturating_sub(16));
+            let (right, bottom) = ((x + 528).min(d.width()), (y + 528).min(d.height()));
+            let region =
+                source.develop_region(PixelRect::new(left, top, right - left, bottom - top))?;
+            tiles.push(gpu.upload(&Frame {
+                width: (right - left) as usize,
+                height: (bottom - top) as usize,
+                rgb: region.pixels().to_vec(),
+            }));
         }
-        gpu.wait();
+    }
+    gpu.wait();
+    println!(
+        "{label}\t{}x{}\t{} tiles\tpreparation_ms\t{:.3}",
+        d.width(),
+        d.height(),
+        tiles.len(),
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    for algorithm in Algorithm::ALL {
+        let times = benchmark(gpu, &tiles, algorithm, sigma, repeats);
         println!(
-            "full\t{}x{}\t{} tiles\tpreparation_ms\t{:.3}",
-            d.width(),
-            d.height(),
-            tiles.len(),
-            start.elapsed().as_secs_f64() * 1000.0
+            "timing\t{label}\t{}\twall_median_ms\t{:.4}\twall_min_ms\t{:.4}\twall_max_ms\t{:.4}\tgpu_median_ms\t{:.4}",
+            algorithm.name(),
+            times.0,
+            times.1,
+            times.2,
+            times.3,
         );
-        for algorithm in Algorithm::ALL {
-            let times = benchmark(&gpu, &tiles, algorithm, repeats);
-            println!(
-                "timing\tfull\t{}\twall_median_ms\t{:.4}\twall_min_ms\t{:.4}\twall_max_ms\t{:.4}\tgpu_median_ms\t{:.4}",
-                algorithm.name(),
-                times.0,
-                times.1,
-                times.2,
-                times.3,
-            );
-        }
     }
     Ok(())
 }
@@ -136,6 +164,7 @@ fn benchmark(
     gpu: &Gpu,
     inputs: &[gpu::Plane],
     algorithm: Algorithm,
+    sigma: [f32; 3],
     repeats: usize,
 ) -> (f64, f64, f64, f64) {
     let features = wgpu::Features::TIMESTAMP_QUERY;
@@ -174,14 +203,7 @@ fn benchmark(
         for batch in inputs.chunks(viewport_renderer::STAGE_RUNS_PER_SUBMIT as usize) {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             outputs.extend(batch.iter().map(|input| {
-                gpu.record(
-                    &mut encoder,
-                    input,
-                    algorithm,
-                    cpu::noise(3200, 1.0),
-                    1.0,
-                    Some(&timing),
-                )
+                gpu.record(&mut encoder, input, algorithm, sigma, 1.0, Some(&timing))
             }));
             gpu.queue.submit([encoder.finish()]);
         }

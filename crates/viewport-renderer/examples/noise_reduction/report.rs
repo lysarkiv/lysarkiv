@@ -39,19 +39,18 @@ pub fn quality(
                 sigma
             };
             let noisy = cpu::noisy(reference, added, correlated);
-            print_metrics(name, kind, iso, "input", 0.0, reference, &noisy);
+            print_metrics((name, kind, iso), "input", 0.0, reference, &noisy, native);
             let mut columns = vec![noisy.clone()];
             for algorithm in Algorithm::ALL {
                 for strength in [1.0, 2.0, 3.0] {
                     let result = gpu.apply(&noisy, algorithm, sigma, strength);
                     print_metrics(
-                        name,
-                        kind,
-                        iso,
+                        (name, kind, iso),
                         algorithm.name(),
                         strength,
                         reference,
                         &result,
+                        native,
                     );
                     if strength == 1.0 {
                         columns.push(result);
@@ -195,21 +194,32 @@ fn text(bytes: &mut [u8], width: usize, left: usize, top: usize, text: &str) {
 }
 
 fn print_metrics(
-    name: &str,
-    kind: &str,
-    iso: u32,
+    (name, kind, iso): (&str, &str, u32),
     algorithm: &str,
     strength: f32,
     reference: &Frame,
     result: &Frame,
+    native: Option<u32>,
 ) {
-    let (luma, chroma, gradient) = metrics(reference, result);
+    let (luma, chroma, gradient) = metrics(reference, result, native);
     println!(
         "quality\t{name}\t{kind}\t{iso}\t{algorithm}\t{strength}\t{luma:.6}\t{chroma:.6}\t{gradient:.6}"
     );
 }
 
-pub fn metrics(reference: &Frame, result: &Frame) -> (f64, f64, f64) {
+/// Structure threshold, in log2 stops between neighbours. A photograph's
+/// reference still holds its own capture noise (`native` ISO): a neighbour
+/// difference of two independent samples has sigma sqrt(2)*sigma_native, so
+/// only differences above three times that count as structure. Luma and colour
+/// errors on photographs still include that native noise.
+pub fn structure_threshold(native: Option<u32>) -> f64 {
+    native.map_or(0.02, |iso| {
+        0.02_f64.max(3.0 * 2.0_f64.sqrt() * f64::from(cpu::noise(iso, 1.0)[0]))
+    })
+}
+
+pub fn metrics(reference: &Frame, result: &Frame, native: Option<u32>) -> (f64, f64, f64) {
+    let threshold = structure_threshold(native);
     assert_eq!(
         (reference.width, reference.height),
         (result.width, result.height)
@@ -230,7 +240,7 @@ pub fn metrics(reference: &Frame, result: &Frame) -> (f64, f64, f64) {
             }
             for offset in [1, reference.width] {
                 let d = f64::from(clean[i + offset][0] - clean[i][0]);
-                if d.abs() > 0.02 {
+                if d.abs() > threshold {
                     projection += d * f64::from(filtered[i + offset][0] - filtered[i][0]);
                     energy += d * d;
                 }

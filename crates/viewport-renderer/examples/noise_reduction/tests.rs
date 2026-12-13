@@ -78,10 +78,10 @@ fn noise_evaluation_reduces_known_noise_without_erasing_structure() {
     for correlated in [false, true] {
         let sigma = cpu::noise(3200, 1.0);
         let noisy = cpu::noisy(&clean, sigma, correlated);
-        let before = report::metrics(&clean, &noisy);
+        let before = report::metrics(&clean, &noisy, None);
         for algorithm in Algorithm::ALL {
             let filtered = cpu::apply(&noisy, algorithm, sigma, 1.0);
-            let after = report::metrics(&clean, &filtered);
+            let after = report::metrics(&clean, &filtered, None);
             assert!(
                 after.0 < before.0 * 0.85,
                 "{} luminance: {after:?} vs {before:?}",
@@ -168,5 +168,37 @@ fn noise_evaluation_batched_tiles_keep_their_own_results() {
                 algorithm.name()
             );
         }
+    }
+}
+
+#[test]
+fn native_ladder_alignment_recovers_a_known_shift() {
+    use super::native::{CORE, HALO, SEARCH, align};
+    let pad = HALO + SEARCH;
+    let span = CORE + 2 * pad;
+    // Smooth, non-repeating texture in log-luminance signal space.
+    let reference: Vec<[f32; 3]> = (0..span * span)
+        .map(|i| {
+            let (x, y) = ((i % span) as f32, (i / span) as f32);
+            let v = (x * 0.071).sin() * (y * 0.053).cos() + (x * 0.013 + y * 0.029).sin();
+            [v, 0.0, 0.0]
+        })
+        .collect();
+    for (dx, dy) in [(0_isize, 0_isize), (13, -7), (-41, 22)] {
+        let frame: Vec<[f32; 3]> = (0..CORE * CORE)
+            .map(|i| {
+                let (x, y) = ((i % CORE) as isize, (i / CORE) as isize);
+                let at = (y + pad as isize + dy) as usize * span + (x + pad as isize + dx) as usize;
+                let p = reference[at];
+                [p[0] - 1.5, p[1], p[2]]
+            })
+            .collect();
+        let (sx, sy, offset, ncc) = align(&reference, &frame);
+        assert!(
+            (sx - dx as f64).abs() < 0.25 && (sy - dy as f64).abs() < 0.25,
+            "shift ({dx},{dy}) found ({sx},{sy})"
+        );
+        assert!((offset + 1.5).abs() < 1e-3, "exposure offset {offset}");
+        assert!(ncc > 0.999, "correlation {ncc}");
     }
 }
