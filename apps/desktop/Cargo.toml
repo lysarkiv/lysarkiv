@@ -11,8 +11,6 @@ test = false
 
 [features]
 default = []
-# Enabled only by the self dev-dependency for external headless checks.
-test-support = []
 diagnostics-overlay = [
     "preview-service/diagnostics",
 ]
@@ -65,7 +63,6 @@ objc2-foundation.workspace = true
 
 [dev-dependencies]
 image.workspace = true
-photo-workflow-desktop = { path = ".", features = ["test-support"] }
 # The compare check's develop pool on a headless GPU adapter (#103); both
 # are already in the graph.
 pollster.workspace = true

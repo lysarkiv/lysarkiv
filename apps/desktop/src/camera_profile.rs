@@ -324,7 +324,6 @@ pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
 /// A folder of synthetic profiles for "Test Camera X1" ("PWL Synthetic",
 /// "PWL Synthetic Strong"), written once per test process and made the
 /// only profile folder, so tests never read the machine's installed ones.
-#[cfg(any(test, feature = "test-support"))]
 pub fn synthetic_profiles_for_tests() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -346,7 +345,6 @@ pub fn synthetic_profiles_for_tests() -> &'static Path {
 /// Installs a synthetic profile `name` for `camera` into
 /// [`synthetic_profiles_for_tests`]'s folder as `file`, once `name` is
 /// settled as missing for it, and waits until a refresh resolves it.
-#[cfg(any(test, feature = "test-support"))]
 pub fn install_later_for_tests(file: &str, name: &str, camera: &str) {
     let dir = synthetic_profiles_for_tests();
     let choice = image_domain::ProfileChoice::new(name, "");

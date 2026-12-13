@@ -40,11 +40,13 @@ The desktop has three Rust compilation boundaries:
   `ui_check/` modules use the app library and the same generated UI.
   Existing fully qualified test names and filters are unchanged.
 
-The self dev-dependency enables `test-support` only for test builds. This
-exposes the existing headless hooks (synthetic photos and profiles, pinned
-motion, isolated preferences and fake Trash) to integration checks; do not
-enable it for a normal app build. `diagnostics-overlay` stays on
-`photo-workflow-desktop`.
+The headless hooks (synthetic photos and profiles, pinned motion) are plain
+library functions that do nothing until a check calls them. Test mode
+(isolated preferences, no Trash, no browser or Finder) is a runtime switch,
+`photo_workflow_desktop::test_support::enable()`, which `tests/checks.rs`
+turns on as its binary loads. There is no Cargo feature for it, so the app
+binary that `cargo test` builds behaves like the shipped one.
+`diagnostics-overlay` stays on `photo-workflow-desktop`.
 
 ```sh
 cargo test --release --locked -p photo-workflow-desktop --test checks

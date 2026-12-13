@@ -34,6 +34,8 @@ pub mod settings_sync;
 pub mod spots;
 pub mod state;
 pub mod survey;
+#[doc(hidden)]
+pub mod test_support;
 pub mod tone_curve;
 mod window_chrome;
 

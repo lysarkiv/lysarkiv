@@ -960,7 +960,6 @@ impl LibraryController {
     }
 
     /// Applies volume events as if the monitor had sent them.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn inject_volume_events(&mut self, events: Vec<VolumeEvent>) {
         self.apply_volume_events(events);
         self.update_ui();
@@ -1268,7 +1267,6 @@ impl LibraryController {
     }
 
     /// Loads `photos` as the rows of `folder` without scanning it.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn load_rows(&mut self, folder: &Path, photos: Vec<LibraryPhoto>) {
         self.source = Some(Source::Folder(folder.to_path_buf()));
         self.folder = Some(folder.to_path_buf());

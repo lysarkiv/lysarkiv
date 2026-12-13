@@ -1269,7 +1269,7 @@ impl Live {
             return self.fail(format!("{}: {error}", dir.display()));
         }
         // The checks never open the Finder.
-        if cfg!(any(test, feature = "test-support")) {
+        if crate::test_support::enabled() {
             self.report(format!("Presets folder: {}", dir.display()));
             return Ok(());
         }

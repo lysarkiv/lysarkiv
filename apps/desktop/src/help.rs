@@ -433,7 +433,7 @@ fn publish(app: &AppWindow, help: &Help, pwl: Option<&Path>) {
 fn open(app: &AppWindow, path: &Path) -> Result<(), String> {
     app.global::<HelpState>()
         .set_last_opened(path.display().to_string().into());
-    if cfg!(any(test, feature = "test-support")) || std::env::var_os(NO_OPEN).is_some() {
+    if crate::test_support::enabled() || std::env::var_os(NO_OPEN).is_some() {
         return Ok(());
     }
     let opener = if cfg!(target_os = "macos") {
