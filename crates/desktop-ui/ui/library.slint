@@ -650,6 +650,8 @@ export component LibraryView inherits Rectangle {
     // The grid's own (not the view showing), so the grid keeps its width
     // and scroll position behind the Loupe, Develop and Survey.
     property <bool> sidebar-shown: LibraryState.sidebar-shown;
+    property <bool> info-shown: LibraryState.info-shown && LibraryState.has-source;
+    property <bool> filter-shown: LibraryState.has-source && LibraryState.header-shown;
     background: Palette.background;
 
     public function focus-grid() {
@@ -674,7 +676,7 @@ export component LibraryView inherits Rectangle {
             height: parent.height;
             visible: !SurveyState.active;
             VerticalLayout {
-                if LibraryState.has-source && LibraryState.header-shown: FilterBar {
+                if root.filter-shown: FilterBar {
                     done => { keys.focus(); }
                 }
 
@@ -726,23 +728,25 @@ export component LibraryView inherits Rectangle {
                             }
                         }
                     }
-                    // Reserve Info's width behind other views without keeping
-                    // its hidden rows alive as the current photo changes.
-                    if LibraryState.info-shown && LibraryState.has-source: Rectangle {
-                        width: Metrics.panel-width;
-                        if LibraryState.active: InfoPanel { height: parent.height; }
-                    }
+                    if root.info-shown: Rectangle { width: Metrics.panel-width; }
                 }
             }
         }
 
         survey := SurveyView {
-            width: parent.width;
+            width: parent.width - (root.info-shown ? Metrics.panel-width : 0px);
             height: parent.height;
             visible: SurveyState.active;
             activated(index) => {
                 keys.focus();
                 Commands.run("survey.activate", "{\"index\":" + index + "}");
+            }
+
+            // Info stays open in Survey, with no filter bar above it.
+            if LibraryState.active && root.info-shown: InfoPanel {
+                x: parent.width - self.width;
+                y: root.filter-shown && !SurveyState.active ? Metrics.bar-height : 0px;
+                height: parent.height - self.y;
             }
             removed(index) => {
                 keys.focus();
@@ -757,7 +761,7 @@ export component LibraryView inherits Rectangle {
         vertical: true;
         leading: true;
         x: root.sidebar-width - self.width / 2;
-        y: LibraryState.has-source && LibraryState.header-shown ? Metrics.bar-height : 0px;
+        y: root.filter-shown ? Metrics.bar-height : 0px;
         width: Metrics.splitter-hit-size;
         height: root.height - self.y;
         label: "Library Sidebar Width";

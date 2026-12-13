@@ -9,7 +9,7 @@ budget, so Survey shows previews of the stored edits instead and nothing
 of Develop runs. It is Fit only: no zoom or pan.
 
 - **A Library view.** `LibraryState.active` stays true (so `layout::View`
-  is Library and the header is the only panel; Shift+Tab hides it) and
+  is Library; the header and Info retain their visibility settings) and
   `SurveyState.active` marks the view; the grid's whole layout hides without
   changing its geometry, so its rows do not reflow or clamp its scroll
   offset. `SurveyView` (`ui/survey.slint`) overlays the Library stage, whatever

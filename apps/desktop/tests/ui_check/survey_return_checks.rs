@@ -30,6 +30,7 @@ fn survey_return_keeps_grid_position_and_reveals_changed_current() {
             ui.key('n');
             settle_layout(&mut ui);
             assert!(app.global::<SurveyState>().get_active());
+            assert_eq!(crate::control::widgets::find(&ui.app, "info").is_ok(), info);
             if let Some(target) = target {
                 library
                     .borrow_mut()
