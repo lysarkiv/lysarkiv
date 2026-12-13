@@ -56,3 +56,30 @@ fn survey_return_keeps_grid_position_and_reveals_changed_current() {
     }
     close(workspace, ui, library);
 }
+
+#[test]
+fn survey_return_does_not_scroll_to_an_unchanged_offscreen_current() {
+    let (workspace, mut ui, library) = open_grid("survey-return-offscreen");
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    let photos: Vec<PhotoId> = library.borrow().photos()[90..92]
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    library.borrow_mut().select_ids(&photos, &photos[0]);
+    settle_layout(&mut ui);
+    state.set_viewport_y(-2000.0);
+    settle_layout(&mut ui);
+    assert!(crate::control::widgets::find(&ui.app, "grid.90").is_err());
+    let scroll = state.get_viewport_y();
+    ui.key('n');
+    settle_layout(&mut ui);
+    assert!(app.global::<SurveyState>().get_active());
+    ui.press_key(Key::Escape);
+    settle_layout(&mut ui);
+    assert!(!app.global::<SurveyState>().get_active());
+    assert_eq!(library.borrow().selected_id(), Some(&photos[0]));
+    assert_eq!(library.borrow().selection_ids(), photos);
+    assert_eq!(state.get_viewport_y(), scroll);
+    close(workspace, ui, library);
+}
