@@ -163,7 +163,7 @@ and the import bar ends with a summary of what was copied and what
 failed. The read-back checks what the file system returns after a full
 flush with the copy kept out of the system's cache; a drive's own cache
 is beyond what an app can check. See
-[technical direction](technical-direction.md#importing-photos-305).
+[technical direction](tech/importing-photos.md#importing-photos-305).
 
 ## Culling
 
@@ -452,7 +452,7 @@ photo's (ignoring case). `PhotoFilter::matches` decides it the same way for
 a list the UI already holds.
 
 **Develop state and history.** `develop_state` holds the settings JSON (see
-[Develop settings, controls, and process versions](technical-direction.md#develop-settings-controls-and-process-versions))
+[Develop settings, controls, and process versions](tech/develop-settings.md#develop-settings-controls-and-process-versions))
 plus its `schema_version` and `process_version` as columns (the process is
 indexed), so a future "photos on an old process" query does not have to parse
 JSON. `develop_history` stores one row per committed interaction: sequence
@@ -545,7 +545,7 @@ run and makes the import one Library undo step.
   placed in this catalog, found again through `lightroom_items` or merged
   by path; photos join their collections under every policy. Smart
   collections are skipped and listed with their first rule. See
-  [the technical direction](technical-direction.md#lightroom-keywords-and-collections-and-the-backfill-228-step-4).
+  [the technical direction](tech/lightroom-keywords-and-collections-and-the-backfill.md#lightroom-keywords-and-collections-and-the-backfill-228-step-4).
 - **Conflicts.** A field conflicts when both sides have a value and they
   differ (keywords as sets). *Fill only empty fields* (default) fills each
   empty field; *take Lightroom's values* replaces where Lightroom has a
@@ -762,7 +762,7 @@ the default catalog. With `--catalog PATH` it lives in `PATH.cache`. It is
 never placed next to the originals. Edited photos' developed thumbnails
 (#108) live in its `thumbnails/developed/` directory, keyed by their
 settings and trimmed to 512 MiB; see [Developed
-thumbnails](technical-direction.md#developed-thumbnails-108). The headless check
+thumbnails](tech/developed-thumbnails.md#developed-thumbnails-108). The headless check
 `library_indexes_navigates_opens_develop_and_returns_by_id` (in
 `apps/desktop/src/ui_check.rs`) indexes `fixtures/raw` into a temp catalog,
 renders the grid with Slint's software renderer, selects a photo with the

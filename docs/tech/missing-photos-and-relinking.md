@@ -1,0 +1,178 @@
+### Missing photos and relinking (#227, step 4)
+
+[The design's relinking](../design/folders-and-volumes.md#missing-photos-and-relinking) in three
+layers. Relinking repoints a photo row (folder, name, identity,
+fingerprint) and keeps its id, so culling, develop settings, metadata,
+keywords, collection memberships and the thumbnail cache follow without
+being touched. Nothing on disk is changed.
+
+- **Schema: library v11.** An index on `photos(file_name, byte_size)` and
+  `move_candidates (missing_photo_id, found_photo_id, detected_unix_ms,
+  dismissed_unix_ms)`, both cascading on photo deletion.
+- **Detection, in the scan's transaction.** When a scan applies indexed
+  photos, `detect_found` looks for missing photos with the same name and
+  size (the index), the same fingerprint, and the same capture time when
+  both are known, and records a candidate if the found photo is online
+  and has no work of its own (culling, settings, metadata edits,
+  keywords, collections). `detect_missing` does the same from the other
+  side when a scan marks photos missing. Either order of scans finds the
+  pair: the NAS first, then the local folder, or the reverse. Nothing is
+  relinked: decision 3 asks every time.
+- **Proposals.** `Library::move_proposals` groups the live, undismissed
+  candidates by folder pair after stripping the trailing folders both
+  paths share (`Pictures/2024/Rome` → `2024/Rome` is the pair `Pictures`
+  → `` on the two volumes), and names each group by the common folder of
+  its photos. The desktop lifts a group to the parents while they are
+  named alike and wholly missing, so a moved year is one question, not
+  one per trip. `dismiss_moves` stamps `dismissed_unix_ms`.
+- **Several twins.** A photo can have more than one candidate, e.g. a
+  stray copy in another catalogued folder, made while the original was
+  still there. Each missing photo takes the twin whose folder holds the
+  most of its old folder's missing photos, then the one keeping the most
+  trailing folder names, then the newer row, then path order. So one
+  stray copy does not split or misdirect a folder's move. The other
+  twins' folders are the proposal's `alternatives` (folder and photo
+  count). The banner mentions them and Review…'s To list offers them;
+  choosing one re-plans to that folder. Twins that existed while the
+  original was present are ranked, not excluded: a rescan of the local
+  folder between the NAS scan and the Trash would otherwise hide the
+  real destination.
+- **The plan (`library_index::plan_relink`).** A dry run over the
+  subjects (the missing folder's or the selected photos' rows) and a
+  listing of the destination:
+  - the same relative path, else a unique name below it;
+  - then size, fingerprint (read only when the destination's row has
+    none) and capture time compared;
+  - giving found, found by name, differs (with why), not found, and the
+    destination rows that would merge or conflict.
+  A destination row with no work merges away. One with work is a
+  conflict, left alone by default; the sheet's checkbox keeps the older
+  photo's work instead. The plan runs on a `relink-plan` thread with its
+  own `Library` connection, reports progress every 200 ms, and is
+  cancelled by a newer one.
+- **Applying.** `Library::relink` runs in one transaction on a
+  `relink-apply` thread:
+  - it deletes merge rows;
+  - repoints the targets;
+  - removes catalogued roots that were missing and are now empty;
+  - catalogues the destination's common folder unless it is inside a
+    catalogued one.
+  It returns a `RelinkRecord` with every old value. `undo_relink`
+  restores them, merged rows included, and `LibraryStep::Relink` holds
+  the record (in an `Rc<RefCell>`, as redo produces a new one). Undo and
+  redo run on the UI thread.
+- **Remove from Catalog….** `removal_summary` counts what is lost;
+  `remove_photos` deletes the photos and the catalogued roots at or below
+  a removed folder or volume, and returns everything it deleted.
+  `restore_removed` puts it back. The snapshot lives in the
+  `LibraryStep::Remove` undo step for the session. The app removes with
+  `remove_photos_keeping_files_out` (#316): each removed photo outside a
+  removed root gets a file-level `import_excluded` row (`subtree = 0`,
+  `excluded = 1`, `origin = 'removal'`, library v15), so the next sync
+  does not catalogue the file again; the rows it replaced are in
+  `RemovedPhotos` and undo puts them back. Adding or opening the folder
+  again (`include_left_out`) lifts only `origin = 'import'` rows, and
+  removing a catalogued folder keeps a removal's rows, so the files come
+  back only through undo or when Import checks them (an Import listing
+  them unchecked keeps the row's origin).
+  `restore_removed` returns `Restored`, with the file names of photos
+  that could not come back because another photo is catalogued at their
+  place; undo's status line names them.
+- **Delete Rejected Photos… and Move to Trash (#316).** The one place the
+  app changes originals, and only by moving them to the Trash:
+  - `library_index::Trash` is the seam: `SystemTrash` (macOS
+    `NSFileManager trashItemAtURL:resultingItemURL:error:`; Cocoa errors
+    3328 and 642 mean the volume has no Trash) in the app; `FolderTrash`, a
+    folder, in ui_check and the control demo (`PHOTO_WORKFLOW_TRASH_DIR`,
+    honoured only with `--control`); `NoTrash` by default under
+    `cfg(test)`. Nothing ever deletes a file.
+  - `photo_files` gives a photo's companions: its XMP sidecars and, for a
+    RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
+    `trash_photos` checks each original is still a regular file of the
+    catalogued size and moves the originals first, then the companions
+    (worked out again once the originals have moved, so a shared one
+    stays with a photo that stays).
+  - Only the photos whose originals moved leave the catalog, through
+    `remove_photos`; offline, missing or Trash-less photos stay and the
+    dialog then offers Remove from Catalog for them. If the catalog step
+    fails, the files are put back.
+  - `LibraryStep::Trash` holds the trashed URLs (with each file's size,
+    mtime, device and inode) and the removal snapshot. Undo moves each
+    original back (if the same file is still in the Trash and its name is
+    free; the same file already back, after Finder's Put Back or an undo
+    whose catalog half failed, counts as back) and restores just those
+    photos with `RemovedPhotos::only`; what could not come back is in the
+    status line. Redo moves them to the Trash again. Move to Trash
+    removes with `remove_photos` (no exclusion: the files are gone).
+  - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
+    run on a `library-trash` thread; `drain_trash` shows "k of N files"
+    in the status line and, when they are done, applies the catalog
+    change and records the step on the UI thread. A Move to Trash or its
+    redo there is recorded (or redone) only then, so a step recorded while
+    the files move (`record` truncates at the cursor) comes before it, as
+    its catalog change does: undo brings the photos back first, then takes
+    that step back (`now_done` records the redo anew when that step
+    dropped it). An undo there moves the cursor when it starts, so a step
+    recorded meanwhile drops it like any redo branch; if its catalog half
+    fails, `now_done` makes the step done again. A redo whose undo brought
+    nothing back (the Trash was emptied), or that moved nothing, still
+    passes the cursor, with a note. `SystemTrash` wraps each call in an autorelease pool.
+    Undo, redo and removals refuse while files move, and `is_idle` waits
+    for them. The photos moving are not developable (`trash_blocker`, the
+    sequence), and `browse::Shown` moves the Loupe off them when the job
+    starts (also after an undo or redo that removed its photo).
+  - Delete Rejected acts on every rejected photo of the source, before the
+    filter, as Lightroom does; the dialog says how many the filter hides.
+  - `library.photos.remove` (`mode`, `rejected`, `ids`, `answer`) runs it;
+    `ui.inspect`'s `library.remove_photos` reports the dialog.
+- **UI.** `ui/relink.slint`:
+  - `RelinkSheet` (Esc cancels, Return confirms) shows From, To, the
+    plan's rows, the conflict choice and the note.
+  - `MoveBanner` sits above the grid.
+  - `LocateLine` is in the Info panel for a missing photo.
+
+  `Source::Missing` is CATALOG's Missing Photos (shown while any photo is
+  missing). Folder rows with missing photos get Find Missing Folder…, and
+  every place row gets Remove from Catalog…. The status line adds *N
+  moves to review*.
+- **Commands and inspection.**
+  - `library.relink.folder` (`folder`, `to`, `apply`) and
+    `library.relink.photos` (`to`, `apply`). Without `to`, they ask with
+    a folder picker.
+  - `library.relink.review` (`index`, optional `destination`, an index
+    into the To list) and `library.relink.dismiss` (`index`).
+  - `library.relink.confirm`, `library.relink.cancel` and
+    `library.relink.conflicts` (`keep`).
+  - `library.folder.remove` (`folder`, `volume`, `missing` or the
+    selection; `confirm`).
+
+  `apply: true` confirms once the plan is ready, for scripts.
+  `ui.inspect`'s `library` gains:
+  - `missing`;
+  - `move_candidates` (`from`, `to`, `from_path`, `to_path`, `photos`,
+    `alternatives`);
+  - `relink` (`open`, `phase`, the plan's counts, `destinations`,
+    `chosen`, `differs`,
+    `keep_older`, `merges`, `confirm`, `plan_ms`, `elapsed_ms`, `error`);
+  - `last_relink` (`relinked`, `merged`, `skipped`, `catalogued`, `ms`);
+  - `removal` while the Remove dialog is open.
+
+  The control demo's relink step mounts a disk image under /Volumes as the
+  share. Its photos are content-unique copies, so files catalogued by
+  earlier steps are not twins, plus one deliberate stray copy that must be
+  offered and not proposed.
+- **Cost.** Measured on an M-series laptop under heavy load (release),
+  10,000 missing photos:
+
+  | Operation | Time |
+  | --- | --- |
+  | Plan, fingerprints read from 10,000 files | 1,272 ms |
+  | Plan, destination already catalogued | 24 ms |
+  | Catalog: proposals | ~50 ms |
+  | Catalog: subjects and destination rows | ~50 ms |
+  | `relink` | 1.3–1.5 s |
+  | `undo_relink` | ~1.0 s |
+
+  The plan and the apply run off the UI thread. Rerun with `cargo test
+  --release -p library-index --test relink_plan -- --ignored
+  --nocapture` and `-p catalog-sqlite --test relink`.

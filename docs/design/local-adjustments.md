@@ -3,35 +3,35 @@
 **Status:** reviewed. Thomas agreed with every recommended answer on
 2026-11-21; they are recorded under [Decisions](#decisions). **Step 1 (engine
 and schema) is implemented**; see [Masked local adjustments
-(#198)](../technical-direction.md#masked-local-adjustments-198) in the
+(#198)](../tech/masked-local-adjustments.md#masked-local-adjustments-198) in the
 technical direction for what it built and measured, and where it differs from
 this proposal (schema 17, not 16; the masks ride in the final pass's uniform,
 not a storage buffer; culling is a per-pixel box test). **Step 2 (the Masks
 tool) is implemented**; see [The Masks tool (#198, step
-2)](../technical-direction.md#the-masks-tool-198-step-2). It follows this
+2)](../tech/the-masks-tool.md#the-masks-tool-198-step-2). It follows this
 proposal, adding a few commands (draw, disarm, select, invert, visible,
 duplicate, reset_edits, overlay) and Rename in each row's menu; the list
 holds five rows and scrolls. **Step 3 (local Temp and Tint) is
 implemented**; see [Local Temp and Tint (#198, step
-3)](../technical-direction.md#local-temp-and-tint-198-step-3). It uses the
+3)](../tech/local-temp-and-tint.md#local-temp-and-tint-198-step-3). It uses the
 Bradford matrix in the final pass's linear sRGB space, keeps the proposed
 scale (±40 mired, ±0.01 Duv at D65), sums the controls before turning them
 into gains (the same as `Π gᵢ^wᵢ`, since the log gains are linear in them),
 and needs no schema bump. **Step 4 (local Texture and Clarity) is
 implemented**; see [Local Texture and Clarity (#198, step
-4)](../technical-direction.md#local-texture-and-clarity-198-step-4). It
+4)](../tech/local-texture-and-clarity.md#local-texture-and-clarity-198-step-4). It
 follows this proposal with no new process (the "process gating" is the
 global controls' minimum, process 6) and no schema bump; the spatial key is
 extended per plane by the masks that reach it, so a drag re-runs only the
 planes under the mask, and exports run the local kernel over the whole
 frame (exact outside the masks). **Step 5 (the brush) is implemented**; see
-[Brush masks (#198, step 5)](../technical-direction.md#brush-masks-198-step-5).
+[Brush masks (#198, step 5)](../tech/brush-masks.md#brush-masks-198-step-5).
 It follows the outline below with no schema bump (`kind: "brush"` and a
 `strokes` list), a 2048 px 8-bit raster per brush mask in a 192 MB LRU
 cache, an incremental painter while a stroke is drawn, and brush masks
 that are selected by their pin but not moved. **Step 6 (range masks and
 components) is implemented**; see [Range masks and components (#198, step
-6)](../technical-direction.md#range-masks-and-components-198-step-6). It
+6)](../tech/range-masks-and-components.md#range-masks-and-components-198-step-6). It
 needs no schema bump: a mask of one component is written as before, and a
 combined mask is `kind: "combined"` with a `components` list (up to five,
 one brush). Ranges sample the exposed scene-linear pixel before the local
@@ -459,7 +459,7 @@ allow that, but it costs a tone evaluation per mask per pixel. See the open
 questions.
 
 **Process gate: none.** The rule in
-[Process versions](../technical-direction.md#process-versions) asks for a
+[Process versions](../tech/process-versions.md#process-versions) asks for a
 new process only when an *existing* stored setting would render differently.
 Masks are a new control, and no masks (or masks with no non-zero edit) is an
 exact no-op under every process, as the post-crop vignette is. So:
@@ -472,7 +472,7 @@ exact no-op under every process, as the post-crop vignette is. So:
   there, as with the global controls, the values go straight to the encoding;
 - later changes to a local formula for non-zero values follow the global
   controls' rule and add a process. This puts masks inside the
-  [Look stability](../technical-direction.md#look-stability-199) policy,
+  [Look stability](../tech/process-versions.md#look-stability-199) policy,
   because they render through the process's tone controls. They are not an
   effect outside the process, as the vignette is.
 

@@ -27,6 +27,7 @@
 //! until requests time out.
 
 pub(crate) mod inspect;
+mod methods;
 mod server;
 pub mod widgets;
 
@@ -43,15 +44,17 @@ use std::time::{Duration, Instant};
 
 use image_domain::FrameIdentity;
 use serde_json::{Map, Value, json};
-use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::library::LibraryController;
+use crate::window_chrome;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, LibraryState,
-    LightroomState, RulerState, window_chrome,
+    AppWindow, AvailabilityStatus, CompareState, Editor, ExportState, LibraryState, LightroomState,
 };
 use server::{Outcome, Request};
 use widgets::Gesture;
+
+pub use methods::METHODS;
 
 /// `PHOTO_WORKFLOW_CONTROL=DIR` starts the channel like `--control DIR`.
 pub const VARIABLE: &str = "PHOTO_WORKFLOW_CONTROL";
@@ -63,69 +66,6 @@ const QUIET: Duration = Duration::from_millis(100);
 /// How long the window gets to draw its first frame before the channel
 /// starts the renderer offscreen.
 const FIRST_FRAME_GRACE: Duration = Duration::from_millis(500);
-
-/// Every method, for `control.methods`.
-pub const METHODS: &[(&str, &str)] = &[
-    ("control.methods", "This list."),
-    (
-        "commands.list",
-        "Every command (#32): id, label, menu, keys, params, enabled.",
-    ),
-    (
-        "commands.execute",
-        "{id, params?}: runs a command as its menu item or key would.",
-    ),
-    (
-        "ui.widgets",
-        "{role?, contains?, window?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists main-window interactive elements without a role or label. window: settings selects the Settings window.",
-    ),
-    (
-        "ui.click",
-        "{id, button?, x?, y?, count?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5).",
-    ),
-    ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
-    (
-        "ui.drag",
-        "{id, dx, dy, button?, x?, y?, release?}: drags from a widget by dx, dy logical px; with release false the button stays down, for a screenshot mid-drag, until ui.release.",
-    ),
-    (
-        "ui.release",
-        "{id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag.",
-    ),
-    (
-        "ui.scroll",
-        "{id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does.",
-    ),
-    (
-        "ui.inspect",
-        "Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state.",
-    ),
-    (
-        "ui.settle",
-        "{timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
-    ),
-    (
-        "ui.screenshot",
-        "{name?, settle?, timeout_ms?, window?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. window: settings captures Settings immediately.",
-    ),
-    (
-        "ui.settings_shortcut",
-        "Sends Cmd-, through the macOS native menu; returns whether its key equivalent was handled.",
-    ),
-    (
-        "ui.theme",
-        "{name?}: shows the app in a colour theme, graphite or warm, as Settings window’s Appearance section does (the command `appearance.theme`); returns the active theme and surround.",
-    ),
-    (
-        "ui.layout",
-        "{pane?, size?}: sets the view's side panel width or filmstrip height in logical px, as dragging its splitter does (the command `view.pane_size`; without size, its default); returns ui.inspect's layout, whose panes have each size and its bounds (#160).",
-    ),
-    (
-        "window.resize",
-        "{width, height}: asks for this window size in logical px; the window system applies it (and may shrink it) shortly after, as `ui.inspect`'s `window` shows.",
-    ),
-    ("app.quit", "Quits the app."),
-];
 
 /// The control directory asked for by `--control DIR` (`flag`) or
 /// [`VARIABLE`]; `None` leaves the channel off. An app bundle never starts
@@ -849,7 +789,6 @@ impl Host {
     }
 
     fn inspect(&self, app: &AppWindow) -> Value {
-        let report = self.editor.develop.render_report();
         let in_develop = !app.global::<LibraryState>().get_active();
         let mode = if app.global::<CompareState>().get_active() {
             "compare"
@@ -862,442 +801,23 @@ impl Host {
         } else {
             "library"
         };
-        let controls: Map<String, Value> = self
-            .editor
-            .controls
-            .iter()
-            .map(|row| (row.id.to_string(), json!(row.value)))
-            .collect();
-        // The photo culling applies to: the open one in Develop, else the
-        // grid's selection.
-        let active = if in_develop {
-            self.editor.edits.borrow().photo_id().cloned()
-        } else {
-            None
-        };
-        let library_state = app.global::<LibraryState>();
-        let library = self.library.try_borrow().ok().map(|library| {
-            let photo = active.as_ref().or(library.selected_id());
-            let volumes = library.volumes_report();
-            let current = photo.and_then(|photo| library.photo(photo));
-            let mut report = json!({
-                "photos": library.photos().len(),
-                "shown": library.shown_count(),
-                "filter": inspect::filter(library.filter(), library.availability_filter()),
-                "status": library_state.get_status_label().as_str(),
-                "selected": library.selected_index(),
-                "selection": library.selection_ids().len(),
-                "culling": photo
-                    .and_then(|photo| library.culling_of(photo))
-                    .map(|culling| inspect::culling(&culling)),
-                "idle": library.is_idle(),
-                "first_thumbnail_ms": library.first_thumbnail_latency().map(inspect::ms),
-                // Whether that photo shows ● (#228).
-                "in_target": photo.is_some_and(|photo| library.in_target(photo)),
-                // The catalog's volumes (#227), the open folder's, the
-                // content-probe question waiting for an answer, and how
-                // many of the folder's photos are online, offline and
-                // missing.
-                "volumes": volumes["volumes"],
-                "folder_volume": volumes["folder_volume"],
-                "volume_question": volumes["question"],
-                "availability": volumes["availability"],
-                // The current photo's availability and volume.
-                "current": current.map(|photo| json!({
-                    "file": photo.file_name,
-                    "availability": photo.availability.as_str(),
-                    // An unsupported file's picture (#282).
-                    "index_state": format!("{:?}", photo.index_state).to_lowercase(),
-                    "thumbnail": photo.thumbnail.as_ref().map(|entry| format!("{}x{}", entry.width, entry.height)),
-                    // What its tile shows: developed even unedited without an
-                    // embedded preview (#291), and whether it is on screen.
-                    "tile": inspect_tile(library.tile_look(photo)),
-                    "volume": photo.volume.value(),
-                    // What it shows while away (#227 step 3).
-                    "offline_shows": library.offline_shows(photo).map(|shows| shows.kind()),
-                    "stored_preview": library.stored_preview(&photo.id).map(|stale| {
-                        if stale { "stale" } else { "current" }
-                    }),
-                })),
-            });
-            // The source, the sidebar, the target and the collections
-            // (#228).
-            if let (Some(report), Value::Object(collections)) =
-                (report.as_object_mut(), library.inspect_collections())
-            {
-                report.extend(collections);
-            }
-            // FOLDERS' volumes and folders and the background walks
-            // (#227).
-            if let (Some(report), Value::Object(folders)) =
-                (report.as_object_mut(), library.inspect_folders())
-            {
-                report.extend(folders);
-            }
-            // Offline previews: the pass, the budget and each volume's
-            // policy, rules, usage and the cost of each choice (#227).
-            report["offline_previews"] = library.previews_report();
-            // The open photo's chip and notice, the candidate's chip and
-            // Offline Previews… as shown (#227 step 3).
-            report["offline_view"] = library.offline_view_report(app);
-            // Missing Photos, the detected moves and the relink sheet
-            // (#227 step 4).
-            if let (Some(report), Value::Object(relink)) =
-                (report.as_object_mut(), library.inspect_relink())
-            {
-                report.extend(relink);
-            }
-            // File ▸ Import Photos…'s sheet, the running import and
-            // Previous Import (#305).
-            report["import"] = library.inspect_import();
-            // Delete Rejected Photos… and Remove Photo…'s dialog (#316).
-            report["remove_photos"] = library.inspect_removal();
-            report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
-            report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
-            report
-        });
-        let process_version = if in_develop {
-            (self.editor.photo().is_some())
-                .then(|| self.editor.edits.borrow().process_version().number())
-        } else {
-            self.library.try_borrow().ok().and_then(|library| {
-                library
-                    .selected_id()
-                    .map(|photo| library.process_of(photo).number())
-            })
-        };
-        let info = self
-            .library
-            .try_borrow()
-            .ok()
-            .and_then(|library| library.info_report());
-        let export = app.global::<ExportState>();
-        let compare = app.global::<CompareState>();
-        let crop = app.global::<CropState>();
-        let ruler = app.global::<RulerState>();
-        let error = self.render_error(app);
-        let mut render = inspect::render(&report, error.as_deref());
-        // The banner's few words (#109), e.g. "file truncated".
-        let reason = app.get_unavailable_reason();
-        render["reason"] =
-            json!((error.is_some() && !reason.is_empty()).then_some(reason.as_str()));
-        let captures = self.captures.get();
-        let window = app.window();
-        let size = window.size();
-        let visibility = window_chrome::visibility(app);
-        // Output sharpening (#300): `off` or `screen`, the level, and the
-        // values the Custom sliders show (the level's unless Custom).
-        let sharpen_level = ["low", "standard", "high", "custom"]
-            .get(usize::try_from(export.get_sharpen_level()).unwrap_or(1))
-            .copied()
-            .unwrap_or("standard");
-        let sharpen = json!({
-            "for": if export.get_sharpen_mode() == 1 { "screen" } else { "off" },
-            "level": sharpen_level,
-            "amount": export.get_sharpen_amount(),
-            "radius": f64::from((export.get_sharpen_radius() * 10.0).round()) / 10.0,
-            "threshold": export.get_sharpen_threshold(),
-        });
-        // The export dialog (#62, #298), apart to keep `json!` shallow.
-        let export_state = json!({
-            "dialog_open": export.get_dialog_open(),
-            "folder": export.get_folder().as_str(),
-            "problem": export.get_problem().as_str(),
-            // A folder Export creates (#298).
-            "folder_note": export.get_folder_note().as_str(),
-            // The file-name template and the first photo's path (#298).
-            "template": export.get_template().as_str(),
-            "example": export.get_example().as_str(),
-            // Export profiles (#298): File > Export with's names, the
-            // dialog's choice (null for none) and whether its fields
-            // still match it.
-            "profiles": export.get_profile_names().iter().map(|name| name.to_string()).collect::<Vec<_>>(),
-            "profile": usize::try_from(export.get_profile_index() - 1)
-                .ok()
-                .and_then(|index| export.get_profile_names().row_data(index))
-                .map(|name| name.to_string()),
-            "profile_modified": export.get_profile_modified(),
-            "profile_note": export.get_profile_note().as_str(),
-            // The chosen profile's size, quality and sharpening (#300).
-            "profile_summary": export.get_profile_summary().as_str(),
-            "sharpen": sharpen,
-            // The Keywords choice (#228): `hierarchy` or `leaves`.
-            "keywords": crate::export::keyword_choice(export.get_keywords_mode()).as_str(),
-            // Photos left out, e.g. offline originals (#227 step 3).
-            "note": export.get_note().as_str(),
-            "running": export.get_running(),
-            "progress": export.get_progress(),
-            "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),
-        });
         let mut inspected = json!({
             "mode": mode,
             "file": app.get_file_label().as_str(),
             "metadata": app.get_metadata_label().as_str(),
             "status": inspect::status(
                 !in_develop,
-                &library_state.get_status_label(),
+                &app.global::<LibraryState>().get_status_label(),
                 &app.get_status_label(),
             ),
-            "controls_enabled": app.get_controls_enabled(),
-            // The process version (#140) of the photo open in Develop, or
-            // of the grid's current photo.
-            "process_version": process_version,
-            "latest_process": develop_settings::ProcessVersion::LATEST.number(),
-            "controls": controls,
-            // Black & white (#130): on or off, and the filter preset its
-            // mix matches ("custom" for none). The mix is in `controls`.
-            "black_white": in_develop.then(|| {
-                let edits = self.editor.edits.borrow();
-                json!({
-                    "enabled": edits.black_white_enabled(),
-                    "filter": edits
-                        .black_white_filter()
-                        .map_or("custom", develop_settings::BlackWhiteFilter::id),
-                })
-            }),
-            // The photo's LUT (#81): id, name, strength, input and whether
-            // its file is missing; null for none.
-            "lut": in_develop.then(|| crate::lut::inspect(self.editor.edits.borrow().lut())),
-            // The catalog's imported LUTs: id, name, guessed input, present.
-            "luts": self.editor.luts.borrow().inspect(),
-            // The lens profile corrections (#92).
-            "lens": in_develop.then(|| lens_report(&self.editor)),
-            "dynamic_range": in_develop.then(|| dynamic_range_report(&self.editor)),
-            // The viewport's sharpening preview (#127): off, mask or detail.
-            "detail_preview": crate::develop::detail_preview_name(
-                self.editor.develop.detail_preview(),
-            ),
-            // The Develop panel's histogram of the frame on screen and the
-            // clipping overlay (#144).
-            "histogram": crate::develop::histogram::report(
-                self.editor.develop.histogram().as_ref(),
-            ),
-            "clipping": {
-                "highlights": self.editor.develop.clipping().highlights,
-                "shadows": self.editor.develop.clipping().shadows,
-                "shown": {
-                    "highlights": self.editor.develop.shown_clipping().highlights,
-                    "shadows": self.editor.develop.shown_clipping().shadows,
-                },
-            },
-            // The Edit menu's undo and redo titles for Develop's photo.
-            "history": {
-                "undo": app.get_undo_label().as_str(),
-                "redo": app.get_redo_label().as_str(),
-            },
-            "library": library,
-            // The survey (#132): its photos, the active one and each
-            // tile's cell and photo rectangles (stage logical px).
-            "survey": self
-                .library
-                .try_borrow()
-                .ok()
-                .and_then(|library| library.survey_report()),
-            // Resident and peak resident bytes, where the platform says.
-            "memory": crate::memory::report(),
-            // Descriptors open, the soft limit (raised at launch) and the
-            // budget (#180).
-            "open_files": crate::open_files::report(),
-            // The colour theme (Settings window’s Appearance section, #94).
-            "appearance": self.appearance(app),
-            // The view, which of its panels show (#106) and their sizes
-            // (#160).
-            "layout": crate::layout::inspect(app),
-            "compare": compare.get_active().then(|| json!({
-                "select": compare.get_select_name().as_str(),
-                "candidate": compare.get_candidate_name().as_str(),
-                "active_pane": compare.get_active_pane(),
-                "linked": compare.get_linked(),
-                "candidate_ready": compare.get_candidate_ready(),
-                "candidate_unavailable": (compare.get_candidate_availability()
-                    == AvailabilityStatus::Unavailable)
-                    .then(|| json!({
-                        "error": compare.get_candidate_status().as_str(),
-                        "reason": compare.get_candidate_reason().as_str(),
-                    })),
-            })),
-            // The crop tool while it is open, its straighten ruler (#120),
-            // guided perspective (#129) and its view's zoom and fit (#142).
-            "crop": crop.get_active().then(|| json!({
-                "preset": crop.get_preset().as_str(),
-                "portrait": crop.get_portrait(),
-                "locked": crop.get_locked(),
-                "overlay": crop.get_overlay().as_str(),
-                "custom_open": crop.get_custom_open(),
-                "straighten": crop.get_straighten(),
-                "changed": crop.get_changed(),
-                // The crop on screen (physical viewport pixels) and what
-                // the pointer is over there (#186).
-                "rect": [crop.get_x0(), crop.get_y0(), crop.get_x1(), crop.get_y1()],
-                "cursor": crop.get_cursor().as_str(),
-                "ruler": ruler.get_active(),
-                "ruler_drawing": ruler.get_drawing(),
-                "guided": self.editor.inspect_guides(),
-                "view": self.editor.inspect_crop_view(),
-            })),
-            // The open photo's healed and cloned spots (#131), live, in the
-            // stored (sensor) frame: fractions of its width and height, the
-            // radius a fraction of its long side.
-            "spots": in_develop.then(|| {
-                crate::spots::inspect_spots(
-                    self.editor.edits.borrow().spots(),
-                    self.editor.develop.framing(),
-                )
-            }),
-            // The spot tool while it is open: its selection, brush,
-            // visualise mode and the spots on screen.
-            "spot_tool": self.editor.inspect_spot_tool(),
-            // The open photo's guided-perspective guides kept with its
-            // committed edit (#136), as shot (fractions of the frame before
-            // the user's turns and flip), and the values they solve from.
-            "guides": in_develop.then(|| {
-                let edits = self.editor.edits.borrow();
-                let kept = &edits.document().committed().guides;
-                let base = kept.base();
-                json!({
-                    "guides": crate::guides::inspect_kept(kept.guides()),
-                    "base": {
-                        "vertical": base.vertical,
-                        "horizontal": base.horizontal,
-                        "straighten": base.straighten_degrees,
-                    },
-                })
-            }),
-            // The open photo's framing at its developed size (#121): what
-            // an export at the original size measures.
-            "framing": in_develop
-                .then(|| self.editor.develop.crop_source())
-                .flatten()
-                .map(|(stored, exif, default_crop)| {
-                    let geometry = self.editor.edits.borrow().geometry();
-                    inspect::framing(&develop_pyramid::Framing::with_lens(
-                        stored,
-                        exif,
-                        geometry,
-                        default_crop,
-                        self.editor.develop.lens(),
-                    ))
-                }),
-            "export": export_state,
-            // Each pane's view: zoom, and the centre as a fraction of
-            // the framed image (comparable across photos).
-            "views": self.editor.develop.view_states().map(|view| view.map(inspect::view)),
-            // How long zooms glide (#71); zero under Reduce Motion.
-            "motion": {
-                "zoom_ease_ms": inspect::ms(crate::motion::zoom_ease(app)),
-                "reduced": crate::motion::reduced(),
-            },
-            "render": render,
-            "frames": {
-                "rendered": inspect::frames(&report.frames),
-                "window": report.frames.count.saturating_sub(captures.count),
-                "offscreen": captures.count,
-                "offscreen_last_ms": inspect::ms(captures.last),
-                "offscreen_total_ms": inspect::ms(captures.total),
-            },
-            "window": {
-                "width": size.width,
-                "height": size.height,
-                "scale_factor": window.scale_factor(),
-                "visible": visibility.map(|v| v.visible),
-                "on_active_space": visibility.map(|v| v.on_active_space),
-                "app_active": visibility.map(|v| v.app_active),
-            },
-            "uptime_ms": inspect::ms(self.started.elapsed()),
         });
-        // The photo's camera profile (#254): name, file hash and whether it
-        // is missing for the photo's camera, null for none; and the profiles
-        // installed for its camera (name, file), null until it is open or
-        // while the folders are read. Outside `json!`, which nests too deep.
-        let camera = in_develop
-            .then(|| self.editor.develop.camera_model())
-            .flatten();
-        inspected["profile"] = if in_develop {
-            crate::camera_profile::inspect(self.editor.edits.borrow().profile(), camera.as_deref())
-        } else {
-            serde_json::Value::Null
-        };
-        // Process 14's DNG rendering (#284): whether the open photo's
-        // ProfileGainTableMap applies, the profile its DNG embeds (used
-        // unless a profile or *None* is chosen, #293) and the Profile
-        // section's summary (the embedded profile's while it binds); null
-        // until it is open.
-        let profile_summary = app.global::<crate::ProfileState>().get_summary();
-        inspected["dng_rendering"] = in_develop
-            .then(|| self.editor.develop.dng_rendering())
-            .flatten()
-            .map_or(Value::Null, |(gain_map, embedded)| {
-                json!({
-                    "gain_map": gain_map,
-                    "embedded_profile": embedded,
-                    "profile_summary": profile_summary.as_str(),
-                })
-            });
-        inspected["camera_profiles"] = if in_develop {
-            crate::camera_profile::inspect_installed(camera.as_deref())
-        } else {
-            serde_json::Value::Null
-        };
-        // The Colour Mixer (#249): the view (a band, or a channel across
-        // the bands), the target tool, and the bands and Calibration
-        // primaries changed. The sliders are in `controls`.
-        inspected["color_mixer"] = json!(in_develop.then(|| self.editor.inspect_mixer()));
-        // Colour Grading (#267): the range shown and the ranges changed.
-        inspected["color_grading"] = json!(in_develop.then(|| self.editor.inspect_grading()));
-        // The grid's current photo's metadata as the Info panel shows it
-        // (#191), with the stored details; null with no photo. Outside
-        // `json!`, which is at its recursion limit.
-        inspected["info"] = info.unwrap_or(Value::Null);
-        inspected["lightroom"] = inspect::lightroom(&app.global::<LightroomState>());
-        inspected["lightroom"]["thumbnails"] = inspect::lightroom_thumbnails(
-            self.library
-                .try_borrow()
-                .ok()
-                .and_then(|library| library.lightroom_thumbnail_progress()),
-        );
-        inspected["lightroom"]["delta_e"] = inspect::lightroom_delta_e(
-            self.library
-                .try_borrow()
-                .ok()
-                .and_then(|library| library.lightroom_delta_e_progress()),
-        );
-        // Lightroom's preview beside our develop (#185): shown, the
-        // source (extracted or the cache), its size, level and profile.
-        inspected["reference"] = self
-            .library
-            .try_borrow()
-            .map_or(Value::Null, |library| library.reference_report());
-        // The develop presets (#188): folders, presets, the last applied,
-        // and the Develop panel's Presets section (`panel`).
-        inspected["presets"] = crate::presets::inspect(app, &self.editor);
-        // The Help menu (#255): the guide's pages, the bundled pwl, the
-        // Command Line Tool dialog and the last page opened; and the
-        // problem banner's message, or null.
-        inspected["help"] = crate::help::inspect(app);
-        inspected["settings"] = crate::preferences::inspect();
-        // The info overlay (#317): the mode (off, info1, info2), whether it
-        // shows, its lines, both sets' templates and lines, and the values.
-        inspected["info_overlay"] = crate::info_overlay::inspect(app);
-        inspected["problem"] = crate::help::inspect_problem(app);
-        // The Tone Curve (#248): the shown channel, the target tool, the
-        // edited channels, splits and stored points; null outside Develop.
-        // The parametric amounts are in `controls`.
-        inspected["tone_curve"] = if in_develop {
-            crate::tone_curve::inspect(app, &self.editor.edits.borrow())
-        } else {
-            Value::Null
-        };
-        // The open photo's masked local adjustments (#198), live, in the
-        // as-shot frame: fractions of its width and height, radii
-        // fractions of its long side; null outside Develop.
-        inspected["masks"] = if in_develop {
-            crate::masks::inspect_masks(self.editor.edits.borrow().masks()).into()
-        } else {
-            Value::Null
-        };
-        // The Masks tool while it is open (#198): its selection, armed
-        // shape, drag, overlay and the marks on screen.
-        inspected["mask_tool"] = self.editor.inspect_mask_tool().unwrap_or(Value::Null);
+        inspect::diagnostics::add(&mut inspected, self, app);
+        inspect::develop::add(&mut inspected, self, app, in_develop);
+        inspect::library::add(&mut inspected, self, app, in_develop);
+        inspect::tools::add(&mut inspected, self, app, in_develop);
+        inspect::output::add(&mut inspected, app);
+        inspect::view_state::add(&mut inspected, self, app);
+        inspect::lightroom_state::add(&mut inspected, self, app);
         inspected
     }
 
@@ -1358,11 +878,6 @@ pub(crate) fn write_png(
     writer.write_image_data(frame.as_bytes())?;
     writer.finish()?;
     Ok(())
-}
-
-/// A tile's look and whether it is on screen (#291).
-fn inspect_tile((look, shown): (Option<&str>, bool)) -> Value {
-    json!({ "look": look, "shown": shown })
 }
 
 #[cfg(test)]

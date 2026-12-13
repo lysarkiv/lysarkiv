@@ -1,0 +1,80 @@
+### Folders and the Library sidebar (#227, step 2)
+
+FOLDERS joins #228's sidebar shell between CATALOG and COLLECTIONS, as
+[the design](../design/folders-and-volumes.md#the-library-sidebar) lays out.
+No schema change: library v8's `folders`, `library_roots` and `scans`
+(with v7's `scans.folder_id`) hold everything.
+
+- **The tree.** `library::folders::FolderTree` is built from the catalog
+  only, never the file system: the volumes (the monitor's, with their
+  states), the outermost catalogued folders (`library_roots` inside another
+  are folded into it) and `Library::folder_counts`, every `folders` row
+  with its own photo and missing counts from two grouped queries over the
+  `(folder_id, file_name)` index. Folders between a catalogued folder and
+  a counted one are synthesised; one backward pass sums each subtree, so
+  counts include subfolders. Folders with no photos below them are left
+  out unless catalogued or *missing folder*. The tree is read again at
+  once after a scan, a volume event and an addition, and at most once a
+  second while a scan or synchronisation reports photos.
+- **Rows and keys.** FOLDERS adds rows to the same flattened
+  `CollectionState.rows` list: the section, `volume.<id>` and
+  `folder.<volume>:<relative path>` (with `%`, `,` and line breaks
+  escaped). Volumes and catalogued folders are open unless closed
+  (`library.sidebar_closed`), folders below them closed unless opened
+  (`library.sidebar_opened`); both are kept with the layout. A row's
+  badge says *offline*, *unresponsive*, *no access*, *N missing* or
+  *missing folder*; its hint shows a nested catalogued folder's path.
+  CATALOG's row for the folder opened last is gone: FOLDERS lists it.
+- **Sources.** `Source::Volume` reads every photo on the volume from the
+  catalog (`photos_on_volume`). A folder is opened as before (catalog rows
+  first, then a scan); with Library ▸ Include Subfolders off
+  (`library.source {"subfolders": false}`, for the session) it shows only
+  the folder's own photos (`photos_in_folder`) and the scan's results are
+  narrowed to match. The header's label names the place as FOLDERS does
+  (*This Mac ▸ Rome ▸ Day 2*); a click on it runs `library.sidebar
+  {"reveal": true}`.
+- **Nesting.** Opening or adding a folder inside a catalogued one does not
+  catalogue it again; a folder around catalogued ones becomes a new
+  catalogued folder and they show inside it.
+- **Scans.** A scan covers a subtree (`begin_scan_at`): photos it did not
+  see become missing only inside it. `seen_scan` keeps the newest scan
+  that saw a photo, so an older scan finishing last cannot mark it
+  missing. Listing uses `getattrlistbulk` (names, types, sizes, times and
+  inode change times in one call per batch), falling back to `read_dir`
+  where a file system does not support it.
+- **Background synchronisation.** `IndexService` keeps one `SyncRunner`
+  thread per volume at utility QoS with two workers, queueing folders
+  (`sync`, `add_folder`) and skipping one a newer completed scan already
+  covers. A gate pauses every background walk while a foreground scan (a
+  folder being opened) runs; walks resume rather than restart. A volume
+  that comes online has its catalogued folders queued; nothing is walked
+  at launch. Events: `Background {volume, folder, Started | Updated |
+  Finished}`, `SyncIdle`, `Added`. The volume's row shows three dots
+  stepped by a Slint `Timer` every 250 ms while it walks (still under
+  Reduce Motion), so nothing animates when idle.
+- **Commands and inspection.** `library.folder.add` (`path`, `show`; no
+  longer on a menu since #305), `library.folder.sync` (`folder` or `volume`, else the
+  source's), `library.source` (`kind: volume`, `folder` by `id`,
+  `subfolders`), `library.sidebar` (`section: folders`, a row key,
+  `reveal`) and `library.volume.connect` without a volume. `ui.inspect`'s
+  `library` gains `folders` (`volumes` with their trees of `id`, `name`,
+  `path`, `photos`, `missing`, `folder_missing`, `catalogued`, `children`;
+  `subfolders`; `tree_ms`) and `scans` (`volume`, `folder`, `state`
+  walking, paused or queued, `foreground`); `library.volumes` stays #232's
+  report. Sidebar rows add `badge`, `dimmed` and `busy`.
+- **Deferred.** Volume Info…, Add Folder Inside…, the rows' ⋯ button and
+  the sidebar's filter field come with later steps; the rows' right-click
+  menu has Connect, Show in Finder, Synchronize, Include Subfolders and
+  Rename…, and step 4 adds Find Missing Folder… and Remove from Catalog….
+- **Cost.** Measured on an M-series laptop under heavy load from other
+  builds (release), with 100,000 synthetic photos in 5,000 folders under
+  one catalogued folder: `folder_counts` 7.7 ms (147 ms with one grouped
+  query that also counted missing photos), building the tree 3.4 ms, the
+  volumes and catalogued folders 0.03 ms; a year's 5,000 photos with
+  subfolders 13 ms and the volume's 100,000 photos 248 ms as sources.
+  Listing 20,000 photos in 211 folders: `getattrlistbulk` 0.033 s against
+  0.074 s for `read_dir` with a `metadata` per photo on the internal SSD,
+  0.149 s against 0.215 s on a freshly attached APFS disk image. On an
+  SMB share each `metadata` is a round trip, so the gap should be far
+  wider there; `cargo run --release -p library-index --example list_bench
+  -- /Volumes/<share>/<folder>` measures it (run twice, take the second).

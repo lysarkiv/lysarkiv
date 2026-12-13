@@ -4,7 +4,7 @@
 model, the per-user storage with its LUT shelf, and the `develop.preset.*`
 commands) and step 2 (the Presets section in Develop, the Save dialog and
 Photo ▸ Apply Preset) are implemented, see
-[Presets](../technical-direction.md#presets-188) in the technical
+[Presets](../tech/presets.md#presets-188) in the technical
 direction. Step 3 is not. His answers and three follow-up questions are
 under [Decisions and follow-up questions](#decisions-and-follow-up-questions);
 steps 1 and 2 take the recommended answers (the L key, the section first
@@ -511,7 +511,7 @@ These are separate issues once presets have landed. They are sketched here so
 that the recipe's fields have a destination.
 
 **Grain (Effects ▸ Grain: Amount, Size, Roughness).** Landed in #265; see
-[Film grain](../technical-direction.md#film-grain-265). It is anchored in the
+[Film grain](../tech/film-grain.md#film-grain-265). It is anchored in the
 full-resolution frame and seeded by the RAW's content, so 1:1 and the
 export agree pixel for pixel and smaller views show a finer, weaker version
 of the same grain; it is luminance grain on the display-encoded values after

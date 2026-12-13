@@ -218,7 +218,7 @@ The project can learn from established workflows without copying another applica
 - collaborative editing
 - face recognition
 - generative and other AI editing
-- loading external plugins (see [Initial modularity versus plugins](technical-direction.md#initial-modularity-versus-plugins))
+- loading external plugins (see [Initial modularity versus plugins](tech/initial-modularity-versus-plugins.md#initial-modularity-versus-plugins))
 - print and book layout
 - video management
 - Lightroom catalog import, and compatibility with every proprietary catalog format

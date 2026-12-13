@@ -1,0 +1,177 @@
+## Library
+
+![The Library grid](../img/library.jpg)
+
+The Library indexes the folder in the background and shows a thumbnail
+grid as thumbnails arrive: first the RAW files' embedded previews, then
+thumbnails developed with each photo's settings, cropped and rotated like
+the developed photo. A file with no embedded preview that the app can
+develop, such as an iPhone ProRAW DNG or a film scanner's DNG, shows
+**Developing…** and then a thumbnail developed with the default settings.
+While its drive or share is away it keeps the last thumbnail it showed,
+even if its settings change meanwhile.
+A RAF shot at an in-camera aspect such as 1:1 shows that crop until it is
+changed. The header shows the source and the photo
+count.
+
+**The sidebar**
+
+The Library sidebar, left of the grid, lists the **sources** the grid can
+show; click one (or use **Up**/**Down** and **Enter** in the sidebar) to
+show it. **Tab** in the grid (or **Library ▸ Show Library Sidebar**) hides
+and shows it; drag its edge to widen it. Click a section's heading to
+fold it. The Library remembers all of this with the layout.
+
+- **CATALOG**: **All Photos** (every photo in the catalog), the
+  **Quick Collection** and, while any photo is missing, **Missing
+  Photos**.
+- **FOLDERS**: every catalogued folder, grouped by the disk or share it is
+  on; see [Folders](#folders).
+- **COLLECTIONS**: your [collections](collections.md#collections) and the sets that
+  group them. **+** on the heading makes a new one.
+- **KEYWORDS**: your [keyword tree](keywords.md#keywords), with how many photos have
+  each keyword (or one below it) and checkboxes for the selection. The
+  magnifier on the heading filters the tree; **+** makes a keyword.
+
+<a name="folders"></a>
+
+**Folders**
+
+FOLDERS lists each volume (*This Mac*, a disk, a share) with the folders
+you have catalogued on it, and their subfolders below them (**▸** opens
+one). The counts include subfolders' photos. A folder you open or add
+inside one already catalogued is shown inside it; a folder added around
+catalogued ones becomes their parent. **+** on the heading opens
+[Import Photos…](opening-photos.md#importing-photos), which adds folders to the catalog.
+
+- Click a folder to show it; it is scanned again for new and removed
+  photos. Click a volume to see every catalogued photo on it, straight from
+  the catalog.
+- **Library ▸ Include Subfolders** (also **Subfolders** in the header)
+  decides whether a folder shows its subfolders' photos too. It is on
+  until you turn it off, for as long as the app runs.
+- **Library ▸ Synchronize Folder** (or **Synchronize** on a row's
+  right-click menu) reads a folder, or every catalogued folder of a
+  volume, again in the background: new photos are added and removed ones
+  marked missing.
+- When a disk or share connects, its catalogued folders are synchronised
+  in the background. Background reading is slow on purpose and waits
+  while you open a folder; three dots turn on the volume's row while it
+  runs (they stand still with **Reduce Motion**).
+- An unplugged disk or share stays in the list, dimmed and marked
+  *offline*; a folder no longer found is marked *missing folder*. Its
+  right-click menu has **Connect** for a share, **Show in Finder**,
+  **Synchronize**, **Include Subfolders** and, on a volume, **Rename…**
+  (the name this app shows; the disk keeps its own).
+- Click the source's name in the header to find its row in the sidebar.
+
+**Missing photos and relinking**
+
+A photo whose file is no longer where the catalog says shows *MISSING*,
+with its thumbnail, culling and edits. (A photo on a disk or share that is
+just not connected is *OFFLINE* instead, and comes back by itself.)
+Relinking points the catalog at where the files are now. Each photo keeps
+its place in the catalog, so its flags, ratings, edits, keywords,
+collections and cached previews follow it. Nothing on disk is changed.
+
+The usual case is moving a folder to a NAS. Copy it to the share (in the
+Finder or with `rsync`), put the local copy in the Trash, and let both be
+scanned: the share when it connects or you synchronise it, the local
+folder when you open or synchronise it. The Library then notices that the
+missing photos and the share's new copies are the same files, and a
+banner above the grid asks *"Rome moved to NAS ▸ 2024 ▸ Rome? 214 missing
+photos match."* (The status line says *1 move to review*, also from
+**Library ▸ Review Detected Moves…**.)
+
+- **Review…** shows the plan: how many photos were found, how many differ,
+  and what happens to the share's copies. **Relink** applies it.
+- When some of the photos also have copies in another catalogued folder,
+  the banner says so (*"Copies also in NAS ▸ Selects."*). The folder that
+  holds the most of them is proposed, and Review…'s **To** list offers
+  the others.
+- **Dismiss** stops asking about that move.
+- Nothing is relinked without asking.
+
+To point the catalog at a folder yourself:
+
+- **Library ▸ Find Missing Folder…** (or the right-click menu of a folder
+  with missing photos) asks where the folder is now.
+- **Library ▸ Locate…** asks where the selected photos are now.
+
+A dry run comes first, on a background thread, and the sheet shows the
+result before anything changes:
+
+- **Found**: the same relative path or name, the same size and content,
+  and the same capture time when both are known.
+- **Found by name**: the same file name elsewhere below the folder you
+  picked.
+- **Differs**: a file with the right name that is not the same photo.
+  These are left alone.
+- **Not found**.
+- **Catalogued twice**: when the copy is already in the catalog, the two
+  become one. The missing photo's work is kept, and the copy's own row
+  goes, unless the copy has culling or edits of its own. Then the sheet
+  offers **Keep the older photos' work** or, by default, leaves both.
+
+A folder you relink to that is not catalogued yet becomes catalogued.
+
+**Library ▸ Show Missing Photos** (or **Missing Photos** in CATALOG) shows
+every missing photo.
+
+**Library ▸ Remove from Catalog…** takes the selected photos out of the
+catalog, and with them their culling, edits, keywords and collection
+memberships. The files stay on disk. The confirmation says what would be
+lost. A folder's or volume's right-click menu removes it with everything
+below it; Missing Photos' menu has **Remove All from Catalog…**. A removed
+photo whose file is still there stays out of the catalog when its folder is
+synchronised or opened again; to bring it back as a new photo, check it in
+**File ▸ Import Photos…**, where it is marked *Left out before*. Relinking and removing are each one undo
+step; **Edit ▸ Undo** restores a removal while the app is open.
+
+**Selecting**
+
+- **Arrow keys**, **Home**/**End** and **PageUp**/**PageDown** move the
+  selection; **Shift** extends it.
+- A click selects, **Cmd-click** adds or removes a photo, and **Cmd-A**
+  (Edit ▸ Select All) selects all.
+- **Esc** reduces a multiple selection to the current photo.
+
+**Opening**
+
+- **E**, **Space** or **Enter** opens the selected photo in the
+  [Loupe](loupe.md#loupe).
+- **D** or a double-click opens it in [Develop](develop.md#develop) with its saved
+  settings.
+- **C** [compares](compare.md#compare) two photos and **N** [surveys](survey.md#survey) the
+  selection.
+- **G** or **Esc** in any other view returns to the grid, with the same
+  scroll position and selection.
+
+**Filtering**
+
+The filter bar above the grid narrows it by flag (**Picked**,
+**Unflagged**, **Rejected**), a minimum star rating, colour labels, and
+**Unreviewed** (photos never culled). The groups combine; click a chip
+again to turn it off. **View ▸ Filter** has the same choices and **Clear
+Filter**.
+
+The availability menu beside them shows only the photos that are
+**Online**, **Offline**, **Missing**, **Available offline** (here now or
+with an offline preview, so they can be viewed while away) or **Thumbnail
+only** (on a disk or share, with no offline preview: away, they show only
+their thumbnail).
+
+The **Search** field filters as you type: every word must appear, in any
+case, in the file name, title, caption or keywords (with the levels above
+them, and their synonyms). Keywords whose name or synonym matches what you type appear beside
+it as **+ keyword** chips (with the levels above in brackets when two
+keywords share a name, e.g. *Georgia (Places)*); click one, or press
+**Tab** for the first, to filter on that keyword instead. A keyword chip
+also finds the photos with a keyword below it. Keywords you filter on show
+as chips with **×**; click to remove. **Return** leaves
+the field with the filter in place, and **Esc** clears it (or, when it is
+empty, leaves it).
+
+The filtered grid is the photo sequence: arrow keys in the grid, Left and
+Right in the Loupe and Develop, auto-advance and the filmstrip all follow
+it. The filter is kept per source until the app quits.

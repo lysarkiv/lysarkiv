@@ -1,0 +1,53 @@
+## Importing a Lightroom catalog
+
+**File ▸ Import Lightroom Catalog…** brings the culling and metadata of a
+Lightroom Classic catalog (a `.lrcat` file) into the Library. Lightroom
+does not need to be installed: the catalog is read from disk, **read
+only**. It is opened as an immutable SQLite file, so neither it nor its
+lock file is ever changed, and nothing is written to this app's catalog
+until you click **Import**.
+
+1. Choose the `.lrcat`. The dialog reads it in the background and shows a
+   **dry run**: how many photos Lightroom has, how many are RAW files
+   this app opens, how many are other formats or virtual
+   copies (both skipped), how many it found **on disk** by their full path,
+   how many are **missing**, how many are new to this catalog and how many
+   would change. **Lightroom previews** counts the matched photos
+   Lightroom has a preview of (see *The Lightroom reference* below); a note
+   names the first photos it has none of, or says the catalog's
+   `… Previews.lrdata` folder is not beside it.
+2. **Folders** lists Lightroom's root folders. If a drive or folder has
+   moved since Lightroom last saw it, click **Choose…** beside it and pick
+   the folder it is now; the dry run matches again. **Reset** goes back to
+   Lightroom's path.
+
+   A root on a disk or share that is not connected (for example a NAS
+   that is switched off) is not missing: it reads *Photos: not connected;
+   24,904 photos will be imported as offline*, and **Imported as offline**
+   counts them (see *Roots and offline photos* below). A root whose volume
+   *is* connected but whose folder is gone is still missing, and its
+   photos are skipped unless you choose its new folder. When this catalog
+   knows a volume that is not connected, **Choose…** also offers **This
+   root is on** *photo on nas*, so a root Lightroom recorded somewhere
+   else imports its photos as offline on that volume.
+3. The field table shows, for **Pick / reject**, **Rating**, **Colour
+   label**, **Title**, **Caption**, **Keywords**, **Creator** and
+   **Copyright**, how many photos have a value in Lightroom, how many of
+   those differ from the value here, and how many would change.
+   **Colour labels** shows how Lightroom's label names map to this app's
+   colours: its default names, the Review Status set, Bridge's names and
+   the Danish colour names are known; any other name is listed as **not
+   imported**.
+4. **When a photo has values** chooses what happens when a photo here
+   already has a value:
+   - **Fill only empty fields** (the default): Lightroom's value is used
+     only where this field is empty here.
+   - **Take Lightroom's values**: Lightroom's value replaces this one
+     wherever Lightroom has one; an empty Lightroom field never clears a
+     value here.
+   - **Keep ours**: a photo with any value that differs from Lightroom's is
+     left alone; the others are filled.
+5. **Import N Photos** writes it all in one step: **Cmd-Z** in the Library
+   (or **Photo ▸ Undo Library Step**) takes the whole import back, like a
+   culling change. Like culling undo, it lasts for the session; every
+   import is also logged in the catalog with the dry run you confirmed.
