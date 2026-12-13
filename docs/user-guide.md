@@ -36,8 +36,8 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
 
 - **File ▸ Import Photos…** (Shift-Cmd-I) brings photos from a memory
   card or a folder into the catalog; see
-  [Importing photos](#importing-photos). The empty Library's **Import…**
-  and **+** on FOLDERS open it too. From a terminal, pass a folder to open
+  [Importing photos](#importing-photos). The empty Library's **Import
+  Photos…** and **+** on FOLDERS open it too. From a terminal, pass a folder to open
   it in the Library (and catalogue it), or one RAW file to open it
   straight in Develop:
 
@@ -45,8 +45,25 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
   ```
 
-- The app bundle opens the Library. A source-checkout run without a path
-  opens the reviewed Pentax K10D fixture in Develop.
+- Opened without a photo or folder, the app **reopens where you left
+  off**: the same view (the grid, the Loupe or Develop), source, filter,
+  selection and grid scroll. It keeps them next to the catalog
+  (`CATALOG_PATH.session`) whenever they change and at quit, so a crash
+  still restores.
+  - A folder or volume that is gone or offline gives way to **All
+    Photos**, with a note on the status line. A collection or keyword
+    that was deleted does too.
+  - If the current photo is gone, the nearest one in the source is
+    selected instead.
+  - Develop and the Loupe open the photo as a click would, at Fit (the
+    zoom is not kept). Compare and Survey come back as the grid, with
+    their photos selected.
+  - **Settings ▸ At Launch ▸ Show the Import Sheet** opens **File ▸
+    Import Photos…** at launch instead; **Reopen Where I Left Off** is the
+    default. The choice is kept with the panel layout.
+  - Without a session to reopen, the app bundle opens the Library. A
+    source-checkout run opens the reviewed Pentax K10D fixture in
+    Develop.
 - Originals are only read, never written. Everything else lives in the
   **catalog**, a SQLite file: the Library's index, culling, and every
   photo's develop settings and undo history. It defaults to
@@ -54,8 +71,9 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   `--catalog /tmp/try.sqlite3` to try things in a throwaway one.
 - Thumbnails are cached in `~/Library/Caches/Photo Workflow Lab/` (in
   `CATALOG_PATH.cache/` with an explicit `--catalog`), never next to the
-  originals. Panel layout is kept in `CATALOG_PATH.layout` and imported
-  LUTs in `CATALOG_PATH.luts/`.
+  originals. Panel layout is kept in `CATALOG_PATH.layout`, the last
+  session in `CATALOG_PATH.session` and imported LUTs in
+  `CATALOG_PATH.luts/`.
 
 ### Importing photos
 
@@ -1755,6 +1773,9 @@ panel and the filmstrip.
   fits a 13" MacBook's screen's width (the Develop panel scrolls for its
   lower sections). Like the theme, it applies at once and is
   remembered next to the catalog.
+- **Settings ▸ At Launch** chooses what a launch without a photo or
+  folder shows: **Reopen Where I Left Off** (the default) or **Show the
+  Import Sheet**. See [Opening photos and the catalog](#opening-photos-and-the-catalog).
 - The app's icons are [Phosphor Icons](https://phosphoricons.com) (MIT
   License), drawn in the theme's colours. Each Develop heading has one.
   An icon-only button names what it does to VoiceOver, and Undo, Redo
@@ -1905,6 +1926,6 @@ text.
 | **Edit** | Undo, Redo, Select All |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
-| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
+| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance, At Launch |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
 | **Help** | Photo Workflow Lab User Guide, Keyboard Shortcuts, Command Line Tool… |

@@ -1598,20 +1598,10 @@ fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Writes `bytes` to a hidden temporary file beside `path` and renames it
-/// into place, so a reader never sees half a preset.
+/// Writes `bytes` beside `path` and renames them into place, so a reader
+/// never sees half a preset.
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(dir)?;
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let partial = dir.join(format!(".{name}.partial"));
-    fs::write(&partial, bytes)?;
-    fs::rename(&partial, path).inspect_err(|_| {
-        let _ = fs::remove_file(&partial);
-    })
+    crate::files::write_atomically(path, bytes, crate::files::Flush::Durable)
 }
 
 /// Whether a store takes two preset names as one (case aside, Unicode

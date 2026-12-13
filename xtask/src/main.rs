@@ -54,7 +54,8 @@ Commands:
       target/style-lab. --run opens the lab as a live window on the app's
       renderer instead (1-8 pages, T theme, S saves a snapshot).
   control-demo [--no-build] [--debug] [--keep-open] [--folder PATH]
-        [--only offline|relink|lightroom-offline|presets-help|nef|tiers|export-profiles]
+        [--only offline|relink|lightroom-offline|presets-help|nef|tiers|export-profiles
+               |relaunch]
       Launch the desktop app, built with the demo profile (optimised, with
       debug assertions and overflow checks, into target/demo; --debug uses
       the unoptimised debug build in target/debug), with its control
@@ -80,7 +81,9 @@ Commands:
       --only export-profiles runs only the export profiles step (#298): a
       saved profile, a {YYYY}/{MM}/{date}-{original} template, output
       sharpening for Screen (#300) with the Custom sliders and
-      File > Export with, then the NEF step, whose exports follow it.
+      File > Export with, then the NEF step, whose exports follow it;
+      --only relaunch runs only step 09's two launches (#315): one leaves
+      Develop open on a photo, the next, without a folder, reopens it.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
              [--source BASE]...
       Check every camera in the RAW corpus (#275): the CC0 files listed in

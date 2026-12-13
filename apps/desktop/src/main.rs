@@ -27,6 +27,7 @@ mod open_files;
 mod presets;
 mod quit;
 mod ruler;
+mod session;
 mod settings_sync;
 mod spots;
 mod state;
@@ -65,9 +66,13 @@ Library. Every format rawler reads is accepted (CR2, CR3, CRW, DNG, NEF, RAF,
 ARW, ORF, RW2 and more), as are demosaiced (LinearRaw) DNGs such as Apple
 ProRAW; cameras outside the reviewed fixtures open with a
 \"Camera not validated\" note, and files that cannot be developed (Sigma
-X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, a source-checkout run opens the
-reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
-(File > Import Photos…) and logs to
+X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, the app
+reopens where the last session left off (the view, the source and its
+filter, the selection and the grid's scroll, kept in CATALOG_PATH.session);
+Settings > At Launch > Show the Import Sheet opens File > Import Photos…
+instead. A source that is gone or offline gives way to All Photos. Without a
+session, a source-checkout run opens the reviewed Pentax K10D PEF fixture;
+the macOS app bundle opens the Library. The bundle logs to
 ~/Library/Logs/Photo Workflow Lab/.
 
 The Library indexes a folder in the background and shows a thumbnail grid.
@@ -180,7 +185,7 @@ View > Show Header, Show Side Panel and Show Filmstrip choose them one by
 one. I (View > Show Info) shows or hides the Info panel, the photo's
 read-only metadata: beside the grid (hidden at first), or the Loupe's side
 panel. The Library, Compare, the Loupe and Develop each remember their own
-panels, in CATALOG_PATH.layout.
+panels, in CATALOG_PATH.layout, with Settings > At Launch.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS
@@ -287,8 +292,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let start = match options.raw_path {
         Some(path) if path.is_dir() => Start::Folder(path),
         Some(path) => Start::Photo(path),
-        None => launch::default_raw_path(launch::running_from_app_bundle())
-            .map_or(Start::Library, Start::Photo),
+        None => Start::Resume(launch::default_raw_path(launch::running_from_app_bundle())),
     };
     let default_catalog = edits::default_catalog_path();
     let catalog_path = options.catalog_path.clone().or(default_catalog.clone());
@@ -374,8 +378,11 @@ enum Start {
     Photo(PathBuf),
     /// The Library, indexing this folder.
     Folder(PathBuf),
-    /// The Library's empty state: "Import Photos…".
-    Library,
+    /// Where the last session left off (#315), or the Import sheet if
+    /// Settings ▸ At Launch asks for it. Without a session: Develop on this
+    /// RAW file (a source checkout's fixture), or the Library's empty
+    /// state ("Import Photos…").
+    Resume(Option<PathBuf>),
 }
 
 /// The one window, in Library or Develop mode. A RAW path from the command
@@ -414,16 +421,32 @@ fn run_window(
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
     let installed = install_library(&app, &library, &editor);
-    match start {
-        Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
+    let catalog = editor.catalog_path.clone();
+    let launched = match start {
+        Start::Photo(path) => {
+            browse::show_photo(&app, &library, &editor, &path);
+            session::Launched::Nothing
+        }
         Start::Folder(folder) => {
             if let Err(error) = library.borrow_mut().open_folder_explicitly(&folder) {
                 eprintln!("photo-workflow warning: {error}");
             }
             browse::show_grid(&app, &library);
+            session::Launched::Nothing
         }
-        Start::Library => browse::show_grid(&app, &library),
-    }
+        Start::Resume(fallback) => {
+            let launched = session::launch(&app, &library, &editor, catalog.as_deref());
+            if launched == session::Launched::Nothing {
+                match fallback {
+                    Some(path) => browse::show_photo(&app, &library, &editor, &path),
+                    None => browse::show_grid(&app, &library),
+                }
+            }
+            launched
+        }
+    };
+    let keeper = Rc::new(session::Keeper::new(catalog.as_deref(), &launched));
+    let keeping = keeper.start(&app, &library);
 
     let control = control_dir
         .map(|dir| control::start(&app, &editor, &library, &dir))
@@ -432,6 +455,8 @@ fn run_window(
     window_chrome::check_when_shown(&app);
     app.run()?;
     let mut quitting = quit::Timer::start();
+    drop(keeping);
+    keeper.save_at_quit(&app, &library);
     drop(control);
     timer.stop();
     profile_folders.stop();

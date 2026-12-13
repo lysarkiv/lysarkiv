@@ -358,7 +358,8 @@ pub struct Options {
     folder: Option<PathBuf>,
     /// Run only this step (`offline`, `relink`, `import`,
     /// `lightroom-offline`, `presets-help`, `nef`, `tiers` or
-    /// `export-profiles`), in one launch.
+    /// `export-profiles`), in one launch, or `relaunch` (step 09: a launch
+    /// that leaves Develop open and one that reopens it, #315).
     only: Option<String>,
 }
 
@@ -383,6 +384,7 @@ impl Options {
                             | "nef"
                             | "tiers"
                             | "export-profiles"
+                            | "relaunch"
                     ) {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
@@ -507,33 +509,38 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
-    let launch_on = |log: &Path, catalog: &Path, folder: &Path| -> Result<App, Box<dyn Error>> {
-        eprintln!("launching {} (log: {})", binary.display(), log.display());
-        let child = Command::new(&binary)
-            .current_dir(root)
-            .arg("--control")
-            .arg(&dir)
-            .arg("--catalog")
-            .arg(catalog)
-            // Never the user's presets folder (#188).
-            .arg("--presets-root")
-            .arg(dir.join("presets"))
-            .arg(folder)
-            .env_remove("PHOTO_WORKFLOW_CONTROL")
-            // Never the machine's Adobe or VSCO profiles (#254).
-            .env(camera_profiles::ENV_DIRS, &profile_dir)
-            // Help's pages are recorded, never opened in a browser (#255).
-            .env("PHOTO_WORKFLOW_NO_OPEN", "1")
-            .stdout(Stdio::null())
-            .stderr(File::create(log)?)
-            .spawn()?;
-        Ok(App {
-            child,
-            quit: None,
-            log: log.to_path_buf(),
-            budget: quit_budget(&binary),
-        })
-    };
+    // Without a folder, the app reopens where the last launch on the
+    // catalog left off (#315).
+    let launch_with =
+        |log: &Path, catalog: &Path, folder: Option<&Path>| -> Result<App, Box<dyn Error>> {
+            eprintln!("launching {} (log: {})", binary.display(), log.display());
+            let child = Command::new(&binary)
+                .current_dir(root)
+                .arg("--control")
+                .arg(&dir)
+                .arg("--catalog")
+                .arg(catalog)
+                // Never the user's presets folder (#188).
+                .arg("--presets-root")
+                .arg(dir.join("presets"))
+                .args(folder)
+                .env_remove("PHOTO_WORKFLOW_CONTROL")
+                // Never the machine's Adobe or VSCO profiles (#254).
+                .env(camera_profiles::ENV_DIRS, &profile_dir)
+                // Help's pages are recorded, never opened in a browser (#255).
+                .env("PHOTO_WORKFLOW_NO_OPEN", "1")
+                .stdout(Stdio::null())
+                .stderr(File::create(log)?)
+                .spawn()?;
+            Ok(App {
+                child,
+                quit: None,
+                log: log.to_path_buf(),
+                budget: quit_budget(&binary),
+            })
+        };
+    let launch_on =
+        |log: &Path, catalog: &Path, folder: &Path| launch_with(log, catalog, Some(folder));
     // The Lightroom offline import's own catalog, folder and volume
     // (#227 step 5): nothing another step catalogues.
     let offline_import = dir.join("lightroom-offline");
@@ -557,8 +564,30 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
         return result;
     }
     let launch = |log: &Path| launch_on(log, &dir.join("catalog.sqlite3"), &folder);
+    // Step 09's launch: no folder, so the last session reopens (#315).
+    let reopen = |log: &Path| {
+        let _ = fs::remove_file(dir.join("control.json"));
+        launch_with(log, &dir.join("catalog.sqlite3"), None)
+    };
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
+    if options.only.as_deref() == Some("relaunch") {
+        let mut result = steps.time("09 leave develop", || {
+            leave_develop(&mut app, &dir, &folder).and_then(|()| app.stop())
+        });
+        if result.is_ok() {
+            log = dir.join("app-relaunched.log");
+            app = reopen(&log)?;
+            result = steps.time("09 relaunched", || {
+                relaunched(&mut app, &dir, &folder, steps).and_then(|()| app.stop())
+            });
+        }
+        app.stop()?;
+        if result.is_err() {
+            eprintln!("app log: {}", log.display());
+        }
+        return result;
+    }
     if let Some(step) = options.only.as_deref() {
         let result = steps.time(step, || {
             only_step(&mut app, &dir, &folder, step).and_then(|()| app.stop())
@@ -573,9 +602,10 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
     let mut result = demo(&mut app, &dir, &export, &folder, outdated.as_deref(), steps)
         .and_then(|()| app.stop());
     if result.is_ok() {
-        // The second launch on the same catalog (#160).
+        // The second launch on the same catalog (#160), without a folder:
+        // it reopens where the first left off (#315).
         log = dir.join("app-relaunched.log");
-        app = launch(&log)?;
+        app = reopen(&log)?;
         result = steps.time("09 relaunched", || {
             relaunched(&mut app, &dir, &folder, steps).and_then(|()| app.stop())
         });
@@ -1182,12 +1212,71 @@ fn demo(
     Ok(())
 }
 
+/// `--only relaunch`'s first launch: as the full demo's ends, the survey's
+/// folder made and Develop open on a photo of the demo folder with its
+/// panes resized.
+fn leave_develop(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let mut client = Client::connect(app, dir)?;
+    client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    survey_folder(&mut client, folder, dir)?;
+    client.execute("library.select", json!({ "index": 1 }))?;
+    client.execute("library.open", json!({}))?;
+    for (pane, size) in [("side", REMEMBERED_SIDE), ("filmstrip", REMEMBERED_STRIP)] {
+        client.call("ui.layout", json!({ "pane": pane, "size": size }))?;
+    }
+    app.quit(&mut client)?;
+    Ok(())
+}
+
+/// The second launch, without a folder, reopens where the first left off
+/// (#315), as it kept it in `CATALOG_PATH.session`: the view, the source
+/// and the photo.
+fn reopened(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let path = dir.join("catalog.sqlite3.session");
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+    let shot = client.screenshot("09-reopened")?;
+    let inspect = &shot["inspect"];
+    let source = &inspect["library"]["source"];
+    let grid = &saved["grid"];
+    eprintln!(
+        "reopened: {} {} on {}",
+        inspect["mode"], source["path"], inspect["library"]["current"]["file"]
+    );
+    check(
+        saved["view"] == "develop" && inspect["mode"] == "develop",
+        &format!("the relaunch reopens Develop ({})", saved["view"]),
+    )?;
+    check(
+        source["kind"] == grid["source"]["kind"] && source["path"] == grid["source"]["path"],
+        &format!("the relaunch reopens the source ({source})"),
+    )?;
+    let file = grid["current"]["path"]
+        .as_str()
+        .and_then(|path| Path::new(path).file_name())
+        .and_then(|name| name.to_str())
+        .ok_or("the session keeps the current photo")?;
+    check(
+        inspect["library"]["current"]["file"] == file,
+        &format!("the relaunch reopens {file}"),
+    )?;
+    let filter = &inspect["library"]["filter"];
+    check(
+        ["flags", "rating", "labels", "unreviewed", "availability"]
+            .iter()
+            .all(|part| filter[part] == grid["filter"][part]),
+        &format!("the relaunch reopens the filter ({filter})"),
+    )?;
+    Ok(())
+}
+
 /// The side panel width and filmstrip height the first launch leaves.
 const REMEMBERED_SIDE: f64 = 400.0;
 const REMEMBERED_STRIP: f64 = 160.0;
 
-/// The second launch (#160): Develop shows the panes at the sizes the first
-/// launch left, and Compare its filmstrip at its own default.
+/// The second launch (#160): it reopens where the first left off (#315),
+/// Develop shows the panes at the sizes the first launch left, and Compare
+/// its filmstrip at its own default.
 fn relaunched(
     app: &mut App,
     dir: &Path,
@@ -1197,6 +1286,7 @@ fn relaunched(
     let mut client = Client::connect(app, dir)?;
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    reopened(&mut client, dir)?;
     // 7. Survey, first, so the peak memory is the survey's.
     steps.time("07 survey", || survey(&mut client, folder, dir))?;
     client.execute("library.select", json!({ "index": 0 }))?;
