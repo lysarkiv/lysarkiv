@@ -1809,8 +1809,9 @@ impl LibraryController {
                     Vec::new()
                 }
                 // The files move back on the worker thread; the cursor
-                // moves now, so a step recorded meanwhile comes after it
-                // (`drain_trash` puts it back if the undo fails).
+                // moves now, so a step recorded meanwhile drops it as any
+                // new step drops the redo branch (`drain_trash` makes it
+                // done again if the undo fails).
                 remove::TrashUndo::Started => {
                     self.history.undone();
                     self.update_ui();
@@ -1883,11 +1884,9 @@ impl LibraryController {
                     note = done;
                     Vec::new()
                 }
-                remove::TrashUndo::Started => {
-                    self.history.redone();
-                    self.update_ui();
-                    return Ok(None);
-                }
+                // Redone when the files have moved (`drain_trash`), after
+                // any step recorded meanwhile.
+                remove::TrashUndo::Started => return Ok(None),
             },
             LibraryStep::PresetImport(step) => {
                 presets_kept = Some(preset_import::restore_written(&step.written)?);

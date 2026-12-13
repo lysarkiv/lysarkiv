@@ -5113,12 +5113,16 @@ being touched. Nothing on disk is changed.
   - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
     run on a `library-trash` thread; `drain_trash` shows "k of N files"
     in the status line and, when they are done, applies the catalog
-    change and records the step on the UI thread. An undo or redo there
-    moves the history cursor when it starts, so a step recorded while the
-    files move (`record` truncates at the cursor) comes after it; if its
-    catalog half fails, `redo_failed` moves the cursor back and
-    `undo_failed` moves it forward, or records the step again when a later
-    step dropped it. `SystemTrash` wraps each call in an autorelease pool.
+    change and records the step on the UI thread. A Move to Trash or its
+    redo there is recorded (or redone) only then, so a step recorded while
+    the files move (`record` truncates at the cursor) comes before it, as
+    its catalog change does: undo brings the photos back first, then takes
+    that step back (`now_done` records the redo anew when that step
+    dropped it). An undo there moves the cursor when it starts, so a step
+    recorded meanwhile drops it like any redo branch; if its catalog half
+    fails, `now_done` makes the step done again. A redo whose undo brought
+    nothing back (the Trash was emptied), or that moved nothing, still
+    passes the cursor, with a note. `SystemTrash` wraps each call in an autorelease pool.
     Undo, redo and removals refuse while files move, and `is_idle` waits
     for them. The photos moving are not developable (`trash_blocker`, the
     sequence), and `browse::Shown` moves the Loupe off them when the job

@@ -357,7 +357,8 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     assert!(shoot.join("c.pef").exists());
 
     // The Trash emptied before the undo: a cannot come back and says so;
-    // its companions still in the Trash come back.
+    // its companions still in the Trash come back. (A pick on d follows
+    // the Move to Trash, to redo past it.)
     select(&library, &["a.pef"]);
     run(
         "library.photos.remove",
@@ -365,7 +366,10 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     )
     .expect("trash a");
     ui.render();
+    select(&library, &["d.pef"]);
+    run("cull.flag", json!({ "flag": "pick" })).expect("pick d");
     std::fs::remove_file(trash_dir.join("a.pef")).expect("empty the Trash of a.pef");
+    run("library.undo", json!({})).expect("undo the pick");
     run("library.undo", json!({})).expect("undo");
     ui.render();
     assert!(
@@ -376,6 +380,34 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     );
     assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
     assert!(shoot.join("a.JPG").exists() && shoot.join("a.xmp").exists());
+    // Its redo has nothing to move, and says so; the pick after it can
+    // still be redone.
+    run("library.redo", json!({})).expect("redo with nothing to move");
+    ui.render();
+    assert!(
+        status().starts_with("Redid Move to Trash (1 Photo)")
+            && status().contains("nothing was left to move to the Trash"),
+        "{}",
+        status()
+    );
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    run("library.redo", json!({})).expect("redo the pick");
+    ui.render();
+    let flag_of = |id: &PhotoId| {
+        catalog
+            .photo(id)
+            .expect("read")
+            .expect("in the catalog")
+            .culling
+            .flag
+    };
+    assert_eq!(flag_of(&ids[3]), Flag::Picked, "{}", status());
+    run("library.undo", json!({})).expect("undo the pick again");
+    run("library.undo", json!({})).expect("undo the redo with nothing moved");
+    ui.render();
+    assert_eq!(status(), "Undid Move to Trash (1 Photo)");
+    assert_eq!(flag_of(&ids[3]), Flag::Unflagged);
+    assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
 
     // Put back by hand (as Finder's Put Back does): undo finds the file
     // already back and restores the photo.
@@ -431,29 +463,18 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     assert_eq!(status(), "Undid Move to Trash (1 Photo)");
     assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
     assert!(shoot.join("b.pef").exists() && shoot.join("b.pef.xmp").exists());
-    // A flag set while the redo's files move is recorded after it: undo
-    // takes the flag back, then the redo.
+    // A flag set on the photo the redo is moving, while its files move:
+    // the redo is done when its catalog change is, after the flag, so undo
+    // brings the photo back (picked) and then takes the flag back.
     run("library.redo", json!({})).expect("redo on the worker thread");
     assert!(library.borrow().trash_busy());
-    select(&library, &["d.pef"]);
-    run("cull.flag", json!({ "flag": "pick" })).expect("pick while moving");
+    select(&library, &["b.pef"]);
+    run("cull.flag", json!({ "flag": "pick" })).expect("pick b while it moves");
     wait_until(&mut ui, &library, "the redo", |library| {
         !library.trash_busy()
     });
     assert_eq!(status(), "Redid Move to Trash (1 Photo)");
     assert_eq!(names(&library), ["c.pef", "d.pef"]);
-    run("library.undo", json!({})).expect("undo the pick");
-    ui.render();
-    assert!(!library.borrow().trash_busy(), "{}", status());
-    assert_eq!(
-        catalog
-            .photo(&ids[3])
-            .expect("read")
-            .expect("d")
-            .culling
-            .flag,
-        Flag::Unflagged
-    );
     run("library.undo", json!({})).expect("undo the redo");
     assert!(library.borrow().trash_busy(), "{}", status());
     wait_until(&mut ui, &library, "the last move back", |library| {
@@ -461,6 +482,10 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     });
     assert_eq!(status(), "Undid Move to Trash (1 Photo)");
     assert_eq!(names(&library), ["b.pef", "c.pef", "d.pef"]);
+    assert_eq!(flag_of(&ids[1]), Flag::Picked);
+    run("library.undo", json!({})).expect("undo the pick");
+    ui.render();
+    assert_eq!(flag_of(&ids[1]), Flag::Rejected, "{}", status());
 
     // Remove Photo… in the Loupe moves it on to the next photo as soon as
     // the files start moving; the photo moving cannot be opened.

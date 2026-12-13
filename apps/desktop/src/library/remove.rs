@@ -19,10 +19,12 @@
 //! their progress in the status line, and the catalog change and the undo
 //! step follow on the UI thread when they are done. Undo, redo and another
 //! removal wait for them, and the photos moving cannot be opened in
-//! Develop. An undo (or redo) on the worker thread moves the history's
-//! cursor when it starts, so a step recorded meanwhile (a flag, say) comes
-//! after it; if its catalog half fails, the step is put back to be tried
-//! again.
+//! Develop. A step recorded while they move (a flag, say) stays undoable
+//! in order: a Move to Trash or its redo is done when its catalog change
+//! is, so it lands after that step and undo takes it back first; an undo
+//! moves the history's cursor when it starts, so that step drops it as any
+//! new step drops the redo branch (and if its catalog half fails, the step
+//! is done again, to be undone again).
 //!
 //! Remove from Catalog keeps each photo's file out of later scans (an
 //! exclusion of its own, until its folder is added again or the removal is
@@ -586,7 +588,7 @@ impl LibraryController {
 
     /// Moves `work`'s photos to the Trash: at once when they are few,
     /// otherwise on the worker thread. The status line's text, or why the
-    /// catalog could not follow (a redo that moved nothing fails too).
+    /// catalog could not follow.
     fn start_trash(&mut self, work: TrashWork) -> Result<String, String> {
         let paths: Vec<PathBuf> = work
             .targets
@@ -688,12 +690,8 @@ impl LibraryController {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 let job = self.removing.job.take().expect("a job");
-                match job.work {
-                    Work::Trash(TrashWork {
-                        redo: Some(step), ..
-                    }) => self.redo_failed(&step),
-                    Work::PutBack(step) => self.undo_failed(step),
-                    Work::Trash(_) => {}
+                if let Work::PutBack(step) = job.work {
+                    self.now_done(step);
                 }
                 self.invalidate_sequence();
                 self.notice = Some("moving the files stopped unexpectedly".to_owned());
@@ -710,14 +708,11 @@ impl LibraryController {
                 match (redo, outcome) {
                     (None, outcome) => outcome.unwrap_or_else(|error| error),
                     (Some(step), Ok(note)) => {
-                        self.previews_changed();
-                        format!(
-                            "Redid {}",
-                            noted(step.label, (!note.is_empty()).then_some(note))
-                        )
+                        let label = step.label.clone();
+                        self.now_done(step);
+                        format!("Redid {}", noted(label, (!note.is_empty()).then_some(note)))
                     }
                     (Some(step), Err(error)) => {
-                        self.redo_failed(&step);
                         format!("Could not redo {}: {error}", step.label)
                     }
                 }
@@ -734,7 +729,7 @@ impl LibraryController {
                         format!("Undid {}", noted(step.label.clone(), note))
                     }
                     Err(error) => {
-                        self.undo_failed(step);
+                        self.now_done(step);
                         format!("{error}; Undo can try again")
                     }
                 }
@@ -746,24 +741,12 @@ impl LibraryController {
         true
     }
 
-    /// A redo on the worker thread moved the cursor when it started; it
-    /// did not happen, so the step goes back to being redone, if nothing
-    /// was recorded after it. Otherwise it stays done, with its photos
-    /// back: undoing it does nothing, and redo then tries again.
-    fn redo_failed(&mut self, step: &TrashStep) {
-        let current = matches!(
-            self.history.undo_step(),
-            Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
-        );
-        if current {
-            self.history.undone();
-        }
-    }
-
-    /// An undo on the worker thread moved the cursor when it started; its
-    /// photos did not come back, so the step is to be undone again: at the
-    /// cursor, or recorded anew when a step recorded meanwhile dropped it.
-    fn undo_failed(&mut self, step: TrashStep) {
+    /// Makes `step` (the redo step at the cursor) done: a redo on the
+    /// worker thread that finished, or one whose undo there failed (it is
+    /// to be undone again). When a step recorded while the files moved
+    /// dropped it, it is recorded anew, after that step: its catalog
+    /// change came after it, so undo takes it back first.
+    fn now_done(&mut self, step: TrashStep) {
         let current = matches!(
             self.history.redo_step(),
             Some(LibraryStep::Trash(top)) if Rc::ptr_eq(&top.state, &step.state)
@@ -778,8 +761,8 @@ impl LibraryController {
     /// The catalog half of a Move to Trash (or its redo) once `results`
     /// are in: removes the photos whose originals moved and records (or
     /// re-arms) the undo step. The status line's text (a redo's note), or
-    /// why the catalog could not follow; a redo that moved nothing fails,
-    /// its step left to be redone.
+    /// why the catalog could not follow. A redo that moved nothing keeps
+    /// its photos to move: undoing it does nothing, and redo tries again.
     fn trashed(
         &mut self,
         work: TrashWork,
@@ -842,13 +825,6 @@ impl LibraryController {
                 note.push(left_note(&run.left).trim_start_matches("; ").to_owned());
             }
             self.update_ui();
-            if moved == 0 {
-                return Err(if note.is_empty() {
-                    "no photo was moved".to_owned()
-                } else {
-                    note.join("; ")
-                });
-            }
             return Ok(note.join("; "));
         }
         let mut status = match moved {
@@ -977,8 +953,8 @@ impl LibraryController {
     ) -> Result<Option<String>, String> {
         let mut state = step.state.borrow_mut();
         if state.moved.is_empty() {
-            // A redo that failed after a later step was recorded: its
-            // photos are already here.
+            // A redo that moved nothing: its photos are already here (and
+            // stay its to move).
             return Ok(None);
         }
         let ids: Vec<PhotoId> = back.iter().map(|target| target.id.clone()).collect();
@@ -1022,6 +998,12 @@ impl LibraryController {
     pub(super) fn redo_trash(&mut self, step: &TrashStep) -> Result<TrashUndo, String> {
         self.trash_idle()?;
         let targets = step.state.borrow().back.clone();
+        if targets.is_empty() {
+            // Its undo brought nothing back.
+            return Ok(TrashUndo::Done(Some(
+                "nothing was left to move to the Trash".to_owned(),
+            )));
+        }
         let asked = targets.len();
         let status = self.start_trash(TrashWork {
             targets,

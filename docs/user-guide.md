@@ -693,8 +693,9 @@ A file you already put back with Finder's **Put Back** counts as back. With
 many files, moving them (and an undo's moving back) runs in the background,
 with progress in the status line; undo waits until it is done, and a
 photo on its way to the Trash cannot be opened in Develop (the Loupe moves
-on to the next photo). A flag or other change made meanwhile is a step of
-its own after it. A photo
+on to the next photo). A flag or other change made while photos move to
+the Trash is a step of its own: undo brings the photos back first, then
+takes the change back. A photo
 whose original is no longer in the Trash (or whose folder is gone, or whose
 name is taken) stays out of the catalog, and the undo's status line says
 so; a sidecar or JPEG that cannot come back is reported the same way. This is the one place the
