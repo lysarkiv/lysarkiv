@@ -988,8 +988,7 @@ impl LibraryController {
             .spawn(move || {
                 list_on_thread(
                     generation,
-                    &table,
-                    &source,
+                    resolve_source(&table, &source),
                     subfolders,
                     catalog_path.as_deref(),
                     &cancel,
@@ -2116,21 +2115,10 @@ fn user_mounts(source: &dyn MountSource) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The listing thread: resolves `source`, opens its own catalog
-/// connection, then sends the candidates a folder at a time, each noted
-/// if the catalog has it, and queues their previews.
-fn list_on_thread(
-    generation: u64,
-    mounts: &[Mount],
-    source: &Path,
-    subfolders: bool,
-    catalog_path: Option<&Path>,
-    cancel: &AtomicBool,
-    jobs: &Jobs,
-    send: &dyn Fn(Message),
-) {
-    // The first touch of the source is guarded: a volume that does not
-    // answer is reported, and not asked again while it is stuck (#308).
+/// Resolves the folder to list, touching its volume through the guard: a
+/// volume that does not answer is reported, and not asked again while it
+/// is stuck (#308).
+fn resolve_source(mounts: &[Mount], source: &Path) -> Result<PathBuf, String> {
     let asked = source.to_path_buf();
     let found = touch_path(mounts, source, PROBE_DEADLINE, move || {
         std::fs::canonicalize(&asked).map(|resolved| {
@@ -2138,32 +2126,34 @@ fn list_on_thread(
             (resolved, folder)
         })
     });
-    let Some(found) = found else {
-        send(Message::ListDone {
-            generation,
-            resolved: None,
-            unlisted: Vec::new(),
-            result: Err(format!("{} is not responding", source.display())),
-        });
-        return;
-    };
-    let resolved = match found {
-        Ok((resolved, true)) => resolved,
-        Ok(_) => {
-            send(Message::ListDone {
-                generation,
-                resolved: None,
-                unlisted: Vec::new(),
-                result: Err(format!("{} is not a folder", source.display())),
-            });
-            return;
-        }
+    match found {
+        None => Err(format!("{} is not responding", source.display())),
+        Some(Ok((resolved, true))) => Ok(resolved),
+        Some(Ok(_)) => Err(format!("{} is not a folder", source.display())),
+        Some(Err(error)) => Err(format!("Could not open {}: {error}", source.display())),
+    }
+}
+
+/// The listing thread: given the resolved source, opens its own catalog
+/// connection, then sends the candidates a folder at a time, each noted
+/// if the catalog has it, and queues their previews.
+fn list_on_thread(
+    generation: u64,
+    resolved: Result<PathBuf, String>,
+    subfolders: bool,
+    catalog_path: Option<&Path>,
+    cancel: &AtomicBool,
+    jobs: &Jobs,
+    send: &dyn Fn(Message),
+) {
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
         Err(error) => {
             send(Message::ListDone {
                 generation,
                 resolved: None,
                 unlisted: Vec::new(),
-                result: Err(format!("Could not open {}: {error}", source.display())),
+                result: Err(error),
             });
             return;
         }
