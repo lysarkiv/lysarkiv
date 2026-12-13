@@ -623,7 +623,8 @@ impl StageParams {
             | ProcessVersion::V14
             | ProcessVersion::V15
             | ProcessVersion::V16
-            | ProcessVersion::V17 => {
+            | ProcessVersion::V17
+            | ProcessVersion::V18 => {
                 let lens_vignetting = Some(edits.lens_vignetting).filter(LensVignetting::is_active);
                 Self {
                     linear: LinearParams {

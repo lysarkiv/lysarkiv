@@ -143,13 +143,17 @@ pub enum ProcessVersion {
     /// [`Self::V16`]; earlier processes keep their automatic chroma noise
     /// reduction and ignore the controls.
     V17,
+    /// [`Self::V17`] with Fujifilm's combined `RawExposureBias` (#342):
+    /// calibrated bodies compensate high-ISO underexposure, DR and extended
+    /// low ISO relative to their normal-ISO baseline. Other bodies retain DR.
+    V18,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V17;
+    pub const LATEST: Self = Self::V18;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -167,6 +171,7 @@ impl ProcessVersion {
         Self::V15,
         Self::V16,
         Self::V17,
+        Self::V18,
     ];
 
     /// The stable persisted number for this process.
@@ -189,6 +194,7 @@ impl ProcessVersion {
             Self::V15 => 15,
             Self::V16 => 16,
             Self::V17 => 17,
+            Self::V18 => 18,
         }
     }
 
@@ -213,6 +219,7 @@ impl ProcessVersion {
             15 => Some(Self::V15),
             16 => Some(Self::V16),
             17 => Some(Self::V17),
+            18 => Some(Self::V18),
             _ => None,
         }
     }
@@ -233,7 +240,8 @@ impl ProcessVersion {
             | Self::V14
             | Self::V15
             | Self::V16
-            | Self::V17 => true,
+            | Self::V17
+            | Self::V18 => true,
         }
     }
 
@@ -252,7 +260,8 @@ impl ProcessVersion {
             | Self::V14
             | Self::V15
             | Self::V16
-            | Self::V17 => true,
+            | Self::V17
+            | Self::V18 => true,
         }
     }
 
@@ -277,7 +286,8 @@ impl ProcessVersion {
             | Self::V14
             | Self::V15
             | Self::V16
-            | Self::V17 => true,
+            | Self::V17
+            | Self::V18 => true,
         }
     }
 
@@ -301,7 +311,8 @@ impl ProcessVersion {
             | Self::V14
             | Self::V15
             | Self::V16
-            | Self::V17 => true,
+            | Self::V17
+            | Self::V18 => true,
         }
     }
 
@@ -321,7 +332,9 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 | Self::V17 => true,
+            Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 | Self::V17 | Self::V18 => {
+                true
+            }
         }
     }
 
@@ -343,7 +356,7 @@ impl ProcessVersion {
             | Self::V11
             | Self::V12
             | Self::V13 => false,
-            Self::V14 | Self::V15 | Self::V16 | Self::V17 => true,
+            Self::V14 | Self::V15 | Self::V16 | Self::V17 | Self::V18 => true,
         }
     }
 
@@ -367,7 +380,7 @@ impl ProcessVersion {
             | Self::V12
             | Self::V13
             | Self::V14 => false,
-            Self::V15 | Self::V16 | Self::V17 => true,
+            Self::V15 | Self::V16 | Self::V17 | Self::V18 => true,
         }
     }
 
@@ -391,7 +404,7 @@ impl ProcessVersion {
             | Self::V13
             | Self::V14
             | Self::V15 => false,
-            Self::V16 | Self::V17 => true,
+            Self::V16 | Self::V17 | Self::V18 => true,
         }
     }
 
@@ -418,7 +431,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(18), None);
+        assert_eq!(ProcessVersion::from_number(19), None);
     }
 
     #[test]

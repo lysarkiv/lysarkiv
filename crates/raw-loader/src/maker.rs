@@ -107,6 +107,14 @@ impl Maker {
         }
     }
 
+    /// The RAF's combined exposure bias.
+    pub(crate) fn raw_exposure_bias(self, file: &[u8]) -> Option<f32> {
+        match self {
+            Self::Fujifilm => crate::raf::raw_exposure_bias(file),
+            Self::Canon | Self::Nikon | Self::Sigma | Self::Other => None,
+        }
+    }
+
     /// The camera's dynamic range setting.
     pub(crate) fn as_shot_dynamic_range(self, file: &[u8]) -> Option<AsShotDynamicRange> {
         match self {

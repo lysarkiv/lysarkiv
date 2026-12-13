@@ -51,6 +51,9 @@ pub struct CameraMetadata {
     /// `None` for PEF and for RAF files without readable maker notes.
     /// Process 8 applies its baseline exposure.
     pub dynamic_range: Option<AsShotDynamicRange>,
+    /// Fujifilm RAF directory `RawExposureBias`, in EV (#342). Process 18
+    /// subtracts it from a measured body baseline instead of adding DR twice.
+    pub raw_exposure_bias: Option<f32>,
     /// A LinearRaw DNG's `BaselineExposure` plus `BaselineExposureOffset`,
     /// in EV (#279); `None` for every other file. Applied in every process
     /// (see [`crate::BaselineExposure::from_ev`]).

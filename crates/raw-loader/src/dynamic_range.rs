@@ -47,6 +47,11 @@
 //! towards 1, so a tiny baseline compresses next to nothing. From process
 //! 14 a DNG whose `ProfileGainTableMap` applies gets its baseline as a
 //! plain gain instead, as the DNG SDK applies it (#284, `gain_map`).
+//!
+//! Process 18 (#342) replaces DR-only compensation on calibrated Fujifilm
+//! bodies with `base - RawExposureBias`. The RAF directory's combined bias
+//! includes DR, high-ISO underexposure and extended low ISO. Unknown bodies
+//! or missing tags retain the DR setting; earlier processes are unchanged.
 
 use image_domain::ProcessVersion;
 
@@ -138,8 +143,11 @@ pub enum DynamicRangeCompensation {
     /// None: the development of processes 1 to 7.
     Off,
     /// The baseline exposure of the file's recorded setting, if any. The
-    /// development of [`ProcessVersion::V8`] and later.
+    /// development of processes 8-17.
     AsShot,
+    /// Process 18: the combined RAF exposure bias for calibrated bodies,
+    /// falling back to the dynamic range setting for other files.
+    RawExposureBias,
 }
 
 impl Default for DynamicRangeCompensation {
@@ -154,7 +162,9 @@ impl DynamicRangeCompensation {
 
     /// The compensation a photo's process version develops with.
     pub const fn for_process(process: ProcessVersion) -> Self {
-        if process.compensates_dynamic_range() {
+        if process.number() >= 18 {
+            Self::RawExposureBias
+        } else if process.compensates_dynamic_range() {
             Self::AsShot
         } else {
             Self::Off
@@ -167,14 +177,27 @@ impl DynamicRangeCompensation {
     pub fn baseline(self, dynamic_range: Option<&AsShotDynamicRange>) -> Option<BaselineExposure> {
         match self {
             Self::Off => None,
-            Self::AsShot => BaselineExposure::new(dynamic_range?.baseline_stops()?),
+            Self::AsShot | Self::RawExposureBias => {
+                BaselineExposure::new(dynamic_range?.baseline_stops()?)
+            }
         }
     }
 
     /// The baseline a develop of a file with `metadata` applies: a
     /// LinearRaw DNG's own `BaselineExposure` in every process (#279),
-    /// else [`Self::baseline`] for its dynamic range setting.
+    /// else the combined RAF bias on calibrated bodies from process 18,
+    /// falling back to [`Self::baseline`] for its dynamic range setting.
     pub fn baseline_for(self, metadata: &CameraMetadata) -> Option<BaselineExposure> {
+        if metadata.baseline_exposure.is_none()
+            && self == Self::RawExposureBias
+            && metadata.make.eq_ignore_ascii_case("FUJIFILM")
+            && let Some(base) = fujifilm_base_bias(&metadata.model)
+            && let Some(bias) = metadata
+                .raw_exposure_bias
+                .filter(|ev| ev.is_finite() && ev.abs() <= 8.0)
+        {
+            return BaselineExposure::from_ev(base - bias);
+        }
         match metadata.baseline_exposure {
             Some(ev) => BaselineExposure::from_ev(ev),
             None => self.baseline(metadata.dynamic_range.as_ref()),
@@ -182,13 +205,24 @@ impl DynamicRangeCompensation {
     }
 }
 
+/// Exact directory values (ExifTool's display rounds -0.72 to -0.7).
+/// Only surveyed bodies: guessing a base for another body could double DR.
+fn fujifilm_base_bias(model: &str) -> Option<f32> {
+    match model.trim().to_ascii_uppercase().as_str() {
+        "GFX 50R" | "GFX 50S" | "X-PRO1" | "X-PRO2" => Some(-0.72),
+        "XF10" => Some(0.0),
+        _ => None,
+    }
+}
+
 /// A baseline exposure with its highlight roll-off: one or two stops for a
-/// dynamic range setting, or a DNG's own; see the module documentation.
+/// dynamic range setting, a calibrated RAF's bias or a DNG's own; see the
+/// module documentation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BaselineExposure {
     ev: f32,
     gain: f32,
-    /// Infinite for a baseline without a roll-off (a negative DNG one).
+    /// Infinite for a negative baseline, which needs no roll-off.
     knee: f32,
     softness: f32,
     inverse_softness: f32,
@@ -216,7 +250,8 @@ impl BaselineExposure {
         })
     }
 
-    /// A DNG's `BaselineExposure` of `ev` stops (#279). `None` when it is
+    /// A baseline of `ev` stops: a DNG's own (#279), or a RAF's calibrated
+    /// bias (#342). `None` when it is
     /// within a thousandth of a stop of zero, or not finite or beyond ±8
     /// stops, which no camera records.
     pub fn from_ev(ev: f32) -> Option<Self> {

@@ -219,6 +219,7 @@ registry! {
         leave_develop: ("09 leave develop", Only, ["relaunch"]);
         relaunched: ("09 relaunched", Full, ["relaunch"]);
         dynamic_range: ("10 dynamic range", Full, []);
+        exposure_bias: ("18 exposure bias", Full, ["exposure-bias"]);
         lightroom_reference: ("12 lightroom reference", Full, ["lightroom-reference"]);
         remove_photos: ("remove-photos", Full, ["remove-photos"]);
         lightroom_offline: ("lightroom-offline", KeepOpen, ["lightroom-offline"]);

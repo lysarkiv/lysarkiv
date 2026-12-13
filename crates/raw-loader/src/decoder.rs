@@ -22,6 +22,10 @@ use crate::maker::Maker;
 use crate::metadata::{CameraMetadata, ExifOrientation, MakerNoteIso};
 use crate::region::PixelRect;
 
+#[cfg(test)]
+#[path = "exposure_tests.rs"]
+mod exposure_tests;
+
 /// An opaquely decoded RAW frame plus its project-owned metadata.
 ///
 /// The underlying `rawler::RawImage` is crate-private: no other durable
@@ -331,6 +335,7 @@ impl RawDecoder {
                 crate::support::file_tier(&raw.clean_make, &raw.clean_model, path, linear),
             )),
             dynamic_range: maker.as_shot_dynamic_range(file.buf()),
+            raw_exposure_bias: maker.raw_exposure_bias(file.buf()),
             baseline_exposure: if linear {
                 crate::dng::baseline_exposure(file.buf())
             } else {
