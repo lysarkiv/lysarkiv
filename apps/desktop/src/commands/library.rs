@@ -32,6 +32,29 @@ type Action =
     dyn Fn(&AppWindow, &RefCell<LibraryController>, &Editor, &Params) -> Result<(), String>;
 
 impl Context {
+    pub(super) fn run_async<F: std::future::Future<Output = Result<(), String>> + 'static>(
+        &self,
+        action: impl Fn(AppWindow, Rc<RefCell<LibraryController>>, Rc<Editor>, Params) -> F + 'static,
+    ) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
+        let (app, library, editor) = (
+            self.app.clone(),
+            Rc::clone(&self.library),
+            self.editor.clone(),
+        );
+        move |_, params| match (app.upgrade(), editor.upgrade()) {
+            (Some(app), Some(editor)) => {
+                let future = action(
+                    app.clone_strong(),
+                    Rc::clone(&library),
+                    editor,
+                    params.clone(),
+                );
+                crate::library::picker::run(&app, future)
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn run(
         &self,
         action: impl Fn(&AppWindow, &RefCell<LibraryController>, &Editor, &Params) -> Result<(), String>

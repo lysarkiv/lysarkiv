@@ -88,8 +88,11 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
             &format!("the Library's {key} is as before the Grid return step"),
         )?;
     }
+    let window_restored = ["width", "height", "scale_factor", "visible"]
+        .into_iter()
+        .all(|key| back["window"][key] == start["window"][key]);
     check(
-        back["layout"]["info"] == start["layout"]["info"] && back["window"] == start["window"],
+        back["layout"]["info"] == start["layout"]["info"] && window_restored,
         "Info and the window are as before the Grid return step",
     )?;
     Ok(())

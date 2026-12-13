@@ -203,14 +203,25 @@ pub fn install_callbacks(
             return;
         };
         crate::compare::end(&controller, &develop);
-        match picker::pick_folder() {
-            Ok(Some(folder)) => open_folder(&app, &controller, &folder, true),
-            Ok(None) => {}
-            Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
-                controller.borrow_mut().report(error);
-                show_grid(&app, &controller);
+        let (controller, weak) = (Rc::clone(&controller), app.as_weak());
+        let result = picker::run(&app, async move {
+            let picked = picker::pick_folder().await;
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            match picked {
+                Ok(Some(folder)) => open_folder(&app, &controller, &folder, true),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("photo-workflow warning: {error}");
+                    controller.borrow_mut().report(error);
+                    show_grid(&app, &controller);
+                }
             }
+            Ok(())
+        });
+        if let Err(error) = result {
+            eprintln!("open folder: {error}");
         }
     });
 

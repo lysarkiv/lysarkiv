@@ -8,6 +8,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod picker;
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Turns test mode on for the rest of the process.

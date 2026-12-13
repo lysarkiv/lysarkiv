@@ -1912,18 +1912,21 @@ pub fn install(
         if let Err(error) = catalog_library.borrow_mut().commit_pending_edit() {
             eprintln!("lightroom: {error}");
         }
-        // The modal panel runs the event loop: hold no borrow across it.
-        match picker::pick_lightroom_catalog() {
-            Ok(Some(catalog)) => lightroom.borrow_mut().open(catalog),
-            Ok(None) => {}
-            Err(error) => {
-                if let Some(app) = weak.upgrade() {
-                    app.global::<LightroomState>()
-                        .set_problem(error.clone().into());
+        let (lightroom, weak) = (Rc::clone(&lightroom), weak.clone());
+        slint::spawn_local(async move {
+            match picker::pick_lightroom_catalog().await {
+                Ok(Some(catalog)) => lightroom.borrow_mut().open(catalog),
+                Ok(None) => {}
+                Err(error) => {
+                    if let Some(app) = weak.upgrade() {
+                        app.global::<LightroomState>()
+                            .set_problem(error.clone().into());
+                    }
+                    eprintln!("lightroom: {error}");
                 }
-                eprintln!("lightroom: {error}");
             }
-        }
+        })
+        .expect("the UI event loop is running");
     });
     let (lightroom, catalog_library) = (Rc::clone(&controller), Rc::clone(library));
     state.on_use_catalog(move |path| {
@@ -1944,11 +1947,15 @@ pub fn install(
             .ancestors()
             .find(|folder| folder.is_dir())
             .map(Path::to_path_buf);
-        match picker::pick_replacement_root(&name, start.as_deref()) {
-            Ok(Some(folder)) => lightroom.borrow_mut().remap(root, Some(folder)),
-            Ok(None) => {}
-            Err(error) => eprintln!("lightroom: {error}"),
-        }
+        let lightroom = Rc::clone(&lightroom);
+        slint::spawn_local(async move {
+            match picker::pick_replacement_root(&name, start.as_deref()).await {
+                Ok(Some(folder)) => lightroom.borrow_mut().remap(root, Some(folder)),
+                Ok(None) => {}
+                Err(error) => eprintln!("lightroom: {error}"),
+            }
+        })
+        .expect("the UI event loop is running");
     });
     let lightroom = Rc::clone(&controller);
     state.on_use_root(move |index, folder| {

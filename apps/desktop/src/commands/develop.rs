@@ -320,9 +320,21 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "The .cube file to import.",
         )),
         when(app, editing),
-        on_editor(editor, |editor, params| {
-            crate::lut::import(editor, params.text("path").map(std::path::Path::new))
-        }),
+        {
+            let editor = Rc::downgrade(editor);
+            move |_: &Registry, params: &Params| {
+                let Some(editor) = editor.upgrade() else {
+                    return Ok(());
+                };
+                let Some(app) = editor.app.upgrade() else {
+                    return Ok(());
+                };
+                let path = params.text("path").map(std::path::PathBuf::from);
+                crate::library::picker::run(&app, async move {
+                    crate::lut::import(&editor, path.as_deref()).await
+                })
+            }
+        },
     );
     registry.register(
         CommandSpec::new(

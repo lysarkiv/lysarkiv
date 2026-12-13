@@ -431,10 +431,10 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
              a Camera Raw preset's own group) becomes a group.",
         )),
         || true,
-        ui.run(|ui, params| {
+        ui.run_async(|ui, params| async move {
             let path = match params.text("path") {
                 Some(path) => PathBuf::from(path),
-                None => match crate::library::picker::pick_presets() {
+                None => match crate::library::picker::pick_presets().await {
                     Ok(Some(path)) => path,
                     Ok(None) => return Ok(()),
                     Err(error) => return ui.fail(error),

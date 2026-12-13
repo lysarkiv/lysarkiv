@@ -375,6 +375,7 @@ pub fn install_library(
     library: &Rc<RefCell<LibraryController>>,
     editor: &Rc<Editor>,
 ) -> Installed {
+    library::picker::set_parent(app);
     browse::install_callbacks(app, library, editor);
     let export = export::install(app, library, editor);
     let lightroom = lightroom::install(app, library, editor);

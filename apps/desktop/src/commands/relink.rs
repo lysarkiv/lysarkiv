@@ -51,17 +51,20 @@ fn existing_above(path: &Path) -> Option<PathBuf> {
 }
 
 /// `to`, or the folder the user picks (`None`: the picker was cancelled).
-fn destination(
+async fn destination(
     params: &Params,
     name: &str,
     from: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
     match params.text("to") {
         Some(to) => Ok(Some(PathBuf::from(to))),
-        None => crate::library::picker::pick_relink_folder(
-            name,
-            from.and_then(existing_above).as_deref(),
-        ),
+        None => {
+            crate::library::picker::pick_relink_folder(
+                name,
+                from.and_then(existing_above).as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -86,17 +89,17 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         .param(to_param())
         .param(apply_param()),
         context.when(|app| app.global::<RelinkState>().get_folder_relinkable()),
-        context.run(|app, library, _, params| {
+        context.run_async(|app, library, _, params| async move {
             let (place, path) = library
                 .borrow()
                 .missing_folder(params.text("folder").map(Path::new))?;
             let name = crate::library::folder_name(&path);
-            let Some(to) = destination(params, &name, Some(&path))? else {
+            let Some(to) = destination(&params, &name, Some(&path)).await? else {
                 return Ok(());
             };
             let apply = params.bool("apply").unwrap_or(false);
             let planned = library.borrow_mut().relink_folder(&place, &to, apply);
-            finish(app, library, planned.map(|()| String::new()))
+            finish(&app, &library, planned.map(|()| String::new()))
         }),
     );
     registry.register(
@@ -114,12 +117,12 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             app.global::<RelinkState>().get_locatable()
                 || app.global::<RelinkState>().get_locate_note() != ""
         }),
-        context.run(|app, library, _, params| {
+        context.run_async(|app, library, _, params| async move {
             let photos = library.borrow().locatable_photos();
             if photos.is_empty() {
                 return finish(
-                    app,
-                    library,
+                    &app,
+                    &library,
                     Err("no missing or offline photo is selected".to_owned()),
                 );
             }
@@ -136,12 +139,12 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                     first.map(|photo| photo.path.clone()),
                 )
             };
-            let Some(to) = destination(params, &name, from.as_deref())? else {
+            let Some(to) = destination(&params, &name, from.as_deref()).await? else {
                 return Ok(());
             };
             let apply = params.bool("apply").unwrap_or(false);
             let planned = library.borrow_mut().relink_photos(photos, &to, apply);
-            finish(app, library, planned.map(|()| String::new()))
+            finish(&app, &library, planned.map(|()| String::new()))
         }),
     );
     registry.register(
