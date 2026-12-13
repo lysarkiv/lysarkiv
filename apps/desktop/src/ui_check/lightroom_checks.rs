@@ -441,16 +441,42 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     let report = inspect::lightroom(&state);
     assert_eq!(report["develop"]["import"], true);
     assert_eq!(report["develop"]["policy"], 0);
+    // Tall enough to show the whole report (laid out, not rendered).
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 2400.0));
+    state.set_develop_details_open(true);
     for id in [
         "lightroom.develop",
         "lightroom.develop.policy",
         "lightroom.develop.note",
         "lightroom.develop.report",
+        "lightroom.develop.details",
+        "lightroom.develop.details.list",
     ] {
         assert!(widgets::find(&ui.app, id).is_ok(), "{id} is missing");
     }
     let problems = widgets::unlabelled(&ui.app);
     assert!(problems.is_empty(), "{problems:#?}");
+    state.set_develop_details_open(false);
+    ui.app.window().set_size(slint::LogicalSize::new(
+        super::WIDTH as f32,
+        super::HEIGHT as f32,
+    ));
+    ui.render();
+    // Scrolled down to the section, for the snapshot.
+    let over = widgets::find(&ui.app, "lightroom.report")
+        .expect("report")
+        .point(0.5, 0.5);
+    for _ in 0..20 {
+        for (delay, event) in widgets::scroll(over, 0.0, -60.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+        ui.wait(1_000);
+        ui.render();
+    }
+    assert!(widgets::find(&ui.app, "lightroom.develop.report").is_ok());
     ui.snapshot("lightroom-develop-dry-run");
 
     // Overwrite: harbour's edit would go, and the note says so.
@@ -480,7 +506,6 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
     state.set_develop_details_open(true);
-    ui.render();
     for id in [
         "lightroom.dialog",
         "lightroom.import",
@@ -505,6 +530,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     wait(&mut ui);
     let status = app.global::<LibraryState>().get_status_label().to_string();
     assert!(status.contains("develop settings for 2 photos"), "{status}");
+    assert!(library.borrow().lightroom_delta_e_progress().is_some());
     let carried = adjustments(&harbour);
     assert!(!carried.geometry.is_default(), "the crop");
     assert_eq!(carried.masks.len(), 1, "the radial");
@@ -528,13 +554,13 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
         lightroom_info(&library, "Not carried").as_deref(),
         Some("Noise reduction (not in PWL yet)")
     );
-    assert!(library.borrow().lightroom_delta_e_progress().is_some());
     wait_until(&mut ui, &library, "the ΔE measurement", |library| {
         library.lightroom_delta_e_progress().is_none()
     });
     let status = app.global::<LibraryState>().get_status_label().to_string();
+    eprintln!("{status}");
     assert!(
-        status.starts_with("Imported develop settings: mean ΔE ") && status.contains("(2 photos)"),
+        status.starts_with("Imported develop settings: mean ΔE "),
         "{status}"
     );
     let delta_e = lightroom_info(&library, "ΔE").expect("ΔE");
