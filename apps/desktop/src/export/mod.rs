@@ -1401,13 +1401,16 @@ pub fn install(
 
     let export = Rc::clone(&controller);
     state.on_choose_folder(move || {
-        // The modal panel runs the event loop: hold no borrow across it.
         let start = export.borrow().folder();
-        match picker::pick_export_folder(start.as_deref()) {
-            Ok(Some(folder)) => export.borrow_mut().set_folder(folder),
-            Ok(None) => {}
-            Err(error) => eprintln!("export: {error}"),
-        }
+        let export = Rc::clone(&export);
+        slint::spawn_local(async move {
+            match picker::pick_export_folder(start.as_deref()).await {
+                Ok(Some(folder)) => export.borrow_mut().set_folder(folder),
+                Ok(None) => {}
+                Err(error) => eprintln!("export: {error}"),
+            }
+        })
+        .expect("the UI event loop is running");
     });
 
     let export = Rc::clone(&controller);

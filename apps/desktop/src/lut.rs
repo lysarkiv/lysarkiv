@@ -125,10 +125,10 @@ pub fn inspect(lut: &LutAdjustments) -> serde_json::Value {
 
 /// `develop.lut.import`: imports `path` (or a file the user picks) into
 /// the catalog's library and applies it to the open photo as one step.
-pub fn import(editor: &Editor, path: Option<&Path>) -> Result<(), String> {
+pub async fn import(editor: &Editor, path: Option<&Path>) -> Result<(), String> {
     let path = match path {
         Some(path) => path.to_path_buf(),
-        None => match crate::library::picker::pick_lut_file()? {
+        None => match crate::library::picker::pick_lut_file().await? {
             Some(path) => path,
             None => return Ok(()),
         },

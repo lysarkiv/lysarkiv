@@ -48,6 +48,10 @@ struct HeadlessPlatform {
 }
 
 impl Platform for HeadlessPlatform {
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        super::event_queue::proxy()
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         if !self.created.replace(true) {
             Ok(self.window.clone())
@@ -161,6 +165,7 @@ impl Harness {
     }
 
     pub(super) fn render(&mut self) {
+        super::event_queue::drain();
         slint::platform::update_timers_and_animations();
         self.window.request_redraw();
         let pixels = &mut self.pixels;

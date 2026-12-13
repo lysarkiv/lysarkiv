@@ -78,9 +78,10 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Lists the photos of a folder chosen in the folder picker.",
         ),
         context.when(sheet_open),
-        context.run(|_, library, _, _| {
+        context.run_async(|_, library, _, _| async move {
             let start = library.borrow().import_source();
-            let Some(folder) = crate::library::picker::pick_import_folder(start.as_deref())? else {
+            let Some(folder) = crate::library::picker::pick_import_folder(start.as_deref()).await?
+            else {
                 return Ok(());
             };
             library.borrow_mut().choose_import_source(&folder)
@@ -174,12 +175,13 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "An absolute folder path (made if missing when the import starts).",
         )),
         context.when(sheet_open),
-        context.run(|_, library, _, params| {
+        context.run_async(|_, library, _, params| async move {
             if let Some(path) = params.text("path") {
                 return library.borrow_mut().set_import_destination(Path::new(path));
             }
             let start = library.borrow().import_destination();
-            let Some(folder) = crate::library::picker::pick_import_destination(Some(&start))?
+            let Some(folder) =
+                crate::library::picker::pick_import_destination(Some(&start)).await?
             else {
                 return Ok(());
             };

@@ -4,99 +4,113 @@
 //! folder to export one to (#188).
 
 use std::path::{Path, PathBuf};
+use std::{cell::RefCell, future::Future, rc::Rc, task::Poll};
 
 /// Asks the user for a folder of photos to open with the platform's own
 /// dialog. `Ok(None)` means the user cancelled. Must be called on the UI
-/// (main) thread.
-pub fn pick_folder() -> Result<Option<PathBuf>, String> {
+/// (main) thread. No picker spins a nested event loop.
+pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     choose(
         "Open",
         "Choose a folder of RAW photos. Originals are only read unless you move them to the Trash.",
         Choose::Folder { can_create: false },
         None,
     )
+    .await
 }
 
 /// Asks the user for a folder (or card) to import photos from (#305).
-pub fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub async fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
         "Choose a folder or memory card to import photos from. Originals are only read unless you move them to the Trash.",
         Choose::Folder { can_create: false },
         start,
-    )
+    ).await
 }
 
 /// Asks the user where Import's Copy puts the copies (#305), starting in
 /// `start`. New folders can be created in the dialog.
-pub fn pick_import_destination(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub async fn pick_import_destination(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
         "Choose the folder Import copies photos into. Nothing there is overwritten.",
         Choose::Folder { can_create: true },
         start,
     )
+    .await
 }
 
 /// Asks the user for the folder that now holds missing photos (#227 step
 /// 4): Find Missing Folder… and Locate…. The catalog is only changed after
 /// the plan is confirmed.
-pub fn pick_relink_folder(name: &str, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub async fn pick_relink_folder(
+    name: &str,
+    start: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
         &format!("Choose the folder that now holds “{name}”. Nothing on disk is changed."),
         Choose::Folder { can_create: false },
         start,
     )
+    .await
 }
 
 /// Asks the user where exported JPEGs go, starting in `start` when given.
 /// New folders can be created in the dialog.
-pub fn pick_export_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub async fn pick_export_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
         "Choose the folder the exported JPEGs are written to.",
         Choose::Folder { can_create: true },
         start,
     )
+    .await
 }
 
 /// Asks the user for a `.cube` 3D LUT to import (#81). Any file can be
 /// chosen; the import checks it and says what is wrong.
-pub fn pick_lut_file() -> Result<Option<PathBuf>, String> {
+pub async fn pick_lut_file() -> Result<Option<PathBuf>, String> {
     choose(
         "Import",
         "Choose a 3D LUT (.cube) to import. It is copied into the catalog.",
         Choose::File,
         None,
     )
+    .await
 }
 
 /// Asks the user for a Lightroom Classic catalog (`.lrcat`) to import
 /// from (#185). It is only read.
-pub fn pick_lightroom_catalog() -> Result<Option<PathBuf>, String> {
+pub async fn pick_lightroom_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
         "Choose a Lightroom Classic catalog (.lrcat). It is only read, never changed.",
         Choose::File,
         None,
     )
+    .await
 }
 
 /// Asks the user for the folder a Lightroom root folder `name` moved to,
 /// starting in `start` when given.
-pub fn pick_replacement_root(name: &str, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub async fn pick_replacement_root(
+    name: &str,
+    start: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
         &format!("Choose the folder that now holds Lightroom's folder “{name}”."),
         Choose::Folder { can_create: false },
         start,
     )
+    .await
 }
 
 /// Asks the user for presets to import (#175, #255): PWL's own, or
 /// Lightroom or Camera Raw develop presets; a file, or a folder of them.
-pub fn pick_presets() -> Result<Option<PathBuf>, String> {
+pub async fn pick_presets() -> Result<Option<PathBuf>, String> {
     choose(
         "Review",
         "Choose a preset (PWL, Lightroom .lrtemplate or Camera Raw .xmp, whatever its \
@@ -105,16 +119,18 @@ pub fn pick_presets() -> Result<Option<PathBuf>, String> {
         Choose::FileOrFolder,
         None,
     )
+    .await
 }
 
 /// Asks the user for the folder a preset is exported to (#188).
-pub fn pick_preset_export_folder() -> Result<Option<PathBuf>, String> {
+pub async fn pick_preset_export_folder() -> Result<Option<PathBuf>, String> {
     choose(
         "Export",
         "Choose the folder the preset (.json) is written to.",
         Choose::Folder { can_create: true },
         None,
     )
+    .await
 }
 
 /// What a picker chooses.
@@ -125,18 +141,48 @@ enum Choose {
     FileOrFolder,
 }
 
+async fn choose(
+    prompt: &str,
+    message: &str,
+    what: Choose,
+    start: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(_active) = ActivePanel::acquire() else {
+        return Ok(None);
+    };
+    if crate::test_support::enabled() {
+        let (result, complete) = completion();
+        crate::test_support::picker::show(
+            crate::test_support::picker::Request {
+                prompt: prompt.to_owned(),
+                message: message.to_owned(),
+                directories: !matches!(what, Choose::File),
+                files: !matches!(what, Choose::Folder { .. }),
+                create_directories: matches!(what, Choose::Folder { can_create: true }),
+                start: start.map(Path::to_path_buf),
+            },
+            complete,
+        );
+        return result.await;
+    }
+    native_choose(prompt, message, what, start).await
+}
+
 #[cfg(target_os = "macos")]
-fn choose(
+async fn native_choose(
     prompt: &str,
     message: &str,
     what: Choose,
     start: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_app_kit::{NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{NSString, NSURL};
 
     let main_thread = MainThreadMarker::new().ok_or("the picker must run on the main thread")?;
+    let parent = NSApplication::sharedApplication(main_thread)
+        .mainWindow()
+        .ok_or("the picker needs the app's main window")?;
     let panel = NSOpenPanel::openPanel(main_thread);
     panel.setCanChooseDirectories(!matches!(what, Choose::File));
     panel.setCanChooseFiles(!matches!(what, Choose::Folder { .. }));
@@ -148,18 +194,28 @@ fn choose(
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(start), true);
         panel.setDirectoryURL(Some(&url));
     }
-    if panel.runModal() != NSModalResponseOK {
-        return Ok(None);
-    }
-    let path = panel
-        .URL()
-        .and_then(|url| url.path())
-        .ok_or("the picker returned no file path")?;
-    Ok(Some(PathBuf::from(path.to_string())))
+    let (result, complete) = completion();
+    let chosen_panel = panel.clone();
+    let handler = block2::RcBlock::new(move |response| {
+        let value = if response == NSModalResponseOK {
+            chosen_panel
+                .URL()
+                .and_then(|url| url.path())
+                .map(|path| Some(PathBuf::from(path.to_string())))
+                .ok_or_else(|| "the picker returned no file path".to_owned())
+        } else if response == NSModalResponseCancel {
+            Ok(None)
+        } else {
+            Err("the picker could not be displayed".to_owned())
+        };
+        complete(value);
+    });
+    panel.beginSheetModalForWindow_completionHandler(&parent, &handler);
+    result.await
 }
 
 #[cfg(not(target_os = "macos"))]
-fn choose(
+async fn native_choose(
     _prompt: &str,
     _message: &str,
     what: Choose,
@@ -174,4 +230,73 @@ fn choose(
         }
     }
     .into())
+}
+
+thread_local! {
+    static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ActivePanel;
+
+impl ActivePanel {
+    fn acquire() -> Option<Self> {
+        ACTIVE.with(|active| (!active.replace(true)).then_some(Self))
+    }
+}
+
+impl Drop for ActivePanel {
+    fn drop(&mut self) {
+        ACTIVE.with(|active| active.set(false));
+    }
+}
+
+/// Bridges the native completion block to a UI-thread future. Waking only
+/// schedules the continuation; no app code runs inside the AppKit block.
+fn completion<T>() -> (impl Future<Output = T>, impl Fn(T)) {
+    let state = Rc::new(RefCell::new((None, None::<std::task::Waker>)));
+    let pending = Rc::clone(&state);
+    let future = std::future::poll_fn(move |cx| {
+        let mut state = pending.borrow_mut();
+        if let Some(value) = state.0.take() {
+            Poll::Ready(value)
+        } else {
+            state.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    });
+    (future, move |value| {
+        let wake = {
+            let mut state = state.borrow_mut();
+            state.0 = Some(value);
+            state.1.take()
+        };
+        if let Some(wake) = wake {
+            wake.wake();
+        }
+    })
+}
+
+/// Keeps path-supplied commands synchronous. Only a pending native panel
+/// moves its continuation onto Slint's executor.
+pub(crate) fn run(
+    app: &crate::AppWindow,
+    future: impl Future<Output = Result<(), String>> + 'static,
+) -> Result<(), String> {
+    use slint::ComponentHandle;
+    let mut future = Box::pin(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+        return result;
+    }
+    let app = app.as_weak();
+    slint::spawn_local(async move {
+        if let Err(error) = future.await {
+            eprintln!("picker: {error}");
+            if let Some(app) = app.upgrade() {
+                app.set_status_label(error.into());
+            }
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(())
 }

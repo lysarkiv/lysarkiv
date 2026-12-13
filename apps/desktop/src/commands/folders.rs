@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use catalog_sqlite::{OfflineMark, VolumeId};
 use slint::ComponentHandle;
@@ -37,17 +38,17 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Show it in the grid too.",
         )),
         context.when(always),
-        context.run(|app, library, editor, params| {
+        context.run_async(|app, library, editor, params| async move {
             let path = match params.text("path") {
                 Some(path) => PathBuf::from(path),
-                None => match crate::library::picker::pick_folder()? {
+                None => match crate::library::picker::pick_folder().await? {
                     Some(path) => path,
                     None => return Ok(()),
                 },
             };
             if params.bool("show").unwrap_or(false) {
-                crate::compare::end(library, editor);
-                browse::open_folder(app, library, &path, true);
+                crate::compare::end(&library, &editor);
+                browse::open_folder(&app, &library, &path, true);
                 return Ok(());
             }
             library.borrow_mut().add_folder(&path)
@@ -95,7 +96,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
 /// or folder.
 pub fn row_action(
     app: &AppWindow,
-    library: &RefCell<LibraryController>,
+    library: &Rc<RefCell<LibraryController>>,
     editor: &Editor,
     index: usize,
     action: &str,
@@ -139,14 +140,23 @@ pub fn row_action(
                 .as_deref()
                 .and_then(|path| path.ancestors().skip(1).find(|folder| folder.is_dir()))
                 .map(Path::to_path_buf);
-            match crate::library::picker::pick_relink_folder(&name, start.as_deref()) {
-                Ok(Some(to)) => library
-                    .borrow_mut()
-                    .relink_folder(&place, &to, false)
-                    .map(|()| String::new()),
-                Ok(None) => Ok(String::new()),
-                Err(error) => Err(error),
-            }
+            let controller = Rc::clone(library);
+            let weak = app.as_weak();
+            crate::library::picker::run(app, async move {
+                let result =
+                    match crate::library::picker::pick_relink_folder(&name, start.as_deref()).await
+                    {
+                        Ok(Some(to)) => controller.borrow_mut().relink_folder(&place, &to, false),
+                        Ok(None) => return Ok(()),
+                        Err(error) => Err(error),
+                    };
+                if let Some(app) = weak.upgrade() {
+                    super::collections::finish(&app, &controller, result.map(|()| String::new()))
+                } else {
+                    result
+                }
+            })
+            .map(|()| String::new())
         }
         "remove" => super::relink::remove(library, RemoveScope::Place(place), false),
         "rename-volume" => library

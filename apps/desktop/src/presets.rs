@@ -363,10 +363,10 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             "The group to import into; \"{DEFAULT_GROUP}\" by default."
         ))),
         || true,
-        ui.run(|ui, params| {
+        ui.run_async(|ui, params| async move {
             let path = match params.text("path") {
                 Some(path) => PathBuf::from(path),
-                None => match crate::library::picker::pick_presets() {
+                None => match crate::library::picker::pick_presets().await {
                     Ok(Some(path)) => return ui.open_import(&path, params.text("group")),
                     Ok(None) => return Ok(()),
                     Err(error) => return ui.fail(error),
@@ -394,10 +394,10 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             "Where to write it; without it, a folder picker asks.",
         )),
         || true,
-        ui.run(|ui, params| {
+        ui.run_async(|ui, params| async move {
             let path = match params.text("path") {
                 Some(path) => PathBuf::from(path),
-                None => match crate::library::picker::pick_preset_export_folder() {
+                None => match crate::library::picker::pick_preset_export_folder().await {
                     Ok(Some(path)) => path,
                     Ok(None) => return Ok(()),
                     Err(error) => return ui.fail(error),
@@ -447,6 +447,20 @@ struct Live {
 }
 
 impl Ui {
+    fn run_async<F: std::future::Future<Output = Result<(), String>> + 'static>(
+        &self,
+        action: impl Fn(Live, Params) -> F + 'static,
+    ) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
+        self.run(move |ui, params| {
+            let live = Live {
+                app: ui.app.clone_strong(),
+                library: Rc::clone(&ui.library),
+                editor: Rc::clone(&ui.editor),
+            };
+            crate::library::picker::run(&ui.app, action(live, params.clone()))
+        })
+    }
+
     fn when(
         &self,
         predicate: impl Fn(&AppWindow) -> bool + 'static,
