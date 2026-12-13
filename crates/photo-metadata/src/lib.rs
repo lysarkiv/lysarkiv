@@ -50,6 +50,17 @@ pub struct PhotoDetails {
     pub embedded: Descriptive,
     /// An existing `.xmp` sidecar next to the photo, read-only.
     pub sidecar: Option<Sidecar>,
+    pub embedded_gps: Option<GpsPosition>,
+    /// Existing candidates, including malformed sidecars (not metadata).
+    pub sidecar_stamps: Vec<SidecarStamp>,
+}
+
+/// A relative sidecar name and the file version observed before reading.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarStamp {
+    pub file_name: String,
+    pub byte_size: u64,
+    pub modified_ns: i64,
 }
 
 /// Camera body and lens identification (EXIF IFD0 and Exif IFD).
@@ -314,6 +325,7 @@ pub struct Sidecar {
     /// The sidecar's file name (not its path: the folder can move).
     pub file_name: String,
     pub descriptive: Descriptive,
+    pub gps: Option<GpsPosition>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -323,6 +335,16 @@ struct Document {
 }
 
 impl PhotoDetails {
+    /// Sidecar XMP over embedded XMP over EXIF, without losing the fallback
+    /// when a sidecar is removed.
+    pub fn gps(&self) -> Option<GpsPosition> {
+        self.sidecar
+            .as_ref()
+            .and_then(|sidecar| sidecar.gps)
+            .or(self.embedded_gps)
+            .or(self.capture.gps)
+    }
+
     /// Whether nothing at all was read.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -411,7 +433,9 @@ mod tests {
                     rating: Some(2),
                     ..Descriptive::default()
                 },
+                ..Sidecar::default()
             }),
+            ..PhotoDetails::default()
         }
     }
 

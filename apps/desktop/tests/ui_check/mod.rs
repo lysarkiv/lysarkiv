@@ -100,6 +100,7 @@ mod remove_checks;
 mod session_checks;
 mod settings_sync_checks;
 mod sidebar_checks;
+mod sidecar_checks;
 mod sliders_sections_checks;
 mod smart_folder_checks;
 mod snapshot_checks;

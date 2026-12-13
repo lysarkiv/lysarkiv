@@ -201,6 +201,18 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     assert!(!sheet["days"].as_array().expect("days").is_empty());
     assert_eq!(sheet["mode"], "add");
     let state = app.global::<ImportState>();
+    assert!(
+        state.get_adopt_file_culling(),
+        "file adoption starts checked"
+    );
+    click(&mut ui, "import.file_culling");
+    assert!(!state.get_adopt_file_culling());
+    assert_eq!(
+        library.borrow().inspect_import()["sheet"]["adopt_file_culling"],
+        false
+    );
+    run("library.import.file_culling", json!({"on": true})).expect("restore option");
+    assert!(state.get_adopt_file_culling());
     assert!(state.get_can_start());
     assert_eq!(state.get_start_label(), "Add 3 Photos");
     assert!(state.get_copy_available());

@@ -1,5 +1,142 @@
 mod common;
 
+#[test]
+fn v15_migration_preserves_photos_and_does_not_adopt_old_file_culling() {
+    let workspace = Workspace::new("v16-sidecars");
+    let mut library = Library::open(&workspace.catalog()).unwrap();
+    let path = workspace.source("a.raf");
+    let root = library.open_root(&workspace.root()).unwrap();
+    let scan = library.begin_scan(root.id).unwrap();
+    let id = library.register(scan, &[file(&path, 10, 1)]).unwrap()[0]
+        .photo
+        .id
+        .clone();
+    drop(library);
+    let raw = Connection::open(workspace.catalog()).unwrap();
+    raw.execute_batch(
+        "DROP TABLE photo_sidecars;
+         ALTER TABLE photos DROP COLUMN import_file_culling;
+         UPDATE catalog_components SET version = 15 WHERE component = 'library';",
+    )
+    .unwrap();
+    drop(raw);
+    let mut library = Library::open(&workspace.catalog()).unwrap();
+    assert!(library.sidecar_stamps(&id).unwrap().is_empty());
+    index_with_details(
+        &mut library,
+        scan,
+        &id,
+        10,
+        1,
+        details_with(Descriptive {
+            rating: Some(5),
+            label: Some("Red".into()),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        library.photo(&id).unwrap().unwrap().culling,
+        Culling::default()
+    );
+    let raw = Connection::open(workspace.catalog()).unwrap();
+    let version: i64 = raw
+        .query_row(
+            "SELECT version FROM catalog_components WHERE component = 'library'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 16);
+    assert!(
+        catalog_backups(&workspace.catalog())
+            .unwrap()
+            .iter()
+            .any(|path| path.to_string_lossy().contains("before-library-v16"))
+    );
+    assert_eq!(
+        raw.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn file_culling_is_optional_first_index_only_and_never_replaces_reviewed_values() {
+    let workspace = Workspace::new("file-culling");
+    let mut library = Library::open(&workspace.catalog()).unwrap();
+    let paths: Vec<_> = (0..5)
+        .map(|i| workspace.source(&format!("{i}.raf")))
+        .collect();
+    let root = library.open_root(&workspace.root()).unwrap();
+    let scan = library.begin_scan(root.id).unwrap();
+    let files: Vec<_> = paths.iter().map(|path| file(path, 10, 1)).collect();
+    let ids: Vec<_> = library
+        .register(scan, &files)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.photo.id)
+        .collect();
+    for (index, id) in ids.iter().enumerate() {
+        library.set_import_file_culling(id, index != 1).unwrap();
+    }
+    library.set_rating(&ids[2..3], 0).unwrap();
+    for (index, id) in ids.iter().enumerate() {
+        index_with_details(
+            &mut library,
+            scan,
+            id,
+            10,
+            1,
+            details_with(Descriptive {
+                rating: Some(if index == 3 {
+                    -1
+                } else if index == 4 {
+                    0
+                } else {
+                    4
+                }),
+                label: Some(if index == 4 { "Custom" } else { "Red" }.into()),
+                ..Default::default()
+            }),
+        );
+    }
+    let first = library.photo(&ids[0]).unwrap().unwrap();
+    assert_eq!(first.culling.rating, 4);
+    assert!(
+        !first.culling.reviewed,
+        "file marks are not culling done here"
+    );
+    assert_eq!(first.culling.color_label, ColorLabel::Red);
+    assert_eq!(
+        library.photo(&ids[1]).unwrap().unwrap().culling,
+        Culling::default()
+    );
+    assert_eq!(library.photo(&ids[2]).unwrap().unwrap().culling.rating, 0);
+    assert_eq!(library.photo(&ids[3]).unwrap().unwrap().culling.rating, 0);
+    assert_eq!(
+        library.photo(&ids[4]).unwrap().unwrap().culling,
+        Culling::default()
+    );
+    index_with_details(
+        &mut library,
+        scan,
+        &ids[0],
+        10,
+        1,
+        details_with(Descriptive {
+            rating: Some(1),
+            label: Some("Blue".into()),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        library.photo(&ids[0]).unwrap().unwrap().culling,
+        first.culling
+    );
+}
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -583,6 +720,7 @@ fn a_library_v3_catalog_gains_descriptive_metadata_and_edits() {
             caption: Some("Sidecar caption".into()),
             ..Descriptive::default()
         },
+        ..photo_metadata::Sidecar::default()
     });
     index_with_details(&mut library, scan, &ids[0], 10, 1, sidecar_details);
     library

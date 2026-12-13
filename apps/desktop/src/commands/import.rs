@@ -244,6 +244,18 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     );
     registry.register(
         CommandSpec::new(
+            "library.import.file_culling",
+            "Use Ratings and Labels From Files",
+            "Adopt file stars and colour labels at first index only; never replace catalog culling.",
+        )
+        .param(ParamSpec::required("on", ParamKind::Bool, "Adopt file culling.")),
+        context.when(sheet_open),
+        context.run(|_, library, _, params| {
+            library.borrow_mut().set_import_file_culling(params.bool("on").unwrap_or(true))
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "library.import.eject",
             "Eject After Import",
             "Copy from a card: eject it once every photo was copied and verified. Off when \

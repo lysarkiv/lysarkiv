@@ -79,19 +79,20 @@ use crate::thumbnail::ThumbnailStore;
 ///   (#275).
 /// - 5: a Canon CRW's ISO, aperture, shutter speed and focal length, from
 ///   its CIFF `ShotInfo` (#281).
+/// - 6: XMP GPS and sidecar stamps; file culling at first index (#191).
 ///
 /// Bumping this alone re-reads nothing: a bump that changes every format
 /// also raises [`ALL_FORMATS_EXTRACTOR_VERSION`] to it, and one that changes
 /// only some formats lists them at it in [`FORMAT_EXTRACTOR_VERSIONS`], so
 /// only their photos are read again. A test holds this version to the
 /// highest of those.
-pub const EXTRACTOR_VERSION: u32 = 5;
+pub const EXTRACTOR_VERSION: u32 = 6;
 /// The version below which a photo of any format is read again: the last
 /// bump that changed every format's metadata.
-const ALL_FORMATS_EXTRACTOR_VERSION: u32 = 3;
+const ALL_FORMATS_EXTRACTOR_VERSION: u32 = 6;
 /// Formats (lower-case extensions) whose metadata a later bump changed, and
 /// the version below which their photos are read again.
-const FORMAT_EXTRACTOR_VERSIONS: &[(&str, u32)] = &[("crw", 5)];
+const FORMAT_EXTRACTOR_VERSIONS: &[(&str, u32)] = &[];
 
 /// Whether a photo at `path` indexed by extractor `version` is read again.
 pub fn needs_refresh(path: &Path, version: u32) -> bool {
@@ -653,6 +654,18 @@ impl IndexService {
         feed: Receiver<Vec<PathBuf>>,
         choice: Option<ImportChoice>,
     ) -> ImportHandle {
+        self.import_with_metadata(import, folder, feed, choice, true)
+    }
+
+    /// Imports with the person's explicit first-index culling preference.
+    pub fn import_with_metadata(
+        &self,
+        import: PhotoImportId,
+        folder: &Path,
+        feed: Receiver<Vec<PathBuf>>,
+        choice: Option<ImportChoice>,
+        adopt_file_culling: bool,
+    ) -> ImportHandle {
         let stop_feed = Arc::new(AtomicBool::new(false));
         let context = ScanContext {
             generation: ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)),
@@ -662,6 +675,7 @@ impl IndexService {
                 feed,
                 stop_feed: Arc::clone(&stop_feed),
                 choice,
+                adopt_file_culling,
             },
             config: self.config.clone(),
             cancel: Arc::clone(&self.background.stop),
@@ -998,6 +1012,7 @@ enum Target {
         stop_feed: Arc<AtomicBool>,
         /// What an Add import left out, as given.
         choice: Option<ImportChoice>,
+        adopt_file_culling: bool,
     },
 }
 
@@ -1653,6 +1668,12 @@ impl ScanContext {
             }
             let mut photos = Vec::with_capacity(registered.len());
             for entry in registered {
+                if let Target::Import {
+                    adopt_file_culling, ..
+                } = &self.target
+                {
+                    library.set_import_file_culling(&entry.photo.id, *adopt_file_culling)?;
+                }
                 let missing_thumbnail = entry
                     .photo
                     .thumbnail
@@ -1694,7 +1715,25 @@ impl ScanContext {
                     outstanding += 1;
                     progress.queued += 1;
                 }
-                photos.push(entry.photo);
+                let mut photo = entry.photo;
+                if !entry.needs_index
+                    && !refresh
+                    && !retry
+                    && photo.index_state == IndexState::Indexed
+                {
+                    let mut stamps = raw_loader::xmp_sidecar_stamps(&photo.path);
+                    stamps.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+                    if stamps != library.sidecar_stamps(&photo.id)? {
+                        let mut details = library.photo_details(&photo.id)?.unwrap_or_default();
+                        details.sidecar_stamps = stamps;
+                        details.sidecar = raw_loader::read_xmp_sidecar(&photo.path);
+                        library.refresh_sidecar(&photo.id, &details)?;
+                        if let Some(updated) = library.photo(&photo.id)? {
+                            photo = updated;
+                        }
+                    }
+                }
+                photos.push(photo);
             }
             self.emit_updated(photos, progress);
             let ready: Vec<WorkResult> = results.try_iter().take(MAX_BATCH).collect();
@@ -1965,6 +2004,7 @@ fn index_file(
     let mut capture = inspection.capture;
     let mut details = std::mem::take(&mut capture.details);
     // Read-only: an existing sidecar is shown, never created or changed.
+    details.sidecar_stamps = raw_loader::xmp_sidecar_stamps(&job.path);
     details.sidecar = raw_loader::read_xmp_sidecar(&job.path);
     let metadata = photo_metadata(capture);
     let reoriented = job
@@ -2110,8 +2150,9 @@ mod tests {
         assert!(refresh("/p/A.CRW", 3));
         assert!(!refresh("/p/a.crw", EXTRACTOR_VERSION));
         for name in ["/p/a.cr2", "/p/a.nef", "/p/a.RAF", "/p/noextension"] {
-            assert!(!refresh(name, 4), "{name}");
-            assert!(!refresh(name, 3), "{name}");
+            assert!(refresh(name, 4), "{name}");
+            assert!(refresh(name, 3), "{name}");
+            assert!(!refresh(name, 6), "{name}");
             assert!(refresh(name, 2), "{name}");
         }
     }

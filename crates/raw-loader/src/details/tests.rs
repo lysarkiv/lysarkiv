@@ -215,6 +215,38 @@ fn a_synthetic_jpeg_with_iptc_and_xmp() {
 }
 
 #[test]
+fn xmp_gps_overrides_exif_and_round_trips_without_losing_the_fallback() {
+    let packet = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:e="http://ns.adobe.com/exif/1.0/">
+            <e:GPSLatitude>1,30S</e:GPSLatitude><e:GPSLongitude>2,15E</e:GPSLongitude>
+            <e:GPSAltitude>50/2</e:GPSAltitude>
+        </rdf:Description></rdf:RDF>"#;
+    for bytes in [
+        tiff(
+            true,
+            &Sample {
+                gps: true,
+                xmp: Some(packet.to_vec()),
+                ..Default::default()
+            },
+        ),
+        jpeg(Some(&tiff(false, &full_sample())), Some(packet), None),
+    ] {
+        let details = read_metadata(&bytes);
+        assert_eq!(
+            details.gps(),
+            Some(GpsPosition {
+                latitude: -1.5,
+                longitude: 2.25,
+                altitude_m: Some(25.0)
+            })
+        );
+        assert_ne!(details.gps(), details.capture.gps);
+        assert_eq!(PhotoDetails::decode(&details.encode()).unwrap(), details);
+    }
+}
+
+#[test]
 fn reads_the_raf_embedded_jpegs_exif_and_maker_notes() {
     let exif = tiff(true, &full_sample());
     let details = read_metadata(&raf(&jpeg(Some(&exif), None, None)));

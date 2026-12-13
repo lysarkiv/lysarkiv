@@ -67,7 +67,7 @@ pub use chromatic::{
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use details::{
     XmpProperty, XmpValue, read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_properties,
-    read_xmp_sidecar,
+    read_xmp_sidecar, xmp_sidecar_stamps,
 };
 pub use developer::{DevelopError, RawDeveloper};
 pub use dynamic_range::{

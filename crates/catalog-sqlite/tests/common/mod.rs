@@ -6,6 +6,8 @@ macro_rules! downgrade_v12 {
     () => {
         "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE photo_sidecars;
+    ALTER TABLE photos DROP COLUMN import_file_culling;
     DROP TABLE lightroom_develop;
     DROP TABLE import_excluded;
     DROP TABLE import_photos;

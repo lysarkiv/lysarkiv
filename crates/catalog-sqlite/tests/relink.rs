@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
     Availability, CollectionKind, EditCatalog, FileIdentity, Flag, IndexOutcome, IndexedPhoto,
-    KeywordId, KeywordTarget, LIBRARY_COMPONENT_VERSION, Library, PhotoFilter, PhotoId,
-    PhotoMetadata, RelinkTarget, ScanOutcome, SourceFile,
+    KeywordId, KeywordTarget, LIBRARY_COMPONENT_VERSION, Library, PhotoDetails, PhotoFilter,
+    PhotoId, PhotoMetadata, RelinkTarget, ScanOutcome, SourceFile,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+use photo_metadata::Descriptive;
 use rusqlite::Connection;
 
 mod common;
@@ -80,6 +81,19 @@ fn identity(size: u64, modified_ns: i64) -> FileIdentity {
 /// One completed scan of `root` that finds `files` (registered and
 /// indexed with a fingerprint and capture time). Returns their ids.
 fn scan(library: &mut Library, root: &Path, files: &[Fake], modified_ns: i64) -> Vec<PhotoId> {
+    scan_with(library, root, files, modified_ns, None, None)
+}
+
+/// [`scan`] with the files' details, and the import choice for adopting
+/// their ratings and labels (`None` for a plain folder scan).
+fn scan_with(
+    library: &mut Library,
+    root: &Path,
+    files: &[Fake],
+    modified_ns: i64,
+    details: Option<PhotoDetails>,
+    adopt_file_culling: Option<bool>,
+) -> Vec<PhotoId> {
     let root = library.open_root(root).expect("root");
     let scan = library.begin_scan(root.id).expect("scan");
     let sources: Vec<SourceFile> = files
@@ -94,6 +108,13 @@ fn scan(library: &mut Library, root: &Path, files: &[Fake], modified_ns: i64) ->
         .iter()
         .map(|registered| registered.photo.id.clone())
         .collect();
+    if let Some(adopt) = adopt_file_culling {
+        for id in &ids {
+            library
+                .set_import_file_culling(id, adopt)
+                .expect("import choice");
+        }
+    }
     let results: Vec<IndexedPhoto> = registered
         .iter()
         .zip(files)
@@ -109,7 +130,7 @@ fn scan(library: &mut Library, root: &Path, files: &[Fake], modified_ns: i64) ->
                     orientation: 1,
                     ..PhotoMetadata::default()
                 }),
-                details: None,
+                details: details.clone().map(Box::new),
                 thumbnail: None,
             },
         })
@@ -260,7 +281,7 @@ fn library_v11_adds_move_candidates() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 15);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 16);
     assert!(library.move_proposals().expect("proposals").is_empty());
 }
 
@@ -424,6 +445,85 @@ fn a_different_file_or_capture_time_or_a_twin_with_work_is_not_a_move() {
     scan(&mut library, &gone, &[fake(&gone, "c.raf", 103)], 4);
     scan_gone(&mut library, &gone);
     assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+fn rated_and_labelled() -> PhotoDetails {
+    PhotoDetails {
+        embedded: Descriptive {
+            rating: Some(4),
+            label: Some("Red".into()),
+            ..Default::default()
+        },
+        ..PhotoDetails::default()
+    }
+}
+
+#[test]
+fn a_moved_photo_with_file_ratings_is_still_proposed_and_keeps_its_work() {
+    for adopt in [Some(true), Some(false), None] {
+        let workspace = Workspace::new("rated-move");
+        let local = workspace.dir("local/Trip");
+        let nas = workspace.dir("nas/Trip");
+        let mut library = workspace.library();
+        let old = scan(&mut library, &local, &[fake(&local, "a.raf", 101)], 1);
+        library.set_flag(&old, Flag::Picked).expect("pick");
+        develop(&workspace, &old[0]);
+        scan_gone(&mut library, &local);
+        let new = scan_with(
+            &mut library,
+            &nas,
+            &[fake(&nas, "a.raf", 101)],
+            2,
+            Some(rated_and_labelled()),
+            adopt,
+        );
+        let found = photo(&library, &new[0]);
+        assert_eq!(
+            found.culling.rating,
+            if adopt == Some(true) { 4 } else { 0 }
+        );
+        assert!(
+            !found.culling.reviewed,
+            "file marks are not work ({adopt:?})"
+        );
+
+        let proposals = library.move_proposals().expect("proposals");
+        assert_eq!(proposals.len(), 1, "the move is still proposed ({adopt:?})");
+        assert_eq!(proposals[0].photos, old);
+        let targets = vec![RelinkTarget {
+            id: old[0].clone(),
+            path: nas.join("a.raf"),
+            identity: identity(101, 2),
+            fingerprint: Some("sha256-headtail-v1:101".to_owned()),
+            merge: Some(new[0].clone()),
+        }];
+        let record = library.relink(&targets, &nas).expect("relink");
+        assert_eq!(record.relinked, old);
+        assert_eq!(record.merged, new);
+        let kept = photo(&library, &old[0]);
+        assert_eq!(kept.path, nas.join("a.raf"));
+        assert_eq!(kept.culling.flag, Flag::Picked);
+        assert!(has_settings(&workspace, &old[0]));
+    }
+}
+
+#[test]
+fn a_plain_folder_scan_does_not_adopt_file_ratings_or_labels() {
+    let workspace = Workspace::new("plain-scan");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let ids = scan_with(
+        &mut library,
+        &folder,
+        &[fake(&folder, "a.raf", 101)],
+        1,
+        Some(rated_and_labelled()),
+        None,
+    );
+    let photo = photo(&library, &ids[0]);
+    assert_eq!(photo.culling.rating, 0);
+    assert_eq!(photo.culling.color_label, catalog_sqlite::ColorLabel::None);
+    assert!(!photo.culling.reviewed);
 }
 
 #[test]
@@ -831,7 +931,9 @@ fn a_library_v13_catalog_migrates_through_v14_to_v15() {
     drop(library);
     let raw = Connection::open(workspace.catalog()).expect("raw");
     raw.execute_batch(
-        "DROP INDEX lightroom_develop_import;
+        "DROP TABLE photo_sidecars;
+         ALTER TABLE photos DROP COLUMN import_file_culling;
+         DROP INDEX lightroom_develop_import;
          DROP TABLE lightroom_develop;
          ALTER TABLE import_excluded DROP COLUMN origin;
          UPDATE catalog_components SET version = 13 WHERE component = 'library';",

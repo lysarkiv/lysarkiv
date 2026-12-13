@@ -84,6 +84,10 @@ pub(super) fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_sc
         Some("DANIEL LAWRENCE LU")
     );
     assert_eq!(value(&gfx, "File", "Sidecar").as_deref(), Some("None"));
+    assert_eq!(
+        value(&gfx, "File", "Sidecar state").as_deref(),
+        Some("Absent")
+    );
     assert_eq!(gfx["details"]["camera"]["serial_number"], "84055959");
 
     // I shows it beside the grid, which gives up the panel's width.

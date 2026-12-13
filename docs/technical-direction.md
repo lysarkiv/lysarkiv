@@ -2,6 +2,9 @@
 
 This is an exploratory direction rather than a final architecture.
 
+[File metadata freshness](tech/file-metadata.md) covers sidecar scans, XMP GPS
+and first-index ratings and labels (library schema v16).
+
 <!-- Topic links also keep the former in-page anchors working. -->
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)
 - <a name="architectural-goals"></a>[Architectural goals](tech/architectural-goals.md#architectural-goals)

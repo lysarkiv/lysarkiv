@@ -23,6 +23,44 @@ use render_core::{EditParameters, RenderControl, RenderRequest, Rendered, render
 const PEF: &str = "pentax-k10d-iso100.pef";
 const EDGE: u32 = 160;
 
+#[test]
+fn xmp_sidecar_gps_reaches_export_and_remove_location_removes_it() {
+    let Some(fixture) = fixture(PEF) else { return };
+    let folder = scratch("xmp-gps");
+    let source = folder.join("source.pef");
+    std::fs::copy(fixture, &source).unwrap();
+    std::fs::write(
+        source.with_extension("xmp"),
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:e="http://ns.adobe.com/exif/1.0/"
+            e:GPSLatitude="55,30N" e:GPSLongitude="12,15W" e:GPSAltitude="7/2"
+            e:GPSAltitudeRef="1"/></rdf:RDF>"#,
+    )
+    .unwrap();
+    for strip_gps in [false, true] {
+        let output = folder.join(if strip_gps {
+            "private.jpg"
+        } else {
+            "location.jpg"
+        });
+        let options = ExportOptions {
+            strip_gps,
+            ..options(ExportSize::LongEdge(EDGE))
+        };
+        export_ok(&source, edits(0.0), &options, &output);
+        let read = read_jpeg_metadata(&std::fs::read(output).unwrap());
+        if strip_gps {
+            assert!(read.gps().is_none());
+        } else {
+            let gps = read.gps().unwrap();
+            assert_eq!(gps.latitude, 55.5);
+            assert_eq!(gps.longitude, -12.25);
+            assert_eq!(gps.altitude_m, Some(-3.5));
+        }
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 fn fixture(name: &str) -> Option<PathBuf> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/raw")

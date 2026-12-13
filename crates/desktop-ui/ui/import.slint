@@ -48,6 +48,7 @@ export struct ImportHeading {
 }
 
 export global ImportState {
+    in property <bool> adopt-file-culling: true;
     in property <bool> open;
     in property <[ImportSource]> sources;
     in property <bool> subfolders: true;
@@ -458,6 +459,14 @@ export component ImportSheet inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: Metrics.space-sm;
+                        Checkbox {
+                            text: "Use ratings and colour labels from files";
+                            checked: ImportState.adopt-file-culling;
+                            accessible-id: "import.file_culling";
+                            toggled(on) => {
+                                Commands.run("library.import.file_culling", on ? "{\"on\":true}" : "{\"on\":false}");
+                            }
+                        }
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
                             Text {

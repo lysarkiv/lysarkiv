@@ -76,6 +76,7 @@ impl OrganiseKind {
 /// Copy's choices and the mode last used per kind of source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ImportSettings {
+    pub adopt_file_culling: bool,
     pub destination: PathBuf,
     pub organise: OrganiseKind,
     pub date_template: String,
@@ -90,6 +91,7 @@ pub(super) struct ImportSettings {
 impl Default for ImportSettings {
     fn default() -> Self {
         Self {
+            adopt_file_culling: true,
             destination: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/"))
@@ -135,6 +137,7 @@ impl ImportSettings {
         let mut settings = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key.trim() {
+                "adopt_file_culling" => settings.adopt_file_culling = value.trim() != "false",
                 "destination" if value.starts_with('/') => {
                     settings.destination = PathBuf::from(value);
                 }
@@ -170,6 +173,7 @@ impl ImportSettings {
 
     fn to_text(&self) -> String {
         let mut text = String::new();
+        let _ = writeln!(text, "adopt_file_culling={}", self.adopt_file_culling);
         let _ = writeln!(text, "destination={}", self.destination.display());
         let _ = writeln!(text, "organise={}", self.organise.as_str());
         let _ = writeln!(text, "date_template={}", self.date_template);
@@ -632,6 +636,16 @@ impl LibraryController {
         self.importing.settings.rename
     }
 
+    pub fn set_import_file_culling(&mut self, on: bool) -> Result<(), String> {
+        if self.importing.sheet.is_none() {
+            return Err("the import sheet is not open".to_owned());
+        }
+        self.importing.settings.adopt_file_culling = on;
+        self.save_import_settings();
+        self.update_ui();
+        Ok(())
+    }
+
     /// Eject after import (offered for a card; off when the sheet opens).
     pub fn set_import_eject(&mut self, on: bool) -> Result<(), String> {
         let sheet = self
@@ -820,11 +834,13 @@ mod tests {
     #[test]
     fn settings_round_trip_and_default_to_copy_for_cards() {
         let defaults = ImportSettings::default();
+        assert!(defaults.adopt_file_culling);
         assert!(defaults.destination.ends_with("Pictures"));
         assert_eq!(defaults.mode_for(PlaceKind::Card), ImportMode::Copy);
         assert_eq!(defaults.mode_for(PlaceKind::Share), ImportMode::Add);
         assert_eq!(defaults.organise_text(), BY_DATE);
         let mut settings = ImportSettings {
+            adopt_file_culling: false,
             destination: PathBuf::from("/tmp/pwl import"),
             organise: OrganiseKind::Folder,
             folder_name: "Trip = 2026".to_owned(),
