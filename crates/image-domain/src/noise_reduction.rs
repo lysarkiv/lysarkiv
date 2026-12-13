@@ -92,8 +92,8 @@ impl NoiseReductionControls {
         (self.luminance / 50.0) * ((50.0 - self.luminance_detail) / 50.0).exp2()
     }
 
-    /// Colour's averaging radius as a multiple of the automatic one:
-    /// `C / 25`, so the default is exactly 1 and 0 is off.
+    /// Colour's amount, `C / 25`: the default is exactly 1 (the automatic
+    /// radius) and 0 is off; see [`crate::ChromaNoiseReduction::scale`].
     pub fn colour_scale(&self) -> f32 {
         self.colour.max(0.0) / Self::DEFAULT.colour
     }
@@ -193,9 +193,10 @@ impl LuminanceNoiseReduction {
     }
 }
 
-/// The relative chroma's noise as a multiple of `ℓ`'s, measured on high-ISO
-/// captures (docs/tech/noise-reduction.md).
-pub const CHROMA_NOISE_RATIO: f32 = 1.0;
+/// The relative chroma's noise as a multiple of `ℓ`'s: the median over 51
+/// high-ISO captures from 13 bodies (quartiles 1.14 and 1.44,
+/// docs/tech/noise-reduction.md).
+pub const CHROMA_NOISE_RATIO: f32 = 1.25;
 
 /// [`LuminanceNoiseReduction`] resampled to one level, ready to evaluate.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1688,6 +1688,7 @@ mod tests {
                 ("lut", "LUT"),
                 ("sharpening", "Sharpening"),
                 ("presence", "Presence"),
+                ("noise_reduction", "Noise Reduction"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
                 ("effects", "Effects"),
@@ -1798,9 +1799,11 @@ mod tests {
             .expect("preview");
         assert!(view(&controller.controls(), TEXTURE).disclosure_edited);
 
+        // Before process 17 the Noise Reduction heading (#321) needs a
+        // newer process, so it offers the update rather than a sub-control.
         for (process, offered) in [
-            (ProcessVersion::V8, Some(THRESHOLD)),
-            (ProcessVersion::V7, Some(THRESHOLD)),
+            (ProcessVersion::V8, None::<&str>),
+            (ProcessVersion::V7, None),
             (ProcessVersion::V2, None),
         ] {
             let document = EditDocument::new(
@@ -1990,12 +1993,8 @@ mod tests {
         {
             assert!(!view.enabled && !view.hidden, "{}", view.id);
             assert_eq!(view.needs_process, Some(10), "{}", view.id);
-            assert_eq!(
-                view.offers_update,
-                view.id == "lens.vignetting",
-                "{}",
-                view.id
-            );
+            // The Noise Reduction heading (process 17, #321) offers it.
+            assert!(!view.offers_update, "{}", view.id);
         }
         assert_eq!(
             view(&views, ControlId::LENS_VIGNETTING.as_str()).group_summary,

@@ -73,8 +73,9 @@ pub(in crate::control_demo) fn seed_outdated(
 
 /// Presence's Detail before process 9 (#172): the photo with Texture and
 /// Clarity under process 7 opens with Texture ▸ Threshold and Clarity ▸
-/// Size greyed out beneath its live Texture and Clarity, the Update button
-/// in Threshold's value column (`03-presence-process-7.png`); a Threshold
+/// Size greyed out beneath its live Texture and Clarity and one Update
+/// button, on the Noise Reduction heading below, which needs process 17
+/// (#321) (`03-presence-process-7.png`); a Threshold
 /// and Size stored under process 7 leave its export byte-identical, and
 /// Update enables them and changes the export (the noise gate and Lee
 /// signal). Undo returns to process 7.

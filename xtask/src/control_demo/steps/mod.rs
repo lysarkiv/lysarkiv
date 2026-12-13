@@ -204,6 +204,7 @@ registry! {
         export_profiles: ("export-profiles", None, ["export-profiles"]);
         nef: ("nef", None, ["nef", "export-profiles"]);
         tiers: ("tiers", None, ["tiers"]);
+        noise_reduction: ("noise_reduction", None, ["noise-reduction"]);
         process: ("03 process", Outdated, []);
         compare: ("06 compare", Pair, []);
         loupe: ("11 loupe", Pair, []);

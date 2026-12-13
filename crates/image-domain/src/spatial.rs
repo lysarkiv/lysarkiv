@@ -251,8 +251,11 @@ pub struct ChromaNoiseReduction {
     pub range: f32,
     /// Scene-linear floor added before the logarithm of the range weight.
     pub floor: f32,
-    /// Detail ▸ Noise Reduction ▸ Colour (#321): the radius's multiple, 1
-    /// before process 17 and at the default; 0 is off.
+    /// Detail ▸ Noise Reduction ▸ Colour (#321) as `C / 25`, 1 before
+    /// process 17 and at the default; 0 is off. Below 1 it scales the
+    /// automatic radius; above, it widens it linearly towards
+    /// [`Self::MAX_SCALED_SIGMA`], reached at 4 (Colour 100), so the whole
+    /// slider does something at every ISO.
     pub scale: f32,
     /// Colour ▸ Smoothness (#321): the kernel's shape, `−1..=1`; 0 is the
     /// Gaussian ([`NoiseReductionControls::colour_shape`]).
@@ -274,8 +277,11 @@ impl ChromaNoiseReduction {
         let sigma = (self.sigma + self.sigma_per_stop * stops).clamp(0.0, self.max_sigma);
         if self.scale == 1.0 {
             sigma
+        } else if self.scale < 1.0 {
+            sigma * self.scale.max(0.0)
         } else {
-            (sigma * self.scale.max(0.0)).min(Self::MAX_SCALED_SIGMA)
+            let t = ((self.scale - 1.0) / 3.0).min(1.0);
+            sigma + t * (Self::MAX_SCALED_SIGMA - sigma).max(0.0)
         }
     }
 
@@ -3374,6 +3380,32 @@ mod tests {
             })
             .kernel(Some(6400), 1.0);
         assert_eq!(off.chroma_radius, 0);
+    }
+
+    /// Colour (#321) widens the chroma average over the whole slider at
+    /// every ISO, up to its cap, and 25 is the automatic radius exactly.
+    #[test]
+    fn colour_widens_the_chroma_radius_over_the_whole_slider() {
+        use crate::noise_reduction::NoiseReductionControls;
+        let base = SpatialLook::BASE_V11;
+        for iso in [Some(100), Some(800), Some(3200), Some(25_600)] {
+            let sigma = |colour: f32| {
+                base.with_noise_reduction(NoiseReductionControls {
+                    colour,
+                    ..NoiseReductionControls::DEFAULT
+                })
+                .chroma
+                .sigma_for(iso)
+            };
+            assert_eq!(sigma(25.0), base.chroma.sigma_for(iso), "{iso:?}");
+            assert_eq!(sigma(0.0), 0.0);
+            let steps: Vec<f32> = (0..=10).map(|step| sigma(10.0 * step as f32)).collect();
+            assert!(
+                steps.windows(2).all(|pair| pair[1] > pair[0]),
+                "{iso:?}: {steps:?}"
+            );
+            assert_eq!(sigma(100.0), ChromaNoiseReduction::MAX_SCALED_SIGMA);
+        }
     }
 
     #[test]

@@ -34,8 +34,7 @@ why at the top of the review.
   have yet, a per-photo value such as a crop or a lens profile), or
   **neutral** (a tool PWL lacks, left at the value that changes nothing).
 - **Missing tools**: the tools PWL does not have yet that the presets use,
-  and how many presets use each (creative profiles, dehaze, noise
-  reduction, …).
+  and how many presets use each (creative profiles, dehaze, …).
 - **Into group** puts every preset in one group of your choosing instead.
 
 **Import N Presets** writes them as normal PWL presets. A preset sets
