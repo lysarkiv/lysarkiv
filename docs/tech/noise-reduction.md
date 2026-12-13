@@ -50,7 +50,11 @@ Both parts run in the spatial stage, in the same place on the CPU
   3 % more pixels per 512² tile. The GPU test renders a frame in tiles
   and whole and finds no seam, and renders it twice and finds the same
   bytes.
-- **Panel.** Noise Reduction is its own heading below Presence,
+- **Panel.** The rows sit under two small sub-headings, Luminance
+  (Amount, Detail, Contrast) and Colour (Amount, Detail, Smoothness), so
+  every label fits its column; screen readers, tooltips, the collapsed
+  heading and the history keep the full names, such as "Luminance
+  Detail". Noise Reduction is its own heading below Presence,
   collapsed at first so the panel still fits a 13" screen; closed, it
   names the controls away from their defaults. Before process 17 the
   heading offers **Update**, the panel's only one (a heading offers it

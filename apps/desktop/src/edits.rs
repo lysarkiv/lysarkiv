@@ -146,7 +146,26 @@ pub struct PanelGroup {
     pub opens: Option<&'static str>,
 }
 
-pub const GROUPS: [PanelGroup; 8] = [
+pub const GROUPS: [PanelGroup; 10] = [
+    // Detail ▸ Noise Reduction (#321): its rows read Amount, Detail,
+    // Contrast and Amount, Detail, Smoothness beneath these, so they fit
+    // beside their sliders.
+    PanelGroup {
+        first: ControlId::NOISE_LUMINANCE,
+        title: "Luminance",
+        description: "Smooths grain in brightness, knowing how noisy the photo's ISO is: \
+                      Detail keeps more fine detail, Contrast puts back contrast on clear \
+                      edges. Process 17",
+        opens: None,
+    },
+    PanelGroup {
+        first: ControlId::NOISE_COLOR,
+        title: "Colour",
+        description: "Removes colour speckle; 25 is the automatic level every photo has. \
+                      Detail keeps colour edges sharper, Smoothness evens out larger colour \
+                      blotches. Process 17",
+        opens: None,
+    },
     PanelGroup {
         first: ControlId::LENS_VIGNETTING,
         title: "Vignetting Correction",

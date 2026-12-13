@@ -78,6 +78,9 @@ fn noise_reduction(client: &mut Client, dir: &Path, folder: &Path) -> Result<(),
         )?;
     }
     show_panel_row(client, &format!("slider.{SMOOTHNESS}"))?;
+    // The scroll leaves the pointer on the panel, over a sub-heading whose
+    // hint would cover the rows.
+    client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
     client.execute("view.zoom", json!({ "preset": "full" }))?;
     let before = client.screenshot("03-noise-before")?;
     let inspect = &before["inspect"];

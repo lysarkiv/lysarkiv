@@ -260,3 +260,69 @@ fn one_update_button_on_every_older_process() {
     }
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// The six rows' labels fit their column at the panel's normal width: beneath
+/// the Luminance and Colour sub-headings they read Amount, Detail, Contrast
+/// and Amount, Detail, Smoothness, never "Luminanc…" (#321). An elided
+/// label ends in the dots of "…", a mark a pixel or two tall; one that
+/// fits ends in a letter.
+/// The accessible names keep the full, distinct labels.
+#[test]
+fn noise_reduction_labels_fit_beside_their_sliders() {
+    use crate::control::widgets;
+    let workspace = workspace("noise-labels");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let window = ui.app.window();
+    let scale = window.scale_factor();
+    let shorts = [
+        "Amount",
+        "Detail",
+        "Contrast",
+        "Amount",
+        "Detail",
+        "Smoothness",
+    ];
+    for ((id, label, _), short) in IDS.into_iter().zip(shorts) {
+        let row = row(&ui, id);
+        assert_eq!(row.short_label, short, "{id}");
+        assert_eq!(row.label, label, "{id}");
+        scroll_panel_to(&mut ui, &format!("slider.{id}"));
+        let list = widgets::list(&ui.app);
+        let find = |wanted: &str| {
+            list.iter()
+                .find(|widget| widget.id == wanted)
+                .unwrap_or_else(|| panic!("no {wanted}"))
+        };
+        assert_eq!(find(&format!("slider.{id}")).to_json()["label"], label);
+        let (left, top, width, height) = find(&format!("reset.{id}")).rect();
+        let to_px = |value: f32| (value * scale).round() as u32;
+        let (x0, x1) = (to_px(left), to_px(left + width));
+        let (y0, y1) = (to_px(top), to_px(top + height));
+        let background = ui.pixel(x1 - 1, y0);
+        let differs = |pixel: (u8, u8, u8)| {
+            pixel.0.abs_diff(background.0) as u32
+                + pixel.1.abs_diff(background.1) as u32
+                + pixel.2.abs_diff(background.2) as u32
+                > 60
+        };
+        let inked = (x0..x1)
+            .rev()
+            .find(|&x| (y0..y1).any(|y| differs(ui.pixel(x, y))))
+            .unwrap_or_else(|| panic!("{id}: no label ink"));
+        // The last inked columns' height: a letter's, or the dots of "…".
+        let rows: Vec<u32> = (y0..y1)
+            .filter(|&y| (inked.saturating_sub(1)..=inked).any(|x| differs(ui.pixel(x, y))))
+            .collect();
+        let tall = rows
+            .last()
+            .zip(rows.first())
+            .map_or(0, |(last, first)| last - first + 1);
+        assert!(
+            tall > to_px(3.0),
+            "{id}: \"{short}\" ends in a {tall} px mark at {inked} of {x0}..{x1}: elided"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&workspace);
+}
