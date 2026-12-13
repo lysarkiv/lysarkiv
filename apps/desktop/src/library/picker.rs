@@ -150,6 +150,7 @@ async fn choose(
     let Some(_active) = ActivePanel::acquire() else {
         return Ok(None);
     };
+    let parent = parent()?;
     if crate::test_support::enabled() {
         let (result, complete) = completion();
         crate::test_support::picker::show(
@@ -165,24 +166,47 @@ async fn choose(
         );
         return result.await;
     }
-    native_choose(prompt, message, what, start).await
+    native_choose(&parent, prompt, message, what, start).await
+}
+
+thread_local! {
+    static PARENT: RefCell<Option<slint::Weak<crate::AppWindow>>> = const { RefCell::new(None) };
+}
+
+/// Makes `app`, the Library and Develop window, the window every panel is
+/// a sheet on: never Settings or whichever window happens to be main, as
+/// the result always applies to the Library.
+pub fn set_parent(app: &crate::AppWindow) {
+    use slint::ComponentHandle;
+    PARENT.with(|parent| *parent.borrow_mut() = Some(app.as_weak()));
+}
+
+pub(crate) fn parent() -> Result<crate::AppWindow, String> {
+    PARENT
+        .with(|parent| parent.borrow().as_ref().and_then(slint::Weak::upgrade))
+        .ok_or_else(|| "the picker has no app window".to_owned())
 }
 
 #[cfg(target_os = "macos")]
 async fn native_choose(
+    app: &crate::AppWindow,
     prompt: &str,
     message: &str,
     what: Choose,
     start: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
+    use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{NSString, NSURL};
 
     let main_thread = MainThreadMarker::new().ok_or("the picker must run on the main thread")?;
-    let parent = NSApplication::sharedApplication(main_thread)
-        .mainWindow()
-        .ok_or("the picker needs the app's main window")?;
+    let parent = ns_window(app).ok_or("the picker could not find the app's window")?;
+    // A sheet on a minimised window, or one behind Settings, would be out
+    // of sight; runModal showed its panel in front.
+    if parent.isMiniaturized() {
+        parent.deminiaturize(None);
+    }
+    parent.makeKeyAndOrderFront(None);
     let panel = NSOpenPanel::openPanel(main_thread);
     panel.setCanChooseDirectories(!matches!(what, Choose::File));
     panel.setCanChooseFiles(!matches!(what, Choose::Folder { .. }));
@@ -214,8 +238,30 @@ async fn native_choose(
     result.await
 }
 
+/// The `NSWindow` behind the app window's winit window.
+#[cfg(target_os = "macos")]
+fn ns_window(app: &crate::AppWindow) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use slint::ComponentHandle;
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    app.window()
+        .with_winit_window(|winit_window| {
+            let handle = winit_window.window_handle().ok()?;
+            let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+                return None;
+            };
+            // SAFETY: winit's AppKit handle points at the window's content
+            // `NSView`, which lives as long as the winit window borrowed
+            // here; this runs on the main thread.
+            let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
+            view.window()
+        })
+        .flatten()
+}
+
 #[cfg(not(target_os = "macos"))]
 async fn native_choose(
+    _app: &crate::AppWindow,
     _prompt: &str,
     _message: &str,
     what: Choose,

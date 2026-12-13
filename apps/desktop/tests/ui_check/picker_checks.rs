@@ -287,3 +287,42 @@ fn native_pickers_suspend_cancel_and_apply_their_results() {
     drop(ui);
     std::fs::remove_dir_all(workspace).expect("cleanup");
 }
+
+#[test]
+fn panels_are_sheets_on_the_library_window_even_with_settings_in_front() {
+    crate::assert_test_mode();
+    let workspace = std::env::temp_dir().join(format!("pwl334-parent-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let ui = Harness::start(&catalog);
+    let library = super::test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog,
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    let installed = crate::install_library(&ui.app, &library, &ui.editor);
+    ui.editor
+        .commands
+        .execute("app.settings", &json!({}))
+        .expect("Settings");
+    assert_eq!(crate::preferences::inspect()["visible"], true);
+
+    let mut future = std::pin::pin!(picker::pick_folder());
+    assert!(poll(future.as_mut()).is_pending());
+    assert!(fake::pending().is_some());
+    assert!(
+        fake::parent_is(&ui.app),
+        "the result applies to the Library, so the sheet must be on its window"
+    );
+    fake::complete(Ok(None));
+    assert_eq!(poll(future.as_mut()), Poll::Ready(Ok(None)));
+
+    installed.shutdown();
+    drop(installed);
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_file(workspace.join("catalog.preferences"));
+    std::fs::remove_dir_all(workspace).expect("cleanup");
+}

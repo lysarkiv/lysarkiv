@@ -45,3 +45,9 @@ pub fn complete(result: Result<Option<PathBuf>, String>) {
         PENDING.with(|pending| pending.borrow_mut().take().expect("a pending panel"));
     complete(result);
 }
+
+/// Whether panels are sheets on `app`'s window.
+pub fn parent_is(app: &crate::AppWindow) -> bool {
+    use slint::ComponentHandle;
+    crate::library::picker::parent().is_ok_and(|parent| std::ptr::eq(parent.window(), app.window()))
+}

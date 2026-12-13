@@ -6,7 +6,10 @@ choice, not a save-file panel). Prompts, messages, file/folder flags,
 folder-creation flags and initial directories are kept in the picker
 functions.
 
-The panels are asynchronous sheets on the application's main window.
+The panels are asynchronous sheets on the Library and Develop window, the
+window their result applies to, even when Settings is in front. That window
+is brought forward (and un-minimised) first, as `runModal` brought its panel
+forward.
 `beginSheetModalForWindow:completionHandler:` returns immediately.
 There is never a nested modal event loop: calling `runModal` from a
 winit event handler, even through a Slint timer, can re-enter winit when

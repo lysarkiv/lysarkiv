@@ -150,8 +150,15 @@ pub fn row_action(
                         Ok(None) => return Ok(()),
                         Err(error) => Err(error),
                     };
+                // `finish` reports a failure; returning it too would report
+                // it a second time.
                 if let Some(app) = weak.upgrade() {
-                    super::collections::finish(&app, &controller, result.map(|()| String::new()))
+                    let _ = super::collections::finish(
+                        &app,
+                        &controller,
+                        result.map(|()| String::new()),
+                    );
+                    Ok(())
                 } else {
                     result
                 }
