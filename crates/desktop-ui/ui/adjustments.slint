@@ -398,6 +398,12 @@ export global LensState {
     in property <string> summary: "";
 }
 
+// Detail ▸ Noise Reduction (#321): what its collapsed heading says is
+// changed, as "Luminance 40 · Colour 60"; "" at its defaults.
+export global NoiseReductionState {
+    in property <string> summary: "";
+}
+
 // The Light heading's read-only note on the camera's dynamic range setting
 // (#174): at DR 200 % or 400 % the camera exposed the RAW one or two stops
 // darker, and process 8 adds that baseline back.
@@ -1109,6 +1115,19 @@ export component DevelopPanel inherits Rectangle {
                                     accessible-role: text;
                                     accessible-id: "develop.lens.summary";
                                 }
+                                // A collapsed Noise Reduction heading names what
+                                // is changed (#321).
+                                if !expanded && span.heading-id == "noise_reduction" && NoiseReductionState.summary != "": Text {
+                                    horizontal-stretch: 1;
+                                    text: NoiseReductionState.summary;
+                                    color: Palette.value-changed;
+                                    font-size: Metrics.font-sm;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: text;
+                                    accessible-id: "develop.noise_reduction.summary";
+                                }
                                 // A collapsed Calibration heading names the
                                 // primaries changed (#249).
                                 if !expanded && span.head-id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
@@ -1481,7 +1500,7 @@ export component DevelopPanel inherits Rectangle {
                     }
                     Rectangle { height: Metrics.space-xs; }
                     Text {
-                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail or falloff. In the Colour Mixer a swatch shows its band; H, S and L one slider of every band; the target tool changes the colour you drag on.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Luminance noise reduction, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail, smoothing or falloff. In the Colour Mixer a swatch shows its band; H, S and L one slider of every band; the target tool changes the colour you drag on.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                         color: Palette.faint;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;

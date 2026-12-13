@@ -64,6 +64,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
             == json!([
                 "lut",
                 "sharpening",
+                "noise_reduction",
                 "transform",
                 "effects",
                 "tone_curve",

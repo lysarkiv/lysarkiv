@@ -6,9 +6,10 @@
 //! (#175) plus the crop and straighten, Lightroom's orientation, lens
 //! corrections on or off, linear and radial masks with their local
 //! adjustments and heal and clone spots, onto this app's own tools. AI
-//! masks, AI Denoise and Lens Blur are never carried (no AI); brushes and
-//! noise reduction (#321) are not carried yet. Every photo's report says
-//! what was carried and what was not.
+//! masks, AI Denoise and Lens Blur are never carried (no AI); brushes are
+//! not carried yet. Noise reduction is carried onto Detail ▸ Noise
+//! Reduction (#321), which renders from process 17. Every photo's report
+//! says what was carried and what was not.
 //!
 //! Which photos: those Lightroom records as having develop adjustments
 //! (`hasDevelopAdjustmentsEx > 0`). Where it records nothing
@@ -823,12 +824,12 @@ mod tests {
             summary.edited,
             "a crop counts as an edit when Lightroom records none"
         );
-        assert_eq!(summary.carried(), ["crop", "1 other setting"]);
-        assert_eq!(summary.not_carried, ["Noise reduction (not in PWL yet)"]);
+        assert_eq!(summary.carried(), ["crop", "2 other settings"]);
+        assert!(summary.not_carried.is_empty(), "{:?}", summary.not_carried);
         let report = PhotoReport::of(&develop, &conversion, &summary);
         assert_eq!(report.process_version.as_deref(), Some("11.0"));
         assert_eq!(PhotoReport::parse(&report.to_json()), Some(report.clone()));
-        assert_eq!(report.carried_text(), "Crop and 1 other setting");
+        assert_eq!(report.carried_text(), "Crop and 2 other settings");
     }
 
     #[test]

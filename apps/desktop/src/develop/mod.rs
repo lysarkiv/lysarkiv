@@ -576,7 +576,8 @@ pub struct RenderReport {
 
 /// What the viewport shows in greys instead of the photo, a view mode
 /// (`view.detail_preview`): the sharpening edge mask or detail (#127), Lens
-/// ▸ Vignetting's falloff or Effects ▸ Vignette's mask (#189).
+/// ▸ Vignetting's falloff or Effects ▸ Vignette's mask (#189), or what
+/// Noise Reduction ▸ Luminance smooths (#321).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewPreview {
     #[default]
@@ -585,16 +586,18 @@ pub enum ViewPreview {
     Detail,
     Falloff,
     Vignette,
+    Noise,
 }
 
 impl ViewPreview {
-    pub const NAMES: [&str; 5] = ["off", "mask", "detail", "falloff", "vignette"];
+    pub const NAMES: [&str; 6] = ["off", "mask", "detail", "falloff", "vignette", "noise"];
 
     /// The spatial stage's part of it.
     pub fn spatial(self) -> SpatialPreview {
         match self {
             Self::Mask => SpatialPreview::Mask,
             Self::Detail => SpatialPreview::Detail,
+            Self::Noise => SpatialPreview::Noise,
             _ => SpatialPreview::Off,
         }
     }
@@ -617,6 +620,7 @@ pub fn detail_preview_name(preview: ViewPreview) -> &'static str {
         ViewPreview::Detail => "detail",
         ViewPreview::Falloff => "falloff",
         ViewPreview::Vignette => "vignette",
+        ViewPreview::Noise => "noise",
     }
 }
 
@@ -628,6 +632,7 @@ pub fn parse_detail_preview(name: &str) -> Option<ViewPreview> {
         "detail" => Some(ViewPreview::Detail),
         "falloff" => Some(ViewPreview::Falloff),
         "vignette" => Some(ViewPreview::Vignette),
+        "noise" => Some(ViewPreview::Noise),
         _ => None,
     }
 }

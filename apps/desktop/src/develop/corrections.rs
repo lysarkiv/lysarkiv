@@ -3,7 +3,7 @@
 use slint::ComponentHandle;
 
 use crate::edits::{self, EditController};
-use crate::{AppWindow, DynamicRangeState, LensState};
+use crate::{AppWindow, DynamicRangeState, LensState, NoiseReductionState};
 
 /// The Lens panel's profile corrections checkbox (#92): on or off, and
 /// whether the photo can use it (and why not); and what the collapsed Lens
@@ -46,4 +46,10 @@ pub(crate) fn sync_dynamic_range(
             .unwrap_or_default()
             .into(),
     );
+}
+
+/// What the collapsed Noise Reduction heading says is changed (#321).
+pub(crate) fn sync_noise_reduction(app: &AppWindow, edits: &EditController) {
+    app.global::<NoiseReductionState>()
+        .set_summary(edits.noise_reduction_summary().into());
 }

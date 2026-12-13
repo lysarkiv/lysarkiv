@@ -42,8 +42,9 @@ use wgpu::util::DeviceExt;
 
 use image_domain::{
     CameraProfile, ClarityBase, ClarityPlacement, ColourGrading, DefringeKernel, GrainPlan,
-    GrainPlans, LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, ProfileStage,
-    RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
+    GrainPlans, LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, NoiseReductionKernel,
+    ProfileStage, RasterKey, SourceMap, SpatialKernel, SpatialPreview, ToneAdjustments, ToneCurve,
+    ToneCurves, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -530,6 +531,8 @@ pub struct TiledCompositor {
     linear_layout: wgpu::BindGroupLayout,
     compose_pipeline: wgpu::RenderPipeline,
     linear_pipeline: wgpu::RenderPipeline,
+    /// Detail ▸ Noise Reduction ▸ Luminance's single pass (#321).
+    noise: wgpu::RenderPipeline,
     /// Lens ▸ Defringe's row and column passes (#173).
     defringe_rows: wgpu::RenderPipeline,
     defringe_columns: wgpu::RenderPipeline,
@@ -879,6 +882,14 @@ impl TiledCompositor {
             &linear_layout,
             TILE_FORMAT,
         );
+        let noise = render_pipeline(
+            &device,
+            "noise reduction",
+            include_str!("noise.wgsl"),
+            "noise_main",
+            &[Some(&linear_layout), Some(&plane_layout)],
+            &[TILE_FORMAT],
+        );
         let defringe_rows = render_pipeline(
             &device,
             "defringe rows",
@@ -1028,6 +1039,7 @@ impl TiledCompositor {
             linear_layout,
             compose_pipeline,
             linear_pipeline,
+            noise,
             defringe_rows,
             defringe_columns,
             spatial,
@@ -1885,8 +1897,20 @@ impl TiledCompositor {
         clarity: Option<(&ClarityTexture, ClarityPlacement)>,
         local: Option<&LocalDetail<'_>>,
     ) -> TilePlane {
-        // Lens ▸ Defringe (#173) runs first, into its own plane; off, the
-        // stage runs exactly the passes it had before it.
+        // Detail ▸ Noise Reduction ▸ Luminance (#321) runs first, then Lens
+        // ▸ Defringe (#173), each into its own plane; off, the stage runs
+        // exactly the passes it had before them. The noise mask is the
+        // first pre-pass's alone.
+        if kernel.preview == SpatialPreview::Noise {
+            return self.apply_noise(input, &kernel.noise.with_preview(true));
+        }
+        let denoised;
+        let input = if kernel.noise.is_active() {
+            denoised = self.apply_noise(input, &kernel.noise);
+            &denoised
+        } else {
+            input
+        };
         let defringed;
         let input = if kernel.defringe.is_active() {
             defringed = self.apply_defringe(input, &kernel.defringe);
@@ -1975,6 +1999,32 @@ impl TiledCompositor {
                 pass.set_bind_group(3, &moments.group, &[]);
             }
             pass.draw(0..3, 0..1);
+        }
+        self.recorded_run(&mut pending);
+        drop(pending);
+        self.plane_from(texture, input.width, input.height)
+    }
+
+    /// Detail ▸ Noise Reduction ▸ Luminance (#321), the spatial stage's
+    /// first pre-pass (`noise.wgsl`): one pass into a new plane.
+    /// [`Self::apply_spatial_with`] runs it for a kernel whose noise
+    /// reduction is active; the halo must also cover its reach. An inactive
+    /// kernel with the preview on draws black (nothing is smoothed).
+    pub fn apply_noise(&self, input: &TilePlane, kernel: &NoiseReductionKernel) -> TilePlane {
+        let parameters = self.parameters("noise reduction kernel", cast_slice(&kernel.uniform()));
+        let texture = self.create_plane_texture(input.width, input.height, true);
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
+        {
+            let stamp = self.pass_timer.stamp("noise reduction");
+            let mut pass = begin_timed_pass(encoder, &target, wgpu::Color::BLACK, stamp.as_ref());
+            if kernel.is_active() {
+                pass.set_pipeline(&self.noise);
+                pass.set_bind_group(0, &parameters, &[]);
+                pass.set_bind_group(1, &input.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.recorded_run(&mut pending);
         drop(pending);

@@ -324,8 +324,11 @@ const LAYOUT_VERSION: u32 = 2;
 /// ranges. And the camera Profile
 /// (#254), last in the panel, whose heading names the photo's profile
 /// while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 14] = [
+pub const COLLAPSED_BY_DEFAULT: [&str; 15] = [
     "lut",
+    // Detail ▸ Noise Reduction (#321): its six rows would push the panel
+    // past a 13" screen.
+    crate::edits::NOISE_REDUCTION_HEADING,
     "color_mixer",
     "tone_curve",
     "color_grading",

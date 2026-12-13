@@ -211,7 +211,8 @@
 //!    photo, seeded in the catalog with an edit under process 2, opens
 //!    with Sharpening greyed out and an Update button on its heading,
 //!    which moves it to the current process keeping the edit as one undo
-//!    step (#140); undo and redo move it back and forth. That photo is
+//!    step (#140); undo and redo move it back and forth (`--only process`
+//!    runs this step alone). That photo is
 //!    the K10D, whose PEF has no lens profile: under process 7 and later
 //!    nothing corrects it and the Lens checkbox and its command are
 //!    unavailable; `03-presence-process-7.png` and
@@ -242,7 +243,8 @@
 //!    Overlay with both sets' templates and previews (`--only
 //!    info-overlay` runs this alone).
 //! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
-//!    hard-linked into `survey/`, one of them edited, in the first launch)
+//!    hard-linked into `survey/`, one of them edited, in the first launch;
+//!    `--only survey-folder` runs the Loupe, the info overlay and that)
 //!    N-up at 1440×900 first thing in the second launch, each tile sharp
 //!    (its preview at least the tile's physical size) and the process's
 //!    peak resident memory within its budget, its open files within
@@ -343,8 +345,9 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 14] = [
+const DEFAULT_COLLAPSED: [&str; 15] = [
     "lut",
+    "noise_reduction",
     "transform",
     "lens",
     "effects",

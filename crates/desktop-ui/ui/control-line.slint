@@ -35,6 +35,7 @@ export struct ControlRow {
     // What the slider shows instead of the photo while Alt/Option is held
     // during a drag: "mask", "detail", "falloff" (Lens ▸ Vignetting
     // Correction's), "vignette" (Effects ▸ Post-Crop Vignette's mask),
+    // "noise" (what Noise Reduction ▸ Luminance smooths, #321),
     // "local" (a Masks tool slider: the selected mask's tint, #198) or ""
     // (#127, #189, #197).
     preview: string,
@@ -174,6 +175,7 @@ export component ControlLine inherits HorizontalLayout {
             : root.control.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail"
             : root.control.preview == "falloff" ? "Option-drag (⌥, Alt) to preview the falloff"
             : root.control.preview == "vignette" ? "Option-drag (⌥, Alt) to preview the vignette's mask"
+            : root.control.preview == "noise" ? "Option-drag (⌥, Alt) to see what is smoothed"
             : root.control.preview == "local" ? "Option-drag (⌥, Alt) to see the mask" : "";
         enabled: root.enabled && root.control.enabled;
         track: root.control.track;
@@ -182,6 +184,7 @@ export component ControlLine inherits HorizontalLayout {
             : root.control.preview == "detail" ? root.option-drag + " to preview the detail"
             : root.control.preview == "falloff" ? root.option-drag + " to preview the falloff"
             : root.control.preview == "vignette" ? root.option-drag + " to preview the mask"
+            : root.control.preview == "noise" ? root.option-drag + " to see what is smoothed"
             : root.control.preview == "local" ? root.option-drag + " to see the mask" : "";
         minimum: root.control.minimum;
         maximum: root.control.maximum;

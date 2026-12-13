@@ -73,8 +73,9 @@ pub(in crate::control_demo) fn seed_outdated(
 
 /// Presence's Detail before process 9 (#172): the photo with Texture and
 /// Clarity under process 7 opens with Texture ▸ Threshold and Clarity ▸
-/// Size greyed out beneath its live Texture and Clarity, the Update button
-/// in Threshold's value column (`03-presence-process-7.png`); a Threshold
+/// Size greyed out beneath its live Texture and Clarity and one Update
+/// button, on the Noise Reduction heading below, which needs process 17
+/// (#321) (`03-presence-process-7.png`); a Threshold
 /// and Size stored under process 7 leave its export byte-identical, and
 /// Update enables them and changes the export (the noise gate and Lee
 /// signal). Undo returns to process 7.
@@ -106,7 +107,7 @@ fn presence_on_older_process(
         let widget = found.first().ok_or_else(|| format!("no slider.{id}"))?;
         Ok(widget["enabled"] != false)
     };
-    client.execute("view.grid", json!({}))?;
+    to_grid(client)?;
     let mut found = false;
     for index in 0..photos {
         client.execute("library.select", json!({ "index": index }))?;
@@ -196,7 +197,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     const AMOUNT: &str = "slider.detail.sharpen_amount";
     const BUTTON: &str = "develop.update_process";
     let latest = ProcessVersion::LATEST.number();
-    client.execute("view.grid", json!({}))?;
+    to_grid(client)?;
     let mut found = false;
     for index in 0..photos {
         client.execute("library.select", json!({ "index": index }))?;
@@ -333,35 +334,24 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     Ok(())
 }
 
-/// Whether every control reads its default: zero, or the neutral white
-/// balance while As Shot shows the photo's own.
-/// The controls whose default is not 0: process 6's sharpening (#127).
-fn nonzero_default(id: &str) -> Option<f64> {
-    match id {
-        "detail.sharpen_amount" => Some(40.0),
-        "detail.sharpen_radius" => Some(1.0),
-        "detail.sharpen_detail" | "effects.grain_size" => Some(25.0),
-        "detail.texture_threshold" | "detail.clarity_size" | "effects.grain_roughness" => {
-            Some(50.0)
-        }
-        "lut.strength" | "lens.vignetting_roundness" => Some(100.0),
-        "lens.vignetting_midpoint"
-        | "effects.vignette_midpoint"
-        | "effects.vignette_feather"
-        | "color_grading.blending" => Some(50.0),
-        "lens.defringe_purple_hue_min" => Some(250.0),
-        "lens.defringe_purple_hue_max" => Some(320.0),
-        "lens.defringe_green_hue_min" => Some(90.0),
-        "lens.defringe_green_hue_max" => Some(150.0),
-        _ => None,
+/// Shows the grid, from Develop or the Loupe; `--only process` starts
+/// there already, where `view.grid` is disabled.
+fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+        client.execute("view.grid", json!({}))?;
     }
+    Ok(())
 }
 
+/// Whether every control reads its default, the registry's (so a new
+/// control's default cannot drift from the app's), or the neutral white
+/// balance while As Shot shows the photo's own. A control the registry
+/// does not list defaults to 0.
 pub(super) fn all_default(controls: &Value) -> bool {
     controls.as_object().is_some_and(|controls| {
         controls.iter().all(|(id, value)| {
-            id.starts_with("white_balance.")
-                || value.as_f64() == Some(nonzero_default(id).unwrap_or(0.0))
+            let default = develop_settings::control(id).map_or(0.0, |spec| f64::from(spec.default));
+            id.starts_with("white_balance.") || value.as_f64() == Some(default)
         })
     })
 }

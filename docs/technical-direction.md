@@ -37,6 +37,7 @@ This is an exploratory direction rather than a final architecture.
   - <a name="vignetting-process-10-189"></a>[Vignetting, process 10 (#189)](tech/vignetting-process.md#vignetting-process-10-189)
   - <a name="noise-aware-sharpening-process-11-176"></a>[Noise-aware sharpening, process 11 (#176)](tech/noise-aware-sharpening-process.md#noise-aware-sharpening-process-11-176)
   - [Classical noise reduction: evaluation (#321)](tech/noise-reduction-evaluation.md)
+  - <a name="noise-reduction-process-17-321"></a>[Noise reduction, process 17 (#321)](tech/noise-reduction.md#noise-reduction-process-17-321)
   - <a name="hue-preserving-highlight-reconstruction-process-13-213"></a>[Hue-preserving highlight reconstruction, process 13 (#213)](tech/hue-preserving-highlight-reconstruction-process.md#hue-preserving-highlight-reconstruction-process-13-213)
   - <a name="dng-rendering-process-14-284"></a>[DNG rendering, process 14 (#284)](tech/dng-rendering-process.md#dng-rendering-process-14-284)
   - <a name="scene-linear-jpeg-xl-process-15-290"></a>[Scene-linear JPEG XL, process 15 (#290)](tech/scene-linear-jpeg-xl-process.md#scene-linear-jpeg-xl-process-15-290)

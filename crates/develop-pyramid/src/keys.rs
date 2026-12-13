@@ -614,14 +614,16 @@ impl StageParams {
             // profile (#284) where `profile` is bound, not here, process 15
             // only the decode of a JPEG XL LinearRaw DNG (#290) and process
             // 16 only a CRW's ISO, which the source's metadata carries
-            // (#288).
+            // (#288). Process 17 adds Noise Reduction's controls (#321) to
+            // the spatial stage's look.
             ProcessVersion::V10
             | ProcessVersion::V11
             | ProcessVersion::V12
             | ProcessVersion::V13
             | ProcessVersion::V14
             | ProcessVersion::V15
-            | ProcessVersion::V16 => {
+            | ProcessVersion::V16
+            | ProcessVersion::V17 => {
                 let lens_vignetting = Some(edits.lens_vignetting).filter(LensVignetting::is_active);
                 Self {
                     linear: LinearParams {

@@ -39,7 +39,6 @@ pub enum Tool {
     /// (`CameraProfile`) are carried (#254).
     CreativeProfiles,
     Dehaze,
-    NoiseReduction,
     AutoTone,
     ManualChromaticAberration,
 }
@@ -49,7 +48,6 @@ impl Tool {
         match self {
             Self::CreativeProfiles => "Creative profiles (Look)",
             Self::Dehaze => "Dehaze",
-            Self::NoiseReduction => "Noise reduction",
             Self::AutoTone => "Auto tone",
             Self::ManualChromaticAberration => "Manual chromatic aberration",
         }
@@ -294,7 +292,33 @@ const APPROXIMATE: &[(&str, &str, &str)] = &[
         "effects.grain_roughness",
         "carried as Grain Roughness, the slider it is",
     ),
+    ("LuminanceSmoothing", "detail.noise_luminance", NOISE_NOTE),
+    (
+        "LuminanceNoiseReductionDetail",
+        "detail.noise_luminance_detail",
+        NOISE_NOTE,
+    ),
+    (
+        "LuminanceNoiseReductionContrast",
+        "detail.noise_luminance_contrast",
+        NOISE_NOTE,
+    ),
+    ("ColorNoiseReduction", "detail.noise_color", NOISE_NOTE),
+    (
+        "ColorNoiseReductionDetail",
+        "detail.noise_color_detail",
+        NOISE_NOTE,
+    ),
+    (
+        "ColorNoiseReductionSmoothness",
+        "detail.noise_color_smoothness",
+        NOISE_NOTE,
+    ),
 ];
+
+/// Detail ▸ Noise Reduction (#321): Lightroom's sliders and defaults, PWL's
+/// own classical filter.
+const NOISE_NOTE: &str = "carried as is; PWL's own noise reduction, which renders from process 17";
 
 /// Lightroom's panel switches and the fields each covers (by prefix).
 const PANELS: &[(&str, &str, &[&str])] = &[
@@ -462,11 +486,6 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn number(&self, field: &str) -> Option<f64> {
         self.settings.get(field).and_then(FieldValue::as_number)
-    }
-
-    /// Whether `field` is absent or zero.
-    fn is_zero(&self, field: &str) -> bool {
-        self.number(field).is_none_or(|value| value == 0.0)
     }
 
     /// Whether the settings are process 2012 (`ProcessVersion` 6.7) or
@@ -859,21 +878,6 @@ impl Builder<'_> {
         }
         match field {
             "Dehaze" => return skip(Skip::MissingTool(Tool::Dehaze), off()),
-            "LuminanceSmoothing" | "ColorNoiseReduction" => {
-                return skip(Skip::MissingTool(Tool::NoiseReduction), off());
-            }
-            "LuminanceNoiseReductionDetail" | "LuminanceNoiseReductionContrast" => {
-                return skip(
-                    Skip::MissingTool(Tool::NoiseReduction),
-                    self.is_zero("LuminanceSmoothing"),
-                );
-            }
-            "ColorNoiseReductionDetail" | "ColorNoiseReductionSmoothness" => {
-                return skip(
-                    Skip::MissingTool(Tool::NoiseReduction),
-                    self.is_zero("ColorNoiseReduction"),
-                );
-            }
             "ChromaticAberrationR" | "ChromaticAberrationB" => {
                 return skip(Skip::MissingTool(Tool::ManualChromaticAberration), off());
             }

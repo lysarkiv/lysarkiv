@@ -2,7 +2,7 @@
 //! drag tick on the K10D), recorded and submitted as a drag tick does, for
 //! the kernels the drag stages run: process 6's presence, process 9's
 //! (#172), and process 11's default sharpening masked above base ISO
-//! (#176) against process 10's. Prints the median wall milliseconds
+//! (#176) against process 10's, and process 17's noise reduction (#321). Prints the median wall milliseconds
 //! per 48-tile batch, from the first record to the GPU being idle, and
 //! with timestamp queries the GPU span from the first pass to the last.
 //! `SPATIAL_BENCH_AB=1` interleaves rolled tap loops with the unrolled
@@ -15,7 +15,10 @@
 
 use std::time::Instant;
 
-use image_domain::{ClarityBase, PresenceControls, SharpeningControls, SpatialKernel, SpatialLook};
+use image_domain::{
+    ClarityBase, NoiseReductionControls, PresenceControls, SharpeningControls, SpatialKernel,
+    SpatialLook,
+};
 use viewport_renderer::{TiledCompositor, pack_rgba16f};
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -184,7 +187,14 @@ fn main() {
         masking: 30.0,
         ..SharpeningControls::DEFAULT
     });
-    let cases: [(&str, SpatialKernel); 12] = [
+    let noise = |luminance: f32, colour: f32| {
+        SpatialLook::BASE_V11.with_noise_reduction(NoiseReductionControls {
+            luminance,
+            colour,
+            ..NoiseReductionControls::DEFAULT
+        })
+    };
+    let cases: [(&str, SpatialKernel); 15] = [
         ("default", SpatialLook::BASE_V6.kernel(Some(100), 1.0)),
         ("sharpen masked", masked.kernel(Some(100), 1.0)),
         (
@@ -246,6 +256,20 @@ fn main() {
             SpatialLook::BASE_V11
                 .with_presence(presence(30.0, 40.0))
                 .kernel(Some(1600), 1.0),
+        ),
+        // Process 17 (#321): Detail ▸ Noise Reduction's Luminance pre-pass
+        // and a wider Colour, against process 11's default at the same ISO.
+        (
+            "v17 luminance 50 1600",
+            noise(50.0, 25.0).kernel(Some(1600), 1.0),
+        ),
+        (
+            "v17 colour 100 1600",
+            noise(0.0, 100.0).kernel(Some(1600), 1.0),
+        ),
+        (
+            "v17 lum 50 col 100 1600",
+            noise(50.0, 100.0).kernel(Some(1600), 1.0),
         ),
     ];
     for (name, kernel) in cases {

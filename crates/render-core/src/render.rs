@@ -16,8 +16,8 @@ use develop_pyramid::{
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
     ClarityBase, ClarityLevel, ClaritySampling, DefringeRow, Dimensions, DomainError,
-    EditParameters, Geometry, OUTSIDE, ProfileStage, SourceMap, SpatialKernel, SpatialLook,
-    SpatialRow, Vignettes, WorkingLinearRgb,
+    EditParameters, Geometry, NoiseRow, OUTSIDE, ProfileStage, SourceMap, SpatialKernel,
+    SpatialLook, SpatialRow, Vignettes, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
@@ -630,6 +630,13 @@ struct DefringeStore {
     done: Vec<bool>,
 }
 
+/// Plane rows of the noise reduction pre-pass in flight (#321), as
+/// [`SpatialStore`]'s for the stage it feeds.
+struct NoiseStore {
+    rows: Vec<Option<Arc<NoiseRow>>>,
+    done: Vec<bool>,
+}
+
 /// Output rows in flight: rows still waiting for a strip, and the scene-linear
 /// sums received so far.
 struct RowStore {
@@ -879,6 +886,62 @@ fn develop_to_rgb8(
             Ok(())
         };
 
+    // Detail ▸ Noise Reduction ▸ Luminance (#321), the stage's first
+    // pre-pass: keep the row's signal, then feed Defringe (or the spatial
+    // stage) every plane row whose window is now complete. Every plane row
+    // is denoised, margin rows included, since the later passes read them.
+    let noise = spatial
+        .map(|kernel| kernel.noise)
+        .filter(|kernel| kernel.is_active());
+    let noise_reach = noise.map_or(0, |kernel| kernel.reach()) as usize;
+    let noise_window_of =
+        |y: usize| y.saturating_sub(noise_reach)..(y + noise_reach + 1).min(plane_rows);
+    let noise_store = Mutex::new(NoiseStore {
+        rows: vec![None; if noise.is_some() { plane_rows } else { 0 }],
+        done: vec![false; if noise.is_some() { plane_rows } else { 0 }],
+    });
+    let after_noise =
+        |kernel: &SpatialKernel, row: usize, pixels: Vec<[f32; 3]>| -> Result<(), RenderError> {
+            if defringe.is_some() {
+                defringe_row(kernel, row, pixels)
+            } else {
+                spatial_row(kernel, row, pixels)
+            }
+        };
+    let noise_row =
+        |kernel: &SpatialKernel, row: usize, pixels: Vec<[f32; 3]>| -> Result<(), RenderError> {
+            let first_pass = Arc::new(kernel.noise.row(pixels));
+            let mut ready = Vec::new();
+            {
+                let mut store = noise_store
+                    .lock()
+                    .map_err(|_| RenderError::WorkerPanicked)?;
+                store.rows[row] = Some(first_pass);
+                for y in noise_window_of(row) {
+                    if store.done[y] || noise_window_of(y).any(|q| store.rows[q].is_none()) {
+                        continue;
+                    }
+                    store.done[y] = true;
+                    let window: Vec<Arc<NoiseRow>> = noise_window_of(y)
+                        .filter_map(|q| store.rows[q].clone())
+                        .collect();
+                    ready.push((y, y - noise_window_of(y).start, window));
+                }
+                for q in
+                    row.saturating_sub(2 * noise_reach)..(row + 2 * noise_reach + 1).min(plane_rows)
+                {
+                    if store.rows[q].is_some() && noise_window_of(q).all(|y| store.done[y]) {
+                        store.rows[q] = None;
+                    }
+                }
+            }
+            for (y, centre, window) in ready {
+                let window: Vec<&NoiseRow> = window.iter().map(Arc::as_ref).collect();
+                after_noise(kernel, y, kernel.noise.finish_row(&window, centre))?;
+            }
+            Ok(())
+        };
+
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let y_sum = y_sums[row];
@@ -895,6 +958,7 @@ fn develop_to_rgb8(
             })
             .collect();
         match spatial {
+            Some(kernel) if noise.is_some() => noise_row(kernel, row, pixels)?,
             Some(kernel) if defringe.is_some() => defringe_row(kernel, row, pixels)?,
             Some(kernel) => spatial_row(kernel, row, pixels)?,
             None if shows(row) => write_row(row, &pixels)?,

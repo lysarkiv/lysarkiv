@@ -57,7 +57,11 @@ Common options:
                        and clarity (-100..100) the presence (process 6
                        and later), texture_threshold and clarity_size
                        (0..100) their noise threshold and scale
-                       (process 9 and later);
+                       (process 9 and later); noise_luminance,
+                       noise_luminance_detail, noise_luminance_contrast,
+                       noise_color, noise_color_detail and
+                       noise_color_smoothness (0..100) reduce noise
+                       (process 17 and later);
                        lens.vignetting (-200..200, +100 lifts the
                        corners 2 EV, +200 4 EV), vignetting_midpoint,
                        hardness, roundness (0..100) and vignetting_x/_y

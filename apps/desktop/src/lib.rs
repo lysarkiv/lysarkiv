@@ -951,6 +951,7 @@ impl Editor {
         tone_curve::sync(app, &edits);
         develop::corrections::sync_lens(app, &edits, self.develop.lens_profiles());
         develop::corrections::sync_dynamic_range(app, &edits, self.develop.dynamic_range());
+        develop::corrections::sync_noise_reduction(app, &edits);
         edits::sync_process_and_history(app, &edits);
         drop(edits);
         presets::sync_state(app, self);

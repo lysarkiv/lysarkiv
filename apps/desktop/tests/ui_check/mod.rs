@@ -85,6 +85,7 @@ mod lightroom_progress_checks;
 mod loupe_checks;
 mod mask_checks;
 mod metadata_checks;
+mod noise_reduction_checks;
 mod offline_checks;
 mod pane_limit_checks;
 mod preferences_checks;

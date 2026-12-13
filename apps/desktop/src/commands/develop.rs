@@ -2598,7 +2598,8 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
              instead of the photo (as Alt/Option-dragging a Sharpening slider \
              does), or its vignetting correction's falloff or post-crop \
              vignette's mask (as Alt/Option-dragging one of their sliders \
-             does), or the photo again.",
+             does), or what Noise Reduction ▸ Luminance smooths, or the photo \
+             again.",
         )
         .menu("View")
         .param(ParamSpec::required(
@@ -2607,8 +2608,9 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "off, mask (where Masking lets sharpening through), detail \
              (the sharpening added, around mid grey), falloff (Lens ▸ \
              Vignetting Correction's gain, white where it gains most; process \
-             10) or vignette (Effects ▸ Post-Crop Vignette's mask, white where \
-             it is full).",
+             10), vignette (Effects ▸ Post-Crop Vignette's mask, white where \
+             it is full) or noise (Detail ▸ Noise Reduction ▸ Luminance, white \
+             where it smooths; process 17).",
         )),
         when(app, editing),
         on_editor(editor, |editor, params| {

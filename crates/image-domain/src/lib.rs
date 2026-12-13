@@ -33,6 +33,7 @@ mod local;
 mod local_contrast;
 mod lut;
 mod mask;
+mod noise_reduction;
 mod process;
 mod profile;
 mod range;
@@ -107,6 +108,10 @@ pub use lut::{
 pub use mask::{
     LOCAL_WHITE, LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, MaskedExposure,
     RadialMask, RadialShape, SPARE_FROM_STOPS,
+};
+pub use noise_reduction::{
+    CHROMA_NOISE_RATIO, LuminanceNoiseReduction, MAX_NOISE_RADIUS, NOISE_FLOOR, NOISE_SIGMA,
+    NOISE_TAPS, NOISE_UNIFORM_LEN, NoiseReductionControls, NoiseReductionKernel, NoiseRow,
 };
 pub use process::ProcessVersion;
 pub use profile::{

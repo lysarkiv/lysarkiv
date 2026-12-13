@@ -54,6 +54,13 @@ impl ControlId {
     pub const CLARITY: Self = Self("detail.clarity");
     pub const TEXTURE_THRESHOLD: Self = Self("detail.texture_threshold");
     pub const CLARITY_SIZE: Self = Self("detail.clarity_size");
+    /// Detail ▸ Noise Reduction (#321), process 17 and later.
+    pub const NOISE_LUMINANCE: Self = Self("detail.noise_luminance");
+    pub const NOISE_LUMINANCE_DETAIL: Self = Self("detail.noise_luminance_detail");
+    pub const NOISE_LUMINANCE_CONTRAST: Self = Self("detail.noise_luminance_contrast");
+    pub const NOISE_COLOR: Self = Self("detail.noise_color");
+    pub const NOISE_COLOR_DETAIL: Self = Self("detail.noise_color_detail");
+    pub const NOISE_COLOR_SMOOTHNESS: Self = Self("detail.noise_color_smoothness");
     pub const PERSPECTIVE_VERTICAL: Self = Self("geometry.perspective_vertical");
     pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
     pub const DISTORTION: Self = Self("geometry.distortion");
@@ -645,6 +652,29 @@ macro_rules! presence_detail_control {
     };
 }
 
+/// A Noise Reduction control (#321), stored in [`Adjustments::detail`] and
+/// evaluated by the spatial stage of process 17 and later as
+/// `image_domain::NoiseReductionControls`: `0..=100` in whole steps.
+macro_rules! noise_control {
+    ($id:expr, $label:literal, $field:ident, $setting:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Detail,
+            group: "Noise Reduction",
+            minimum: 0.0,
+            maximum: image_domain::NoiseReductionControls::MAX,
+            default: image_domain::NoiseReductionControls::DEFAULT.$field,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.detail.$setting,
+            setter: |adjustments, value| adjustments.detail.$setting = value,
+        }
+    };
+}
+
 /// A Lens ▸ Vignetting Correction control (#189), stored in [`Adjustments::lens`] and
 /// evaluated by process 10's final pass as `image_domain::LensVignetting`.
 macro_rules! lens_vignetting_control {
@@ -938,6 +968,37 @@ pub static CONTROLS: &[ControlSpec] = &[
     ),
     presence_control!(ControlId::CLARITY, "Clarity", clarity),
     presence_detail_control!(ControlId::CLARITY_SIZE, "Clarity Size", clarity_size),
+    noise_control!(
+        ControlId::NOISE_LUMINANCE,
+        "Luminance",
+        luminance,
+        noise_luminance
+    ),
+    noise_control!(
+        ControlId::NOISE_LUMINANCE_DETAIL,
+        "Luminance Detail",
+        luminance_detail,
+        noise_luminance_detail
+    ),
+    noise_control!(
+        ControlId::NOISE_LUMINANCE_CONTRAST,
+        "Luminance Contrast",
+        luminance_contrast,
+        noise_luminance_contrast
+    ),
+    noise_control!(ControlId::NOISE_COLOR, "Colour", colour, noise_color),
+    noise_control!(
+        ControlId::NOISE_COLOR_DETAIL,
+        "Colour Detail",
+        colour_detail,
+        noise_color_detail
+    ),
+    noise_control!(
+        ControlId::NOISE_COLOR_SMOOTHNESS,
+        "Colour Smoothness",
+        colour_smoothness,
+        noise_color_smoothness
+    ),
     warp_control!(
         ControlId::PERSPECTIVE_VERTICAL,
         "Vertical",
@@ -1157,9 +1218,12 @@ impl ControlSpec {
     /// Texture and Clarity need a spatial stage (processes 6 and later),
     /// and so does Lens ▸ Defringe, its pre-pass (#173); Texture ▸
     /// Threshold and Clarity ▸ Size process 9's (#172), Lens ▸ Vignetting
-    /// process 10's (#189), every other control (the post-crop vignette
-    /// too) applies to every process.
+    /// process 10's (#189), Noise Reduction process 17's (#321), every
+    /// other control (the post-crop vignette too) applies to every process.
     pub fn applies_to(&self, process: image_domain::ProcessVersion) -> bool {
+        if self.is_noise_reduction() {
+            return process.has_noise_reduction_controls();
+        }
         if self.id == ControlId::TEXTURE_THRESHOLD || self.id == ControlId::CLARITY_SIZE {
             return process.has_presence_controls();
         }
@@ -1189,6 +1253,11 @@ impl ControlSpec {
     /// Whether this is one of Effects ▸ Grain's controls (#265).
     pub fn is_grain(&self) -> bool {
         self.id.as_str().starts_with("effects.grain")
+    }
+
+    /// Whether this is one of Detail ▸ Noise Reduction's controls (#321).
+    pub fn is_noise_reduction(&self) -> bool {
+        self.id.as_str().starts_with("detail.noise_")
     }
 
     /// Whether this is one of Lens ▸ Defringe's controls (#173).
@@ -1722,6 +1791,8 @@ mod tests {
                     process.has_lens_vignetting()
                 } else if spec.is_defringe() {
                     sharpened
+                } else if spec.is_noise_reduction() {
+                    process.has_noise_reduction_controls()
                 } else {
                     spec.section != Section::Detail || sharpened
                 };
@@ -1751,6 +1822,8 @@ mod tests {
                 ProcessVersion::V9
             } else if spec.is_lens_vignetting() {
                 ProcessVersion::V10
+            } else if spec.is_noise_reduction() {
+                ProcessVersion::V17
             } else if spec.section == Section::Detail || spec.is_defringe() {
                 ProcessVersion::V6
             } else {
@@ -2017,6 +2090,12 @@ mod tests {
                 ("detail.texture_threshold", "Presence"),
                 ("detail.clarity", "Presence"),
                 ("detail.clarity_size", "Presence"),
+                ("detail.noise_luminance", "Noise Reduction"),
+                ("detail.noise_luminance_detail", "Noise Reduction"),
+                ("detail.noise_luminance_contrast", "Noise Reduction"),
+                ("detail.noise_color", "Noise Reduction"),
+                ("detail.noise_color_detail", "Noise Reduction"),
+                ("detail.noise_color_smoothness", "Noise Reduction"),
             ]
         );
         for (id, label) in [("detail.texture", "Texture"), ("detail.clarity", "Clarity")] {

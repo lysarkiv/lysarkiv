@@ -17,7 +17,9 @@ app's own tools, not a copy of Lightroom's rendering: adjust from there.
   local adjustments, and **spots** (healing and clone).
 - What does not: **AI masks** (Subject, Sky, People, Objects…) and **AI
   Denoise** are never brought, as this app does not use AI tools; brush
-  masks, noise reduction and Upright are not carried yet. Each is listed
+  masks and Upright are not carried yet. Noise reduction comes onto
+  [this app's own sliders](the-develop-panel.md#noise-reduction),
+  approximated, and renders from process 17. Each is listed
   in the report and on the photo. Virtual copies stay skipped.
 - The menu beside the option chooses what happens to a photo you have
   already developed in this app:

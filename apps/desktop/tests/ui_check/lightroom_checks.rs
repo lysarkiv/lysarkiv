@@ -543,12 +543,13 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
         lightroom_info(&library, "Develop").as_deref(),
         Some(
             "From Lightroom: Crop, lens corrections off, white balance, 1 mask, 2 spots and \
-             2 other settings"
+             3 other settings"
         )
     );
+    // Its noise reduction is carried (#321): nothing is left behind.
     assert_eq!(
         lightroom_info(&library, "Not carried").as_deref(),
-        Some("Noise reduction (not in PWL yet)")
+        Some("Nothing")
     );
     wait_until(&mut ui, &library, "the ΔE measurement", |library| {
         library.lightroom_delta_e_progress().is_none()

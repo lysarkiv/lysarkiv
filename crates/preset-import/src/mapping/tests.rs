@@ -249,15 +249,15 @@ fn vignette_styles_and_out_of_range_values_are_approximated() {
 #[test]
 fn missing_tools_are_reported_unless_neutral() {
     let neutral = preset(
-        "Dehaze = 0, LuminanceSmoothing = 0, CropTop = 0, \
+        "Dehaze = 0, CropTop = 0, \
          LensProfileEnable = 0, LensProfileName = \"Some Lens\"",
     );
     assert!(neutral.missing_tools().is_empty());
-    assert_eq!(neutral.counts().neutral, 5);
+    assert_eq!(neutral.counts().neutral, 4);
     assert!(neutral.is_empty());
 
     let used = preset(
-        "GrainAmount = 20, GrainSize = 25, Dehaze = 10, ColorNoiseReduction = 25, \
+        "GrainAmount = 20, GrainSize = 25, Dehaze = 10, \
          Look = { Name = \"Synthetic Look\", Amount = 1 }, AutoExposure = true, \
          ChromaticAberrationR = 5, CropAngle = 2, MysteryField = 3",
     );
@@ -266,7 +266,6 @@ fn missing_tools_are_reported_unless_neutral() {
         vec![
             Tool::CreativeProfiles,
             Tool::Dehaze,
-            Tool::NoiseReduction,
             Tool::AutoTone,
             Tool::ManualChromaticAberration,
         ]
@@ -315,6 +314,60 @@ fn grain_is_carried_into_effects() {
     let panel_off = preset("EnableEffects = false, GrainAmount = 35");
     assert!(matches!(
         outcome(&panel_off, "GrainAmount"),
+        Outcome::Skipped(Skip::PanelOff(_))
+    ));
+}
+
+/// Detail ▸ Noise Reduction (#321): Lightroom's six sliders onto PWL's
+/// on the same scale and defaults, Approximated (PWL's own filter, which
+/// renders from process 17), into Detail; the Detail panel switch still
+/// governs them.
+#[test]
+fn noise_reduction_is_carried_into_detail() {
+    let denoised = preset(
+        "LuminanceSmoothing = 40, LuminanceNoiseReductionDetail = 60, \
+         LuminanceNoiseReductionContrast = 10, ColorNoiseReduction = 30, \
+         ColorNoiseReductionDetail = 45, ColorNoiseReductionSmoothness = 70",
+    );
+    for (field, id, expected) in [
+        ("LuminanceSmoothing", "detail.noise_luminance", 40.0),
+        (
+            "LuminanceNoiseReductionDetail",
+            "detail.noise_luminance_detail",
+            60.0,
+        ),
+        (
+            "LuminanceNoiseReductionContrast",
+            "detail.noise_luminance_contrast",
+            10.0,
+        ),
+        ("ColorNoiseReduction", "detail.noise_color", 30.0),
+        (
+            "ColorNoiseReductionDetail",
+            "detail.noise_color_detail",
+            45.0,
+        ),
+        (
+            "ColorNoiseReductionSmoothness",
+            "detail.noise_color_smoothness",
+            70.0,
+        ),
+    ] {
+        assert_eq!(value(&denoised.preset, id), Some(expected), "{field}");
+        assert!(
+            matches!(
+                outcome(&denoised, field),
+                Outcome::Approximated { note, .. } if note.contains("process 17")
+            ),
+            "{field}"
+        );
+    }
+    assert!(denoised.missing_tools().is_empty());
+    assert_eq!(denoised.preset.controls().count(), 6);
+
+    let panel_off = preset("EnableDetail = false, LuminanceSmoothing = 40");
+    assert!(matches!(
+        outcome(&panel_off, "LuminanceSmoothing"),
         Outcome::Skipped(Skip::PanelOff(_))
     ));
 }

@@ -112,6 +112,8 @@ pub const COLOR_MIXER: &str = "color_mixer";
 pub const EFFECTS_DETAIL: &str = "effects_detail";
 /// Effects ▸ Grain (#265): the disclosure its group's sub-heading opens.
 pub const EFFECTS_GRAIN: &str = "effects_grain";
+/// Detail ▸ Noise Reduction's heading (#321), collapsed at first.
+pub const NOISE_REDUCTION_HEADING: &str = "noise_reduction";
 
 /// A heading's disclosure: compact rows a heading shows or hides, which
 /// cost the panel no row while closed.
@@ -144,7 +146,26 @@ pub struct PanelGroup {
     pub opens: Option<&'static str>,
 }
 
-pub const GROUPS: [PanelGroup; 8] = [
+pub const GROUPS: [PanelGroup; 10] = [
+    // Detail ▸ Noise Reduction (#321): its rows read Amount, Detail,
+    // Contrast and Amount, Detail, Smoothness beneath these, so they fit
+    // beside their sliders.
+    PanelGroup {
+        first: ControlId::NOISE_LUMINANCE,
+        title: "Luminance",
+        description: "Smooths grain in brightness, knowing how noisy the photo's ISO is: \
+                      Detail keeps more fine detail, Contrast puts back contrast on clear \
+                      edges. Process 17",
+        opens: None,
+    },
+    PanelGroup {
+        first: ControlId::NOISE_COLOR,
+        title: "Colour",
+        description: "Removes colour speckle; 25 is the automatic level every photo has. \
+                      Detail keeps colour edges sharper, Smoothness evens out larger colour \
+                      blotches. Process 17",
+        opens: None,
+    },
     PanelGroup {
         first: ControlId::LENS_VIGNETTING,
         title: "Vignetting Correction",
@@ -578,10 +599,19 @@ pub fn slider_track(id: &str) -> &'static str {
 }
 
 /// What `spec`'s slider previews while Option/Alt is held during a drag
-/// (#127, #189, #197).
+/// (#127, #189, #197, #321).
 pub fn preview_mode(spec: &ControlSpec) -> &'static str {
     match spec.section {
         Section::Detail if spec.id == ControlId::SHARPEN_MASKING => "mask",
+        // Luminance's sliders show what it smooths (#321); Colour has no
+        // grey view.
+        Section::Detail if spec.is_noise_reduction() => {
+            if spec.id.as_str().starts_with("detail.noise_luminance") {
+                "noise"
+            } else {
+                ""
+            }
+        }
         Section::Detail => "detail",
         Section::Lens if spec.is_lens_vignetting() => "falloff",
         Section::Effects if spec.id != ControlId::VIGNETTE_HIGHLIGHTS && !spec.is_grain() => {
@@ -885,6 +915,19 @@ impl EditController {
             parts.push(format!("Defringe {defringe}"));
         }
         parts.join(" · ")
+    }
+
+    /// What a collapsed Noise Reduction heading says (#321): the controls
+    /// away from their defaults, as "Luminance 40 · Colour 60"; "" at the
+    /// defaults.
+    pub fn noise_reduction_summary(&self) -> String {
+        let adjustments = &self.document.live().adjustments;
+        CONTROLS
+            .iter()
+            .filter(|spec| spec.is_noise_reduction() && !spec.is_default(adjustments))
+            .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments))))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     /// What a collapsed Effects heading says (#189, #265): what is changed
@@ -1679,6 +1722,7 @@ mod tests {
                 ("lut", "LUT"),
                 ("sharpening", "Sharpening"),
                 ("presence", "Presence"),
+                ("noise_reduction", "Noise Reduction"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
                 ("effects", "Effects"),
@@ -1789,9 +1833,11 @@ mod tests {
             .expect("preview");
         assert!(view(&controller.controls(), TEXTURE).disclosure_edited);
 
+        // Before process 17 the Noise Reduction heading (#321) needs a
+        // newer process, so it offers the update rather than a sub-control.
         for (process, offered) in [
-            (ProcessVersion::V8, Some(THRESHOLD)),
-            (ProcessVersion::V7, Some(THRESHOLD)),
+            (ProcessVersion::V8, None::<&str>),
+            (ProcessVersion::V7, None),
             (ProcessVersion::V2, None),
         ] {
             let document = EditDocument::new(
@@ -1981,12 +2027,8 @@ mod tests {
         {
             assert!(!view.enabled && !view.hidden, "{}", view.id);
             assert_eq!(view.needs_process, Some(10), "{}", view.id);
-            assert_eq!(
-                view.offers_update,
-                view.id == "lens.vignetting",
-                "{}",
-                view.id
-            );
+            // The Noise Reduction heading (process 17, #321) offers it.
+            assert!(!view.offers_update, "{}", view.id);
         }
         assert_eq!(
             view(&views, ControlId::LENS_VIGNETTING.as_str()).group_summary,

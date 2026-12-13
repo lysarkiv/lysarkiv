@@ -30,6 +30,7 @@ catalog, so it survives a relaunch.
 | **Black & White** | The **Black & White** button (or **Photo ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
 | **LUT** | Applies a `.cube` 3D LUT as a look (collapsed until opened). See [LUTs](luts.md#luts). |
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
+| **Noise Reduction** | **Luminance**: **Amount**, **Detail**, **Contrast**; and **Colour**: **Amount**, **Detail**, **Smoothness**, each under its own small heading (process 17; collapsed at first, the heading names what is changed, such as "Luminance 40 · Colour 60"). See **Noise reduction** below. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](crop-and-straighten.md#crop--straighten). |
 | **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). For the Nikon Z 50 it applies the distortion correction the camera records in the NEF (process 7 and later); other Nikon bodies have none yet. It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
@@ -83,15 +84,41 @@ With every slider at 0 the photo is exactly as before. `pwl render
 the command line.
 
 **Previews while dragging.** Dragging any slider renders the photo live.
-Hold **Option** while dragging a Sharpening, Presence, Vignetting
-Correction or Post-Crop Vignette slider to see it in greys instead:
-Sharpening's **Masking** shows the edge mask (white is sharpened), the
-other Sharpening and Presence sliders the detail they add around mid grey,
-Vignetting Correction its falloff and the Post-Crop Vignette its mask.
+Hold **Option** while dragging a Sharpening, Presence, Luminance noise
+reduction, Vignetting Correction or Post-Crop Vignette slider to see it in
+greys instead: Sharpening's **Masking** shows the edge mask (white is
+sharpened), the other Sharpening and Presence sliders the detail they add
+around mid grey, the Luminance sliders what is smoothed (white is smoothed
+most), Vignetting Correction its falloff and the Post-Crop Vignette its
+mask.
 The preview shows only while Option is held, so pressing or letting go of
 it mid-drag switches between the preview and the photo. Hovering such a
 slider for a moment says so. **View ▸ Show Sharpening Mask** keeps the
 mask on. Previews are never exported.
+
+<a name="noise-reduction"></a>
+
+**Noise reduction.** **Noise Reduction**, below Presence, smooths the
+grain and colour speckle of high-ISO photos. It uses classical filters,
+no AI, and knows how noisy each ISO is, so the same setting suits a
+photo at ISO 400 and one at 12800.
+
+- **Luminance** smooths grain in brightness (0 is off). **Luminance
+  Detail** keeps more fine detail when raised and smooths more when
+  lowered. **Luminance Contrast** puts back contrast on clear edges.
+- **Colour** removes colour speckle. Its default, 25, is the automatic
+  colour noise reduction every photo has always had; 0 turns it off and
+  higher values average colour more widely. **Colour Detail** keeps
+  colour edges sharper when raised. **Colour Smoothness** evens out
+  larger, slow colour blotches.
+
+The controls need process 17. On a photo with an older process they are
+greyed out, and the photo keeps its look until you choose **Photo ▸
+Update to Current Process**. At their defaults process 17 looks exactly
+like process 16. Lightroom's noise reduction settings and presets import
+onto these sliders, marked as approximated, since the math is our own.
+`pwl render --set detail.noise_luminance=40` sets them from the command
+line.
 
 <a name="vignettes"></a>
 

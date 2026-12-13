@@ -75,6 +75,55 @@ pub(super) fn in_grid_view(app: &AppWindow) -> bool {
     in_grid(app) && !surveying(app)
 }
 
+/// Open in Develop's conditions, each on its own, so a refusal can say
+/// which one failed: the grid shows (not Develop, the Loupe's stage, or
+/// Survey), the Library isn't borrowed, and the selection is a shown photo.
+pub struct OpenConditions {
+    pub grid: bool,
+    pub surveying: bool,
+    pub library_borrowed: bool,
+    pub selected: Option<usize>,
+    pub shown: Option<usize>,
+    pub selected_shown: bool,
+}
+
+impl OpenConditions {
+    pub fn of(app: &AppWindow, library: &RefCell<LibraryController>) -> Self {
+        let borrowed = library.try_borrow();
+        let (selected, shown, selected_shown) = match &borrowed {
+            Ok(library) => (
+                library.selected_index(),
+                Some(library.shown_count()),
+                library.selected_photo().is_some(),
+            ),
+            Err(_) => (None, None, false),
+        };
+        Self {
+            grid: in_grid(app),
+            surveying: surveying(app),
+            library_borrowed: borrowed.is_err(),
+            selected,
+            shown,
+            selected_shown,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.grid && !self.surveying && !self.library_borrowed && self.selected_shown
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "grid": self.grid,
+            "surveying": self.surveying,
+            "library_borrowed": self.library_borrowed,
+            "selected": self.selected,
+            "shown": self.shown,
+            "selected_shown": self.selected_shown,
+        })
+    }
+}
+
 pub(super) fn surveying(app: &AppWindow) -> bool {
     crate::survey::active(app)
 }
@@ -497,12 +546,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         ),
         {
             let library = Rc::clone(&context.library);
-            context.when(move |app| {
-                in_grid_view(app)
-                    && library
-                        .try_borrow()
-                        .is_ok_and(|library| library.selected_photo().is_some())
-            })
+            context.when(move |app| OpenConditions::of(app, &library).enabled())
         },
         context.run(|app, library, editor, _| {
             browse::show_selected(app, library, editor);

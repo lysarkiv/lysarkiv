@@ -60,13 +60,18 @@ Lightroom-field → PWL table. Highlights of the mapping:
   upgrades split toning in use, as 510 of the 856 graded photos in
   Thomas's catalog show, and keeps 50 for split toning left at 0 (all 627
   such photos).
+- Noise reduction (#321): `LuminanceSmoothing`,
+  `LuminanceNoiseReductionDetail`, `…Contrast`, `ColorNoiseReduction`,
+  `…Detail` and `…Smoothness` onto Detail ▸ Noise Reduction's six
+  sliders, same scale and defaults, **Approximated**: the values carry as
+  they are, but PWL's filters are its own and render from process 17.
 - Process 2010 fields without a 2012 one, local corrections, Defringe's
   hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
   with why.
 
 **Missing tools** are reported, not built: creative profiles (`Look`;
 `CameraProfile` maps to the Profile section since #254, see [Camera
-profiles](camera-profiles.md#camera-profiles-254)), dehaze, noise reduction, auto
+profiles](camera-profiles.md#camera-profiles-254)), dehaze, auto
 tone and manual chromatic aberration. The review and the CLI's report
 count the presets that use each, which is how the next tools for #175
 are chosen.
