@@ -55,7 +55,24 @@ a cached one takes about 25 s.
 
 `photo-workflow-desktop --commands` prints every command (id, label, menu,
 keys and parameters) as JSON; see [Desktop
-commands](technical-direction.md#desktop-commands-32).
+commands](tech/desktop-commands.md#desktop-commands-32).
+
+The [User Guide](user-guide.md) and [Technical direction](technical-direction.md)
+are indexes into `docs/guide/` and `docs/tech/`. Put new prose in its topic
+and link the topic from the index. Run `cargo xtask docs-tables` after
+changing a menu or control method; `cargo xtask docs-tables --check` checks
+both tables without writing. `cargo xtask help-html` renders all indexed
+guide topics as one offline page with a separate shortcuts page.
+
+## Library schema versions
+
+When starting a lane that needs a library schema migration, the
+orchestrator assigns it the next unused version. Use that number in the
+migration list and `LIBRARY_COMPONENT_VERSION` in
+[`crates/catalog-sqlite/src/schema.rs`](../crates/catalog-sqlite/src/schema.rs).
+If more than one migration is in flight, land them in version order and
+recheck the assignment after rebasing. Do not have two lanes independently
+pick the next number from `main`.
 
 ## macOS app for local testing
 
@@ -158,7 +175,7 @@ them by id, reports render status and timings, and saves settled
 screenshots rendered in-process to `DIR`, even when the window is hidden.
 It is off unless asked for, and the app bundle never opens it.
 `cargo xtask control-demo` drives the app through it step by step. See
-[Control channel](technical-direction.md#control-channel-30). The demo
+[Control channel](tech/control-channel.md#control-channel-30). The demo
 builds the app and `pwl` with the `demo` profile (#312) into
 `target/demo`: optimised like `release`, so full-size renders take
 seconds, but with debug assertions, overflow checks and line-level
@@ -257,7 +274,7 @@ wall time (medians of repeats) and appends the results to the gitignored
 `bench/history.jsonl`. It compares them with the committed
 `bench/baseline.jsonl` and flags stages whose CPU time is more than 20 %
 slower; `--strict` makes those fail. See
-[Stage benchmarks](technical-direction.md#stage-benchmarks-29).
+[Stage benchmarks](tech/stage-benchmarks.md#stage-benchmarks-29).
 
 On 1,002 RAW files the Library draws its first thumbnail in about 0.1 s
 (see [The Library view](library-and-catalog.md#the-library-view)).
