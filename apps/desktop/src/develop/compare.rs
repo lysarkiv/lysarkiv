@@ -295,12 +295,10 @@ impl DevelopController {
         };
         match ready {
             Ok(_) => {
-                let label = format!(
-                    "{} {} | stored settings",
-                    opened.metadata.make, opened.metadata.model
-                );
+                // No camera or settings on the chip (#344): the camera is
+                // the info overlay's {camera}.
                 app.global::<CompareState>()
-                    .set_candidate_status(label.into());
+                    .set_candidate_status(super::DEVELOPING.into());
                 self.sync_panes(0);
             }
             Err(error) => self.candidate_failed(&error),
@@ -412,6 +410,8 @@ impl DevelopController {
                     state.set_candidate_standin(slint::Image::default());
                 }
                 state.set_candidate_loading(false);
+                // Shown and available: no chip (#344).
+                state.set_candidate_status("".into());
                 app.window().request_redraw();
             }
             Err(error) => {

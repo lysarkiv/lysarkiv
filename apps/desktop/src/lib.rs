@@ -820,9 +820,9 @@ impl Editor {
         match request {
             Ok(request) => {
                 if request.is_some() {
-                    app.set_status_label(
-                        develop::status_with_summary("Rendering", &summary).into(),
-                    );
+                    // No edit summary on the chip (#344): "Developing" until
+                    // the first frame, then none.
+                    app.set_status_label(self.develop.rendering_status().into());
                     app.set_availability_status(AvailabilityStatus::Available);
                 }
                 self.develop.set_edits(parameters, summary);

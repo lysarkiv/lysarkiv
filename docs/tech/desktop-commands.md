@@ -121,9 +121,23 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   `Metrics.info-overlay-duration`, or `always`) are app preferences
   (`info_overlay.template {info, line, template}`,
   `info_overlay.briefly {enabled?}`), edited in Settings ▸ Info Overlay with
-  a live preview (`PreferencesState.preview`). Only changed template lines
-  are written, so better defaults reach everyone else. `ui.inspect`'s
-  `info_overlay` reports the mode, lines, both sets and the values.
+  a live preview (`PreferencesState.preview`, and `preview-lines` to draw
+  them at the overlay's size). Only changed template lines
+  are written, so better defaults reach everyone else. `overlay.size`
+  (#344, `info_overlay.size {size}`: `small`, `medium` by default, or
+  `large`) sets `InfoOverlayState.size`; `OverlayStyle` in
+  `ui/info-overlay.slint` gives each size's type (`font-sm`, `font-body`,
+  `font-title` with a larger first line), padding in proportion and widest
+  (`LibraryMetrics.info-overlay-*max-width`), and the viewport caps the
+  width at the room beside the zoom bar. `ui.inspect`'s
+  `info_overlay` reports the mode, lines, both sets, the size and the
+  values.
+- **The status chip (#314, #344).** The chip over the photo
+  (`status-label`, `CompareState.candidate-status`) says only "Decoding
+  RAW", "Developing" (`develop::DEVELOPING`), "Read-only" or why the photo
+  is unavailable, and is empty, so hidden, once a frame is shown. The edit
+  summary is `ui.inspect`'s `edit_summary`, the trace's first-frame line
+  and the diagnostics overlay's `edits` line.
 - **Editing metadata (#191, phase 2).** The Info panel's Edit Metadata
   disclosure (`info.edit {on?}`, Photo ▸ Edit Metadata) shows ten
   single-line fields bound to `InfoState.fields` (`InfoField {id, label,

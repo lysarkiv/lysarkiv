@@ -54,7 +54,12 @@ fn overlay_keys() -> impl Iterator<Item = (String, usize, usize)> {
 fn known_key(key: &str) -> bool {
     matches!(
         key,
-        "appearance" | "appearance.accent" | "appearance.text" | "launch" | "overlay.show"
+        "appearance"
+            | "appearance.accent"
+            | "appearance.text"
+            | "launch"
+            | "overlay.show"
+            | "overlay.size"
     ) || overlay_keys().any(|(name, _, _)| name == key)
 }
 
@@ -76,6 +81,8 @@ struct Preferences {
     /// Whether the overlay shows briefly when the photo changes, or
     /// always.
     overlay_briefly: bool,
+    /// The overlay's size (#344).
+    overlay_size: info_overlay::Size,
     version: u32,
     preserved: Vec<String>,
 }
@@ -89,6 +96,7 @@ impl Default for Preferences {
             launch_import: false,
             overlay: info_overlay::default_templates(),
             overlay_briefly: true,
+            overlay_size: info_overlay::Size::default(),
             version: 1,
             preserved: Vec::new(),
         }
@@ -158,6 +166,13 @@ impl Preferences {
                     prefs.overlay_briefly = true;
                     prefs.preserved.push(line.to_owned());
                 }
+                ("overlay.size", name) => match info_overlay::Size::parse(name) {
+                    Some(size) => prefs.overlay_size = size,
+                    None => {
+                        prefs.overlay_size = info_overlay::Size::default();
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 (key, template) => match overlay_keys().find(|(name, _, _)| name == key) {
                     Some((_, set, line)) => prefs.overlay[set][line] = template.to_owned(),
                     None => prefs.preserved.push(line.to_owned()),
@@ -223,6 +238,7 @@ impl Preferences {
                     "always"
                 },
             ),
+            ("overlay.size", self.overlay_size.name()),
         ]
         .into_iter()
         .chain(templates.iter().map(|(key, value)| (key.as_str(), *value)))
@@ -272,6 +288,7 @@ impl Preferences {
         app.global::<PreferencesState>()
             .set_launch_import(self.launch_import);
         info_overlay::set_templates(app, &self.overlay, self.overlay_briefly);
+        info_overlay::set_size(app, self.overlay_size);
         with_window(|window| self.apply_window(window));
     }
 
@@ -291,6 +308,7 @@ impl Preferences {
         state.set_accent_problem(Default::default());
         state.set_launch_import(self.launch_import);
         state.set_overlay_briefly(self.overlay_briefly);
+        state.set_overlay_size(self.overlay_size.to_slint());
         let lines = |set: usize| -> slint::ModelRc<slint::SharedString> {
             let lines: Vec<slint::SharedString> =
                 self.overlay[set].iter().map(|line| line.into()).collect();
@@ -382,6 +400,16 @@ impl Controller {
                 .global::<PreferencesState>()
                 .on_preview(|first, second, third, _| {
                     info_overlay::preview(&[first.into(), second.into(), third.into()]).into()
+                });
+            window
+                .global::<PreferencesState>()
+                .on_preview_lines(|first, second, third, _| {
+                    let lines: Vec<slint::SharedString> =
+                        info_overlay::preview_lines(&[first.into(), second.into(), third.into()])
+                            .into_iter()
+                            .map(Into::into)
+                            .collect();
+                    slint::ModelRc::new(slint::VecModel::from(lines))
                 });
             let weak = window.as_weak();
             window.on_dismiss(move || {
@@ -620,6 +648,33 @@ pub fn install(
             Ok(())
         },
     );
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "info_overlay.size",
+            "Info Overlay Size",
+            "Draw the info overlay small, medium (the default) or large (#344), remembered \
+             app-wide.",
+        )
+        .param(ParamSpec::required(
+            "size",
+            ParamKind::choice(&["small", "medium", "large"]),
+            "small, medium or large.",
+        )),
+        || true,
+        move |_, params| {
+            let size = params
+                .text("size")
+                .and_then(info_overlay::Size::parse)
+                .ok_or("size is small, medium or large")?;
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, "overlay.size", |prefs| {
+                    prefs.overlay_size = size;
+                })?;
+            }
+            Ok(())
+        },
+    );
     let weak = app.as_weak();
     registry.register(
         CommandSpec::new(
@@ -669,6 +724,11 @@ pub fn inspect() -> serde_json::Value {
                 "info2": slint::Model::iter(&window.global::<PreferencesState>().get_info2())
                     .map(|line| line.to_string())
                     .collect::<Vec<_>>(),
+                "size": match window.global::<PreferencesState>().get_overlay_size() {
+                    crate::OverlaySize::Small => "small",
+                    crate::OverlaySize::Medium => "medium",
+                    crate::OverlaySize::Large => "large",
+                },
             },
         })
     })
@@ -772,6 +832,37 @@ mod tests {
 
         // Typed values are kept on one line, trimmed as the file reads.
         assert_eq!(template_line("  {iso}\n{shutter} \r"), "{iso} {shutter}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overlay_size_round_trips_and_an_unknown_one_is_preserved_as_medium() {
+        let dir = workspace("overlay-size");
+        let path = dir.join("preferences");
+        assert_eq!(
+            Preferences::default().overlay_size,
+            info_overlay::Size::Medium
+        );
+        for size in info_overlay::Size::ALL {
+            let prefs = Preferences {
+                overlay_size: size,
+                ..Preferences::default()
+            };
+            prefs.write(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!("overlay.size={}\n", size.name())),
+                "{text}"
+            );
+            assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+        }
+        let prefs = Preferences::parse("preferences=1\noverlay.size=huge\n").unwrap();
+        assert_eq!(prefs.overlay_size, info_overlay::Size::Medium);
+        assert_eq!(prefs.preserved, ["overlay.size=huge"]);
+        prefs.write(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("overlay.size=huge\n"), "{saved}");
+        assert!(!saved.contains("overlay.size=medium"), "{saved}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

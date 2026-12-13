@@ -389,8 +389,7 @@ export component DevelopViewport inherits Rectangle {
     if root.info-overlay && !root.cropping && !root.spotting && !root.masking: InfoOverlay {
         x: Metrics.space-md;
         y: status-line.visible ? status-line.y + status-line.height + Metrics.space-xs : Metrics.space-md;
-        widest: max(0px, min(LibraryMetrics.info-overlay-max-width,
-            parent.width - 3 * Metrics.space-md - zoom-bar.width));
+        widest: max(0px, parent.width - 3 * Metrics.space-md - zoom-bar.width);
     }
 
     zoom-bar := Rectangle {

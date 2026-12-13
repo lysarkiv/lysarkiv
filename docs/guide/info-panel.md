@@ -19,12 +19,20 @@ Fujifilm camera's, whose embedded lens profile applies to every RAF (see
 
 In the Loupe and Develop, **I** (**View ▸ Info Overlay**) shows up to three
 lines of the photo's metadata over the top left of the photo, under the
-edit-summary chip, and cycles **Off**, **Info 1** and **Info 2**. By
+[status chip](develop.md#status-chip) while it shows, and cycles **Off**,
+**Info 1** and **Info 2**. By
 default it shows for a few seconds when you press **I** or move to another
 photo, then fades (a cut with Reduce Motion on); choose **Always show** in
 **Settings ▸ Info Overlay** to keep it up. It hides while the crop, spot or
 mask tool is open, and in Compare and Survey. The choice of set lasts for
 the session; the grid has no overlay, and its **I** stays the Info panel's.
+
+**Settings ▸ Info Overlay ▸ Size** draws it **Small** (the original small
+type), **Medium** (the default: body-size type, a little more padding) or
+**Large** (heading-size type, with the first line larger still). Each size
+is wider at most (about 480, 640 and 880 points), but never reaches the
+zoom bar: in a narrow window it shortens its lines instead. The previews in
+Settings show the chosen size.
 
 **Settings ▸ Info Overlay** chooses each set's lines, with a live preview
 of the current photo (a sample photo when there is none). Type text and

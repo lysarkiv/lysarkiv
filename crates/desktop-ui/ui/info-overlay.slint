@@ -2,9 +2,60 @@
 // the top left of the Loupe's and Develop's photo, under the status chip,
 // in the viewport-chip style. I cycles Off, Info 1 and Info 2; the lines
 // are chosen in Settings ▸ Info Overlay. Rust (src/info_overlay.rs)
-// renders the lines and fades it after a brief showing.
+// renders the lines and fades it after a brief showing. Its size is
+// Small, Medium (the default) or Large (#344).
 
 import { Appearance, LibraryMetrics, Metrics, Palette } from "theme.slint";
+
+// Settings ▸ Info Overlay's size (#344).
+export enum OverlaySize { small, medium, large }
+
+// The overlay's type, padding and widest at each size. Small is the
+// original look; padding grows in proportion to the type.
+export global OverlayStyle {
+    pure public function font(size: OverlaySize) -> length {
+        size == OverlaySize.small ? Metrics.font-sm
+            : size == OverlaySize.medium ? Metrics.font-body : Metrics.font-title
+    }
+    // The first line's: larger still at Large.
+    pure public function lead-font(size: OverlaySize) -> length {
+        size == OverlaySize.large ? round(self.font(size) * LibraryMetrics.info-overlay-large-lead / 1px) * 1px
+            : self.font(size)
+    }
+    pure public function padding-x(size: OverlaySize) -> length {
+        Metrics.space-sm * (self.font(size) / Metrics.font-sm)
+    }
+    pure public function padding-y(size: OverlaySize) -> length {
+        Metrics.space-xs * (self.font(size) / Metrics.font-sm)
+    }
+    pure public function max-width(size: OverlaySize) -> length {
+        size == OverlaySize.small ? LibraryMetrics.info-overlay-max-width
+            : size == OverlaySize.medium ? LibraryMetrics.info-overlay-medium-max-width
+            : LibraryMetrics.info-overlay-large-max-width
+    }
+}
+
+// The overlay's lines at `size`, padded. The Settings preview draws them
+// the same way (preferences.slint).
+component OverlayLines inherits VerticalLayout {
+    in property <[string]> lines;
+    in property <OverlaySize> size: OverlaySize.medium;
+    padding-left: OverlayStyle.padding-x(root.size);
+    padding-right: OverlayStyle.padding-x(root.size);
+    padding-top: OverlayStyle.padding-y(root.size);
+    padding-bottom: OverlayStyle.padding-y(root.size);
+    spacing: 0px;
+    for line[index] in root.lines: Text {
+        text: line;
+        color: index == 0 ? Palette.text : Palette.muted;
+        font-size: index == 0 ? OverlayStyle.lead-font(root.size) : OverlayStyle.font(root.size);
+        font-weight: index == 0 ? Metrics.weight-strong : 400;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: line;
+        accessible-id: "info_overlay.line." + (index + 1);
+    }
+}
 
 export global InfoOverlayState {
     // 0 off, 1 Info 1, 2 Info 2.
@@ -19,12 +70,15 @@ export global InfoOverlayState {
     in-out property <bool> off-checked: true;
     in-out property <bool> info1-checked: false;
     in-out property <bool> info2-checked: false;
+    // Settings ▸ Info Overlay's size (#344).
+    in property <OverlaySize> size: OverlaySize.medium;
 }
 
 export component InfoOverlay inherits Rectangle {
-    in property <length> widest: LibraryMetrics.info-overlay-max-width;
+    // The room beside the zoom bar; the size's own widest applies too.
+    in property <length> widest: OverlayStyle.max-width(InfoOverlayState.size);
     property <bool> on: InfoOverlayState.mode != 0 && InfoOverlayState.lines.length > 0;
-    width: min(column.preferred-width, root.widest);
+    width: min(column.preferred-width, root.widest, OverlayStyle.max-width(InfoOverlayState.size));
     height: column.preferred-height;
     border-radius: Metrics.radius-sm;
     background: Palette.viewport-chip;
@@ -37,21 +91,8 @@ export component InfoOverlay inherits Rectangle {
     // find it while it shows.
     visible: root.on && self.opacity > 0;
 
-    column := VerticalLayout {
-        padding-left: Metrics.space-sm;
-        padding-right: Metrics.space-sm;
-        padding-top: Metrics.space-xs;
-        padding-bottom: Metrics.space-xs;
-        spacing: 0px;
-        for line[index] in InfoOverlayState.lines: Text {
-            text: line;
-            color: index == 0 ? Palette.text : Palette.muted;
-            font-size: Metrics.font-sm;
-            font-weight: index == 0 ? Metrics.weight-strong : 400;
-            overflow: elide;
-            accessible-role: text;
-            accessible-label: line;
-            accessible-id: "info_overlay.line." + (index + 1);
-        }
+    column := OverlayLines {
+        lines: InfoOverlayState.lines;
+        size: InfoOverlayState.size;
     }
 }

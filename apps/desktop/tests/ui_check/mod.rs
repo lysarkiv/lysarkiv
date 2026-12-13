@@ -75,6 +75,7 @@ mod help_checks;
 mod icon_checks;
 mod import_checks;
 mod info_overlay_checks;
+mod info_overlay_size_checks;
 mod keyword_checks;
 mod layout_checks;
 mod lens_and_range_checks;

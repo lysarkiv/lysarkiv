@@ -507,10 +507,15 @@ export global LibraryMetrics {
     // How long Develop's culling toast stays up (#190).
     out property <duration> toast-duration: 1200ms;
     // The info overlay (#317): how long it shows when shown briefly, its
-    // fade (a cut with Reduce Motion), and its widest.
+    // fade (a cut with Reduce Motion), and its widest at each size (#344):
+    // Small, Medium and Large. Large's first line is this much larger
+    // than its others.
     out property <duration> info-overlay-duration: 3000ms;
     out property <duration> info-overlay-fade: 400ms;
     out property <length> info-overlay-max-width: 480px;
+    out property <length> info-overlay-medium-max-width: 640px;
+    out property <length> info-overlay-large-max-width: 880px;
+    out property <float> info-overlay-large-lead: 1.3;
 
     // Grid tiles (library.slint). The cell size itself is Rust's
     // (src/library/grid.rs).

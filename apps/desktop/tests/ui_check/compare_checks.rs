@@ -241,6 +241,7 @@ pub(super) fn linked_compare_panes_glide_together() {
         panic!("two panes");
     };
     pump_zoom(&ui, "settle", [Some(leader), Some(candidate)]);
+    candidate_chip_clears(&ui);
     let gliding = !crate::motion::zoom_ease(&ui.app).is_zero();
 
     let mut zoomed = leader;
@@ -271,6 +272,31 @@ pub(super) fn linked_compare_panes_glide_together() {
         "both panes pass through views in between: {seen:?}"
     );
     finish_compare(ui, library, &workspace);
+}
+
+/// #344: once both sides show, neither has a status chip; the candidate's
+/// only said "Decoding RAW" or "Developing" on the way, never its camera
+/// or "stored settings".
+fn candidate_chip_clears(ui: &Harness) {
+    let compare = ui.app.global::<CompareState>();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut seen = vec![compare.get_candidate_status().to_string()];
+    while compare.get_candidate_status() != "" {
+        assert!(Instant::now() < deadline, "candidate chip stays: {seen:?}");
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        let status = compare.get_candidate_status().to_string();
+        if seen.last() != Some(&status) {
+            seen.push(status);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        seen.iter()
+            .all(|status| ["Decoding RAW", develop::DEVELOPING, ""].contains(&status.as_str())),
+        "{seen:?}"
+    );
+    assert_eq!(ui.app.get_status_label(), "", "the open photo's side too");
 }
 
 fn finish_compare(ui: Harness, library: Rc<RefCell<LibraryController>>, workspace: &Path) {
