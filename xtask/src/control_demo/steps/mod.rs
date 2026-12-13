@@ -158,6 +158,7 @@ registry! {
         library: ("", Library, ["panels"]);
         info: ("info", Library, []);
         grid_return: ("grid return", Library, ["grid-return"]);
+        survey_return: ("survey return", Library, ["survey-return"]);
         lightroom: ("lightroom", Library, []);
         culling: ("", Culling, ["panels"]);
         filter: ("filter", Culling, []);

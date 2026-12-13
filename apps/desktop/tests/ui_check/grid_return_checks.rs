@@ -1,6 +1,6 @@
 use super::*;
 
-fn assert_current_visible(ui: &Harness, index: usize) {
+pub(super) fn assert_current_visible(ui: &Harness, index: usize) {
     let (_, grid_y, _, grid_height) = crate::control::widgets::find(&ui.app, "grid")
         .expect("grid")
         .rect();
@@ -15,7 +15,7 @@ fn assert_current_visible(ui: &Harness, index: usize) {
     );
 }
 
-fn settle_layout(ui: &mut Harness) {
+pub(super) fn settle_layout(ui: &mut Harness) {
     for _ in 0..3 {
         ui.wait(1);
         ui.render();
@@ -32,7 +32,7 @@ fn assert_current_info(ui: &Harness, index: usize) {
     );
 }
 
-fn open_grid(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryController>>) {
+pub(super) fn open_grid(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryController>>) {
     let workspace = std::env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let folder = workspace.join("photos");
@@ -67,7 +67,7 @@ fn open_grid(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryController>>) {
     (workspace, ui, library)
 }
 
-fn close(workspace: PathBuf, ui: Harness, library: Rc<RefCell<LibraryController>>) {
+pub(super) fn close(workspace: PathBuf, ui: Harness, library: Rc<RefCell<LibraryController>>) {
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);

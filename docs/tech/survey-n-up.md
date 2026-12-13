@@ -10,8 +10,9 @@ of Develop runs. It is Fit only: no zoom or pan.
 
 - **A Library view.** `LibraryState.active` stays true (so `layout::View`
   is Library and the header is the only panel; Shift+Tab hides it) and
-  `SurveyState.active` marks the view; the grid and filter bar hide and
-  `SurveyView` (`ui/survey.slint`) fills the Library stage, whatever
+  `SurveyState.active` marks the view; the grid's whole layout hides without
+  changing its geometry, so its rows do not reflow or clamp its scroll
+  offset. `SurveyView` (`ui/survey.slint`) overlays the Library stage, whatever
   rectangle the panels leave. The key scope is `survey`; `ui.inspect`
   reports `mode: "survey"` and a `survey` object (the photos, the active
   photo, each tile's rect in logical pixels, its preview size and source,
@@ -55,6 +56,9 @@ of Develop runs. It is Fit only: no zoom or pan.
   `view.grid`) returns to the grid with the original selection and the
   active photo current. The header shows the survey's title and Remove,
   Develop and Done buttons that run the same commands.
+  With the source, sort and filter unchanged, returning keeps the grid's
+  scroll position; the existing selection reveal moves it only if the
+  active photo is outside the viewport.
 - **Edge cases.** One selected photo surveys 1-up (the fitted photo, as a
   Loupe would show it); with none selected `library.survey` is disabled
   and N does nothing. Removing the last photo returns to the grid. A

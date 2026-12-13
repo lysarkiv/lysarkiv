@@ -648,8 +648,8 @@ export component LibraryView inherits Rectangle {
     in property <length> sidebar-width;
     in property <length> sidebar-max;
     // The grid's own (not the view showing), so the grid keeps its width
-    // and scroll position behind the Loupe and Develop.
-    property <bool> sidebar-shown: LibraryState.sidebar-shown && !SurveyState.active;
+    // and scroll position behind the Loupe, Develop and Survey.
+    property <bool> sidebar-shown: LibraryState.sidebar-shown;
     background: Palette.background;
 
     public function focus-grid() {
@@ -668,89 +668,92 @@ export component LibraryView inherits Rectangle {
             return Commands.key(SurveyState.active ? "survey" : "library", event.text, event.modifiers.shift) ? accept : reject;
         }
 
-        // The folder and its counts are in the header (header.slint).
-        VerticalLayout {
-            // Shift+Tab hides it with the header; Survey fills its place.
-            if LibraryState.has-source && LibraryState.header-shown && !SurveyState.active: FilterBar {
-                done => { keys.focus(); }
-            }
-
-            HorizontalLayout {
-                // The sources (#228): Tab shows and hides it, in the grid
-                // only; hidden, it takes no width.
-                if root.sidebar-shown: sidebar := LibrarySidebar {
-                    width: root.sidebar-width;
+        // Hiding the whole layout keeps its geometry intact behind Survey.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            visible: !SurveyState.active;
+            VerticalLayout {
+                if LibraryState.has-source && LibraryState.header-shown: FilterBar {
                     done => { keys.focus(); }
-                    hide => {
-                        Commands.run("library.sidebar", "{\"shown\":false}");
-                        keys.focus();
-                    }
                 }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    // A detected move waiting for an answer (#227 step 4).
-                    if RelinkState.banner && LibraryState.has-source && !SurveyState.active: MoveBanner { }
-                    Rectangle {
+
+                HorizontalLayout {
+                    // The sources (#228): Tab shows and hides it, in the grid
+                    // only; hidden, it takes no width.
+                    if root.sidebar-shown: sidebar := LibrarySidebar {
+                        width: root.sidebar-width;
+                        done => { keys.focus(); }
+                        hide => {
+                            Commands.run("library.sidebar", "{\"shown\":false}");
+                            keys.focus();
+                        }
+                    }
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        grid := ScrollView {
-                            width: parent.width;
-                            height: parent.height;
-                            accessible-role: list;
-                            accessible-label: "Photos";
-                            accessible-id: "grid";
-                            visible: LibraryState.has-source && !SurveyState.active;
-                            viewport-width: self.visible-width;
-                            viewport-height: max(self.visible-height, LibraryState.content-height);
-                            viewport-y <=> LibraryState.viewport-y;
-                            changed viewport-y => { root.report-viewport(); }
-                            changed visible-width => { root.report-viewport(); }
-                            changed visible-height => { root.report-viewport(); }
-                            init => { root.report-viewport(); }
+                        // A detected move waiting for an answer (#227 step 4).
+                        if RelinkState.banner && LibraryState.has-source: MoveBanner { }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            grid := ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                accessible-role: list;
+                                accessible-label: "Photos";
+                                accessible-id: "grid";
+                                visible: LibraryState.has-source;
+                                viewport-width: self.visible-width;
+                                viewport-height: max(self.visible-height, LibraryState.content-height);
+                                viewport-y <=> LibraryState.viewport-y;
+                                changed viewport-y => { root.report-viewport(); }
+                                changed visible-width => { root.report-viewport(); }
+                                changed visible-height => { root.report-viewport(); }
+                                init => { root.report-viewport(); }
 
-                            for tile in LibraryState.tiles: Tile {
-                                tile: tile;
-                                clicked(index, extend, toggle) => {
-                                    keys.focus();
-                                    LibraryState.tile-clicked(index, extend, toggle);
+                                for tile in LibraryState.tiles: Tile {
+                                    tile: tile;
+                                    clicked(index, extend, toggle) => {
+                                        keys.focus();
+                                        LibraryState.tile-clicked(index, extend, toggle);
+                                    }
+                                    activated(index) => { LibraryState.tile-activated(index); }
                                 }
-                                activated(index) => { LibraryState.tile-activated(index); }
                             }
-                        }
 
-                        if (!LibraryState.has-source || LibraryState.empty-label != "") && !SurveyState.active: EmptyState {
-                            width: parent.width;
-                            height: parent.height;
-                        }
-
-                        // Survey (#132) in the grid's place.
-                        survey := SurveyView {
-                            width: parent.width;
-                            height: parent.height;
-                            visible: SurveyState.active;
-                            activated(index) => {
-                                keys.focus();
-                                Commands.run("survey.activate", "{\"index\":" + index + "}");
-                            }
-                            removed(index) => {
-                                keys.focus();
-                                Commands.run("survey.remove", "{\"index\":" + index + "}");
+                            if !LibraryState.has-source || LibraryState.empty-label != "": EmptyState {
+                                width: parent.width;
+                                height: parent.height;
                             }
                         }
                     }
+                    // Reserve Info's width behind other views without keeping
+                    // its hidden rows alive as the current photo changes.
+                    if LibraryState.info-shown && LibraryState.has-source: Rectangle {
+                        width: Metrics.panel-width;
+                        if LibraryState.active: InfoPanel { height: parent.height; }
+                    }
                 }
-                // Reserve Info's width behind other views without keeping
-                // its hidden rows alive as the current photo changes.
-                if LibraryState.info-shown && LibraryState.has-source: Rectangle {
-                    width: Metrics.panel-width;
-                    if LibraryState.active: InfoPanel { height: parent.height; }
-                }
+            }
+        }
+
+        survey := SurveyView {
+            width: parent.width;
+            height: parent.height;
+            visible: SurveyState.active;
+            activated(index) => {
+                keys.focus();
+                Commands.run("survey.activate", "{\"index\":" + index + "}");
+            }
+            removed(index) => {
+                keys.focus();
+                Commands.run("survey.remove", "{\"index\":" + index + "}");
             }
         }
     }
 
     // Between the sidebar and the grid; the width is kept on release
     // (`view.pane_size`), as the Develop panel's is.
-    if root.sidebar-shown: Splitter {
+    if root.sidebar-shown && !SurveyState.active: Splitter {
         vertical: true;
         leading: true;
         x: root.sidebar-width - self.width / 2;

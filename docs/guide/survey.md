@@ -12,4 +12,6 @@ photos' edits.
   the grid.
 - **D** opens the active photo in Develop and **E** in the Loupe.
 - **G**, **Esc** or **N** returns to the grid with the active photo
-  current.
+  current. With the same source, sort and filter, the grid keeps its scroll
+  position. If you made another photo active in Survey, the grid scrolls
+  only as far as needed to show it.

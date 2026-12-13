@@ -1,0 +1,57 @@
+use super::grid_return_checks::{assert_current_visible, close, open_grid, settle_layout};
+use super::*;
+
+#[test]
+fn survey_return_keeps_grid_position_and_reveals_changed_current() {
+    let (workspace, mut ui, library) = open_grid("survey-return");
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    for (info, header) in [(false, true), (true, true), (true, false)] {
+        ui.editor
+            .commands
+            .execute("view.info", &serde_json::json!({ "shown": info }))
+            .expect("Info");
+        ui.editor
+            .commands
+            .execute("view.header", &serde_json::json!({ "shown": header }))
+            .expect("header");
+        for (indices, target) in [([90, 91], None), ([15, 90], Some(0)), ([90, 119], Some(1))] {
+            let photos: Vec<PhotoId> = indices
+                .iter()
+                .map(|&index| library.borrow().photos()[index].id.clone())
+                .collect();
+            library
+                .borrow_mut()
+                .select_ids(&photos, &photos[usize::from(target == Some(0))]);
+            settle_layout(&mut ui);
+            let scroll = state.get_viewport_y();
+            assert!(scroll < -500.0, "starts beyond the first rows");
+            let current = library.borrow().selected_id().cloned();
+            ui.key('n');
+            settle_layout(&mut ui);
+            assert!(app.global::<SurveyState>().get_active());
+            if let Some(target) = target {
+                library
+                    .borrow_mut()
+                    .survey_activate(target)
+                    .expect("activate");
+            }
+            ui.key('g');
+            settle_layout(&mut ui);
+            assert!(!app.global::<SurveyState>().get_active());
+            assert_eq!(library.borrow().selection_ids(), photos);
+            if let Some(target) = target {
+                assert_eq!(library.borrow().selected_id(), Some(&photos[target]));
+            } else {
+                assert_eq!(library.borrow().selected_id().cloned(), current);
+                assert_eq!(
+                    state.get_viewport_y(),
+                    scroll,
+                    "Info={info}, header={header}"
+                );
+            }
+            assert_current_visible(&ui, library.borrow().selected_index().expect("current"));
+        }
+    }
+    close(workspace, ui, library);
+}
