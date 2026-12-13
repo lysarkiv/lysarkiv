@@ -1252,10 +1252,10 @@ fn notes(report: &Report) -> Vec<String> {
     );
     notes.push(
         if report.develop.is_some() {
-            "Lightroom's previews are not copied now. Each is read once into this app's cache: \
-             for a photo given develop settings, right after the import to measure its ΔE; \
-             otherwise when O in Develop first shows it beside our develop. Undo takes the \
-             import back as one step."
+            "Lightroom's previews are not copied now. Each is read once into this app's cache, \
+             when first needed: right after the import for a photo given develop settings \
+             whose original is connected, to measure its ΔE; otherwise when O in Develop first \
+             shows it beside our develop. Undo takes the import back as one step."
         } else {
             "Lightroom's previews are not copied now but read once, when O in Develop first \
              shows one beside our develop. Undo takes the import back as one step."

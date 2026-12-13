@@ -1669,7 +1669,8 @@ fn tree_bytes(folder: &Path) -> Result<FileBytes, Box<dyn Error>> {
 /// dry run counts the photos Lightroom has a preview of and names forest,
 /// which has none; the import links both. `12-reference.png`: O in Develop
 /// (`view.reference`) shows ferry's Lightroom preview on the left, our
-/// develop on the right, both inside the 13" window, extracted once;
+/// develop on the right, both inside the 13" window, from our cache: the
+/// ΔE of the develop settings imported to ferry (#319) read it once;
 /// `12-reference-missing.png`: forest says Lightroom never rendered it;
 /// back on ferry the reference comes from our cache, and off again the
 /// photo has the stage to itself. The Lightroom catalog and its previews
@@ -1738,7 +1739,10 @@ fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), 
     )?;
     let notes = shot["inspect"]["lightroom"]["notes"].to_string();
     check(
-        notes.contains("right after the import to measure its ΔE"),
+        notes.contains(
+            "right after the import for a photo given develop settings whose original is \
+             connected, to measure its ΔE",
+        ),
         &format!("the dry run says the ΔE reads the previews: {notes}"),
     )?;
     client.check_labelled("the develop settings option")?;

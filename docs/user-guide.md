@@ -894,8 +894,10 @@ preview, which it reads into the reference cache (see *The Lightroom
 reference*): **ΔE** is the mean CIEDE2000
 difference, lower is closer (under about 2 is hard to see; Lightroom's
 Creative profiles and AI masks add to it). The Library status shows the
-mean over the import when it is done. A photo without a Lightroom preview
-says **Not measured**.
+mean over the import when it is done. A photo without a Lightroom preview,
+or whose original was offline, says **Not measured**; the next import
+that brings develop settings tries those again, unless the photo has been
+edited here since.
 
 ### Roots and offline photos
 
@@ -967,8 +969,9 @@ reference says what it is, for example **Lightroom · standard preview**.
   final Lightroom develop.
 - The first time a photo's reference shows, it is read from Lightroom's
   folder (read only, like the catalog) and kept in this app's preview
-  cache. For a photo given develop settings by the import, that happens
-  right after the import instead, to measure its **ΔE**. After that,
+  cache. For a photo given develop settings by the import whose original
+  is connected, that happens right after the import instead, to measure
+  its **ΔE**. After that,
   Lightroom's files are not read again for it, so the reference stays
   even if the Lightroom folder is moved or deleted.
 - When there is none, the pane says why: the photo was not imported from
