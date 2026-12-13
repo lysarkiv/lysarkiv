@@ -149,10 +149,11 @@ pub fn register(
 const FOLDER_CHECK: Duration = Duration::from_millis(250);
 
 /// Whether `path` is a folder, or `None` if its file system did not say in
-/// time.
-fn is_folder(path: &Path) -> Option<bool> {
-    let path = path.to_path_buf();
-    library_index::with_deadline(FOLDER_CHECK, move || path.is_dir())
+/// time (or its volume is not responding).
+fn is_folder(mounts: &dyn library_index::MountSource, path: &Path) -> Option<bool> {
+    let table = mounts.mounts().unwrap_or_default();
+    let asked = path.to_path_buf();
+    library_index::touch_path(&table, path, FOLDER_CHECK, move || asked.is_dir())
 }
 
 fn volume_param() -> ParamSpec {
@@ -519,13 +520,14 @@ fn register_grid(registry: &Registry, context: &Context) {
         )
         .param(ParamSpec::optional("path", ParamKind::Text, "Folder path.")),
         context.when(always),
-        context.run(|app, _, _, params| {
+        context.run(|app, library, _, params| {
             let state = app.global::<LibraryState>();
+            let mounts = std::sync::Arc::clone(library.borrow().mount_source());
             match params.text("path") {
                 // A share may not answer: wait briefly, and leave a slow
                 // answer to the scan, which resolves the path off this
                 // thread.
-                Some(path) if is_folder(Path::new(path)) == Some(false) => {
+                Some(path) if is_folder(mounts.as_ref(), Path::new(path)) == Some(false) => {
                     return Err(format!("{path} is not a folder"));
                 }
                 Some(path) => state.invoke_open_path(path.into()),

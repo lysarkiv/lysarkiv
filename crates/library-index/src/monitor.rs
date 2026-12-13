@@ -22,8 +22,20 @@
 //!    the monitor asks once ([`VolumeEvent::Question`]) and remembers the
 //!    answer as an alias or a refusal.
 //!
-//! Every touch of a volume runs with a deadline; one that misses it makes
-//! the volume *unresponsive*, retried with back-off.
+//! Only volumes that matter are ever touched (#308). Every mount is first
+//! described from what the system already holds, without reading its
+//! device ([`MountSource::describe`]); a mount whose description answers to
+//! no catalog volume, resembles none and holds no question is left alone:
+//! never identified further, probed or sampled. Descriptions and
+//! identities are remembered per mount (path and file-system ID) for the
+//! session.
+//!
+//! Every touch of a volume runs with a deadline through
+//! [`crate::mounts::touch_volume`]; one that misses it makes the volume
+//! *unresponsive* (*Not responding*), and nothing more is started on it
+//! until that call returns or the volume is remounted, so at most one
+//! thread per volume is ever stuck. The retry timer then looks again with
+//! back-off, which costs no thread while the call is stuck.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,8 +52,8 @@ use catalog_sqlite::{
 
 use crate::discover::fingerprint;
 use crate::mounts::{
-    Mount, MountSource, PROBE_DEADLINE, Reach, identity_from_mount, identity_key, mount_of,
-    with_deadline,
+    Mount, MountKey, MountSource, PROBE_DEADLINE, Reach, forget_mount, identity_from_mount,
+    identity_key, mount_of, touch_volume_until,
 };
 use crate::service::Notify;
 
@@ -217,6 +229,9 @@ pub struct VolumeMonitor {
     handle: VolumeHandle,
     events: Receiver<VolumeEvent>,
     thread: Option<JoinHandle<()>>,
+    /// Set when stopping: the thread stops waiting on any volume at once
+    /// and lets the catalog go.
+    stopping: Arc<AtomicBool>,
 }
 
 impl VolumeMonitor {
@@ -237,12 +252,17 @@ impl VolumeMonitor {
         let (requests, inbox) = mpsc::channel();
         let (sender, events) = mpsc::channel();
         let worker_source = Arc::clone(&source);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stopping = Arc::clone(&stopping);
         let thread = thread::Builder::new()
             .name("volume-monitor".to_owned())
             .spawn(move || {
                 let emitter = Emitter { sender, notify };
                 match Library::open(&catalog_path) {
-                    Ok(library) => Worker::new(library, worker_source, emitter, options).run(inbox),
+                    Ok(library) => {
+                        Worker::new(library, worker_source, emitter, options, worker_stopping)
+                            .run(inbox);
+                    }
                     Err(error) => {
                         emitter.emit(VolumeEvent::Failed(format!("volumes: {error}")));
                     }
@@ -253,6 +273,7 @@ impl VolumeMonitor {
             handle: VolumeHandle { requests, source },
             events,
             thread: Some(thread),
+            stopping,
         }
     }
 
@@ -293,8 +314,11 @@ impl VolumeMonitor {
 
 impl VolumeMonitor {
     /// Asks the monitor to stop and hands its thread over without waiting.
-    /// It writes nothing.
+    /// It writes nothing, and stops waiting on any volume at once, so it
+    /// lets the catalog go promptly even with a volume stuck in the kernel
+    /// (the stuck call's own thread is left to it).
     pub fn stop_threads(&mut self) -> Vec<JoinHandle<()>> {
+        self.stopping.store(true, Ordering::Release);
         let _ = self.handle.requests.send(Request::Stop);
         self.thread.take().into_iter().collect()
     }
@@ -388,12 +412,15 @@ struct Worker {
     source: Arc<dyn MountSource>,
     emitter: Emitter,
     options: MonitorOptions,
-    /// Identities by mount path and source, so the system is asked once per
+    /// Descriptions and identities by mount, so the system is asked once
+    /// per mount.
+    described: HashMap<MountKey, VolumeIdentity>,
+    identified: HashMap<MountKey, VolumeIdentity>,
+    /// The user volumes mounted at the last look: one gone since is
+    /// forgotten, so a stuck call on it no longer holds back its next
     /// mount.
-    identities: HashMap<(PathBuf, String), VolumeIdentity>,
-    /// Probes still running past their deadline, by path: no second one is
-    /// started while one is stuck.
-    stuck: HashMap<PathBuf, Arc<AtomicBool>>,
+    seen: HashSet<MountKey>,
+    stopping: Arc<AtomicBool>,
     retries: HashMap<VolumeId, Retry>,
     pending: HashMap<VolumeId, Pending>,
     /// Which volume holds each mount path, as of the last look.
@@ -411,14 +438,17 @@ impl Worker {
         source: Arc<dyn MountSource>,
         emitter: Emitter,
         options: MonitorOptions,
+        stopping: Arc<AtomicBool>,
     ) -> Self {
         Self {
             library,
             source,
             emitter,
             options,
-            identities: HashMap::new(),
-            stuck: HashMap::new(),
+            described: HashMap::new(),
+            identified: HashMap::new(),
+            seen: HashSet::new(),
+            stopping,
             retries: HashMap::new(),
             pending: HashMap::new(),
             claims: HashMap::new(),
@@ -557,72 +587,127 @@ impl Worker {
             .map_err(|error| format!("could not connect {url}: {error}"))
     }
 
-    /// The mounted, user-visible volumes.
-    fn mounts(&self) -> Option<Vec<Mount>> {
-        match self.source.mounts() {
-            Ok(mounts) => Some(mounts.into_iter().filter(Mount::is_user_volume).collect()),
+    /// The mounted, user-visible volumes. Forgets those gone since the
+    /// last look.
+    fn mounts(&mut self) -> Option<Vec<Mount>> {
+        let mounts: Vec<Mount> = match self.source.mounts() {
+            Ok(mounts) => mounts.into_iter().filter(Mount::is_user_volume).collect(),
             Err(error) => {
                 eprintln!("volumes: could not read the mount table: {error}");
-                None
+                return None;
             }
+        };
+        let now: HashSet<MountKey> = mounts.iter().map(Mount::key).collect();
+        for gone in self.seen.difference(&now) {
+            forget_mount(gone);
+            self.described.remove(gone);
+            self.identified.remove(gone);
         }
+        self.seen = now;
+        Some(mounts)
     }
 
-    fn identity(&mut self, mount: &Mount) -> VolumeIdentity {
-        let key = (mount.path.clone(), mount.source.clone());
-        if let Some(identity) = self.identities.get(&key) {
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    /// Runs `work` on `mount` with `deadline` ([`touch_volume_until`]).
+    fn touch<T, F>(&self, mount: &Mount, deadline: Duration, work: F) -> Option<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&dyn MountSource) -> T + Send + 'static,
+    {
+        let source = Arc::clone(&self.source);
+        touch_volume_until(&mount.key(), deadline, Some(&self.stopping), move || {
+            work(source.as_ref())
+        })
+    }
+
+    /// What the system already holds about `mount` (no device I/O).
+    fn describe(&mut self, mount: &Mount) -> VolumeIdentity {
+        let key = mount.key();
+        if let Some(identity) = self.described.get(&key) {
             return identity.clone();
         }
-        let source = Arc::clone(&self.source);
         let asked = mount.clone();
-        match with_deadline(self.options.probe_deadline, move || source.identify(&asked)) {
+        match self.touch(mount, self.options.probe_deadline, move |source| {
+            source.describe(&asked)
+        }) {
             Some(identity) => {
-                self.identities.insert(key, identity.clone());
+                self.described.insert(key, identity.clone());
                 identity
             }
-            // Asked again next time.
+            // Asked again next time, unless the call is stuck.
             None => identity_from_mount(mount),
         }
     }
 
-    fn probe(&mut self, path: &Path) -> Reach {
-        if self
-            .stuck
-            .get(path)
-            .is_some_and(|running| running.load(Ordering::Acquire))
-        {
-            return Reach::Unresponsive;
+    /// Everything known about `mount`, which matters: may touch it.
+    fn identity(&mut self, mount: &Mount) -> VolumeIdentity {
+        let key = mount.key();
+        if let Some(identity) = self.identified.get(&key) {
+            return identity.clone();
         }
-        let running = Arc::new(AtomicBool::new(true));
-        let flag = Arc::clone(&running);
-        let target = path.to_path_buf();
-        let source = Arc::clone(&self.source);
-        let found = with_deadline(self.options.probe_deadline, move || {
-            let reach = source.probe(&target);
-            flag.store(false, Ordering::Release);
-            reach
-        });
-        match found {
-            Some(reach) => {
-                self.stuck.remove(path);
-                reach
+        let asked = mount.clone();
+        match self.touch(mount, self.options.probe_deadline, move |source| {
+            source.identify(&asked)
+        }) {
+            Some(identity) => {
+                self.identified.insert(key, identity.clone());
+                identity
             }
-            None => {
-                self.stuck.insert(path.to_path_buf(), running);
-                Reach::Unresponsive
-            }
+            None => self.describe(mount),
         }
     }
 
-    fn content_probe(&self, mount: &Path, samples: Vec<ProbeSample>) -> ProbeResult {
+    fn probe(&self, mount: &Mount) -> Reach {
+        let path = mount.path.clone();
+        self.touch(mount, self.options.probe_deadline, move |source| {
+            source.probe(&path)
+        })
+        .unwrap_or(Reach::Unresponsive)
+    }
+
+    fn content_probe(&self, mount: &Mount, samples: Vec<ProbeSample>) -> ProbeResult {
         let sampled = samples.len();
-        let mount = mount.to_path_buf();
+        let path = mount.path.clone();
         // One deadline per sample, as each costs a stat and a fingerprint.
         let deadline = self.options.probe_deadline * (sampled.max(1) as u32);
-        with_deadline(deadline, move || content_probe(&mount, &samples)).unwrap_or(ProbeResult {
-            sampled,
-            ..ProbeResult::default()
-        })
+        self.touch(mount, deadline, move |_| content_probe(&path, &samples))
+            .unwrap_or(ProbeResult {
+                sampled,
+                ..ProbeResult::default()
+            })
+    }
+
+    /// Whether a mount described as `described`, which answers to no
+    /// catalog volume, could still be one: it resembles a free volume,
+    /// holds an open question, or is a share whose table entry names no
+    /// host (AFP) while a share volume is free. Any other mount is left
+    /// alone.
+    fn matters(
+        &self,
+        mount: &Mount,
+        described: &VolumeIdentity,
+        volumes: &[Volume],
+        claimed: &HashMap<VolumeId, (Mount, VolumeIdentity)>,
+    ) -> bool {
+        let free = |volume: &&Volume| {
+            volume.kind != VolumeKind::System && !claimed.contains_key(&volume.id)
+        };
+        self.pending
+            .values()
+            .any(|pending| pending.mount_path == mount.path)
+            || volumes
+                .iter()
+                .filter(free)
+                .any(|volume| resembles(volume, mount, described))
+            || mount.is_network()
+                && described.share_url.is_none()
+                && volumes
+                    .iter()
+                    .filter(free)
+                    .any(|volume| volume.kind == VolumeKind::Network || volume.share_url.is_some())
     }
 
     fn reconcile(&mut self, reason: RefreshReason) -> Result<(), CatalogError> {
@@ -633,11 +718,26 @@ impl Worker {
         let mut claimed: HashMap<VolumeId, (Mount, VolumeIdentity)> = HashMap::new();
         let mut open_questions = HashSet::new();
         for mount in &mounts {
-            let identity = self.identity(mount);
-            let key = identity_key(&identity);
+            if self.stopping() {
+                return Ok(());
+            }
             let free = |volume: &&Volume, claimed: &HashMap<VolumeId, _>| {
                 volume.kind != VolumeKind::System && !claimed.contains_key(&volume.id)
             };
+            let described = self.describe(mount);
+            if let Some(key) = identity_key(&described)
+                && let Some(volume) = volumes
+                    .iter()
+                    .find(|volume| free(volume, &claimed) && volume.answers_to(&key))
+            {
+                claimed.insert(volume.id, (mount.clone(), described));
+                continue;
+            }
+            if !self.matters(mount, &described, &volumes, &claimed) {
+                continue;
+            }
+            let identity = self.identity(mount);
+            let key = identity_key(&identity);
             if let Some(key) = &key
                 && let Some(volume) = volumes
                     .iter()
@@ -673,7 +773,7 @@ impl Worker {
                     let silent = if samples.is_empty() {
                         candidate.mount_path == mount.path
                     } else {
-                        self.content_probe(&mount.path, samples).passes()
+                        self.content_probe(mount, samples).passes()
                     };
                     if silent {
                         claimed.insert(candidate.id, (mount.clone(), identity.clone()));
@@ -688,7 +788,7 @@ impl Worker {
                 if samples.is_empty() {
                     continue;
                 }
-                let result = self.content_probe(&mount.path, samples);
+                let result = self.content_probe(mount, samples);
                 if result.passes() {
                     let photos = self
                         .library
@@ -756,7 +856,10 @@ impl Worker {
                         _ => true,
                     };
                     if probe {
-                        match self.probe(&mount.path) {
+                        if self.stopping() {
+                            return Ok(());
+                        }
+                        match self.probe(mount) {
                             Reach::Reachable => VolumeState::Online,
                             Reach::NoAccess => VolumeState::NoAccess,
                             Reach::Unresponsive => VolumeState::Unresponsive,
@@ -826,8 +929,9 @@ impl Worker {
             )));
         }
         // A disk or share the catalog has not seen: it becomes a volume.
-        let identity = self.identity(mount);
-        let state = match self.probe(&mount.path) {
+        let mount = mount.clone();
+        let identity = self.identity(&mount);
+        let state = match self.probe(&mount) {
             Reach::Reachable => VolumeState::Online,
             Reach::NoAccess => VolumeState::NoAccess,
             Reach::Unresponsive => VolumeState::Unresponsive,

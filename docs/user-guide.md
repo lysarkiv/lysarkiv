@@ -509,6 +509,13 @@ nas*), so it can tell a photo that is away from one that is gone:
   catalog. When the disk or share is back, the photos are available again
   by themselves and an open folder is checked again. The status line says
   which volume is away, e.g. *photo on nas is not connected*.
+
+  A disk or share that stops answering (a sleeping NAS, a failing disk)
+  says **not responding** in the sidebar. The app asks it once and then
+  leaves it alone until it answers again or is ejected and connected
+  again; the rest of the Library keeps working, and **Quit** still
+  closes the app. Disks the catalog has no folders on are never asked at
+  all, so a stuck drive you are not using cannot slow the app down.
 - **MISSING** (dimmed, in red): the volume is here but the file was not
   found when its folder was last scanned, e.g. it was moved to the Bin.
   The status line counts them (*2 missing*).

@@ -111,7 +111,11 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
 
     let mut ui = Harness::start(&catalog);
     ui.resize(1440, 891);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let _installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();

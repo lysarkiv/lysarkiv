@@ -1,7 +1,13 @@
 //! The Library's side of the volume monitor (#227): the system's mounts as
-//! the desktop sees them (with the file-system UUIDs and remount URLs only
-//! `NSURL` reports), the `NSWorkspace` notifications that make the monitor
-//! look again at once, and what `ui.inspect` reports about volumes.
+//! the desktop sees them, the `NSWorkspace` notifications that make the
+//! monitor look again at once, and what `ui.inspect` reports about volumes.
+//!
+//! A disk is described from what the system already holds, without reading
+//! the device (#308): the kernel's mount table and DiskArbitration's
+//! description of the disk (file-system UUID, name, internal, removable),
+//! which `diskarbitrationd` keeps from when the disk appeared. Only a share
+//! the monitor cares about is asked through `NSURL`, for the remount URL
+//! its mount-table entry may not name (AFP).
 //!
 //! Nothing here touches a file system on the UI thread: the observer only
 //! sends a refresh request; identities are read on the monitor's thread.
@@ -16,8 +22,8 @@ use library_index::{
 };
 use serde_json::{Value, json};
 
-/// The mount table from the kernel, identities from `NSURL` where it says
-/// more than the table.
+/// The mount table from the kernel, disks described by DiskArbitration,
+/// and shares that matter identified through `NSURL`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DesktopMounts;
 
@@ -26,10 +32,26 @@ impl MountSource for DesktopMounts {
         SystemMounts.mounts()
     }
 
-    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+    fn describe(&self, mount: &Mount) -> VolumeIdentity {
         let mut identity = identity_from_mount(mount);
-        platform::enrich(mount, &mut identity);
+        if let Some(resources) = platform::disk_resources(mount) {
+            apply_resources(mount, &mut identity, resources);
+        }
         identity
+    }
+
+    /// A share's remount URL, or a disk DiskArbitration could not describe,
+    /// from `NSURL`, which may read the volume.
+    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+        let mut identity = self.describe(mount);
+        if mount.is_network() || identity.volume_uuid.is_none() {
+            platform::enrich(mount, &mut identity);
+        }
+        identity
+    }
+
+    fn removable_media(&self, mount: &Mount) -> bool {
+        platform::disk_resources(mount).is_some_and(|resources| resources.removable == Some(true))
     }
 
     fn probe(&self, path: &Path) -> Reach {
@@ -39,14 +61,6 @@ impl MountSource for DesktopMounts {
     fn connect(&self, url: &str) -> io::Result<()> {
         SystemMounts.connect(url)
     }
-}
-
-/// Whether the volume at `path` is removable media (a memory card in a
-/// reader, a camera), as `NSURL`'s IsRemovable says. An ejectable disk
-/// (USB or Thunderbolt, a disk image) is not, unless its medium is.
-/// Reads the volume: call it off the UI thread, with a deadline.
-pub fn removable_media(path: &Path) -> bool {
-    platform::removable_media(path)
 }
 
 /// Unmounts and ejects the volume mounted at `path` (Eject after import,
@@ -86,7 +100,8 @@ fn apply_resources(mount: &Mount, identity: &mut VolumeIdentity, resources: Reso
     });
 }
 
-/// The `NSURL` resource values of a volume's root.
+/// What the system says about a volume: DiskArbitration's description of a
+/// disk, or the `NSURL` resource values of a volume's root.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Resources {
     uuid: Option<String>,
@@ -118,6 +133,8 @@ mod platform {
 
     use super::{Resources, apply_resources};
 
+    pub use disk_arbitration::disk_resources;
+
     /// Called on the monitor's identify thread, with a deadline around it.
     pub fn enrich(mount: &Mount, identity: &mut VolumeIdentity) {
         let Some(path) = mount.path.to_str() else {
@@ -138,26 +155,6 @@ mod platform {
             NSWorkspace::sharedWorkspace()
                 .unmountAndEjectDeviceAtURL_error(&url)
                 .map_err(|error| error.localizedDescription().to_string())
-        })
-    }
-
-    pub fn removable_media(path: &std::path::Path) -> bool {
-        let Some(path) = path.to_str() else {
-            return false;
-        };
-        autoreleasepool(|_| {
-            let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
-            // SAFETY: the keys are AppKit's own constants.
-            let keys = unsafe { [NSURLVolumeIsRemovableKey] };
-            let Ok(values) = url.resourceValuesForKeys_error(&NSArray::from_slice(&keys)) else {
-                return false;
-            };
-            keys.iter().any(|key| {
-                values
-                    .objectForKey(key)
-                    .and_then(|value| value.downcast::<NSNumber>().ok())
-                    .is_some_and(|value| value.boolValue())
-            })
         })
     }
 
@@ -200,6 +197,146 @@ mod platform {
             removable: boolean(keys[3]),
             remount_url,
         })
+    }
+
+    /// DiskArbitration's description of a disk, by its BSD name. The
+    /// description is what `diskarbitrationd` recorded when the disk
+    /// appeared: asking for it is a message to that daemon, never a read
+    /// of the device, so a drive stuck in the kernel cannot hold the
+    /// caller in an uninterruptible wait.
+    mod disk_arbitration {
+        use std::ffi::{CString, c_char, c_void};
+
+        use library_index::Mount;
+
+        use super::super::Resources;
+
+        type CFTypeRef = *const c_void;
+        type CFIndex = isize;
+        type CFTypeID = usize;
+        type Boolean = u8;
+        const UTF8: u32 = 0x0800_0100;
+
+        #[link(name = "DiskArbitration", kind = "framework")]
+        unsafe extern "C" {
+            fn DASessionCreate(allocator: CFTypeRef) -> CFTypeRef;
+            fn DADiskCreateFromBSDName(
+                allocator: CFTypeRef,
+                session: CFTypeRef,
+                name: *const c_char,
+            ) -> CFTypeRef;
+            fn DADiskCopyDescription(disk: CFTypeRef) -> CFTypeRef;
+            static kDADiskDescriptionVolumeUUIDKey: CFTypeRef;
+            static kDADiskDescriptionVolumeNameKey: CFTypeRef;
+            static kDADiskDescriptionDeviceInternalKey: CFTypeRef;
+            static kDADiskDescriptionMediaRemovableKey: CFTypeRef;
+        }
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFRelease(cf: CFTypeRef);
+            fn CFGetTypeID(cf: CFTypeRef) -> CFTypeID;
+            fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+            fn CFStringGetTypeID() -> CFTypeID;
+            fn CFBooleanGetTypeID() -> CFTypeID;
+            fn CFUUIDGetTypeID() -> CFTypeID;
+            fn CFBooleanGetValue(boolean: CFTypeRef) -> Boolean;
+            fn CFUUIDCreateString(allocator: CFTypeRef, uuid: CFTypeRef) -> CFTypeRef;
+            fn CFStringGetLength(string: CFTypeRef) -> CFIndex;
+            fn CFStringGetMaximumSizeForEncoding(length: CFIndex, encoding: u32) -> CFIndex;
+            fn CFStringGetCString(
+                string: CFTypeRef,
+                buffer: *mut c_char,
+                size: CFIndex,
+                encoding: u32,
+            ) -> Boolean;
+        }
+
+        /// A Core Foundation object this code owns (a Create or Copy
+        /// result), released when dropped.
+        struct Owned(CFTypeRef);
+
+        impl Owned {
+            fn new(object: CFTypeRef) -> Option<Self> {
+                (!object.is_null()).then_some(Self(object))
+            }
+        }
+
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                // SAFETY: a non-null object from a Create or Copy call,
+                // released once.
+                unsafe { CFRelease(self.0) }
+            }
+        }
+
+        /// A borrowed value of `description`, if it has `type_id`.
+        fn value(description: &Owned, key: CFTypeRef, type_id: CFTypeID) -> Option<CFTypeRef> {
+            // SAFETY: `description` is a live CFDictionary and `key` one of
+            // DiskArbitration's constant keys; the value is borrowed from
+            // the dictionary, which outlives its use here.
+            unsafe {
+                let found = CFDictionaryGetValue(description.0, key);
+                (!found.is_null() && CFGetTypeID(found) == type_id).then_some(found)
+            }
+        }
+
+        fn string(string: CFTypeRef) -> Option<String> {
+            // SAFETY: `string` is a live CFString; the buffer is as long as
+            // CFStringGetCString is told.
+            unsafe {
+                let size = CFStringGetMaximumSizeForEncoding(CFStringGetLength(string), UTF8) + 1;
+                let mut buffer = vec![0 as c_char; usize::try_from(size).ok()?];
+                if CFStringGetCString(string, buffer.as_mut_ptr(), size, UTF8) == 0 {
+                    return None;
+                }
+                let text = std::ffi::CStr::from_ptr(buffer.as_ptr());
+                Some(text.to_string_lossy().into_owned())
+            }
+        }
+
+        /// The disk mounted at `mount`, as DiskArbitration describes it;
+        /// `None` for a share, or a mount with no BSD device behind it.
+        pub fn disk_resources(mount: &Mount) -> Option<Resources> {
+            let bsd = mount.source.strip_prefix("/dev/")?;
+            let name = CString::new(bsd).ok()?;
+            // SAFETY: plain Create and Copy calls with live arguments; each
+            // result is owned and released by `Owned`, and the keys are
+            // DiskArbitration's own constants.
+            unsafe {
+                let session = Owned::new(DASessionCreate(std::ptr::null()))?;
+                let disk = Owned::new(DADiskCreateFromBSDName(
+                    std::ptr::null(),
+                    session.0,
+                    name.as_ptr(),
+                ))?;
+                let description = Owned::new(DADiskCopyDescription(disk.0))?;
+                let uuid = value(
+                    &description,
+                    kDADiskDescriptionVolumeUUIDKey,
+                    CFUUIDGetTypeID(),
+                )
+                .and_then(|uuid| Owned::new(CFUUIDCreateString(std::ptr::null(), uuid)))
+                .and_then(|text| string(text.0));
+                let name = value(
+                    &description,
+                    kDADiskDescriptionVolumeNameKey,
+                    CFStringGetTypeID(),
+                )
+                .and_then(string);
+                let boolean = |key| {
+                    value(&description, key, CFBooleanGetTypeID())
+                        .map(|value| CFBooleanGetValue(value) != 0)
+                };
+                Some(Resources {
+                    uuid,
+                    name,
+                    internal: boolean(kDADiskDescriptionDeviceInternalKey),
+                    removable: boolean(kDADiskDescriptionMediaRemovableKey),
+                    remount_url: None,
+                })
+            }
+        }
     }
 
     pub struct ObserverIvars {
@@ -306,8 +443,8 @@ mod platform {
 
     pub fn enrich(_mount: &Mount, _identity: &mut VolumeIdentity) {}
 
-    pub fn removable_media(_path: &std::path::Path) -> bool {
-        false
+    pub fn disk_resources(_mount: &Mount) -> Option<super::Resources> {
+        None
     }
 
     pub fn eject(_path: &std::path::Path) -> Result<(), String> {
@@ -370,6 +507,7 @@ mod tests {
             read_only: false,
             local,
             hidden: false,
+            fsid: 0,
         }
     }
 
@@ -443,12 +581,29 @@ mod tests {
         assert_eq!(identity.name.as_deref(), Some("photo"));
     }
 
+    /// The one test of the real [`DesktopMounts`] (#309); every other test
+    /// gives the Library a fake mount table. It reads the mount table and
+    /// asks about the startup disk only, never another volume. Opt in with
+    /// `cargo test -p photo-workflow-desktop -- --ignored real_desktop_mounts`.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_startup_disk_has_a_uuid() {
-        let root = mount("/", "/dev/disk1s1", "apfs", true);
-        let identity = DesktopMounts.identify(&root);
-        assert_eq!(identity.kind, Some(VolumeKind::System));
-        assert!(identity.volume_uuid.is_some(), "{identity:?}");
+    #[ignore = "asks the real system about the startup disk: run with --ignored"]
+    fn real_desktop_mounts_describe_the_startup_disk_only() {
+        let table = DesktopMounts.mounts().expect("the mount table");
+        let root = table
+            .iter()
+            .find(|mount| mount.path == Path::new("/"))
+            .expect("the startup disk is mounted");
+        let described = DesktopMounts.describe(root);
+        assert_eq!(described.kind, Some(VolumeKind::System));
+        assert!(described.volume_uuid.is_some(), "{described:?}");
+        assert!(described.name.is_some(), "{described:?}");
+        assert_eq!(
+            DesktopMounts.identify(root),
+            described,
+            "nothing more to ask"
+        );
+        assert!(!DesktopMounts.removable_media(root));
+        assert_eq!(DesktopMounts.probe(&root.path), Reach::Reachable);
     }
 }

@@ -480,6 +480,7 @@ fn the_first_scan_after_the_share_mounts_adopts_the_offline_photos() {
         read_only: false,
         local: false,
         hidden: false,
+        fsid: 0,
     });
     let source: Arc<dyn library_index::MountSource> = mounts.clone();
     let monitor = VolumeMonitor::start_with(

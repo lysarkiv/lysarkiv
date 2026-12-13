@@ -4700,20 +4700,58 @@ must never block the UI: a dead SMB share can hold a `stat` for minutes.
   own catalog connection. It reads the mount table with
   `getfsstat(MNT_NOWAIT)` (its own buffer, so it is thread-safe, unlike
   `getmntinfo`), which reports what the kernel already knows without
-  asking any file system, every 30 s and whenever asked. Anything that may
-  touch a volume (an identity read, a probe of the mount point, a content
-  probe) runs through `with_deadline` (3 s): a worker thread that misses it
-  is abandoned, its volume is `unresponsive`, and a guard keeps a second
-  probe of the same path from piling up behind the stuck one. Events come
-  back over a channel with the Library's wake-up notifier, like the
-  indexer's.
-- **The desktop's part.** `library::volumes::DesktopMounts` adds what only
-  `NSURL` knows (file-system UUID, localized name, internal or removable,
-  the remount URL for AFP) on the monitor's identify thread, inside an
-  autorelease pool. `volumes::Observer` registers for `NSWorkspace`'s
-  mount, unmount, will-unmount, rename and wake notifications and
-  `NSApplicationDidBecomeActive`; each only sends the monitor a refresh
-  request. Removed on drop.
+  asking any file system, every 30 s and whenever asked. Events come back
+  over a channel with the Library's wake-up notifier, like the indexer's.
+- **Touching only what matters (#308).** Each mount is first *described*
+  without device I/O: the table entry plus what DiskArbitration already
+  holds about the disk (`MountSource::describe`). That is enough to match
+  every catalogued disk by its file-system UUID and every share by its
+  URL. A mount the catalog has no folders on, that resembles no
+  catalogued volume and that the app was not asked about is never
+  identified further or probed. Only volumes that matter (catalogued
+  folders, an open question, Import's source or destination, a path the
+  user chose) are *identified* (`identify`, which may read `NSURL` for a
+  share's remount URL) and *probed* (a `stat` and listing of the mount
+  point). Descriptions and identities are cached per mount
+  (`MountKey`: mount path and `f_fsid`) for the session and forgotten
+  when the mount leaves the table.
+- **One stuck thread per volume, at most.** Anything that may touch a
+  volume runs through `library_index::touch_volume` (or `touch_path`),
+  a process-wide guard keyed by `MountKey`: the work runs on its own
+  thread with a deadline (3 s for the monitor's probes). Only one call
+  runs on a mount at a time; once a call has run past its time the
+  volume is *not responding* (`volume_not_responding`) and every further
+  call returns at once, starting nothing, until the stuck call returns
+  or the mount is unmounted or mounted again (`forget_mount`). The
+  monitor's retries (5 s doubling to 60 s) therefore cost nothing while
+  a call is stuck, and resume once it answers. Import's card check and
+  free-space check and `library.open_folder`'s folder check use the same
+  guard.
+- **The desktop's part.** `library::volumes::DesktopMounts` describes
+  disks from DiskArbitration (`DADiskCopyDescription`: file-system UUID,
+  volume name, internal or removable), through a few raw bindings to the
+  system framework; it is mach IPC to `diskarbitrationd`'s cached
+  description, not I/O to the disk. `NSURL` resource values (inside an
+  autorelease pool) are read only when a volume matters and is a share
+  (its remount URL) or has no UUID. `volumes::Observer` registers for
+  `NSWorkspace`'s mount, unmount, will-unmount, rename and wake
+  notifications and `NSApplicationDidBecomeActive`; each only sends the
+  monitor a refresh request. Removed on drop.
+- **The mount source is injected (#309).** `LibraryController::new`
+  takes its `MountSource`: the app passes `DesktopMounts`, the window
+  checks a fake table (`ui_check::fake_mounts`: the startup disk from
+  `getfsstat`, plus the disks and cards a check sets up), so no check
+  asks the drives plugged into the machine running it. One opt-in test,
+  `real_desktop_mounts_describe_the_startup_disk_only` (ignored by
+  default), exercises the real source against the startup disk only.
+- **Quit and the kernel.** Quit stops the monitor without waiting for
+  its volume threads (a stop flag ends any wait on a volume within
+  10 ms) and closes the windows and the catalog at once. A thread stuck
+  in an uninterruptible kernel wait on a dead disk or share cannot be
+  cancelled by anyone; there is at most one per volume, it holds no
+  catalog connection, and the process exits around it. If macOS itself
+  cannot finish tearing down that I/O the process may linger as a zombie
+  until the device times out; nothing in user space can avoid that.
 - **Scans.** `IndexService` asks the monitor which volume holds a folder
   (`VolumeHandle::volume_for`, with a timeout) and canonicalises the path
   on the scan thread under the same deadline, so opening a folder does no file

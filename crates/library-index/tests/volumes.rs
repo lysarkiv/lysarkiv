@@ -1,13 +1,13 @@
 //! Volumes coming and going (#227), with a fake mount table over temporary
 //! folders standing in for a NAS share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
     Availability, Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome, VolumeId,
@@ -31,10 +31,20 @@ struct FakeMounts {
     uuids: Mutex<HashMap<PathBuf, String>>,
     /// Makes every probe hang, like a share whose server has gone.
     hang: AtomicBool,
+    /// Mounts whose identify and probe block until taken out, like a drive
+    /// stuck in the kernel (#308).
+    stuck: Mutex<HashSet<PathBuf>>,
+    /// Identify and probe calls made on a stuck mount, and how many of
+    /// them were running at once at most.
+    blocked: Mutex<HashMap<PathBuf, usize>>,
+    running: AtomicUsize,
+    peak: AtomicUsize,
 }
 
 impl FakeMounts {
     fn mount(&self, path: &Path, source: &str, fs_type: &str) {
+        // Each mounting gets its own file-system ID, as on the system.
+        static FSID: AtomicU64 = AtomicU64::new(1);
         self.table.lock().unwrap().push(Mount {
             path: path.to_path_buf(),
             source: source.to_owned(),
@@ -42,7 +52,31 @@ impl FakeMounts {
             read_only: false,
             local: fs_type != "smbfs",
             hidden: false,
+            fsid: FSID.fetch_add(1, Ordering::Relaxed),
         });
+    }
+
+    /// Blocks while `path` is stuck.
+    fn block(&self, path: &Path) {
+        if !self.stuck.lock().unwrap().contains(path) {
+            return;
+        }
+        *self
+            .blocked
+            .lock()
+            .unwrap()
+            .entry(path.to_path_buf())
+            .or_default() += 1;
+        let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(running, Ordering::SeqCst);
+        while self.stuck.lock().unwrap().contains(path) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.running.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn blocked_calls(&self, path: &Path) -> usize {
+        self.blocked.lock().unwrap().get(path).copied().unwrap_or(0)
     }
 
     fn unmount(&self, path: &Path) {
@@ -58,13 +92,19 @@ impl MountSource for FakeMounts {
         Ok(self.table.lock().unwrap().clone())
     }
 
-    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+    fn describe(&self, mount: &Mount) -> VolumeIdentity {
         let mut identity = identity_from_mount(mount);
         identity.volume_uuid = self.uuids.lock().unwrap().get(&mount.path).cloned();
         identity
     }
 
+    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+        self.block(&mount.path);
+        self.describe(mount)
+    }
+
     fn probe(&self, path: &Path) -> Reach {
+        self.block(path);
         while self.hang.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -570,4 +610,127 @@ fn a_share_that_stops_answering_is_unresponsive_within_the_deadline() {
     // The server answers again: the retry brings the volume back.
     setup.mounts.hang.store(false, Ordering::Release);
     setup.wait_online(volume_id);
+}
+
+#[test]
+fn a_mount_with_no_catalogued_folders_is_never_identified_or_probed() {
+    let (mut setup, photos) = Setup::new("unrelated");
+    let volume_id = photos[0].volume;
+    // A disk the catalog has never seen, whose drive would hang anyone
+    // who asked it anything.
+    let other = setup.base.join("Volumes/Backup");
+    fs::create_dir_all(&other).unwrap();
+    setup.mounts.stuck.lock().unwrap().insert(other.clone());
+    setup.mounts.mount(&other, "/dev/disk7s1", "apfs");
+    for reason in [
+        RefreshReason::Mounted,
+        RefreshReason::Wake,
+        RefreshReason::Active,
+        RefreshReason::Retry,
+        RefreshReason::Poll,
+        RefreshReason::Scan,
+    ] {
+        setup.monitor.refresh(reason);
+    }
+    // The share's folder still scans, through the monitor.
+    let scan = setup.scan(&setup.base.join("Volumes/photo/2024"));
+    assert_eq!(scan.outcome, ScanOutcome::Completed, "{:?}", scan.message);
+    setup.monitor.rename(volume_id, Some("Archive".to_owned()));
+    setup.wait(|event| match event {
+        VolumeEvent::Volumes { volumes, .. }
+            if volumes
+                .iter()
+                .any(|status| status.volume.label.as_deref() == Some("Archive")) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert_eq!(setup.mounts.blocked_calls(&other), 0, "never asked");
+    let library = setup.library();
+    assert!(
+        library
+            .volumes()
+            .unwrap()
+            .iter()
+            .all(|volume| volume.mount_path != other),
+        "not catalogued either"
+    );
+    assert_eq!(
+        library.volume(volume_id).unwrap().unwrap().state,
+        VolumeState::Online
+    );
+    setup.mounts.stuck.lock().unwrap().clear();
+}
+
+#[test]
+fn a_stuck_catalogued_volume_holds_one_thread_and_the_library_stays_usable() {
+    let (mut setup, photos) = Setup::new("stuck");
+    let share = setup.base.join("Volumes/photo");
+    let volume_id = photos[0].volume;
+    setup.mounts.stuck.lock().unwrap().insert(share.clone());
+    setup.monitor.refresh(RefreshReason::Wake);
+    setup.wait_offline(volume_id);
+    assert_eq!(
+        setup.library().volume(volume_id).unwrap().unwrap().state,
+        VolumeState::Unresponsive
+    );
+
+    // Asked again and again: no second call is started on it.
+    for _ in 0..10 {
+        setup.monitor.refresh(RefreshReason::Wake);
+        setup.monitor.refresh(RefreshReason::Retry);
+        setup.monitor.refresh(RefreshReason::Mounted);
+    }
+    let scan = setup.scan(&share.join("2024"));
+    assert_eq!(scan.outcome, ScanOutcome::VolumeOffline);
+    assert_eq!(
+        scan.message.as_deref(),
+        Some("photo on nas is not responding")
+    );
+    assert_eq!(setup.mounts.blocked_calls(&share), 1);
+    assert_eq!(setup.mounts.peak.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        setup.library().volume(volume_id).unwrap().unwrap().state,
+        VolumeState::Unresponsive
+    );
+
+    // The rest of the Library goes on: a folder elsewhere scans, and the
+    // monitor answers.
+    let local = setup.base.join("local");
+    fs::create_dir_all(&local).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::copy(fixtures.join(FIXTURES[0]), local.join(FIXTURES[0])).unwrap();
+    let elsewhere = setup.scan(&local);
+    assert_eq!(
+        elsewhere.outcome,
+        ScanOutcome::Completed,
+        "{:?}",
+        elsewhere.message
+    );
+    assert_eq!(elsewhere.photos.len(), 1);
+    setup.monitor.rename(volume_id, Some("Stuck".to_owned()));
+    setup.wait(|event| match event {
+        VolumeEvent::Volumes { volumes, .. }
+            if volumes
+                .iter()
+                .any(|status| status.volume.label.as_deref() == Some("Stuck")) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+
+    // Stopping the monitor does not wait for the stuck call.
+    let stopping = Instant::now();
+    for thread in setup.monitor.stop_threads() {
+        thread.join().unwrap();
+    }
+    assert!(
+        stopping.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        stopping.elapsed()
+    );
+    assert_eq!(setup.mounts.running.load(Ordering::SeqCst), 1);
+    setup.mounts.stuck.lock().unwrap().clear();
 }

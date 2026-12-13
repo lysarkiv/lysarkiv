@@ -328,7 +328,11 @@ fn print_commands() -> Result<(), Box<dyn Error>> {
     install_edit_callbacks(&app, &editor);
     crop::install_callbacks(&app, &editor);
     install_white_balance(&app, &editor);
-    let library = Rc::new(RefCell::new(LibraryController::new(&app, None)));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &app,
+        None,
+        std::sync::Arc::new(library::volumes::DesktopMounts),
+    )));
     let installed = install_library(&app, &library, &editor);
     println!(
         "{}",
@@ -425,7 +429,11 @@ fn run_window(
     let timer = editor.develop.install(&app)?;
     let profile_folders = camera_profile::watch_folders(&editor);
 
-    let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &app,
+        library_paths,
+        std::sync::Arc::new(library::volumes::DesktopMounts),
+    )));
     let installed = install_library(&app, &library, &editor);
     let catalog = editor.catalog_path.clone();
     let launched = match start {

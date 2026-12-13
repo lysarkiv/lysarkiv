@@ -47,7 +47,7 @@ pub mod settings;
 mod smart;
 pub mod survey;
 mod thumbnails;
-mod volumes;
+pub mod volumes;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -64,8 +64,8 @@ use catalog_sqlite::{
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
-    IndexConfig, IndexEvent, IndexService, OfflineConfig, OfflinePreviews, ScanProgress,
-    VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
+    IndexConfig, IndexEvent, IndexService, MountSource, OfflineConfig, OfflinePreviews,
+    ScanProgress, VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
 };
 use lightroom_import::thumbnails::LightroomThumbnails;
 use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField, ExportKeywords};
@@ -388,6 +388,9 @@ pub struct LibraryController {
     _volume_observer: Option<volumes::Observer>,
     /// Every catalog volume, as the monitor last reported them.
     volume_list: Vec<VolumeStatus>,
+    /// Where the mount table comes from (#309): the system's
+    /// ([`volumes::DesktopMounts`]) in the app, a fake in tests.
+    mounts: Arc<dyn MountSource>,
     /// The content-probe question waiting for an answer.
     question: Option<VolumeQuestion>,
     /// The volume of the open folder.
@@ -411,7 +414,8 @@ pub struct LibraryController {
 impl LibraryController {
     /// Connects to `app`'s `LibraryState`. With `paths` set to `None` (no
     /// catalog location) the Library explains why it cannot open folders.
-    pub fn new(app: &AppWindow, paths: Option<LibraryPaths>) -> Self {
+    /// The volume monitor and Import read mounts from `mounts`.
+    pub fn new(app: &AppWindow, paths: Option<LibraryPaths>, mounts: Arc<dyn MountSource>) -> Self {
         let wake_pending = Arc::new(AtomicBool::new(false));
         let notify = wake_notifier(app.as_weak(), Arc::clone(&wake_pending));
         let catalog_path = paths.as_ref().map(|paths| paths.catalog.clone());
@@ -420,7 +424,7 @@ impl LibraryController {
                 Ok(catalog) => {
                     let monitor = VolumeMonitor::start(
                         paths.catalog.clone(),
-                        Arc::new(volumes::DesktopMounts),
+                        Arc::clone(&mounts),
                         Some(Arc::clone(&notify)),
                     );
                     let config = IndexConfig::new(paths.catalog, paths.cache_dir)
@@ -515,7 +519,7 @@ impl LibraryController {
             wake_pending,
             notify: Arc::clone(&notify),
             relinking: relink::Relinking::default(),
-            importing: import::Importing::new(app),
+            importing: import::Importing::new(app, mounts.as_ref()),
             source: None,
             folder: None,
             folders: folders::Folders::default(),
@@ -570,6 +574,7 @@ impl LibraryController {
             reference,
             info_lightroom: None,
             volumes: monitor,
+            mounts,
             _volume_observer: volume_observer,
             volume_list: Vec::new(),
             question: None,
@@ -1136,6 +1141,11 @@ impl LibraryController {
         self.monitor()?
             .refresh(library_index::RefreshReason::Active);
         Ok(())
+    }
+
+    /// Where the Library reads the mount table from.
+    pub fn mount_source(&self) -> &Arc<dyn MountSource> {
+        &self.mounts
     }
 
     fn monitor(&self) -> Result<&VolumeMonitor, String> {

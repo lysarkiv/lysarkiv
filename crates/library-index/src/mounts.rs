@@ -2,16 +2,31 @@
 //!
 //! The mount table is read with `getfsstat(MNT_NOWAIT)`, which returns the
 //! kernel's cached entries without asking any file system, so it cannot
-//! block on a share whose server has gone. Everything that does touch a
-//! volume (a `stat` of its mount point, the content probe, the system's
-//! resource values) runs on a short-lived thread with a deadline
-//! ([`with_deadline`]), so a dead share costs a timeout, never a hang.
+//! block on a share whose server has gone. A mount is first *described*
+//! from what the system already holds ([`MountSource::describe`]: the table
+//! entry and, on macOS, DiskArbitration's description), which never reads
+//! the device. Only the volumes that matter (holding catalogued folders,
+//! the source or destination of an import, a folder the user picked) are
+//! touched at all.
+//!
+//! Everything that does touch a volume (a `stat` of its mount point, the
+//! content probe, the system's resource values) runs on a short-lived
+//! thread with a deadline through [`touch_volume`], so a dead share costs a
+//! timeout, never a hang. A call that misses its deadline marks the volume
+//! *not responding* for the whole process: no further call on it is started
+//! until that one returns or the volume is remounted (#308), so threads
+//! never pile up on a drive stuck in the kernel. Such a thread cannot be
+//! cancelled, and macOS does not let a process finish exiting while one of
+//! its threads is in an uninterruptible wait; at most one per volume is
+//! ever left behind.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use catalog_sqlite::{VolumeIdentity, VolumeKind};
 
@@ -33,9 +48,26 @@ pub struct Mount {
     pub read_only: bool,
     pub local: bool,
     pub hidden: bool,
+    /// The kernel's file-system ID for this mount (`f_fsid`); a share
+    /// mounted again gets a new one.
+    pub fsid: u64,
+}
+
+/// A mount as the session knows it: where, and which mounting.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MountKey {
+    pub path: PathBuf,
+    pub fsid: u64,
 }
 
 impl Mount {
+    pub fn key(&self) -> MountKey {
+        MountKey {
+            path: self.path.clone(),
+            fsid: self.fsid,
+        }
+    }
+
     /// Whether the volume is a network file system.
     pub fn is_network(&self) -> bool {
         matches!(
@@ -87,6 +119,9 @@ pub fn mount_table() -> io::Result<Vec<Mount>> {
         .iter()
         .map(|entry| {
             let flags = entry.f_flags as libc::c_int;
+            // SAFETY: `fsid_t` is two `i32`s, its field private in libc.
+            let val: [i32; 2] = unsafe { std::mem::transmute_copy(&entry.f_fsid) };
+            let fsid = (u64::from(val[0] as u32) << 32) | u64::from(val[1] as u32);
             Mount {
                 path: PathBuf::from(text(&entry.f_mntonname)),
                 source: text(&entry.f_mntfromname),
@@ -94,6 +129,7 @@ pub fn mount_table() -> io::Result<Vec<Mount>> {
                 read_only: flags & libc::MNT_RDONLY != 0,
                 local: flags & libc::MNT_LOCAL != 0,
                 hidden: flags & libc::MNT_DONTBROWSE != 0,
+                fsid,
             }
         })
         .collect())
@@ -109,6 +145,7 @@ pub fn mount_table() -> io::Result<Vec<Mount>> {
         read_only: false,
         local: true,
         hidden: false,
+        fsid: 0,
     }])
 }
 
@@ -300,21 +337,194 @@ where
     receiver.recv_timeout(deadline).ok()
 }
 
+/// A call on a mount, for the whole process: [`touch_volume`].
+struct Touching {
+    /// Set by the call's thread when the call returns.
+    done: Arc<AtomicBool>,
+    /// From then on, if it has not returned, the volume is not responding.
+    stuck_at: Instant,
+}
+
+fn touching() -> std::sync::MutexGuard<'static, HashMap<MountKey, Touching>> {
+    static TOUCHING: OnceLock<Mutex<HashMap<MountKey, Touching>>> = OnceLock::new();
+    TOUCHING
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How long a call on a volume may run (or its own deadline, if longer)
+/// before the volume counts as not responding to everyone else. A caller
+/// with a shorter deadline only gives up waiting for itself, so a quick
+/// check of a slow but working share does not mark it.
+#[cfg(not(test))]
+const NOT_RESPONDING_AFTER: Duration = PROBE_DEADLINE;
+#[cfg(test)]
+const NOT_RESPONDING_AFTER: Duration = Duration::from_millis(200);
+
+/// How often a wait that can be stopped looks at its stop flag.
+const STOP_SLICE: Duration = Duration::from_millis(10);
+
+/// Runs `work`, which touches the volume mounted as `mount`, on its own
+/// thread and waits up to `deadline` for it (#308). `None` if it missed the
+/// deadline. One call runs on a mount at a time: a caller finding another
+/// call under way waits for it (within its own deadline), and one finding
+/// a call that has run past its time ([`volume_not_responding`]) gets
+/// `None` at once with nothing started, so at most one thread per volume
+/// is ever stuck. Once the stuck call returns, or [`forget_mount`] says the
+/// volume was unmounted, calls start again.
+pub fn touch_volume<T, F>(mount: &MountKey, deadline: Duration, work: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    touch_volume_until(mount, deadline, None, work)
+}
+
+/// [`touch_volume`], giving up at once (with `None`) when `stop` is set,
+/// so a thread waiting on a volume can still be stopped promptly.
+pub fn touch_volume_until<T, F>(
+    mount: &MountKey,
+    deadline: Duration,
+    stop: Option<&AtomicBool>,
+    work: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let until = Instant::now() + deadline;
+    let stopped = || stop.is_some_and(|stop| stop.load(Ordering::Acquire));
+    let done = Arc::new(AtomicBool::new(false));
+    loop {
+        let mut calls = touching();
+        match calls.get(mount) {
+            Some(call) if !call.done.load(Ordering::Acquire) => {
+                let (other, stuck_at) = (Arc::clone(&call.done), call.stuck_at);
+                drop(calls);
+                while !other.load(Ordering::Acquire) {
+                    let now = Instant::now();
+                    if stopped() || now >= until || now >= stuck_at {
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            _ => {
+                calls.insert(
+                    mount.clone(),
+                    Touching {
+                        done: Arc::clone(&done),
+                        stuck_at: Instant::now() + deadline.max(NOT_RESPONDING_AFTER),
+                    },
+                );
+                break;
+            }
+        }
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let finished = Arc::clone(&done);
+    let spawned = thread::Builder::new()
+        .name("volume-probe".to_owned())
+        .spawn(move || {
+            let result = work();
+            finished.store(true, Ordering::Release);
+            let _ = sender.send(result);
+        });
+    let forget_ours = || {
+        let mut calls = touching();
+        if calls
+            .get(mount)
+            .is_some_and(|call| Arc::ptr_eq(&call.done, &done))
+        {
+            calls.remove(mount);
+        }
+    };
+    if spawned.is_err() {
+        forget_ours();
+        return None;
+    }
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let wait = if stop.is_some() {
+            left.min(STOP_SLICE)
+        } else {
+            left
+        };
+        match receiver.recv_timeout(wait) {
+            Ok(result) => {
+                forget_ours();
+                return Some(result);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if !stopped() && Instant::now() < until => {}
+            // Left running: it stays on record until it returns.
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Whether a call on `mount` has run past its time and not returned: the
+/// volume is not responding, and [`touch_volume`] starts nothing on it.
+pub fn volume_not_responding(mount: &MountKey) -> bool {
+    touching()
+        .get(mount)
+        .is_some_and(|call| !call.done.load(Ordering::Acquire) && Instant::now() >= call.stuck_at)
+}
+
+/// The volume was unmounted: a stuck call on it no longer stops calls on
+/// what is mounted there next.
+pub fn forget_mount(mount: &MountKey) {
+    touching().remove(mount);
+}
+
+/// [`touch_volume`] for the mount holding `path` among `mounts`; a path on none of
+/// them gets a plain [`with_deadline`].
+pub fn touch_path<T, F>(mounts: &[Mount], path: &Path, deadline: Duration, work: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    match mount_of(mounts, path) {
+        Some(mount) => touch_volume(&mount.key(), deadline, work),
+        None => with_deadline(deadline, work),
+    }
+}
+
 /// Where the monitor reads the mount table and identities from: the system
-/// ([`SystemMounts`]), the desktop's richer source (adding the system's
-/// volume UUIDs and remount URLs), or a fake in tests.
+/// ([`SystemMounts`]), the desktop's richer source (adding the volume UUIDs
+/// and names the system already holds, and remount URLs), or a fake in
+/// tests.
 pub trait MountSource: Send + Sync + 'static {
     /// The mount table; must not wait on any file system.
     fn mounts(&self) -> io::Result<Vec<Mount>>;
 
-    /// Everything known about a mounted volume. May touch the volume, so it
-    /// is called with a deadline; [`identity_from_mount`] is used if it
+    /// What can be said about a mount without reading its device: the
+    /// table entry and what the system already holds about the disk (its
+    /// file-system UUID and name). Called once per mount for every user
+    /// volume, with a deadline; [`identity_from_mount`] is used if it
     /// misses it.
-    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+    fn describe(&self, mount: &Mount) -> VolumeIdentity {
         identity_from_mount(mount)
     }
 
-    /// Stats and lists a mount point. Called with a deadline.
+    /// Everything known about a mounted volume. May touch the volume (a
+    /// share's remount URL), so it is only asked about volumes that matter:
+    /// ones that may hold catalogued folders, or a path the app was given.
+    /// Called with a deadline; [`Self::describe`] is used if it misses it.
+    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+        self.describe(mount)
+    }
+
+    /// Whether the mount is removable media (a memory card in a reader, a
+    /// camera), from what the system already holds. Called with a
+    /// deadline.
+    fn removable_media(&self, mount: &Mount) -> bool {
+        let _ = mount;
+        false
+    }
+
+    /// Stats and lists a mount point. Called with a deadline, and only for
+    /// volumes that matter.
     fn probe(&self, path: &Path) -> Reach {
         probe_directory(path)
     }
@@ -373,6 +583,7 @@ mod tests {
             read_only: false,
             local: fs_type != "smbfs",
             hidden: false,
+            fsid: 0,
         }
     }
 
@@ -462,6 +673,117 @@ mod tests {
             7
         });
         assert_eq!(slow, None);
+    }
+
+    fn key(name: &str) -> MountKey {
+        MountKey {
+            path: PathBuf::from(format!("/Volumes/pwl308-{name}-{}", std::process::id())),
+            fsid: 7,
+        }
+    }
+
+    /// Waits until `mount` counts as not responding.
+    fn until_not_responding(mount: &MountKey) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !volume_not_responding(mount) {
+            assert!(Instant::now() < deadline, "never judged stuck");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_stuck_volume_gets_no_second_thread_until_its_call_returns() {
+        let stuck = key("stuck");
+        let (release, held) = mpsc::channel::<()>();
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&started);
+        let first = touch_volume(&stuck, Duration::from_millis(20), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = held.recv();
+            1
+        });
+        assert_eq!(first, None);
+        until_not_responding(&stuck);
+        for _ in 0..5 {
+            let count = Arc::clone(&started);
+            let asked = Instant::now();
+            let again = touch_volume(&stuck, Duration::from_secs(5), move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                2
+            });
+            assert_eq!(again, None);
+            assert!(asked.elapsed() < Duration::from_secs(1), "not waited for");
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 1, "one thread, ever");
+        // Another volume is not affected.
+        assert_eq!(
+            touch_volume(&key("other"), Duration::from_secs(5), || 3),
+            Some(3)
+        );
+
+        // The stuck call returns: the volume may be asked again.
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while volume_not_responding(&stuck) {
+            assert!(Instant::now() < deadline, "the stuck call never returned");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(touch_volume(&stuck, Duration::from_secs(5), || 4), Some(4));
+    }
+
+    #[test]
+    fn a_quick_check_waits_for_the_call_under_way_and_marks_nothing() {
+        let slow = key("slow");
+        let (release, held) = mpsc::channel::<()>();
+        let owner = {
+            let slow = slow.clone();
+            thread::spawn(move || {
+                touch_volume(&slow, Duration::from_secs(5), move || held.recv().is_ok())
+            })
+        };
+        thread::sleep(Duration::from_millis(20));
+        // A short check gives up for itself; the call is not judged stuck
+        // before its own deadline.
+        assert_eq!(
+            touch_volume(&slow, Duration::from_millis(20), || false),
+            None
+        );
+        assert!(!volume_not_responding(&slow));
+        release.send(()).unwrap();
+        assert_eq!(owner.join().unwrap(), Some(true));
+        assert_eq!(touch_volume(&slow, Duration::from_secs(5), || 5), Some(5));
+    }
+
+    #[test]
+    fn a_remounted_volume_is_asked_again() {
+        let stuck = key("remounted");
+        let (_release, held) = mpsc::channel::<()>();
+        assert_eq!(
+            touch_volume(&stuck, Duration::from_millis(20), move || held
+                .recv()
+                .is_ok()),
+            None
+        );
+        assert_eq!(touch_volume(&stuck, Duration::from_secs(5), || true), None);
+        forget_mount(&stuck);
+        assert!(!volume_not_responding(&stuck));
+        assert_eq!(
+            touch_volume(&stuck, Duration::from_secs(5), || true),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_at_once() {
+        let stuck = key("stopped");
+        let stop = AtomicBool::new(true);
+        let (_release, held) = mpsc::channel::<()>();
+        let asked = Instant::now();
+        let answer = touch_volume_until(&stuck, Duration::from_secs(30), Some(&stop), move || {
+            held.recv().is_ok()
+        });
+        assert_eq!(answer, None);
+        assert!(asked.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

@@ -162,7 +162,11 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     };
 
     let mut ui = Harness::start(&catalog_path);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let _installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();

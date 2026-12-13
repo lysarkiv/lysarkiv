@@ -390,9 +390,10 @@ construction: going offline writes nothing to photos, folders or edits.
 **Recommended:** the workspace notifications as the main signal, plus a
 no-wait `getmntinfo` poll every 30 seconds and on wake from sleep, as a
 safety net. Neither touches the volumes, so neither can block. On every
-mount event a **volume monitor** thread resolves the volume's identity
-from its `NSURL` resource values and `statfs`, matches it against the
-catalog, and publishes the new state to the UI.
+mount event a **volume monitor** thread describes the volume from the
+mount table and DiskArbitration (no I/O to the disk), matches it against
+the catalog, and publishes the new state to the UI; `NSURL` resource
+values are read only for volumes that matter (see below).
 
 **Unresponsive shares.** A mounted share whose server is gone can make a
 `stat` wait for tens of seconds. The monitor probes each online network
@@ -402,6 +403,29 @@ scan starts. A probe that misses the deadline makes the volume
 *unresponsive*: the UI treats it as offline, its scans pause, and no
 availability is written. The probe keeps retrying in the background, with
 back-off.
+
+**Never touch unrelated drives (#308).** A hung external disk can hold
+any `stat`, `NSURL` read or listing of it in an uninterruptible kernel
+wait. So the monitor first *describes* each mount without any I/O to it:
+the mount table (`getfsstat(MNT_NOWAIT)`) and what DiskArbitration
+already holds about the disk (its file-system UUID and name), which is
+enough to recognise catalogued disks and shares. Only volumes that matter
+are then identified fully (the `NSURL` remount URL, for shares) and
+probed: ones holding catalogued folders or resembling a catalogued
+volume that is not mounted, Import's source and destination, and paths
+the user chose. A disk the catalog does not use is never asked. The
+answers are kept per mount (its path and kernel file-system ID) for the
+session.
+
+**One probe per stuck volume.** A probe that misses its deadline leaves
+its thread behind and marks the volume *not responding*; no further
+thread is started on that volume, by the monitor, Import or anything
+else, until the stuck call returns, the volume is unmounted or mounted
+again, or the user asks again after it answered. The back-off retries
+cost nothing while it is stuck. Quit does not wait for such a thread: it
+closes the windows and the catalog promptly. A thread stuck in the
+kernel cannot be killed by the app; at most one per volume is left, and
+the process exits around it.
 
 **FSEvents** is a later step (see [Phasing](#phasing)): for local and
 external volumes it can tell the app which catalogued folders changed

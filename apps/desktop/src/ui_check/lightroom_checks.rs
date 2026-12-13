@@ -76,7 +76,11 @@ fn lightroom_roots_on_a_volume_that_is_not_connected_import_as_offline() {
         cache_dir: workspace.join("cache"),
     };
     let mut ui = Harness::start(&catalog);
-    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths),
+        crate::ui_check::fake_mounts::fake_mounts(),
+    )));
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
     let controller = Rc::clone(&installed.lightroom);

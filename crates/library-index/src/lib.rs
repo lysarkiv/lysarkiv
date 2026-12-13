@@ -48,8 +48,9 @@ pub use monitor::{
     VolumeEvent, VolumeHandle, VolumeMonitor, VolumeQuestion, VolumeStatus, content_probe,
 };
 pub use mounts::{
-    Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, identity_from_mount, identity_key,
-    mount_of, mount_table, normalize_share_url, probe_directory, share_url_from_mount,
+    Mount, MountKey, MountSource, PROBE_DEADLINE, Reach, SystemMounts, forget_mount,
+    identity_from_mount, identity_key, mount_of, mount_table, normalize_share_url, probe_directory,
+    share_url_from_mount, touch_path, touch_volume, touch_volume_until, volume_not_responding,
     with_deadline,
 };
 pub use offline::{
