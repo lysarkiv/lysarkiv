@@ -119,24 +119,23 @@ fn the_dry_run_counts_what_each_policy_brings() {
 
     plan.develop = Some(plan.scan_develop().expect("scan"));
     let scan = plan.develop.as_ref().expect("scan");
-    // Harbour, beach and forest; the virtual copy and the missing,
-    // moved and unsupported ones are not importable.
-    assert_eq!(scan.images.len(), 3);
+    // Harbour, its virtual copy, beach and forest.
+    assert_eq!(scan.images.len(), 4);
 
     let unedited = section(&plan, DevelopPolicy::Unedited);
     assert!(unedited.scanned);
-    assert_eq!(unedited.with_settings, 2, "harbour and beach");
+    assert_eq!(unedited.with_settings, 3, "harbour, its copy and beach");
     assert_eq!(unedited.at_defaults, 1, "forest");
     assert_eq!(unedited.kept_edited, 1, "harbour is edited here");
-    assert_eq!(unedited.will_import, 1);
+    assert_eq!(unedited.will_import, 2);
     assert_eq!(unedited.not_carried, [(AI_MASKS.to_owned(), 1)]);
-    assert_eq!((unedited.crops, unedited.masks, unedited.spots), (0, 0, 0));
+    assert_eq!((unedited.crops, unedited.masks, unedited.spots), (1, 0, 0));
 
     let overwrite = section(&plan, DevelopPolicy::Overwrite);
     assert_eq!(overwrite.kept_edited, 0);
     assert_eq!(overwrite.overwritten, 1);
-    assert_eq!(overwrite.will_import, 2);
-    assert_eq!(overwrite.crops, 1);
+    assert_eq!(overwrite.will_import, 3);
+    assert_eq!(overwrite.crops, 2);
     assert_eq!((overwrite.with_masks, overwrite.masks), (1, 1));
     assert_eq!((overwrite.with_spots, overwrite.spots), (1, 2));
     assert_eq!(overwrite.not_carried, [(AI_MASKS.to_owned(), 1)]);
@@ -155,7 +154,7 @@ fn the_dry_run_counts_what_each_policy_brings() {
         "{:#?}",
         overwrite.fields
     );
-    assert_eq!(field("CropLeft"), Some((1, 0, 0)));
+    assert_eq!(field("CropLeft"), Some((2, 0, 0)));
     assert_eq!(
         field("LuminanceSmoothing"),
         Some((0, 1, 0)),
@@ -185,10 +184,25 @@ fn unedited_photos_take_lightroom_s_settings_and_edited_ones_keep_theirs() {
             &mut library,
         )
         .expect("apply");
-    let [member] = applied.outcome.develop.as_slice() else {
-        panic!("one develop step: {:?}", applied.outcome.develop);
-    };
-    assert_eq!(member.photo, beach);
+    assert_eq!(applied.outcome.develop.len(), 2);
+    assert!(
+        applied
+            .outcome
+            .develop
+            .iter()
+            .any(|member| member.photo == beach)
+    );
+    let copy = library
+        .versions(&harbour)
+        .expect("versions")
+        .pop()
+        .expect("copy");
+    assert_eq!(copy.name, "Copy 1");
+    let copied = EditCatalog::open(&workspace.catalog())
+        .expect("edits")
+        .load_version(&copy.id)
+        .expect("load copy");
+    assert!(copied.committed().adjustments.geometry.crop.is_some());
     assert_eq!(adjustments(&workspace, &harbour).light.exposure_ev, 0.7);
     assert!(
         library
@@ -222,7 +236,7 @@ fn unedited_photos_take_lightroom_s_settings_and_edited_ones_keep_theirs() {
     )
     .expect("summary");
     assert_eq!(summary["develop"]["policy"], "unedited");
-    assert_eq!(summary["develop"]["imported"], 1);
+    assert_eq!(summary["develop"]["imported"], 2);
     assert_eq!(summary["develop"]["kept_edited"], 1);
 }
 
@@ -238,7 +252,12 @@ fn overwrite_carries_the_crop_masks_and_spots_in_one_undo_step() {
             &mut library,
         )
         .expect("apply");
-    assert_eq!(applied.outcome.develop.len(), 2);
+    assert_eq!(applied.outcome.develop.len(), 3);
+    let copy = library
+        .versions(&harbour)
+        .expect("versions")
+        .pop()
+        .expect("copy");
 
     let carried = adjustments(&workspace, &harbour);
     let crop = carried.geometry.crop.expect("crop");
@@ -308,6 +327,7 @@ fn overwrite_carries_the_crop_masks_and_spots_in_one_undo_step() {
     assert_eq!(adjustments(&workspace, &harbour).light.exposure_ev, 0.7);
     assert!(adjustments(&workspace, &harbour).masks.is_empty());
     assert_eq!(adjustments(&workspace, &beach), Adjustments::default());
+    assert!(library.version(&copy.id).expect("version").is_none());
     assert!(
         library
             .lightroom_develop_report(&harbour)
@@ -332,11 +352,137 @@ fn overwrite_carries_the_crop_masks_and_spots_in_one_undo_step() {
         )
         .expect("redo");
     assert_eq!(adjustments(&workspace, &harbour), carried);
+    assert_eq!(library.version(&copy.id).expect("version"), Some(copy));
     assert!(
         library
             .lightroom_develop_report(&harbour)
             .expect("report")
             .is_some()
+    );
+}
+
+#[test]
+fn reimport_updates_the_copy_without_overwriting_it_with_the_master() {
+    let (workspace, fixture, mut library, [harbour, _]) = setup("copy reimport", false);
+    let plan = scanned_plan(&fixture, &library);
+    plan.apply_with(
+        Policy::FillEmpty,
+        false,
+        Some(DevelopPolicy::Unedited),
+        &mut library,
+    )
+    .expect("first import");
+    let versions = library.versions(&harbour).expect("versions");
+    let [original, copy] = versions.as_slice() else {
+        panic!("{versions:?}")
+    };
+    assert!(original.current && !copy.current);
+    let edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let master_settings = edits
+        .load_version(&original.id)
+        .expect("master")
+        .committed()
+        .clone();
+    let copy_settings = edits
+        .load_version(&copy.id)
+        .expect("copy")
+        .committed()
+        .clone();
+
+    let lr = rusqlite::Connection::open(&fixture.catalog).expect("Lightroom");
+    lr.execute(
+        "UPDATE Adobe_images SET copyName = 'Square' WHERE id_local = 6",
+        [],
+    )
+    .expect("rename Lightroom copy");
+    drop(lr);
+    synthetic::add_develop(
+        &fixture.catalog,
+        6,
+        r#"s = { ProcessVersion = "11.0", Exposure2012 = 1.25 }"#,
+        true,
+        None,
+    )
+    .expect("edit Lightroom copy");
+    library.make_current(&copy.id).expect("make copy current");
+    drop(library);
+    let mut library = Library::open(&workspace.catalog()).expect("reopen");
+    let plan = scanned_plan(&fixture, &library);
+    assert_eq!(section(&plan, DevelopPolicy::Unedited).will_import, 0);
+    assert!(
+        plan.report(Policy::TakeLightroom, false).copies[0]
+            .differences
+            .contains(&"Name in Lightroom: Square; kept here: Copy 1".to_owned())
+    );
+    let applied = plan
+        .apply_with(
+            Policy::TakeLightroom,
+            false,
+            Some(DevelopPolicy::Overwrite),
+            &mut library,
+        )
+        .expect("reimport");
+    let versions = library.versions(&harbour).expect("versions");
+    let [original_after, copy_after] = versions.as_slice() else {
+        panic!("{versions:?}")
+    };
+    assert_eq!(original_after.id, original.id);
+    assert_eq!(copy_after.id, copy.id);
+    assert!(copy_after.current);
+    assert_eq!(copy_after.name, "Copy 1");
+    assert_eq!(
+        edits
+            .load_version(&original.id)
+            .expect("master")
+            .committed(),
+        &master_settings
+    );
+    assert_eq!(
+        edits
+            .load_version(&copy.id)
+            .expect("copy")
+            .committed()
+            .adjustments
+            .light
+            .exposure_ev,
+        1.25
+    );
+    let report = library
+        .lightroom_develop_report(&harbour)
+        .expect("report")
+        .expect("copy report");
+    assert_eq!(
+        PhotoReport::parse(&report.report_json)
+            .expect("report")
+            .lightroom_image,
+        6
+    );
+    assert!(
+        !library
+            .lightroom_develop_is_current(&harbour, applied.outcome.import)
+            .expect("measurement eligibility")
+    );
+
+    library
+        .restore_lightroom_import(
+            applied.outcome.import,
+            true,
+            &[],
+            &applied.outcome.tree,
+            &applied.outcome.develop,
+        )
+        .expect("undo update");
+    assert_eq!(
+        library
+            .version(&copy.id)
+            .expect("copy")
+            .expect("present")
+            .name,
+        "Copy 1"
+    );
+    assert_eq!(
+        edits.load_version(&copy.id).expect("copy").committed(),
+        &copy_settings
     );
 }
 

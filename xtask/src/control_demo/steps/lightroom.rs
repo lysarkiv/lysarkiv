@@ -108,6 +108,18 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             &format!("{} fits the {width:.0}x{height:.0} window", widget["id"]),
         )?;
     }
+    client.click_button("Show Copy Differences")?;
+    let copies = client.screenshot("01-lightroom-copies")?;
+    let details = &copies["inspect"]["lightroom"]["copy_details"];
+    check(
+        details[0].as_str().is_some_and(|line| {
+            line.contains("harbour.raf - Copy 1")
+                && line.contains("Rating: 4\u{2605}; master: 3\u{2605}")
+                && line.contains("Mouritz/H\u{00f8}rslev")
+        }),
+        "the report shows the copy's rating and keyword differences",
+    )?;
+    client.click_button("Hide Copy Differences")?;
 
     let moved = state["roots"]
         .as_array()

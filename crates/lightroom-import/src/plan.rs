@@ -2,6 +2,8 @@
 //! (or in this catalog), what each field would change under a conflict
 //! policy, and the import itself.
 
+mod copies;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -9,7 +11,7 @@ use catalog_sqlite::{
     AssignedKeyword, CatalogError, CollectionRules, ColorLabel, Culling, DevelopImport, Flag,
     ImportDecision, ImportOutcome, ImportState, KeywordFlags, KeywordRef, Library, LightroomImage,
     LightroomImport, LightroomPhoto, LightroomTree, LinkedPath, PhotoId, PhotoState,
-    TreeCollection, TreeCounts, TreeKeyword, VolumeId, name_key,
+    TreeCollection, TreeCounts, TreeKeyword, VersionId, VolumeId, name_key,
 };
 use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
 use serde_json::json;
@@ -23,6 +25,8 @@ use crate::previews::PreviewState;
 use crate::progress::read_cancelled;
 use crate::roots::{self, RootVolume};
 use crate::smart::{Unmapped, map_smart};
+
+pub use copies::CopyReport;
 
 /// What Lightroom's Quick Collection is called here, so it does not mix
 /// with this app's own.
@@ -289,6 +293,20 @@ pub fn same_keywords(ours: &[AssignedKeyword], theirs: &[(usize, Vec<String>)]) 
 /// dry run and the import share it. The keywords' [`KeywordRef::Tree`]
 /// indices are into [`Catalog::keywords`]; `None` leaves them as they are.
 pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> ImportDecision {
+    decide_with_keywords(
+        policy,
+        current,
+        lightroom,
+        same_keywords(&current.keywords, &lightroom.keywords),
+    )
+}
+
+fn decide_with_keywords(
+    policy: Policy,
+    current: &PhotoState,
+    lightroom: &Values,
+    same: bool,
+) -> ImportDecision {
     let effective = current.edits.apply(&current.file);
     let pairs: Vec<(Field, String, String)> = Field::ALL
         .into_iter()
@@ -303,7 +321,6 @@ pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> Impor
         .collect();
     let ours_empty = current.keywords.is_empty();
     let theirs_empty = lightroom.keywords.is_empty();
-    let same = same_keywords(&current.keywords, &lightroom.keywords);
     let keyword_conflict = !ours_empty && !theirs_empty && !same;
     let any_conflict = keyword_conflict
         || pairs
@@ -379,8 +396,18 @@ pub struct Match {
     pub found: Found,
     /// The photo's id and state when this catalog already has it.
     pub current: Option<(PhotoId, PhotoState)>,
+    master_version: Option<VersionId>,
+    copies: Vec<MatchedCopy>,
     /// Lightroom's preview of the image (#185, phase 2).
     pub preview: PreviewState,
+}
+
+#[derive(Clone, Debug)]
+struct MatchedCopy {
+    image: usize,
+    version: Option<VersionId>,
+    name: Option<String>,
+    developed: bool,
 }
 
 /// One Lightroom root folder's matching.
@@ -419,6 +446,7 @@ pub struct Plan {
     pub catalog: Catalog,
     pub roots: Vec<RootPlan>,
     pub virtual_copies: u64,
+    copies: HashMap<i64, Vec<usize>>,
     /// File extension (lower-case) → images skipped as unsupported.
     pub unsupported: BTreeMap<String, u64>,
     /// Each of [`Catalog::keywords`]' paths as named here (see
@@ -509,6 +537,7 @@ pub struct Report {
     pub warnings: Vec<String>,
     pub lightroom_images: u64,
     pub virtual_copies: u64,
+    pub copies: Vec<CopyReport>,
     /// `(extension, images)`, most first.
     pub unsupported: Vec<(String, u64)>,
     pub importable: u64,
@@ -560,8 +589,8 @@ pub struct TreeReport {
     pub empty_collections: u64,
     /// Matched photos in Lightroom's Quick Collection.
     pub quick_photos: u64,
-    /// Memberships of Lightroom images not imported (other formats,
-    /// virtual copies, missing originals).
+    /// Memberships of Lightroom images not imported (other formats and
+    /// missing originals, including their copies).
     pub memberships_not_imported: u64,
     /// Smart collections imported with their rules: their paths.
     pub smart_imported: Vec<String>,
@@ -591,10 +620,12 @@ impl Report {
     pub fn summary_json(&self, remaps: &[(String, String)]) -> String {
         let tree = &self.tree;
         json!({
-            "schema": 2,
+            "schema": 3,
             "lightroom_version": self.catalog_version,
             "lightroom_images": self.lightroom_images,
-            "virtual_copies_skipped": self.virtual_copies,
+            "virtual_copies_imported": self.copies.len(),
+            "virtual_copies_skipped": self.virtual_copies.saturating_sub(self.copies.len() as u64),
+            "virtual_copy_details": self.copies.iter().map(CopyReport::summary_json).collect::<Vec<_>>(),
             "unsupported_skipped": self.unsupported.iter().map(|(extension, count)| json!({"extension": extension, "images": count})).collect::<Vec<_>>(),
             "matched_on_disk": self.matched_on_disk,
             "matched_in_catalog": self.matched_in_catalog,
@@ -689,12 +720,12 @@ impl Plan {
                 ..RootPlan::default()
             })
             .collect();
-        let mut virtual_copies = 0;
+        let mut copies: HashMap<i64, Vec<usize>> = HashMap::new();
         let mut unsupported = BTreeMap::new();
         for (index, image) in catalog.images.iter().enumerate() {
             progress.check_catalog()?;
-            if image.is_virtual_copy() {
-                virtual_copies += 1;
+            if let Some(master) = image.master {
+                copies.entry(master).or_default().push(index);
                 continue;
             }
             let extension = image.extension.to_lowercase();
@@ -728,7 +759,8 @@ impl Plan {
         let mut plan = Self {
             catalog,
             roots,
-            virtual_copies,
+            virtual_copies: copies.values().map(|copies| copies.len() as u64).sum(),
+            copies,
             unsupported,
             keyword_paths,
             keyword_used,
@@ -841,17 +873,23 @@ impl Plan {
         let catalog_path = absolute(&self.catalog.path);
         for unused in [false, true] {
             let (tree, _, collections) = self.lightroom_tree(unused);
-            let photos: Vec<(Option<PhotoId>, Vec<usize>)> = self
-                .matches()
-                .map(|found| {
-                    (
-                        found.current.as_ref().map(|(id, _)| id.clone()),
+            let mut versions = Vec::new();
+            for found in self.matches() {
+                if found.current.is_none() || found.master_version.is_some() {
+                    versions.push((
+                        found.master_version.clone(),
                         self.image_collections(&self.catalog.images[found.image], &collections),
+                    ));
+                }
+                versions.extend(found.copies.iter().map(|copy| {
+                    (
+                        copy.version.clone(),
+                        self.image_collections(&self.catalog.images[copy.image], &collections),
                     )
-                })
-                .collect();
+                }));
+            }
             self.placement[usize::from(unused)] =
-                library.preview_lightroom_tree_checked(&catalog_path, &tree, &photos, || {
+                library.preview_lightroom_versions(&catalog_path, &tree, &versions, || {
                     progress.check_catalog()
                 })?;
         }
@@ -1006,6 +1044,7 @@ impl Plan {
         library: &Library,
         progress: &crate::ReadObserver<'_>,
     ) -> Result<(), CatalogError> {
+        let source = self.source();
         let plan = &mut self.roots[root];
         let offline = plan.offline_volume().is_some();
         // Bound each catalog lookup so cancellation does not wait for an
@@ -1026,11 +1065,44 @@ impl Plan {
                         continue;
                     }
                 };
+                let photo = current.as_ref().map(|(id, _)| id);
+                let master_version = match photo {
+                    Some(photo) => library.lightroom_master_version(photo)?,
+                    None => None,
+                };
+                let mut copies = Vec::new();
+                if let Some(indices) = self.copies.get(&self.catalog.images[*image].id) {
+                    for &index in indices {
+                        progress.check_catalog()?;
+                        let version = photo
+                            .map(|photo| {
+                                copies::source(&self.catalog.images[index])
+                                    .version_id(photo, &source)
+                            })
+                            .transpose()?;
+                        let developed = match &version {
+                            Some(version) => library.lightroom_version_developed(version)?,
+                            None => false,
+                        };
+                        let name = match &version {
+                            Some(version) => library.version(version)?.map(|version| version.name),
+                            None => None,
+                        };
+                        copies.push(MatchedCopy {
+                            image: index,
+                            version,
+                            name,
+                            developed,
+                        });
+                    }
+                }
                 plan.matched.push(Match {
                     image: *image,
                     path: path.clone(),
                     found,
                     current,
+                    master_version,
+                    copies,
                     preview: previews.state(self.catalog.images[*image].id),
                 });
             }
@@ -1041,6 +1113,30 @@ impl Plan {
     /// The images to import, in order.
     pub fn matches(&self) -> impl Iterator<Item = &Match> {
         self.roots.iter().flat_map(|root| root.matched.iter())
+    }
+
+    fn source(&self) -> LightroomImport {
+        LightroomImport {
+            catalog_path: absolute(&self.catalog.path),
+            catalog_id: self.catalog.id.clone(),
+            ..LightroomImport::default()
+        }
+    }
+
+    fn merged_values(
+        &self,
+        found: &Match,
+        mut report: impl FnMut(&Image, &Values, &Values, Option<&str>),
+    ) -> (Values, Values) {
+        let master = Values::of(&self.catalog.images[found.image], &self.keyword_paths);
+        let mut merged = master.clone();
+        for copy in &found.copies {
+            let image = &self.catalog.images[copy.image];
+            let values = Values::of(image, &self.keyword_paths);
+            report(image, &master, &values, copy.name.as_deref());
+            copies::merge_keywords(&mut merged, values);
+        }
+        (master, merged)
     }
 
     /// The dry-run report under `policy`, without or with the unused
@@ -1067,6 +1163,15 @@ impl Plan {
             .roots
             .iter()
             .flat_map(|root| root.images.iter().copied())
+            .flat_map(|index| {
+                std::iter::once(index).chain(
+                    self.copies
+                        .get(&self.catalog.images[index].id)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                )
+            })
             .collect();
         DevelopScan::read_observed(&self.catalog, &images, progress)
     }
@@ -1092,6 +1197,7 @@ impl Plan {
         let (mut on_disk, mut in_catalog, mut offline, mut new_photos) = (0, 0, 0, 0);
         let (mut changing, mut conflicted, mut hierarchical, mut in_collections) = (0, 0, 0, 0);
         let (mut quick_photos, mut matched_memberships) = (0, 0);
+        let mut copy_reports = Vec::new();
         let empty = PhotoState::default();
         let mut previews = PreviewReport {
             folder: self.catalog.previews.folder.clone(),
@@ -1128,25 +1234,50 @@ impl Plan {
                     .or_insert((color_label(&image.label), 0));
                 entry.1 += 1;
             }
-            let values = Values::of(image, &self.keyword_paths);
+            let (master, values) = self.merged_values(found, |copy, master, values, name| {
+                let root = &self.catalog.roots[image.root];
+                copy_reports.push(CopyReport::new(
+                    format!("{}{}", root.absolute_path, image.path_from_root),
+                    image,
+                    copy,
+                    master,
+                    values,
+                    name,
+                ));
+            });
             hierarchical += u64::from(values.keywords.iter().any(|(_, path)| path.len() > 1));
-            in_collections += u64::from(!image.collections.is_empty());
-            for index in &image.collections {
+            let collection_images = image.collections.as_slice();
+            let memberships = collection_images
+                .iter()
+                .filter(|_| found.current.is_none() || found.master_version.is_some())
+                .chain(
+                    found
+                        .copies
+                        .iter()
+                        .flat_map(|copy| &self.catalog.images[copy.image].collections),
+                );
+            let mut in_collection = false;
+            let mut in_quick = false;
+            for index in memberships {
                 match self
                     .catalog
                     .sets_and_collections
                     .get(*index)
                     .map(|c| c.kind)
                 {
-                    Some(CollectionKind::Quick) => quick_photos += 1,
+                    Some(CollectionKind::Quick) => in_quick = true,
                     Some(CollectionKind::Collection) => {}
                     _ => continue,
                 }
+                in_collection = true;
                 matched_memberships += 1;
             }
+            in_collections += u64::from(in_collection);
+            quick_photos += u64::from(in_quick);
             let current = found.current.as_ref().map_or(&empty, |(_, state)| state);
             let effective = current.edits.apply(&current.file);
-            let decision = decide(policy, current, &values);
+            let same = matching_master_keywords(current, &master, &values);
+            let decision = decide_with_keywords(policy, current, &values, same);
             let after = decision.state;
             let after_effective = after.edits.apply(&current.file);
             let mut any_change = false;
@@ -1166,9 +1297,7 @@ impl Plan {
                 };
                 line.in_lightroom += u64::from(!theirs.is_empty());
                 let conflict = if line.field == Field::Keywords {
-                    !ours.is_empty()
-                        && !theirs.is_empty()
-                        && !same_keywords(&current.keywords, &values.keywords)
+                    !ours.is_empty() && !theirs.is_empty() && !same
                 } else {
                     conflicts(&ours, &theirs)
                 };
@@ -1227,6 +1356,7 @@ impl Plan {
             warnings: self.catalog.warnings.clone(),
             lightroom_images: self.catalog.images.len() as u64,
             virtual_copies: self.virtual_copies,
+            copies: copy_reports,
             unsupported,
             importable: self.roots.iter().map(|root| root.images.len() as u64).sum(),
             matched_on_disk: on_disk,
@@ -1248,14 +1378,19 @@ impl Plan {
                 DevelopSection::of(
                     policy,
                     self.develop.as_ref(),
-                    self.matches().map(|found| {
-                        (
-                            found.image,
-                            found
-                                .current
-                                .as_ref()
-                                .is_some_and(|(_, state)| state.developed),
-                        )
+                    self.matches().flat_map(|found| {
+                        (found.current.is_none() || found.master_version.is_some())
+                            .then(|| {
+                                (
+                                    found.image,
+                                    found
+                                        .current
+                                        .as_ref()
+                                        .is_some_and(|(_, state)| state.developed),
+                                )
+                            })
+                            .into_iter()
+                            .chain(found.copies.iter().map(|copy| (copy.image, copy.developed)))
                     }),
                 )
             }),
@@ -1390,7 +1525,9 @@ impl Plan {
                 .iter()
                 .map(|found| {
                     let current = found.current.as_ref().map(|(_, state)| state);
-                    if !develop.takes(current.is_some_and(|state| state.developed)) {
+                    if (current.is_some() && found.master_version.is_none())
+                        || !develop.takes(current.is_some_and(|state| state.developed))
+                    {
                         return None;
                     }
                     develop_import(
@@ -1403,9 +1540,9 @@ impl Plan {
                 .collect(),
             _ => Vec::new(),
         };
-        let values: Vec<Values> = matches
+        let values: Vec<(Values, Values)> = matches
             .iter()
-            .map(|found| Values::of(&self.catalog.images[found.image], &self.keyword_paths))
+            .map(|found| self.merged_values(found, |_, _, _, _| {}))
             .collect();
         let photos: Vec<LightroomPhoto> = matches
             .iter()
@@ -1444,18 +1581,47 @@ impl Plan {
                         legacy: false,
                     },
                     collections: self.image_collections(image, &collection_index),
+                    copies: found
+                        .copies
+                        .iter()
+                        .map(|matched| {
+                            let image = &self.catalog.images[matched.image];
+                            let mut copy = copies::source(image);
+                            copy.collections = self.image_collections(image, &collection_index);
+                            if let (Some(policy), Some(reader)) = (develop, &reader)
+                                && policy.takes(matched.developed)
+                            {
+                                copy.overwrite_developed = policy == DevelopPolicy::Overwrite;
+                                copy.develop = develop_import(
+                                    reader,
+                                    image.id,
+                                    &found.path,
+                                    found
+                                        .current
+                                        .as_ref()
+                                        .and_then(|(_, state)| state.orientation),
+                                );
+                            }
+                            copy
+                        })
+                        .collect(),
                 }
             })
             .collect();
         let import = LightroomImport {
-            catalog_path: absolute(&self.catalog.path),
-            catalog_id: self.catalog.id.clone(),
             policy: policy.id().to_owned(),
             summary_json: report.summary_json(&remaps),
             roots: self.import_roots(),
+            ..self.source()
         };
         let outcome = library.import_lightroom(&import, &tree, &photos, |index, current| {
-            let mut decision = decide(policy, current, &values[index]);
+            let (master, values) = &values[index];
+            let mut decision = decide_with_keywords(
+                policy,
+                current,
+                values,
+                matching_master_keywords(current, master, values),
+            );
             if let Some(keywords) = &mut decision.keywords {
                 keywords.retain_mut(|keyword| match keyword {
                     KeywordRef::Tree(index) => match keyword_index.get(*index).copied().flatten() {
@@ -1477,6 +1643,12 @@ impl Plan {
         })?;
         Ok(Applied { report, outcome })
     }
+}
+
+fn matching_master_keywords(current: &PhotoState, master: &Values, merged: &Values) -> bool {
+    same_keywords(&current.keywords, &master.keywords)
+        || (master.keywords.len() != merged.keywords.len()
+            && same_keywords(&current.keywords, &merged.keywords))
 }
 
 /// A photo's Lightroom develop settings to import, with their report;

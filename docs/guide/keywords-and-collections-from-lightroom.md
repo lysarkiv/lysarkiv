@@ -47,4 +47,4 @@ undo step's name says how many.
 Each photo also keeps a link to its Lightroom image, which the **Info**
 panel (**I**) shows in a **Lightroom** section: the catalog, the path
 Lightroom recorded, and the photo's **Reference** (see below). Virtual
-copies are not imported.
+copies join their collections as separate versions of the same photo.

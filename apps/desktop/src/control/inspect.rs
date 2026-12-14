@@ -304,6 +304,7 @@ pub fn lightroom(state: &LightroomState) -> Value {
         "catalog": state.get_catalog_name().as_str(),
         "has_report": state.get_has_report(),
         "counts": counts,
+        "copy_details": state.get_copy_details().iter().map(|detail| detail.to_string()).collect::<Vec<_>>(),
         "roots": roots,
         // Choose…'s choices when a volume is not connected, by id
         // (`folder`, `volume-<id>`); empty when it picks a folder.

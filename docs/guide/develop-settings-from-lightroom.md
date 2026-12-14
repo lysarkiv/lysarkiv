@@ -20,7 +20,7 @@ app's own tools, not a copy of Lightroom's rendering: adjust from there.
   masks and Upright are not carried yet. Noise reduction comes onto
   [this app's own sliders](the-develop-panel.md#noise-reduction),
   approximated, and renders from process 17. Each is listed
-  in the report and on the photo. Virtual copies stay skipped.
+  in the report and on the imported version.
 - The menu beside the option chooses what happens to a photo you have
   already developed in this app:
   - **Only photos not edited here** (the default): it keeps its edits;
@@ -31,10 +31,10 @@ app's own tools, not a copy of Lightroom's rendering: adjust from there.
   step: **Cmd-Z** takes the develop back too, and Develop shows the
   photo's previous settings.
 
-Each imported photo keeps its report: the **Info** panel's **Lightroom**
+Each imported version keeps its report: the **Info** panel's **Lightroom**
 section shows **Develop** (what was carried), **Not carried** (what was
 left out, or **Nothing**) and **ΔE**. After the import, a background task
-renders each photo at preview size and compares it with Lightroom's own
+renders each master photo at preview size and compares it with Lightroom's own
 preview, which it reads into the reference cache (see *The Lightroom
 reference*): **ΔE** is the mean CIEDE2000
 difference, lower is closer (under about 2 is hard to see; Lightroom's

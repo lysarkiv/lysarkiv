@@ -67,6 +67,8 @@ export global LightroomState {
     in property <string> catalog-path: "";
     in property <bool> has-report: false;
     in property <[LightroomCount]> counts: [];
+    in property <[string]> copy-details: [];
+    in-out property <bool> copy-details-open: false;
     in property <[LightroomRoot]> roots: [];
     // Choose…'s choices when a volume is not connected (#227 step 5): a
     // folder (`folder`), or "This root is on <volume>" (`volume-<id>`).
@@ -387,6 +389,27 @@ export component LightroomDialog inherits Rectangle {
                             spacing: Metrics.space-xs;
                             Heading { text: "PHOTOS"; }
                             for count in LightroomState.counts: CountRow { count: count; }
+                            if LightroomState.copy-details.length > 0: HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    focusable: true;
+                                    compact: false;
+                                    text: LightroomState.copy-details-open ? "Hide Copy Differences" : "Show Copy Differences";
+                                    accessible-id: "lightroom.copies.details";
+                                    clicked => { LightroomState.copy-details-open = !LightroomState.copy-details-open; }
+                                }
+                            }
+                            if LightroomState.copy-details-open && LightroomState.copy-details.length > 0: VerticalLayout {
+                                accessible-role: list;
+                                accessible-label: "Virtual Copy Differences";
+                                accessible-id: "lightroom.copies.list";
+                                for detail in LightroomState.copy-details: Text {
+                                    text: detail;
+                                    color: Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
 
                         if LightroomState.roots.length > 0: VerticalLayout {

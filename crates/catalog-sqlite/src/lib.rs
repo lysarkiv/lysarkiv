@@ -104,6 +104,7 @@ pub use lightroom::{
     LightroomImage, LightroomImport, LightroomImportRecord, LightroomLink, LightroomPhoto,
     LinkedPath, PhotoState,
 };
+pub use lightroom::{LightroomCopy, lightroom_copy_name_matches};
 pub use lightroom_roots::{ImportRoot, LightroomThumbnailWork};
 pub use lightroom_tree::{
     AssignedKeyword, KeywordFlags, KeywordRef, LightroomTree, TreeChange, TreeCollection,

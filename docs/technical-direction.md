@@ -5,7 +5,8 @@ This is an exploratory direction rather than a final architecture.
 [File metadata freshness](tech/file-metadata.md) covers sidecar scans, XMP GPS
 and first-index ratings and labels (library schema v16).
 [Versions inside one photo](tech/versions.md) covers the versions table,
-current versions and `{version}` in export names (library schema v17).
+current versions and `{version}` in export names (library schema v17),
+plus [how Lightroom copies are imported](tech/versions.md#lightroom-copies-step-4).
 
 Process 18 adds [Fujifilm exposure-bias compensation](tech/fujifilm-exposure-bias.md)
 without changing settings schema 25 or earlier process rendering.

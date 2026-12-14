@@ -47,10 +47,11 @@ pub(crate) const CURRENT: &str = "(SELECT current_version FROM photos WHERE id =
 pub(crate) const VERSIONS: &str = "(SELECT id FROM versions WHERE photo_id = ?1)";
 
 /// The longest version name, in bytes.
-const MAX_NAME_BYTES: usize = 255;
+pub(crate) const MAX_NAME_BYTES: usize = 255;
 
 /// A stable version identity. A photo's first version shares the photo's
-/// id ([`VersionId::original_of`]); later ones get a random UUID.
+/// id ([`VersionId::original_of`]); versions created here get a random
+/// UUID, while imported Lightroom copies have a stable source-derived id.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct VersionId(String);
 
@@ -328,7 +329,10 @@ fn version_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Version> {
     })
 }
 
-fn photo_versions(connection: &Connection, photo: &PhotoId) -> Result<Vec<Version>, CatalogError> {
+pub(crate) fn photo_versions(
+    connection: &Connection,
+    photo: &PhotoId,
+) -> Result<Vec<Version>, CatalogError> {
     let mut statement = connection.prepare_cached(
         "SELECT v.id, v.photo_id, v.name, v.position, v.created_unix_ms,
                 COALESCE(p.current_version, p.id) = v.id
