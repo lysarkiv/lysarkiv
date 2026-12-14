@@ -59,7 +59,7 @@ fn a_failed_new_catalog_removes_only_the_file_it_created() {
     drop(sidecar);
     drop(when_released(|| prepare(&path, true)));
     // A failed Open never removes an existing file.
-    let held = CatalogLock::acquire(&path).unwrap();
+    let held = when_released(|| CatalogLock::acquire(&path));
     assert!(prepare(&path, false).is_err());
     assert!(path.exists());
     drop(held);
@@ -173,7 +173,7 @@ fn exec_lock_helper() {
     if std::env::var_os("PWL333_EXEC_REPLACED").is_some() {
         let _next_lock = CatalogLock::acquire(&next).unwrap();
         assert!(CatalogLock::acquire(&next).is_err());
-        drop(CatalogLock::acquire(&old).unwrap());
+        drop(when_released(|| CatalogLock::acquire(&old)));
         assert_eq!(
             std::env::var("PWL333_EXEC_PID").unwrap(),
             std::process::id().to_string()
@@ -181,8 +181,8 @@ fn exec_lock_helper() {
         // Simulate process loss: no Rust destructors release the lock.
         std::process::exit(0);
     }
-    let old_lock = CatalogLock::acquire(&old).unwrap();
-    let next_lock = CatalogLock::acquire(&next).unwrap();
+    let old_lock = when_released(|| CatalogLock::acquire(&old));
+    let next_lock = when_released(|| CatalogLock::acquire(&next));
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args([
