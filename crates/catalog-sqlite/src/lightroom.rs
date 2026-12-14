@@ -299,8 +299,24 @@ impl Library {
         import: &LightroomImport,
         tree: &LightroomTree,
         photos: &[LightroomPhoto],
-        mut decide: impl FnMut(usize, &PhotoState) -> ImportDecision,
+        decide: impl FnMut(usize, &PhotoState) -> ImportDecision,
     ) -> Result<ImportOutcome, CatalogError> {
+        self.import_lightroom_observed(import, tree, photos, decide, |_| Ok(()))
+    }
+
+    /// Like [`Self::import_lightroom`], with cancellable checkpoints before
+    /// writes, between photos and immediately before commit. `progress`
+    /// receives the number of photos written; any error rolls back the
+    /// whole import, including versions and sidecar pending markers.
+    pub fn import_lightroom_observed(
+        &mut self,
+        import: &LightroomImport,
+        tree: &LightroomTree,
+        photos: &[LightroomPhoto],
+        mut decide: impl FnMut(usize, &PhotoState) -> ImportDecision,
+        mut progress: impl FnMut(usize) -> Result<(), CatalogError>,
+    ) -> Result<ImportOutcome, CatalogError> {
+        progress(0)?;
         let catalog_path = utf8(&import.catalog_path)?.to_owned();
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
@@ -329,8 +345,10 @@ impl Library {
         };
         let (roots, roots_added) = place_roots(&transaction, &import.roots)?;
         outcome.roots_added = roots_added;
+        progress(0)?;
         let placed = place_tree(&transaction, &catalog_path, tree, &mut outcome.tree)?;
         for (index, photo) in photos.iter().enumerate() {
+            progress(index)?;
             let (id, current) = match current_state(&transaction, &photo.path)? {
                 Some(found) => found,
                 None => {
@@ -390,7 +408,9 @@ impl Library {
             }
             link(&transaction, &id, &catalog_path, import_id, &photo.image)?;
             outcome.linked.push(id);
+            progress(index + 1)?;
         }
+        progress(photos.len())?;
         delete_flat_copies(&transaction, &placed, &mut outcome.tree)?;
         // The photos the Library saves sidecars for after the import.
         let keyword_photos = outcome.tree.keyword_photos();
@@ -402,6 +422,7 @@ impl Library {
                 .map(|change| &change.id)
                 .chain(&keyword_photos),
         )?;
+        progress(photos.len())?;
         transaction.commit()?;
         Ok(outcome)
     }

@@ -14,6 +14,20 @@ without importing anything. A filesystem call already waiting on a slow
 drive must return before the worker can stop. The same progress display
 is used when reading develop settings or older Lightroom links.
 
+After **Import**, the dialog keeps showing progress: first preparing the
+import, then orientation and develop settings (counted by photo and
+version), and finally writing photos to the Library. Original orientation
+is read from small metadata headers, not by reading whole RAWs. Already
+indexed photos reuse their known orientation; copies share their master's
+header read. Offline originals are not opened.
+
+**Cancel** or **Escape** also stops an import. The dialog stays open while
+the current operation returns and the write transaction rolls back, then
+says **Import cancelled; nothing was changed.** This includes versions,
+keywords, collections and waiting sidecar saves. Until the commit finishes,
+no partially imported photos appear. A system folder-permission prompt
+can pause the work; progress continues after you answer it.
+
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
    **dry run**: how many photos Lightroom has, how many are RAW files
    this app opens, how many are other formats (skipped), how many virtual

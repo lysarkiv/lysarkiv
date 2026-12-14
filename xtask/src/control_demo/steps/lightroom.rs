@@ -31,13 +31,19 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         {
             break;
         }
-        check(Instant::now() < deadline, "the reader reports matching progress")?;
+        check(
+            Instant::now() < deadline,
+            "the reader reports matching progress",
+        )?;
         std::thread::sleep(Duration::from_millis(10));
     }
-    let progress = client.call("ui.screenshot", json!({
-        "name": "01-lightroom-progress.png",
-        "settle": false,
-    }))?;
+    let progress = client.call(
+        "ui.screenshot",
+        json!({
+            "name": "01-lightroom-progress.png",
+            "settle": false,
+        }),
+    )?;
     check(
         progress["inspect"]["lightroom"]["busy"] == true
             && progress["inspect"]["lightroom"]["progress"]["cancellable"] == true,
@@ -51,6 +57,58 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             && fs::read(&large.catalog)? == large_before,
         "cancelling the read closes it without changing either catalog",
     )?;
+    let importing =
+        lightroom_import::synthetic::create_import_progress(&dir.join("import-progress"), 20_000)?;
+    client.execute(
+        "lightroom.open",
+        json!({ "path": path(&importing.catalog)? }),
+    )?;
+    wait_import_idle(client)?;
+    client.execute("lightroom.develop", json!({ "import": true }))?;
+    wait_import_idle(client)?;
+    for (step, name) in [
+        (
+            "Reading orientation and develop settings",
+            "01-lightroom-import-orientation.png",
+        ),
+        (
+            "Writing photos to the Library",
+            "01-lightroom-import-writing.png",
+        ),
+    ] {
+        client.execute("lightroom.import", json!({}))?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let state = client.call("ui.inspect", json!({}))?;
+            let state = &state["lightroom"];
+            let progress = &state["progress"];
+            if progress["step"] == step && progress["done"].as_f64().is_some_and(|done| done > 0.0)
+            {
+                break;
+            }
+            check(
+                state["busy"] == true && Instant::now() < deadline,
+                &format!("the import reports {step}"),
+            )?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let shot = client.call("ui.screenshot", json!({ "name": name, "settle": false }))?;
+        check(
+            shot["inspect"]["lightroom"]["progress"]["cancellable"] == true,
+            "Import progress is visible and cancellable",
+        )?;
+        client.execute("lightroom.cancel", json!({}))?;
+        wait_import_idle(client)?;
+        let cancelled = client.call("ui.inspect", json!({}))?;
+        check(
+            cancelled["lightroom"]["problem"] == "Import cancelled; nothing was changed."
+                && cancelled["library"]["photos"] == photos,
+            "Cancel rolls back the import",
+        )?;
+        // Clear the cancellation message by restoring the chosen policy.
+        client.execute("lightroom.policy", json!({ "policy": "fill-empty" }))?;
+    }
+    client.execute("lightroom.cancel", json!({}))?;
     client.execute("lightroom.open", json!({ "path": path(&fixture.catalog)? }))?;
     let shot = client.screenshot("01-lightroom")?;
     let state = &shot["inspect"]["lightroom"];
@@ -196,4 +254,16 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     client.execute("lightroom.cancel", json!({}))?;
     Ok(())
+}
+
+fn wait_import_idle(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let state = client.call("ui.inspect", json!({}))?;
+        if state["lightroom"]["busy"] == false {
+            return Ok(());
+        }
+        check(Instant::now() < deadline, "Lightroom work finishes")?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

@@ -281,12 +281,13 @@ pub fn register(registry: &Registry, app: &AppWindow) {
     registry.register(
         CommandSpec::new(
             "lightroom.cancel",
-            "Close Lightroom Import",
-            "Closes the import dialog without importing.",
+            "Cancel Lightroom Import",
+            "Cancels reading or importing. An import rolls back before the dialog can close; \
+             nothing is changed. Otherwise closes the dialog.",
         ),
         when(app, |app| {
             let state = app.global::<LightroomState>();
-            state.get_dialog_open() && !state.get_importing()
+            state.get_dialog_open() && (!state.get_importing() || state.get_cancellable())
         }),
         on_app(app, |app| {
             app.global::<LightroomState>().invoke_close_dialog()

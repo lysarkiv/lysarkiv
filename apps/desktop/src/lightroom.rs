@@ -435,10 +435,19 @@ impl LightroomController {
             "Importing {}…",
             photos(self.report.as_ref().map_or(0, Report::matched))
         );
-        self.spawn(true, &label, move |_| {
+        self.spawn(true, &label, move |progress| {
             let result = Library::open(&target)
-                .and_then(|mut library| plan.apply_with(policy, unused, develop, &mut library))
-                .map_err(|error| format!("The import failed; nothing was changed: {error}"));
+                .and_then(|mut library| {
+                    plan.apply_with_observed(policy, unused, develop, &mut library, progress)
+                })
+                .map_err(|error| match error {
+                    catalog_sqlite::CatalogError::Io(ref io)
+                        if io.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        "Import cancelled; nothing was changed.".to_owned()
+                    }
+                    error => format!("The import failed; nothing was changed: {error}"),
+                });
             Done::Imported(plan, result)
         });
     }
@@ -467,11 +476,17 @@ impl LightroomController {
     }
 
     pub fn close_dialog(&mut self) {
-        if self
-            .running
-            .as_ref()
-            .is_some_and(|running| running.importing)
+        if let Some(running) = &self.running
+            && running.importing
         {
+            if !self.backfilling {
+                running.cancel.store(true, Ordering::Relaxed);
+                if let Some(app) = self.app.upgrade() {
+                    let state = app.global::<LightroomState>();
+                    state.set_cancellable(false);
+                    state.set_busy_label("Cancelling the import…".into());
+                }
+            }
             return;
         }
         self.cancel_read();
@@ -551,7 +566,7 @@ impl LightroomController {
                     state.set_progress_count(SharedString::default());
                     state.set_progress_detail(SharedString::default());
                     state.set_progress_elapsed("Elapsed: 0 s".into());
-                    state.set_cancellable(!importing);
+                    state.set_cancellable(!importing || !self.backfilling);
                 }
             }
             Err(error) => self.fail(format!("Could not start: {error}")),
@@ -601,6 +616,9 @@ impl LightroomController {
                     .into(),
                 );
                 state.set_progress_detail(progress.detail.into());
+            }
+            if running.importing && running.cancel.load(Ordering::Relaxed) {
+                state.set_busy_label("Cancelling the import…".into());
             }
         }
         if !self

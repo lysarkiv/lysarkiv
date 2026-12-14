@@ -101,6 +101,42 @@ fn scanned_plan(fixture: &synthetic::Fixture, library: &Library) -> Plan {
     plan
 }
 
+#[test]
+fn upright_lightroom_orientation_can_be_a_user_turn_back_from_a_sideways_original() {
+    let workspace = Workspace::new("turn-back");
+    let fixture = synthetic::create(&workspace.0).unwrap();
+    let path = fixture.root.join("2024/harbour.raf");
+    fs::write(
+        &path,
+        raw_loader::samples::rotated_film_scan_nef("Nikon", "Scan", 4, 3, 6),
+    )
+    .unwrap();
+    rusqlite::Connection::open(&fixture.catalog)
+        .unwrap()
+        .execute(
+            "UPDATE Adobe_images SET orientation = 'AB' WHERE id_local = 1",
+            [],
+        )
+        .unwrap();
+    let mut library = Library::open(&workspace.catalog()).unwrap();
+    let plan = scanned_plan(&fixture, &library);
+    let applied = plan
+        .apply_with(
+            Policy::FillEmpty,
+            false,
+            Some(DevelopPolicy::Unedited),
+            &mut library,
+        )
+        .unwrap();
+    let photo = applied
+        .outcome
+        .linked
+        .iter()
+        .find(|id| library.photo(id).unwrap().unwrap().path == path)
+        .unwrap();
+    assert_eq!(adjustments(&workspace, photo).geometry.quarter_turns, 3);
+}
+
 fn section(plan: &Plan, policy: DevelopPolicy) -> DevelopSection {
     plan.report_with(Policy::FillEmpty, false, Some(policy))
         .develop
