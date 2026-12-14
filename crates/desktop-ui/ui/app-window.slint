@@ -33,7 +33,7 @@ import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
-import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState } from "lightroom.slint";
+import { LightroomConfirm, LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState, LightroomStatus } from "lightroom.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { VolumeQuestionDialog, VolumeQuestionState } from "volumes.slint";
 import { RemovePhotosDialog, RemovePhotosState } from "remove-photos.slint";
@@ -217,10 +217,17 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("library.import.open", ""); }
             }
             // Lightroom Classic's metadata, read only (#185).
+            // One Lightroom import at a time: while one runs, the title
+            // says why it is disabled, and Show reopens its progress.
             MenuItem {
-                title: "Import Lightroom Catalog…";
+                title: LightroomState.importing && !LightroomState.backfill ? "Import Lightroom Catalog… (an import is running)" : "Import Lightroom Catalog…";
                 enabled: Commands.is-enabled("lightroom.open");
                 activated => { Commands.run("lightroom.open", ""); }
+            }
+            MenuItem {
+                title: "Show Lightroom Import";
+                enabled: Commands.is-enabled("lightroom.show");
+                activated => { Commands.run("lightroom.show", ""); }
             }
             MenuSeparator { }
             // The Library selection, or the photo open in Develop (#62).
@@ -1139,7 +1146,8 @@ export component AppWindow inherits Window {
                 height: content.height
                     - (LibraryState.header-shown ? Metrics.header-height : 0px)
                     - (ExportState.status-visible ? Metrics.bar-height : 0px)
-                    - (ImportState.status-visible || ImportState.offer-visible ? Metrics.bar-height : 0px);
+                    - (ImportState.status-visible || ImportState.offer-visible ? Metrics.bar-height : 0px)
+                    - (LightroomState.status-visible ? Metrics.bar-height : 0px);
                 sidebar-width: root.library-sidebar-width;
                 sidebar-max: root.side-panel-max;
                 visible: LibraryState.active;
@@ -1151,6 +1159,7 @@ export component AppWindow inherits Window {
         }
         if ExportState.status-visible: ExportStatus { }
         if ImportState.status-visible || ImportState.offer-visible: ImportStatus { }
+        if LightroomState.status-visible: LightroomStatus { }
     }
 
     if ExportState.dialog-open: ExportDialog {
@@ -1209,6 +1218,11 @@ export component AppWindow inherits Window {
     }
 
     if RemovePhotosState.open: RemovePhotosDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if LightroomState.confirm != "": LightroomConfirm {
         width: root.width;
         height: root.height;
     }

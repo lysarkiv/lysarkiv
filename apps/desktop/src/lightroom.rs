@@ -36,6 +36,13 @@
 //! DEVELOP SETTINGS section; the import writes them in its transaction and
 //! undo step, and the Library then measures each photo's ΔE against
 //! Lightroom's preview in the background.
+//!
+//! #364: Close leaves a running import going while the user works. Its
+//! progress and Cancel Import move to [`LightroomState`]'s status bar, Show
+//! reopens the dialog, and only one Lightroom import runs at a time. It is
+//! still one transaction and one undo step, so its photos appear when it
+//! commits. Quitting or switching catalogs asks Cancel import? first
+//! ([`Pending`]), and runs once the cancelled import has rolled back.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -70,6 +77,14 @@ enum Done {
     Backfilled(Backfill, Result<BackfillRun, String>),
 }
 
+/// What waits for a cancelled import to roll back: quitting, or a command
+/// (a catalog switch) run again with its JSON parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pending {
+    Quit,
+    Command(String, String),
+}
+
 /// A dry run and the volumes that are not connected, which Choose… offers.
 type Matched = (Plan, Vec<(VolumeId, String)>);
 
@@ -82,7 +97,7 @@ pub enum Finished {
 
 struct Running {
     thread: JoinHandle<Done>,
-    /// Importing (the dialog cannot close) rather than reading.
+    /// Importing or applying the backfill, rather than reading.
     importing: bool,
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<Option<ReadProgress>>>,
@@ -109,6 +124,8 @@ pub struct LightroomController {
     backfill: Option<Backfill>,
     backfill_report: Option<BackfillReport>,
     running: Option<Running>,
+    /// Waits for the running import's rollback, after Cancel import?.
+    pending: Option<Pending>,
     cancelled: Vec<JoinHandle<Done>>,
     poll: slint::Timer,
     wake_pending: Arc<AtomicBool>,
@@ -137,6 +154,7 @@ impl LightroomController {
             backfill: None,
             backfill_report: None,
             running: None,
+            pending: None,
             cancelled: Vec::new(),
             poll: slint::Timer::default(),
             wake_pending: Arc::new(AtomicBool::new(false)),
@@ -475,17 +493,18 @@ impl LightroomController {
         });
     }
 
+    /// Closes the dialog. A running import keeps going and shows in the
+    /// status bar; the backfill's write cannot be left or stopped.
     pub fn close_dialog(&mut self) {
         if let Some(running) = &self.running
             && running.importing
         {
-            if !self.backfilling {
-                running.cancel.store(true, Ordering::Relaxed);
-                if let Some(app) = self.app.upgrade() {
-                    let state = app.global::<LightroomState>();
-                    state.set_cancellable(false);
-                    state.set_busy_label("Cancelling the import…".into());
-                }
+            if !self.backfilling
+                && let Some(app) = self.app.upgrade()
+            {
+                app.global::<LightroomState>().set_dialog_open(false);
+                app.invoke_focus_current();
+                self.publish_status();
             }
             return;
         }
@@ -497,11 +516,130 @@ impl LightroomController {
         self.backfill_report = None;
         if let Some(app) = self.app.upgrade() {
             let state = app.global::<LightroomState>();
+            // A background import that finished leaves the focus where
+            // the user is working.
+            let was_open = state.get_dialog_open();
             state.set_dialog_open(false);
             state.set_busy(false);
             state.set_cancellable(false);
-            app.invoke_focus_current();
+            if was_open {
+                app.invoke_focus_current();
+            }
         }
+        self.publish_status();
+    }
+
+    /// Whether an import (not the backfill) is running.
+    pub fn import_running(&self) -> bool {
+        !self.backfilling
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.importing)
+    }
+
+    /// Cancels the running import. The dialog or the status bar says so
+    /// until it has rolled back; nothing is changed (#364).
+    pub fn cancel_import(&mut self) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        if !self.import_running() {
+            return;
+        }
+        running.cancel.store(true, Ordering::Relaxed);
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<LightroomState>();
+            state.set_cancellable(false);
+            state.set_busy_label("Cancelling the import…".into());
+        }
+        self.publish_status();
+    }
+
+    /// Shows the running import's dialog again, with its progress.
+    pub fn show_dialog(&mut self) {
+        if !self.import_running() {
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>().set_dialog_open(true);
+        }
+        self.publish_status();
+    }
+
+    /// Hides what ended a background import.
+    pub fn dismiss_status(&mut self) {
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>()
+                .set_status_problem(SharedString::default());
+        }
+        self.publish_status();
+    }
+
+    /// Before quitting or switching catalogs: while an import runs, asks
+    /// Cancel import? and returns true; `pending` then waits for the
+    /// answer. Otherwise returns false and the caller goes on.
+    pub fn ask_cancel(&mut self, pending: Pending) -> bool {
+        if !self.import_running() {
+            return false;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>().set_confirm(
+                match pending {
+                    Pending::Quit => "quit",
+                    Pending::Command(..) => "switch",
+                }
+                .into(),
+            );
+        }
+        self.pending = Some(pending);
+        true
+    }
+
+    /// Cancel import?'s answer. Cancelling keeps `pending` until the
+    /// import has rolled back ([`Self::take_ready`]).
+    pub fn answer_confirm(&mut self, cancel: bool) {
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>()
+                .set_confirm(SharedString::default());
+        }
+        if cancel && self.import_running() {
+            self.cancel_import();
+        } else if cancel {
+            // Finished while asking: go on at once.
+        } else {
+            self.pending = None;
+        }
+    }
+
+    /// What can go on now that no import runs: quitting, or the catalog
+    /// command asked about. `None` while it runs or nothing waits.
+    pub fn take_ready(&mut self) -> Option<Pending> {
+        let asking = self
+            .app
+            .upgrade()
+            .is_some_and(|app| !app.global::<LightroomState>().get_confirm().is_empty());
+        if self.running.is_some() || asking {
+            return None;
+        }
+        self.pending.take()
+    }
+
+    /// The status bar: a background import's step, or what ended one.
+    fn publish_status(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<LightroomState>();
+        let background = self.import_running() && !state.get_dialog_open();
+        state.set_background(background);
+        if background {
+            let source = self.source.as_deref().map(file_name).unwrap_or_default();
+            state.set_status_label(
+                format!("Importing from {source}: {}", state.get_busy_label()).into(),
+            );
+        }
+        state.set_status_visible(background || !state.get_status_problem().is_empty());
     }
 
     fn cancel_read(&mut self) {
@@ -567,7 +705,9 @@ impl LightroomController {
                     state.set_progress_detail(SharedString::default());
                     state.set_progress_elapsed("Elapsed: 0 s".into());
                     state.set_cancellable(!importing || !self.backfilling);
+                    state.set_status_problem(SharedString::default());
                 }
+                self.publish_status();
             }
             Err(error) => self.fail(format!("Could not start: {error}")),
         }
@@ -620,6 +760,9 @@ impl LightroomController {
             if running.importing && running.cancel.load(Ordering::Relaxed) {
                 state.set_busy_label("Cancelling the import…".into());
             }
+        }
+        if self.running.is_some() {
+            self.publish_status();
         }
         if !self
             .running
@@ -676,8 +819,16 @@ impl LightroomController {
                 match result {
                     Ok(applied) => Some(Finished::Imported(applied)),
                     Err(problem) => {
+                        // Closed meanwhile: the status bar says why.
+                        if let Some(app) = self.app.upgrade() {
+                            let state = app.global::<LightroomState>();
+                            if !state.get_dialog_open() {
+                                state.set_status_problem(problem.clone().into());
+                            }
+                        }
                         self.publish();
                         self.fail(problem);
+                        self.publish_status();
                         None
                     }
                 }
@@ -725,17 +876,20 @@ impl LightroomController {
         self.drain()
     }
 
-    /// Lets a running import finish (it is one transaction either way). A
-    /// read is told to stop but not waited for: it only checks between
-    /// files, and one stuck on a dead network share must not hold up
-    /// quitting. Reads write nothing, so leaving them is safe.
+    /// Cancels a running import and waits for its rollback (quitting asks
+    /// first, #364); the backfill's write is waited for. A read is told to
+    /// stop but not waited for: it only checks between files, and one stuck
+    /// on a dead network share must not hold up quitting. Reads write
+    /// nothing, so leaving them is safe.
     pub fn shutdown(&mut self) {
         self.poll.stop();
+        let backfilling = self.backfilling;
         if let Some(running) = self.running.take() {
+            if !backfilling || !running.importing {
+                running.cancel.store(true, Ordering::Relaxed);
+            }
             if running.importing {
                 let _ = running.thread.join();
-            } else {
-                running.cancel.store(true, Ordering::Relaxed);
             }
         }
         self.cancelled.clear();
@@ -1956,6 +2110,10 @@ pub fn install(
     library: &Rc<RefCell<LibraryController>>,
     editor: &Rc<Editor>,
 ) -> Rc<RefCell<LightroomController>> {
+    // The UI writes while an import runs in the background; during its
+    // write step those writes fail at once, saying why, instead of
+    // freezing the UI for the busy timeout (#364).
+    catalog_sqlite::fail_fast_during_long_writes();
     let registry = &editor.commands;
     let target = library.borrow().catalog_path().map(Path::to_path_buf);
     let controller = Rc::new(RefCell::new(LightroomController::new(app, target)));
@@ -2062,8 +2220,33 @@ pub fn install(
     state.on_start_import(move || lightroom.borrow_mut().start_import());
     let lightroom = Rc::clone(&controller);
     state.on_close_dialog(move || lightroom.borrow_mut().close_dialog());
+    let lightroom = Rc::clone(&controller);
+    state.on_cancel_import(move || lightroom.borrow_mut().cancel_import());
+    let lightroom = Rc::clone(&controller);
+    state.on_show_dialog(move || lightroom.borrow_mut().show_dialog());
+    let lightroom = Rc::clone(&controller);
+    state.on_dismiss_status(move || lightroom.borrow_mut().dismiss_status());
+    let lightroom = Rc::clone(&controller);
+    state.on_ask_cancel(move |kind, command, params| {
+        let pending = match kind.as_str() {
+            "quit" => Pending::Quit,
+            _ => Pending::Command(command.into(), params.into()),
+        };
+        lightroom.borrow_mut().ask_cancel(pending)
+    });
+    let (lightroom, weak) = (Rc::clone(&controller), app.as_weak());
+    state.on_answer_confirm(move |cancel| {
+        lightroom.borrow_mut().answer_confirm(cancel);
+        // Finished while asking: nothing to wait for.
+        let ready = lightroom.borrow_mut().take_ready();
+        if let Some(app) = weak.upgrade() {
+            go_on(&app, ready);
+        }
+    });
+    register_quit(app, registry, &controller);
     let (lightroom, catalog_library) = (Rc::clone(&controller), Rc::clone(library));
     let editor = Rc::downgrade(editor);
+    let weak = app.as_weak();
     state.on_wake(move || {
         let finished = lightroom.borrow_mut().drain();
         let developed = finish(&lightroom, &catalog_library, finished);
@@ -2072,8 +2255,69 @@ pub fn install(
         {
             crate::settings_changed(&catalog_library, &editor, &developed);
         }
+        let ready = lightroom.borrow_mut().take_ready();
+        if let Some(app) = weak.upgrade() {
+            go_on(&app, ready);
+        }
     });
     controller
+}
+
+/// Quits or switches catalogs once a cancelled import has rolled back.
+fn go_on(app: &AppWindow, ready: Option<Pending>) {
+    match ready {
+        None => {}
+        Some(Pending::Quit) => quit(app),
+        Some(Pending::Command(command, params)) => app
+            .global::<crate::Commands>()
+            .invoke_run(command.into(), params.into()),
+    }
+}
+
+/// Ends the event loop; the app then shuts down as usual. The headless
+/// checks only count it.
+fn quit(app: &AppWindow) {
+    app.global::<LightroomState>().set_quit_requested(true);
+    if crate::test_support::enabled() {
+        return;
+    }
+    if let Err(error) = slint::quit_event_loop() {
+        eprintln!("quit: {error}");
+    }
+}
+
+/// `app.quit` (the app menu's Quit, #364) and the window's close button:
+/// while a Lightroom import runs, Cancel import? first.
+fn register_quit(
+    app: &AppWindow,
+    registry: &crate::commands::Registry,
+    controller: &Rc<RefCell<LightroomController>>,
+) {
+    let (lightroom, weak) = (Rc::clone(controller), app.as_weak());
+    registry.register(
+        crate::commands::CommandSpec::new(
+            "app.quit",
+            "Quit",
+            "Quits the app. While a Lightroom import runs, asks Cancel import? first; \
+             cancelling rolls the import back, then quits.",
+        ),
+        || true,
+        move |_, _| {
+            let asked = lightroom.borrow_mut().ask_cancel(Pending::Quit);
+            if !asked && let Some(app) = weak.upgrade() {
+                quit(&app);
+            }
+            Ok(())
+        },
+    );
+    let lightroom = Rc::clone(controller);
+    app.window().on_close_requested(move || {
+        if lightroom.borrow_mut().ask_cancel(Pending::Quit) {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
 }
 
 #[cfg(test)]
@@ -2190,23 +2434,25 @@ mod tests {
         watchdog.join().unwrap();
     }
 
+    /// Quitting is asked first (#364), so shutdown cancels a running
+    /// import and waits for its rollback; the backfill's write finishes.
     #[test]
-    fn quitting_still_waits_for_an_import() {
-        let mut controller = LightroomController::with_app(slint::Weak::default(), None);
-        let (running, release) = stuck(true);
-        let cancel = Arc::clone(&running.cancel);
-        controller.running = Some(running);
-        let started = std::time::Instant::now();
-        let released = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            drop(release);
-        });
-        controller.shutdown();
-        assert!(started.elapsed() >= std::time::Duration::from_millis(200));
-        assert!(
-            !cancel.load(Ordering::Relaxed),
-            "an import is not cancelled"
-        );
-        released.join().unwrap();
+    fn quitting_cancels_an_import_and_waits_for_its_rollback() {
+        for backfilling in [false, true] {
+            let mut controller = LightroomController::with_app(slint::Weak::default(), None);
+            controller.backfilling = backfilling;
+            let (running, release) = stuck(true);
+            let cancel = Arc::clone(&running.cancel);
+            controller.running = Some(running);
+            let started = std::time::Instant::now();
+            let released = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(release);
+            });
+            controller.shutdown();
+            assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+            assert_eq!(cancel.load(Ordering::Relaxed), !backfilling);
+            released.join().unwrap();
+        }
     }
 }

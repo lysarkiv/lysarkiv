@@ -318,6 +318,9 @@ impl Library {
     ) -> Result<ImportOutcome, CatalogError> {
         progress(0)?;
         let catalog_path = utf8(&import.catalog_path)?.to_owned();
+        // Holds the write lock until it commits or rolls back: the app's UI
+        // is told at once rather than waiting (#364).
+        let _long = crate::LongWrite::start();
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
         transaction.execute(

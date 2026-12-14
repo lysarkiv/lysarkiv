@@ -1,6 +1,8 @@
 //! Slint 1.17 has no application-menu roles. Add our own Settings item to
 //! its generated macOS app menu and hide Slint's fallback submenu. Never
-//! remove or relocate muda-owned items: its rebuild still owns them.
+//! remove or relocate muda-owned items: its rebuild still owns them. Its
+//! Quit item is only pointed at `app.quit` (#364), which asks Cancel
+//! import? while a Lightroom import runs; `terminate:` cannot be refused.
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod platform {
@@ -68,16 +70,36 @@ mod platform {
             warn();
             return;
         };
+        let quits = |item: &NSMenuItem| {
+            item.action() == Some(sel!(terminate:)) || item.action() == Some(sel!(quitApp:))
+        };
         if !source_has_settings
-            || !(0..app_menu.numberOfItems()).any(|index| {
-                app_menu
-                    .itemAtIndex(index)
-                    .is_some_and(|item| item.action() == Some(sel!(terminate:)))
-            })
+            || !(0..app_menu.numberOfItems())
+                .any(|index| app_menu.itemAtIndex(index).is_some_and(|item| quits(&item)))
         {
             warn();
             return;
         }
+        OBSERVER.with(|slot| {
+            let slot = slot.borrow();
+            let Some(observer) = slot.as_ref() else {
+                return;
+            };
+            for index in 0..app_menu.numberOfItems() {
+                let Some(item) = app_menu.itemAtIndex(index) else {
+                    continue;
+                };
+                if item.action() == Some(sel!(terminate:)) {
+                    let target: &AnyObject = &observer.0;
+                    // SAFETY: Observer outlives the menu and its action
+                    // accepts the sender argument.
+                    unsafe {
+                        item.setTarget(Some(target));
+                        item.setAction(Some(sel!(quitApp:)));
+                    }
+                }
+            }
+        });
         let already_present = (0..app_menu.numberOfItems()).any(|index| {
             app_menu
                 .itemAtIndex(index)
@@ -142,6 +164,19 @@ mod platform {
             #[unsafe(method(menuChanged:))]
             fn menu_changed(&self, _notification: &NSNotification) {
                 schedule();
+            }
+
+            #[unsafe(method(quitApp:))]
+            fn quit_app(&self, _sender: &AnyObject) {
+                let app = APP.with(|slot| slot.borrow().as_ref().and_then(slint::Weak::upgrade));
+                match app {
+                    Some(app) => app.global::<Commands>().invoke_run("app.quit".into(), "".into()),
+                    None => {
+                        if let Some(main) = MainThreadMarker::new() {
+                            NSApplication::sharedApplication(main).terminate(None);
+                        }
+                    }
+                }
             }
 
             #[unsafe(method(openSettings:))]

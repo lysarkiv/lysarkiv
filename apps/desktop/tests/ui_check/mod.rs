@@ -84,6 +84,7 @@ mod layout_checks;
 mod lens_and_range_checks;
 mod library_grid_checks;
 mod library_session_checks;
+mod lightroom_background_checks;
 mod lightroom_checks;
 mod lightroom_progress_checks;
 mod loupe_checks;

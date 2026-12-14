@@ -288,3 +288,86 @@ fn cancelling_at_commit_rolls_back_links_edits_and_pending_sidecars() {
     assert!(library.lightroom_imports().unwrap().is_empty());
     assert_eq!(library.pending_sidecar_count().unwrap(), 0);
 }
+
+/// #364: the UI keeps working while an import runs in the background. An
+/// edit made during its write step fails at once on the UI's thread
+/// (rather than freezing it for the busy timeout), saying why, and the
+/// same edit lands once the import has committed. One made before the
+/// write step is read as the photo's current state, so "fill only empty
+/// fields" keeps it.
+#[test]
+fn an_edit_during_the_import_write_fails_at_once_and_lands_after_it() {
+    let workspace = Workspace::new("concurrent-edit");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let photo = registered(&mut library, &workspace, "a.raf");
+    let path = workspace.photo("a.raf");
+    library
+        .set_rating(std::slice::from_ref(&photo), 2)
+        .expect("edit before");
+    let (catalog, lightroom) = (workspace.catalog(), import(&workspace));
+    let (writing, wait_writing) = std::sync::mpsc::channel();
+    let (go, wait_go) = std::sync::mpsc::channel::<()>();
+    let importer = std::thread::spawn(move || {
+        let mut library = Library::open(&catalog).expect("importer");
+        let photos = [LightroomPhoto {
+            image: image(1, &path),
+            path,
+            collections: Vec::new(),
+            copies: Vec::new(),
+        }];
+        let mut writing = Some(writing);
+        library
+            .import_lightroom_observed(
+                &lightroom,
+                &places(),
+                &photos,
+                |_, current| ImportDecision {
+                    state: ImportState {
+                        culling: current.culling,
+                        edits: DescriptiveEdits {
+                            title: Some("Imported".into()),
+                            ..current.edits.clone()
+                        },
+                    },
+                    keywords: Some(vec![KeywordRef::Tree(0)]),
+                    develop: None,
+                },
+                |done| {
+                    if done == 1
+                        && let Some(writing) = writing.take()
+                    {
+                        writing.send(()).expect("writing");
+                        wait_go.recv().expect("go");
+                    }
+                    Ok(())
+                },
+            )
+            .map(|_| ())
+    });
+    wait_writing.recv().expect("write step");
+    assert!(catalog_sqlite::long_write_open());
+    catalog_sqlite::fail_fast_during_long_writes();
+    let started = std::time::Instant::now();
+    let error = library
+        .set_rating(std::slice::from_ref(&photo), 4)
+        .expect_err("refused during the write");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "refused at once, not after the busy timeout: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(error.to_string(), catalog_sqlite::LONG_WRITE_BUSY);
+    // Reading still works.
+    assert_eq!(library.photo(&photo).unwrap().unwrap().culling.rating, 2);
+    go.send(()).expect("go");
+    importer.join().expect("importer").expect("import");
+
+    // The rating set before the write step was kept.
+    assert_eq!(library.photo(&photo).unwrap().unwrap().culling.rating, 2);
+    library
+        .set_rating(std::slice::from_ref(&photo), 4)
+        .expect("edit after");
+    let after = library.photo(&photo).unwrap().unwrap();
+    assert_eq!(after.culling.rating, 4);
+    assert_eq!(library.lightroom_links(&photo).unwrap().len(), 1);
+}

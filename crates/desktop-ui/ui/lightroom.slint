@@ -8,7 +8,12 @@
 // The same dialog runs Library > Apply Lightroom Collections and Keywords…
 // (#228 step 4, `backfill`): the dry run of placing the keyword paths and
 // collections that earlier imports stored with their links.
+//
+// An import keeps running when its dialog closes (#364): its progress and
+// Cancel move to a bar along the bottom of the window (`LightroomStatus`),
+// and quitting or switching catalogs asks first (`LightroomConfirm`).
 import { Button, ButtonKind, DialogKeys } from "button.slint";
+import { Commands } from "commands.slint";
 import { Checkbox } from "toggles.slint";
 import { Appearance, DialogMetrics, Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
@@ -62,6 +67,20 @@ export global LightroomState {
     in property <string> progress-elapsed;
     in property <bool> cancellable;
     in property <bool> importing: false;
+    // An import runs with its dialog closed: the status bar shows it.
+    in property <bool> background: false;
+    // The status bar shows: a background import, or what ended one.
+    in property <bool> status-visible: false;
+    // "Lightroom Catalog-v13.lrcat: Writing photos to the Library".
+    in property <string> status-label: "";
+    // A background import that ended without importing ("Import
+    // cancelled; nothing was changed."), shown until dismissed.
+    in property <string> status-problem: "";
+    // "quit" or "switch" while asking whether to cancel the running
+    // import first; "" otherwise.
+    in property <string> confirm: "";
+    // Set when the app has been told to quit (the headless checks read it).
+    in-out property <bool> quit-requested: false;
     // "Lightroom Catalog-v13.lrcat" and its folder.
     in property <string> catalog-name: "";
     in property <string> catalog-path: "";
@@ -129,7 +148,19 @@ export global LightroomState {
     // Opens the dialog for the backfill's dry run.
     callback open-backfill();
     callback start-import();
+    // Closes the dialog; a running import keeps going in the background.
     callback close-dialog();
+    // Cancels the running import: it rolls back and nothing is changed.
+    callback cancel-import();
+    // Shows the running import's dialog again.
+    callback show-dialog();
+    callback dismiss-status();
+    // Before quitting ("quit") or switching catalogs ("switch") with the
+    // command and its JSON parameters to run again afterwards: true when
+    // an import runs and Cancel import? is asked instead.
+    callback ask-cancel(string, string, string) -> bool;
+    // Cancel import?'s answer: true cancels, then quits or switches.
+    callback answer-confirm(bool);
     // Background work finished (posted from its thread).
     callback wake();
 }
@@ -265,7 +296,8 @@ export component LightroomDialog inherits Rectangle {
             if (event.text == Key.Tab || event.text == Key.Backtab) {
                 return reject;
             }
-            if (event.text == Key.Escape && (!LightroomState.importing || LightroomState.cancellable)) {
+            // Escape closes; a running import keeps going in the background.
+            if (event.text == Key.Escape && (!LightroomState.importing || !LightroomState.backfill)) {
                 LightroomState.close-dialog();
                 return accept;
             }
@@ -611,7 +643,41 @@ export component LightroomDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                HorizontalLayout {
+                if LightroomState.importing && !LightroomState.backfill: Text {
+                    text: "Close keeps the import running while you work; its progress and Cancel show at the bottom of the window. The photos appear when it finishes.";
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lightroom.background.note";
+                }
+
+                if LightroomState.importing && !LightroomState.backfill: HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: "Cancel Import";
+                        enabled: LightroomState.cancellable;
+                        accessible-id: "lightroom.stop";
+                        clicked => { Commands.run("lightroom.stop", ""); }
+                    }
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: "Close";
+                        key: "Esc";
+                        kind: ButtonKind.primary;
+                        accessible-label: "Close and Keep Importing";
+                        accessible-id: "lightroom.close";
+                        clicked => { LightroomState.close-dialog(); }
+                    }
+                }
+
+                if !LightroomState.importing || LightroomState.backfill: HorizontalLayout {
                     vertical-stretch: 0;
                     alignment: end;
                     spacing: Metrics.space-sm;
@@ -631,6 +697,176 @@ export component LightroomDialog inherits Rectangle {
                         accessible-id: "lightroom.import";
                         enabled: LightroomState.problem == "" && !LightroomState.busy;
                         clicked => { LightroomState.start-import(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A Lightroom import running with its dialog closed, along the bottom of
+// the window: what it is doing, how far, Show and Cancel Import. After a
+// background import ends without importing, why, with Dismiss.
+export component LightroomStatus inherits Rectangle {
+    height: Metrics.bar-height;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    accessible-role: groupbox;
+    accessible-label: LightroomState.background ? LightroomState.status-label : LightroomState.status-problem;
+    accessible-id: "lightroom.status";
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-md;
+        Text {
+            text: LightroomState.background ? LightroomState.status-label : LightroomState.status-problem;
+            color: LightroomState.background ? Palette.text : Palette.danger;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "lightroom.status.label";
+        }
+        if LightroomState.background && LightroomState.progress-count != "": Text {
+            text: LightroomState.progress-count;
+            color: Palette.muted;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "lightroom.status.count";
+        }
+        if LightroomState.background: Rectangle {
+            width: DialogMetrics.progress-width;
+            accessible-role: progress-indicator;
+            accessible-label: "Lightroom Import Progress";
+            accessible-value: LightroomState.progress-total < 0 ? "Working" : LightroomState.progress-count;
+            accessible-id: "lightroom.status.progress";
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: DialogMetrics.progress-height;
+                border-radius: DialogMetrics.progress-height / 2;
+                background: Palette.border;
+                Rectangle {
+                    property <float> phase: Appearance.reduce-motion ? 0
+                        : mod(animation-tick() / 1ms, 1200) / 1200;
+                    x: LightroomState.progress-total < 0 ? parent.width * 0.75 * self.phase : 0px;
+                    width: parent.width * (LightroomState.progress-total < 0 ? 0.25
+                        : LightroomState.progress-total == 0 ? 1
+                        : clamp(LightroomState.progress-done / LightroomState.progress-total, 0, 1));
+                    height: parent.height;
+                    border-radius: DialogMetrics.progress-height / 2;
+                    background: Palette.accent;
+                }
+            }
+        }
+        if LightroomState.background: Button {
+            text: "Show";
+            accessible-label: "Show Lightroom Import";
+            accessible-id: "lightroom.status.show";
+            clicked => { Commands.run("lightroom.show", ""); }
+        }
+        if LightroomState.background: Button {
+            text: "Cancel Import";
+            enabled: LightroomState.cancellable;
+            accessible-label: "Cancel Lightroom Import";
+            accessible-id: "lightroom.status.cancel";
+            clicked => { Commands.run("lightroom.stop", ""); }
+        }
+        if !LightroomState.background: Button {
+            text: "Dismiss";
+            accessible-id: "lightroom.status.dismiss";
+            clicked => { Commands.run("lightroom.dismiss", ""); }
+        }
+    }
+}
+
+// Quitting or switching catalogs while an import runs: Cancel import?
+// Keep Importing (Esc, Return) leaves everything as it was; Cancel Import
+// rolls the import back, then quits or switches.
+export component LightroomConfirm inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    function answer(answer: string) {
+        Commands.run("lightroom.confirm", "{\"answer\":\"" + answer + "\"}");
+    }
+
+    TouchArea { }
+
+    keys := DialogKeys {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            if (event.text == Key.Escape || event.text == Key.Return) {
+                root.answer("keep");
+                return accept;
+            }
+            accept
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 3);
+            width: DialogMetrics.export-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: "Cancel Import?";
+            accessible-id: "lightroom.confirm";
+
+            panel := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: "Cancel import?";
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lightroom.confirm.title";
+                }
+                Text {
+                    text: (LightroomState.confirm == "quit" ? "Quitting" : "Switching catalogs")
+                        + " cancels the import from " + LightroomState.catalog-name
+                        + ". Nothing in this Library changes; you can import the catalog again later.";
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lightroom.confirm.note";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: LightroomState.confirm == "quit" ? "Cancel Import and Quit" : "Cancel Import and Switch";
+                        accessible-id: "lightroom.confirm.cancel";
+                        clicked => { root.answer("cancel"); }
+                    }
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: "Keep Importing";
+                        key: "Esc";
+                        kind: ButtonKind.primary;
+                        accessible-id: "lightroom.confirm.keep";
+                        clicked => { root.answer("keep"); }
                     }
                 }
             }

@@ -76,6 +76,48 @@ The demo exercises progress and cancellation in both preparation and writing
 without using a network share or real photo data.
 
 No catalog schema, settings schema or process version changes. The single
-transaction and Library undo step remain. Letting the dialog close while
-import continues, with status-area progress, is a separate follow-up; this
-change does not introduce partial commits or background editing.
+transaction and Library undo step remain.
+
+## Running in the background
+
+Close (or Escape) during an import hides the dialog and leaves the worker
+running. Progress already lives in `LightroomState`, so the status bar
+(`LightroomStatus`, beside the Export and file-import bars) shows the same
+step, count and bar, with Show (`lightroom.show`) and Cancel Import
+(`lightroom.stop`). `lightroom.cancel` is now Close; it still cancels a
+read, and the backfill's write still cannot be left. A background import
+that is cancelled or fails sets `status-problem` until Dismiss. A finished
+one reports in the Library header as before and leaves the dialog closed.
+`lightroom.open` and the backfill are disabled while an import runs, and
+the menu title says why. Still one transaction and one undo step, with no
+partial commits: photos appear when it commits.
+
+**Edits during an import.** The UI writes on its own connection. Reads
+never block under WAL. The import's preparation does not hold the write
+lock, so edits then are saved normally, and the write step reads each
+photo's current state inside its transaction: fill-empty decisions, the
+develop policy's "edited here" check and the undo step's before-state all
+see those edits. The write step holds SQLite's write lock until it commits
+or rolls back (seconds on a large catalog). `Library::import_lightroom_observed`
+marks it as a long write (`LongWrite`), and the UI thread is marked
+`fail_fast_during_long_writes`: its busy handler then gives up at once and
+the error reads `LONG_WRITE_BUSY` ("the catalog is saving a Lightroom
+import; try again when it has finished"), instead of freezing the UI for
+the 5 s busy timeout and then failing with "database is locked". Other
+threads keep the normal 5 s busy wait. A failed rating or metadata save
+leaves the catalog unchanged and says why; a develop edit stays in memory
+and is saved with the next change (`edit not saved: …` until then). No
+queue, retry or lock-free staging was added.
+
+**Quit and catalog switches.** `catalog.new`, `catalog.open` and
+`catalog.recent` call `LightroomState.ask-cancel` once their path is
+chosen. The app menu's Quit item (muda's `terminate:`, which cannot be
+refused) is pointed at the `app.quit` command, and the window's close
+button returns `KeepWindowShown`, while an import runs. All three set
+`confirm` ("quit" or "switch") and keep the action as `Pending`.
+`lightroom.confirm {answer}`: keep forgets it; cancel cancels the import,
+and the wake that sees the rollback quits or runs the catalog command
+again with its path. Shutdown itself cancels a running import and waits
+for its rollback (Dock Quit or logout still send `terminate:` directly;
+the open transaction is then never committed). The control channel's
+`app.quit` method still quits at once, for the demo harness.

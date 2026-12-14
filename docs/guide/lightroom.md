@@ -21,12 +21,34 @@ is read from small metadata headers, not by reading whole RAWs. Already
 indexed photos reuse their known orientation; copies share their master's
 header read. Offline originals are not opened.
 
-**Cancel** or **Escape** also stops an import. The dialog stays open while
-the current operation returns and the write transaction rolls back, then
-says **Import cancelled; nothing was changed.** This includes versions,
+**Cancel Import** stops an import. The dialog stays open while the
+current operation returns and the write transaction rolls back, then says
+**Import cancelled; nothing was changed.** This includes versions,
 keywords, collections and waiting sidecar saves. Until the commit finishes,
 no partially imported photos appear. A system folder-permission prompt
 can pause the work; progress continues after you answer it.
+
+**Close** or **Escape** leaves the import running while you work in the
+Library, Loupe or Develop. A bar at the bottom of the window shows its
+step, count and progress, with **Show** (back to the dialog, also
+**File ▸ Show Lightroom Import**) and **Cancel Import**. The imported
+photos appear all at once when it finishes, as one step you can undo.
+If it is cancelled or fails meanwhile, the bar says why until you click
+**Dismiss**. Only one Lightroom import runs at a time: **Import Lightroom
+Catalog…** is unavailable, and says so, until it ends.
+
+While it runs you can browse and edit as usual. Ratings, flags, keywords,
+metadata or develop edits made before it starts writing are kept: with
+**Fill only empty fields**, the import reads each photo as it is when it
+writes. During the short final write step, changes cannot be saved; the
+app says so straight away (instead of hanging), so try again when the
+import has finished. A develop edit you were making is kept on screen and
+saved with your next change.
+
+Quitting, **Open Catalog…**, **New Catalog…** or **Open Recent** while an
+import runs first asks **Cancel import?** **Keep Importing** leaves
+everything as it was; **Cancel Import and Quit** (or **and Switch**) rolls
+the import back, then goes on.
 
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
    **dry run**: how many photos Lightroom has, how many are RAW files
