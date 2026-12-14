@@ -273,6 +273,17 @@ fn empty_descriptions_and_rdf_elements_are_filled() {
 }
 
 #[test]
+fn attributes_without_whitespace_between_them_stay_apart() {
+    let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2"rdf:about=""xmp:Label="Red"/></rdf:RDF>"#;
+    let out = merged(Some(packet), &ours(), &SidecarField::ALL);
+    assert!(
+        out.contains(r#"xmlns:xmp="http://ns.adobe.com/xap/1.0/" rdf:about="""#),
+        "{out}"
+    );
+    assert_eq!(read(out.as_bytes()), Some(ours()));
+}
+
+#[test]
 fn a_byte_order_mark_is_kept() {
     let packet = format!("\u{feff}{LIGHTROOM_SIDECAR}");
     let out = merged(Some(&packet), &ours(), &SidecarField::ALL);
@@ -596,4 +607,15 @@ fn fuzz_merges_keep_sidecars_whole() {
          {refused} unreadable ones refused"
     );
     assert!(merged_cases > 0);
+}
+
+#[test]
+fn only_well_formed_prefixes_are_reused() {
+    let packet = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:a:b="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"/></rdf:RDF>"#;
+    let out = merged(Some(packet), &ours(), &SidecarField::ALL);
+    assert!(
+        out.contains("<Iptc4xmpCore:Location>Nyhavn</Iptc4xmpCore:Location>"),
+        "{out}"
+    );
+    assert_eq!(read(out.as_bytes()), Some(ours()));
 }

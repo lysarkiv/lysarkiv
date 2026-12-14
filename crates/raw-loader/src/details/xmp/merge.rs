@@ -398,7 +398,11 @@ pub(crate) fn merge(existing: Option<&[u8]>, plan: &Plan) -> Result<Vec<u8>, Mer
                 .zip(&description.at.attributes)
             {
                 if owns(&name.namespace, &name.local) {
-                    edits.push((span.clone(), String::new()));
+                    // Keep a separator when the next attribute follows
+                    // without whitespace (`a="1"b="2"`).
+                    let glued = text[span.end..]
+                        .starts_with(|c: char| !c.is_whitespace() && c != '>' && c != '/');
+                    edits.push((span.clone(), if glued { " " } else { "" }.to_owned()));
                 }
             }
             for child in description.elements() {
@@ -643,6 +647,14 @@ fn render(
     out
 }
 
+/// Whether `prefix` is one we can write: an XML name without a colon.
+fn is_prefix(prefix: &str) -> bool {
+    prefix.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && prefix
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 fn resolve<'s>(scope: &'s [(String, String)], prefix: &str) -> Option<&'s str> {
     scope
         .iter()
@@ -664,7 +676,7 @@ fn prefix_for(
         .iter()
         .rev()
         .find(|(prefix, bound)| {
-            bound == uri && !prefix.is_empty() && resolve(scope, prefix) == Some(uri)
+            bound == uri && is_prefix(prefix) && resolve(scope, prefix) == Some(uri)
         })
         .map(|(prefix, _)| prefix.clone());
     if let Some(prefix) = bound {
