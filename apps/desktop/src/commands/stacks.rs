@@ -88,7 +88,9 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Delete Versions",
             "Delete or Backspace on an open stack's selected cells: removes those versions \
              from the catalog, never the file, as one undo step. A photo whose every version \
-             is selected keeps them and goes to Remove Photo… (#316), which asks first.",
+             is selected keeps them and goes to Remove Photo… (#316), which asks first. With \
+             other photos selected too, Remove Photo… asks about those and the stacks with \
+             every version selected, and deletes no version.",
         ),
         move || {
             app.upgrade().is_some_and(|app| in_grid_view(&app))
@@ -99,6 +101,22 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 })
         },
         context.run(|app, library, editor, _| {
+            if !library.borrow().only_open_cells_selected() {
+                // Other photos are selected too: nothing is deleted without
+                // asking, so Remove Photo… asks about them.
+                let photos = library.borrow().photos_to_remove_with_cells()?;
+                if photos.is_empty() {
+                    return finish(
+                        app,
+                        library,
+                        Err("select only stack versions to delete them".to_owned()),
+                    );
+                }
+                let opened = library
+                    .borrow_mut()
+                    .open_photo_removal(&PhotosToRemove::Photos(photos));
+                return finish(app, library, opened.map(|()| String::new()));
+            }
             let photos: Vec<PhotoId> = library.borrow().selection_ids();
             let deleted = library.borrow_mut().delete_selected_versions();
             let (message, whole) = match deleted {

@@ -217,6 +217,55 @@ impl LibraryController {
         }
     }
 
+    /// The first cell after `index` that shows another photo: where culling
+    /// and Shift-B move on to, past the rest of an open stack.
+    pub(super) fn next_photo_cell(&self, index: usize) -> Option<usize> {
+        let row = *self.grid.get(index)?;
+        (index + 1..self.grid.len()).find(|&next| self.grid[next] != row)
+    }
+
+    /// Whether every selected cell is an open stack's: Delete then deletes
+    /// those versions rather than asking about photos.
+    pub fn only_open_cells_selected(&self) -> bool {
+        let cells = self.selected_cells();
+        !cells.is_empty()
+            && cells
+                .iter()
+                .all(|&index| self.open_version(index).is_some())
+    }
+
+    /// Delete with open-stack cells and other photos selected: the photos
+    /// Remove Photo… (#316) asks about, in grid order. Those are the
+    /// selected photos shown once, and the open stacks with every version
+    /// selected. An open stack with only some versions selected is left
+    /// alone; its versions are deleted only when nothing else is selected.
+    pub fn photos_to_remove_with_cells(&self) -> Result<Vec<PhotoId>, String> {
+        let mut photos: Vec<PhotoId> = Vec::new();
+        let mut versions: HashMap<PhotoId, usize> = HashMap::new();
+        for index in self.selected_cells() {
+            let Some(photo) = self.shown(index) else {
+                continue;
+            };
+            if self.open_version(index).is_some() {
+                *versions.entry(photo.id.clone()).or_default() += 1;
+            }
+            if !photos.contains(&photo.id) {
+                photos.push(photo.id.clone());
+            }
+        }
+        let mut kept = Vec::with_capacity(photos.len());
+        for photo in photos {
+            let whole = match versions.get(&photo) {
+                None => true,
+                Some(&count) => count >= self.versions(&photo)?.len(),
+            };
+            if whole {
+                kept.push(photo);
+            }
+        }
+        Ok(kept)
+    }
+
     /// Makes the cell at `index` current and part of the selection, as a
     /// select or toggle does once its photo is in the selection.
     pub(super) fn adopt_cell(&mut self, index: usize) {

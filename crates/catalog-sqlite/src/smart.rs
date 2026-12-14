@@ -1052,7 +1052,13 @@ impl<'a> Compiler<'a> {
             CollectionKind::Collection | CollectionKind::Quick => Ok(format!(
                 "ver.id IN (SELECT version_id FROM collection_photos WHERE collection_id = {id})"
             )),
-            CollectionKind::Smart => self.collection(id),
+            CollectionKind::Smart => {
+                let rules: Option<String> = self
+                    .connection
+                    .prepare_cached("SELECT rules_json FROM collections WHERE id = ?1")?
+                    .query_row([id], |row| row.get(0))?;
+                self.smart_rules(id, rules.as_deref())
+            }
             CollectionKind::Set => {
                 let smart: Vec<i64> = self
                     .connection
@@ -1072,7 +1078,7 @@ impl<'a> Compiler<'a> {
                          ) SELECT id FROM subtree))"
                 )];
                 for smart in smart {
-                    parts.push(self.collection(smart)?);
+                    parts.push(self.shown_versions(smart)?);
                 }
                 Ok(combine(RuleMatch::Any, parts))
             }
@@ -1081,6 +1087,21 @@ impl<'a> Compiler<'a> {
 
     /// The photos of collection `id`: a collection's members, a set's
     /// collections' (smart ones included), a smart collection's matches.
+    /// Smart collection `id`'s stored `rules`, compiled as they are: a
+    /// per-version rule reads `ver` and sets [`Self::version`].
+    fn smart_rules(&mut self, id: i64, rules: Option<&str>) -> Result<String, CatalogError> {
+        if self.visiting.contains(&id) {
+            return Err(CatalogError::InvalidRules(
+                "smart collections cannot refer to each other in a circle".to_owned(),
+            ));
+        }
+        let rules = stored_rules(rules)?;
+        self.visiting.push(id);
+        let sql = self.rules(&rules);
+        self.visiting.pop();
+        sql
+    }
+
     fn collection(&mut self, id: i64) -> Result<String, CatalogError> {
         let row: Option<(String, Option<String>)> = self
             .connection
@@ -1097,15 +1118,13 @@ impl<'a> Compiler<'a> {
                           JOIN versions v ON v.id = cp.version_id WHERE cp.collection_id = {id})"
             )),
             CollectionKind::Smart => {
-                if self.visiting.contains(&id) {
-                    return Err(CatalogError::InvalidRules(
-                        "smart collections cannot refer to each other in a circle".to_owned(),
-                    ));
-                }
-                let rules = stored_rules(rules.as_deref())?;
-                self.visiting.push(id);
-                let sql = self.rules(&rules);
-                self.visiting.pop();
+                // Being in a smart collection is per photo: one of its
+                // versions meets the per-version rules. Wrap them here, so
+                // a "not in" around it negates the whole photo (#320).
+                let outer = std::mem::take(&mut self.version);
+                let sql = self.smart_rules(id, rules.as_deref());
+                let sql = sql.map(|sql| per_version(sql, self.version));
+                self.version = outer;
                 sql
             }
             CollectionKind::Set => {

@@ -45,16 +45,20 @@ In an open stack:
 - Click, **Shift**-click and the arrow keys select single versions.
   Flags, stars and labels still apply to the whole photo.
 - **D** opens the selected version in Develop without making it the
-  current one, and **Left**/**Right** step through the versions too. The
+  current one, and **Left**/**Right** step through the versions too.
+  Culling with auto-advance moves on to the next photo, past the rest of
+  the stack. The
   filmstrip shows the same tiles.
-- **B** puts exactly the selected versions in the target collection, or
-  takes them out. On a closed stack, **B** adds the current version, and
+- **B**, **Add to Collection…** and **Remove from Collection** put exactly
+  the selected versions in a collection, or take them out. On a closed stack, **B** adds the current version, and
   the collection keeps that version even if you make another current
   later.
 - **Backspace** or **Delete** deletes the selected versions (never the
   RAW file) without asking; **Photo ▸ Undo Library Step** brings them
   back. If you select every version of a photo, nothing is deleted and
-  **Remove Photo…** asks about the photo instead. In a collection,
+  **Remove Photo…** asks about the photo instead. If other photos are
+  selected too, no version is deleted: **Remove Photo…** asks about those
+  photos (and any stack with every version selected). In a collection,
   **Delete** takes just those versions out of the collection.
 - **File ▸ Export…** exports the selected versions.
 

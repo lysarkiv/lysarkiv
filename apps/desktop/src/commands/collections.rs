@@ -465,7 +465,13 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 .borrow()
                 .collection_or_target(params.integer("collection"))?;
             let photos = b_photos(app, library, editor);
-            let added = library.borrow_mut().add_to_collection(id, &photos);
+            let added = if in_grid(app) {
+                library
+                    .borrow_mut()
+                    .add_selection_to_collection(id, &photos)
+            } else {
+                library.borrow_mut().add_to_collection(id, &photos)
+            };
             finish(app, library, added)
         }),
     );
@@ -505,7 +511,13 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 Some(id) => {
                     let id = library.borrow().collection_or_target(Some(id))?;
                     let photos = b_photos(app, library, editor);
-                    library.borrow_mut().remove_from_collection(id, &photos)
+                    if in_grid(app) {
+                        library
+                            .borrow_mut()
+                            .remove_selection_from_collection(id, &photos)
+                    } else {
+                        library.borrow_mut().remove_from_collection(id, &photos)
+                    }
                 }
             };
             finish(app, library, removed)
@@ -577,7 +589,11 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         context.when(always),
         context.run(|app, library, editor, _| {
             let photos = b_photos(app, library, editor);
-            library.borrow_mut().open_picker(photos)
+            if in_grid(app) {
+                library.borrow_mut().open_grid_picker(photos)
+            } else {
+                library.borrow_mut().open_picker(photos)
+            }
         }),
     );
 
@@ -792,7 +808,13 @@ pub fn install(
             ("target", Some(id)) => controller.borrow_mut().set_target(id),
             ("add", Some(id)) => {
                 let photos = photos();
-                controller.borrow_mut().add_to_collection(id, &photos)
+                if in_grid(&app) {
+                    controller
+                        .borrow_mut()
+                        .add_selection_to_collection(id, &photos)
+                } else {
+                    controller.borrow_mut().add_to_collection(id, &photos)
+                }
             }
             ("clear", Some(_)) => controller.borrow_mut().clear_quick_collection(),
             ("rename", Some(id)) => controller

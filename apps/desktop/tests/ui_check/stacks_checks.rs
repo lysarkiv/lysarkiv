@@ -2,6 +2,7 @@
 //! selection and stepping across them, B and Delete on exact versions.
 
 use super::*;
+use crate::CollectionState;
 use catalog_sqlite::{CollectionKind, Library, VersionId};
 use serde_json::{Value, json};
 
@@ -183,6 +184,152 @@ fn stacks_open_select_step_collect_and_delete_versions() {
     run("library.stack.toggle", json!({}));
     assert_eq!(badges(&library), ["3"]);
     assert_ne!(original, ids[2]);
+    drop((editor, library, ui, app, catalog));
+    std::fs::remove_dir_all(&workspace).expect("cleanup");
+}
+
+/// Review of #361: Add to Collection, the picker, the sidebar's Add and
+/// Remove from a named collection use the selected versions, as B does;
+/// Delete with other photos selected asks about them instead of deleting
+/// versions; culling auto-advance skips the rest of the open stack.
+#[test]
+fn stacks_collect_exact_versions_delete_mixed_and_advance_past() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-stacks-routes-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog_path = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::start(&catalog_path);
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: catalog_path.clone(),
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let _installed = crate::install_library(&ui.app, &library, &ui.editor);
+    library
+        .borrow_mut()
+        .open_folder(&three_fixtures())
+        .expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let photos = grid_ids(&library);
+    let photo = photos[0].clone();
+    library.borrow_mut().select_id(&photo);
+    let catalog = Library::open(&catalog_path).expect("catalog");
+    let app = ui.app.clone_strong();
+    let editor = Rc::clone(&ui.editor);
+    let run = |command, params| editor.commands.execute(command, &params).expect(command);
+    run("library.versions.new", json!({"name": "Warm"}));
+    run("view.grid", json!({}));
+    let ids: Vec<VersionId> = catalog
+        .versions(&photo)
+        .expect("versions")
+        .into_iter()
+        .map(|version| version.id)
+        .collect();
+    run("library.stack.toggle", json!({}));
+    assert_eq!(stacks(&library)["cells"], 4);
+    run(
+        "library.collection.new",
+        json!({"name": "Picks", "add": "none", "target": true}),
+    );
+    let collection = catalog
+        .collections()
+        .expect("collections")
+        .into_iter()
+        .find(|collection| collection.name == "Picks")
+        .expect("made")
+        .id;
+    let members = || {
+        catalog
+            .collection_member_versions(collection)
+            .expect("members")
+    };
+    let only = |version: &VersionId| std::iter::once(version.clone()).collect();
+
+    // Add to Collection with the Original's cell selected adds the Original,
+    // not the current version; undo takes exactly it out again.
+    run("library.select", json!({"index": 0}));
+    run(
+        "library.collection.add",
+        json!({"collection": collection.value()}),
+    );
+    assert_eq!(members(), only(&ids[0]));
+    run("library.undo", json!({}));
+    assert!(members().is_empty());
+
+    // The picker does the same.
+    run("library.collection.pick", json!({}));
+    app.global::<CollectionState>().invoke_picker_choose(0);
+    assert_eq!(members(), only(&ids[0]));
+    run("library.undo", json!({}));
+    assert!(members().is_empty());
+
+    // And the sidebar row's Add.
+    let row = (0..200)
+        .find(|&index| library.borrow().row_collection(index) == Some(collection))
+        .expect("sidebar row");
+    app.global::<CollectionState>()
+        .invoke_row_action(row as i32, "add".into());
+    assert_eq!(members(), only(&ids[0]));
+
+    // Remove from a named collection takes out only the selected version
+    // (in the grid it runs with a collection shown).
+    run("library.select", json!({"index": 1}));
+    run("library.collection.add", json!({}));
+    assert_eq!(members().len(), 2);
+    library
+        .borrow_mut()
+        .show_source(library::Source::Collection(collection))
+        .expect("collection");
+    assert_eq!(badges(&library), ["1/2", "2/2"]);
+    run("library.select", json!({"index": 1}));
+    run(
+        "library.collection.remove",
+        json!({"collection": collection.value()}),
+    );
+    assert_eq!(members(), only(&ids[0]));
+    run("library.undo", json!({}));
+    assert_eq!(members().len(), 2);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .expect("all photos");
+    // It closed when the collection showed one version of it.
+    assert_eq!(stacks(&library)["cells"], 3);
+    run("library.select", json!({"index": 0}));
+    run("library.stack.toggle", json!({}));
+    assert_eq!(stacks(&library)["cells"], 4);
+
+    // Culling auto-advance moves past the rest of the open stack.
+    run("library.select", json!({"index": 0}));
+    run("cull.flag", json!({"flag": "pick", "advance": true}));
+    assert_eq!(library.borrow().selected_index(), Some(2));
+    assert_eq!(library.borrow().selected_id(), Some(&photos[1]));
+
+    // Delete with a version cell and another photo selected asks about the
+    // other photo and deletes no version.
+    run("library.select", json!({"index": 1}));
+    run("library.select", json!({"index": 2, "toggle": true}));
+    ui.press_key(Key::Backspace);
+    assert_eq!(catalog.versions(&photo).expect("versions").len(), 2);
+    assert_eq!(
+        library.borrow().inspect_removal()["dialog"]["photos"],
+        json!([photos[1].as_str()])
+    );
+    run("library.photos.remove", json!({"answer": "cancel"}));
+
+    // Select All with the stack open: every photo is asked about.
+    run("library.select_all", json!({}));
+    run("library.stack.delete", json!({}));
+    assert_eq!(catalog.versions(&photo).expect("versions").len(), 2);
+    assert_eq!(
+        library.borrow().inspect_removal()["dialog"]["photos"],
+        json!(photos.iter().map(PhotoId::as_str).collect::<Vec<_>>())
+    );
+    run("library.photos.remove", json!({"answer": "cancel"}));
     drop((editor, library, ui, app, catalog));
     std::fs::remove_dir_all(&workspace).expect("cleanup");
 }

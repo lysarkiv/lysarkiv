@@ -192,6 +192,8 @@ enum Dialog {
     Delete(CollectionId),
     Pick {
         photos: Vec<PhotoId>,
+        /// The exact versions of an open stack's selected cells (#320).
+        versions: Option<Vec<VersionId>>,
     },
     /// Remove from Catalog… (#227 step 4).
     Remove(Box<super::RemovalPlan>),
@@ -806,10 +808,11 @@ impl LibraryController {
         if advance
             && photos.len() == 1
             && self.selected == current
-            && let Some(index) = self.selected_index()
-            && index + 1 < self.grid.len()
+            && let Some(next) = self
+                .selected_index()
+                .and_then(|index| self.next_photo_cell(index))
         {
-            self.select_index(index + 1);
+            self.select_index(next);
         }
         self.reveal_selection();
         Ok(message)
@@ -920,13 +923,14 @@ impl LibraryController {
         self.remove_from_collection(id, &photos)
     }
 
-    /// B with an open stack's cells selected (#320 step 3): toggles the
-    /// exact versions the selected cells show (a closed stack's, its
-    /// current one) in `collection`, as one undo step.
-    fn toggle_versions_in_collection(
-        &mut self,
-        collection: CollectionId,
-    ) -> Result<String, String> {
+    /// The exact versions B, Add and Remove apply to in the grid when an
+    /// open stack's cells are selected (#320 step 3): each selected cell's
+    /// version, a closed stack's current one. `None` without open cells
+    /// selected, when they apply to photos.
+    pub fn grid_look_versions(&self) -> Result<Option<Vec<VersionId>>, String> {
+        if self.selected_open_versions().is_empty() {
+            return Ok(None);
+        }
         let mut versions = Vec::new();
         for (photo, version) in self.selected_looks() {
             match version {
@@ -934,45 +938,110 @@ impl LibraryController {
                 None => versions.push(self.current_version(&photo.id)?.id),
             }
         }
-        let name = self.name_of(collection);
-        let catalog = self.catalog_for_collections()?;
-        let members = catalog
+        Ok(Some(versions))
+    }
+
+    /// Add to Collection from the grid: the selected cells' exact versions
+    /// when an open stack's cells are selected, else `photos`.
+    pub fn add_selection_to_collection(
+        &mut self,
+        collection: CollectionId,
+        photos: &[PhotoId],
+    ) -> Result<String, String> {
+        match self.grid_look_versions()? {
+            Some(versions) => self.add_versions_to(collection, &versions),
+            None => self.add_to_collection(collection, photos),
+        }
+    }
+
+    /// Remove from a named collection from the grid: as
+    /// [`Self::add_selection_to_collection`].
+    pub fn remove_selection_from_collection(
+        &mut self,
+        collection: CollectionId,
+        photos: &[PhotoId],
+    ) -> Result<String, String> {
+        match self.grid_look_versions()? {
+            Some(versions) => self.remove_versions_from(collection, &versions),
+            None => self.remove_from_collection(collection, photos),
+        }
+    }
+
+    /// B with an open stack's cells selected: toggles exactly those
+    /// versions in `collection`, as one undo step.
+    fn toggle_versions_in_collection(
+        &mut self,
+        collection: CollectionId,
+    ) -> Result<String, String> {
+        let versions = self.grid_look_versions()?.unwrap_or_default();
+        let members = self
+            .catalog_for_collections()?
             .collection_member_versions(collection)
             .map_err(|error| error.to_string())?;
-        let removing = versions.iter().all(|version| members.contains(version));
-        let memberships = if removing {
-            catalog.remove_versions_from_collection(collection, &versions)
+        if versions.iter().all(|version| members.contains(version)) {
+            self.remove_versions_from(collection, &versions)
         } else {
-            catalog.add_versions_to_collection(collection, &versions)
+            self.add_versions_to(collection, &versions)
         }
-        .map_err(|error| format!("could not change {name}: {error}"))?;
-        let count = memberships.len();
-        let label = versions_label(count);
-        let (step, message, op) = if removing {
-            (
-                format!("Remove {label} from {name}"),
-                format!("Removed {label} from {name}"),
-                CollectionOp::RemovedVersions {
-                    collection,
-                    memberships,
-                },
-            )
-        } else {
-            (
-                format!("Add {label} to {name}"),
-                format!("Added {label} to {name}"),
-                CollectionOp::AddedVersions {
-                    collection,
-                    memberships,
-                },
-            )
-        };
-        if count == 0 {
+    }
+
+    /// Adds exactly `versions` to `collection` as one undo step.
+    fn add_versions_to(
+        &mut self,
+        collection: CollectionId,
+        versions: &[VersionId],
+    ) -> Result<String, String> {
+        if versions.is_empty() {
+            return Err("no version selected".to_owned());
+        }
+        let name = self.name_of(collection);
+        let memberships = self
+            .catalog_for_collections()?
+            .add_versions_to_collection(collection, versions)
+            .map_err(|error| format!("could not add to {name}: {error}"))?;
+        if memberships.is_empty() {
             return Ok(format!("The versions are already in {name}"));
         }
-        self.record_collections(step, vec![op]);
+        let label = versions_label(memberships.len());
+        self.record_collections(
+            format!("Add {label} to {name}"),
+            vec![CollectionOp::AddedVersions {
+                collection,
+                memberships,
+            }],
+        );
         self.collections_changed();
-        Ok(message)
+        Ok(format!("Added {label} to {name}"))
+    }
+
+    /// Removes exactly `versions` from `collection`, leaving the photos'
+    /// other versions in it, as one undo step.
+    fn remove_versions_from(
+        &mut self,
+        collection: CollectionId,
+        versions: &[VersionId],
+    ) -> Result<String, String> {
+        if versions.is_empty() {
+            return Err("no version selected".to_owned());
+        }
+        let name = self.name_of(collection);
+        let memberships = self
+            .catalog_for_collections()?
+            .remove_versions_from_collection(collection, versions)
+            .map_err(|error| format!("could not remove from {name}: {error}"))?;
+        if memberships.is_empty() {
+            return Ok(format!("None of these versions is in {name}"));
+        }
+        let label = versions_label(memberships.len());
+        self.record_collections(
+            format!("Remove {label} from {name}"),
+            vec![CollectionOp::RemovedVersions {
+                collection,
+                memberships,
+            }],
+        );
+        self.collections_changed();
+        Ok(format!("Removed {label} from {name}"))
     }
 
     /// Delete in a collection with an open stack's cells selected: takes
@@ -1830,7 +1899,7 @@ impl LibraryController {
                 state.set_dialog_note(plan.note().into());
                 state.set_confirm_label("Remove".into());
             }
-            Dialog::Pick { photos } => {
+            Dialog::Pick { photos, .. } => {
                 state.set_dialog("pick".into());
                 state.set_dialog_title("Add to Collection".into());
                 state.set_dialog_note(
@@ -1930,7 +1999,21 @@ impl LibraryController {
         if photos.is_empty() {
             return Err("no photo selected".to_owned());
         }
-        self.open_dialog(Dialog::Pick { photos });
+        self.open_dialog(Dialog::Pick {
+            photos,
+            versions: None,
+        });
+        Ok(())
+    }
+
+    /// Add to Collection… from the grid: an open stack's selected cells
+    /// go in as their exact versions.
+    pub fn open_grid_picker(&mut self, photos: Vec<PhotoId>) -> Result<(), String> {
+        if photos.is_empty() {
+            return Err("no photo selected".to_owned());
+        }
+        let versions = self.grid_look_versions()?;
+        self.open_dialog(Dialog::Pick { photos, versions });
         Ok(())
     }
 
@@ -1998,9 +2081,9 @@ impl LibraryController {
             Dialog::Move(id) => self.move_collection(id, parent()),
             Dialog::Delete(id) => self.delete_collection(id),
             Dialog::Remove(plan) => self.remove_from_catalog(*plan),
-            Dialog::Pick { photos } => {
+            Dialog::Pick { photos, versions } => {
                 let index = usize::try_from(state.get_picker_highlighted()).unwrap_or(0);
-                self.choose_picked(index, &photos)
+                self.choose_picked(index, &photos, versions.as_deref())
             }
         };
         match done {
@@ -2034,13 +2117,21 @@ impl LibraryController {
         self.confirm_dialog()
     }
 
-    fn choose_picked(&mut self, index: usize, photos: &[PhotoId]) -> Result<String, String> {
+    fn choose_picked(
+        &mut self,
+        index: usize,
+        photos: &[PhotoId],
+        versions: Option<&[VersionId]>,
+    ) -> Result<String, String> {
         let id = *self
             .sidebar
             .picker
             .get(index)
             .ok_or("no collection matches")?;
-        self.add_to_collection(id, photos)
+        match versions {
+            Some(versions) => self.add_versions_to(id, versions),
+            None => self.add_to_collection(id, photos),
+        }
     }
 
     /// The collections the picker lists: those that hold photos whose name

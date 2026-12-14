@@ -1705,11 +1705,13 @@ impl LibraryController {
         let mut culled = self.cull(&targets, command, advance)?;
         if culled.advance {
             culled.advance = false;
+            // Past the rest of an open stack: culling is per photo.
             if self.selected == current
-                && let Some(index) = self.selected_index()
-                && index + 1 < self.grid.len()
+                && let Some(next) = self
+                    .selected_index()
+                    .and_then(|index| self.next_photo_cell(index))
             {
-                self.select_index(index + 1);
+                self.select_index(next);
             }
         }
         Ok(culled)

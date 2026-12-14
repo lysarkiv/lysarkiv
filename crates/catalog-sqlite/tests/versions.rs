@@ -1059,4 +1059,25 @@ fn smart_rules_on_a_look_match_single_versions() {
         library.collection_photo_ids(single.id).expect("ids"),
         [ids[1].clone()].into_iter().collect()
     );
+
+    // "Not in Named": the photo with a B&W version is in Named, so it is
+    // not "not in" it, even though its Original's name does not match.
+    for (op, expected) in [("not_in", &ids[1]), ("in", photo)] {
+        let other = smart(
+            &mut library,
+            rule("collection", op, named.id.value().into()),
+        );
+        assert_eq!(other.photos, 1, "{op}: count");
+        assert_eq!(
+            library.collection_photo_ids(other.id).expect("ids"),
+            [expected.clone()].into_iter().collect(),
+            "{op}: members"
+        );
+        let shown = library.collection_versions(other.id).expect("versions");
+        assert_eq!(
+            shown.keys().collect::<Vec<_>>(),
+            [expected],
+            "{op}: shown versions"
+        );
+    }
 }

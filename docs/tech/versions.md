@@ -113,8 +113,10 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
   committed settings (`Looks::set_version_settings`) and renders with
   `RenderJob::version`. The photo's own tile keeps the current look.
 - **Collections (decision 3).** B on a closed stack adds the current
-  version, as before. With an open stack's cells selected, B adds or
-  removes exactly those versions (`add_versions_to_collection`,
+  version, as before. With an open stack's cells selected, B, Add to
+  Collection (the command, the picker and the sidebar) and Remove from a
+  named collection add or remove exactly those versions
+  (`grid_look_versions`) (`add_versions_to_collection`,
   `remove_versions_from_collection`), and Delete in a collection takes
   out exactly them. Both are one undo step (`AddedVersions`,
   `RemovedVersions`). A collection shows only the versions it holds
@@ -125,12 +127,16 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
   version: a rule matches a photo when one version matches, and a stack
   in the smart collection shows just the versions that match (every
   per-version rule together, for "all" rules). **Has versions** is per
-  photo. Other fields stay per photo.
+  photo. Other fields stay per photo. "Collection is (not) in" a smart
+  collection is per photo: the nested collection's per-version rules are
+  wrapped in their own `EXISTS` over versions before the negation.
 - **Delete.** Delete on an open stack's selected cells
   (`library.stack.delete`) removes those versions from the catalog as one
   `Versions` step, with no dialog, never the file. A photo whose every
   version is selected keeps them all and goes to Remove Photo… (#316),
-  which asks first.
+  which asks first. Versions are deleted only when every selected cell is
+  an open stack's; otherwise Remove Photo… asks about the other photos and
+  the fully selected stacks, and no version is deleted.
 - **Export** from the grid exports the selected cells' exact versions.
 - `ui.inspect` reports `library.stacks` (cells, open stacks, badges, the
   current cell's version, selected versions and the filmstrip's cell).
