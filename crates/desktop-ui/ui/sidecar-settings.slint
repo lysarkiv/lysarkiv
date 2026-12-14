@@ -53,22 +53,18 @@ export component SidecarSettings inherits VerticalLayout {
             clicked => { root.run("library.sidecars.settings", self.checked ? "{\"merge_existing\":false}" : "{\"merge_existing\":true}"); }
         }
     }
-    Text {
-        text: "Changed sidecars are skipped unless you allow merging. When merging another app’s sidecar, we keep its other fields and make a backup once.";
-        color: Palette.muted;
-        font-size: Metrics.font-sm;
-        wrap: word-wrap;
-    }
-    if CatalogSidecarState.status != "": Text {
-        text: CatalogSidecarState.status;
-        color: Palette.text;
-        font-size: Metrics.font-sm;
-        wrap: word-wrap;
-        accessible-id: "settings.sidecars.status";
-    }
-    if CatalogSidecarState.has-conflicts: HorizontalLayout {
-        alignment: start;
-        Button {
+    if CatalogSidecarState.status != "": HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: CatalogSidecarState.status;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-id: "settings.sidecars.status";
+        }
+        if CatalogSidecarState.has-conflicts: Button {
             text: "Merge Catalog Values";
             accessible-id: "settings.sidecars.resolve";
             enabled: CatalogSidecarState.available && !CatalogSidecarState.busy;
@@ -76,5 +72,11 @@ export component SidecarSettings inherits VerticalLayout {
             compact: false;
             clicked => { root.run("library.sidecars.merge_conflicts", ""); }
         }
+    }
+    Text {
+        text: "Changed sidecars are skipped unless you allow merging. When merging another app’s sidecar, we keep its other fields and make a backup once.";
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
     }
 }

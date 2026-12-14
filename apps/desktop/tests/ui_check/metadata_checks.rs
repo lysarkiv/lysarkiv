@@ -519,6 +519,7 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
 #[test]
 fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     crate::assert_test_mode();
+    use super::preferences_checks::click_setting;
     use serde_json::json;
     use std::fs;
 
@@ -543,7 +544,15 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     );
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     let commands = Rc::clone(&ui.editor.commands);
+    layout::install(&ui.app, &commands, Some(&catalog), || {});
     let execute = |id, params| commands.execute(id, &params).unwrap();
+    let open_settings = || {
+        execute("app.settings", json!({}));
+        crate::preferences::with_window(|window| {
+            window.window().set_size(PhysicalSize::new(720, 860));
+        })
+        .unwrap();
+    };
     let open = |ui: &mut Harness, folder: &Path| {
         library.borrow_mut().open_folder(folder).unwrap();
         browse::show_grid(&ui.app, &library);
@@ -567,7 +576,9 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     settled(&mut ui);
     assert_eq!(read(&original).title.as_deref(), Some("From the catalog"));
 
-    execute("library.sidecars.settings", json!({"auto_write": true}));
+    open_settings();
+    click_setting("settings.sidecars.auto");
+    execute("app.settings", json!({"shown": false}));
     assert!(
         catalog_sqlite::Library::open(&catalog)
             .unwrap()
@@ -641,7 +652,16 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     );
     assert_eq!(fs::read_to_string(&xmp).unwrap(), outside);
     execute("library.sidecars.settings", json!({"merge_existing": true}));
-    execute("library.sidecars.merge_conflicts", json!({}));
+    open_settings();
+    crate::preferences::with_window(|window| {
+        window.window().take_snapshot().unwrap();
+        let button = crate::control::widgets::find(window, "settings.sidecars.resolve").unwrap();
+        let y = button.point(0.5, 0.5).y;
+        assert!(y < 860., "Merge button must fit at the default size: {y}");
+    })
+    .unwrap();
+    click_setting("settings.sidecars.resolve");
+    execute("app.settings", json!({"shown": false}));
     settled(&mut ui);
     assert_eq!(read(&original).hierarchical_keywords, ["Coast|Harbour"]);
     assert_eq!(read(&original).title.as_deref(), Some("From the catalog"));
