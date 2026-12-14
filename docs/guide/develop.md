@@ -32,6 +32,37 @@ always keeps at least one version. **Photo ▸ Undo Library Step** takes
 back these version changes, including restoring a deleted look's edits,
 history and collection places.
 
+#### Stacks in the grid
+
+A photo with more than one version shows one tile in the grid, with the
+number of versions in its bottom right corner. Press **S** (or click the
+number, or choose **Photo ▸ Open Stack**) to open the stack: each version
+gets a tile of its own, side by side and tinted, named "Version · file",
+with "2/3" in the corner. **S** again (**Photo ▸ Close Stack**) closes it.
+
+In an open stack:
+
+- Click, **Shift**-click and the arrow keys select single versions.
+  Flags, stars and labels still apply to the whole photo.
+- **D** opens the selected version in Develop without making it the
+  current one, and **Left**/**Right** step through the versions too. The
+  filmstrip shows the same tiles.
+- **B** puts exactly the selected versions in the target collection, or
+  takes them out. On a closed stack, **B** adds the current version, and
+  the collection keeps that version even if you make another current
+  later.
+- **Backspace** or **Delete** deletes the selected versions (never the
+  RAW file) without asking; **Photo ▸ Undo Library Step** brings them
+  back. If you select every version of a photo, nothing is deleted and
+  **Remove Photo…** asks about the photo instead. In a collection,
+  **Delete** takes just those versions out of the collection.
+- **File ▸ Export…** exports the selected versions.
+
+A collection shows only the versions it holds, so a stack there counts
+just those. Smart collections can match **Version name** and **Develop
+settings** per version (a stack then shows just the matching versions),
+and **Has versions** finds photos with more than one.
+
 ### Status chip
 
 A small chip at the top left of the photo, in Develop, the Loupe and each

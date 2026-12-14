@@ -1294,7 +1294,8 @@ pub fn jobs(
         return (jobs, left_out);
     }
     let library = library.borrow();
-    for photo in library.selected_photos() {
+    // An open stack's selected cells export their own versions (#320 step 3).
+    for (photo, shown) in library.selected_looks() {
         if photo.availability == Availability::Offline {
             *left_out
                 .offline
@@ -1312,9 +1313,17 @@ pub fn jobs(
                 .ok()
                 .map(|edits| (None, edits))
         } else {
-            editor
-                .stored_look(&photo.id)
-                .map(|(version, edits)| (Some(version.name), edits))
+            match &shown {
+                Some(shown) => library
+                    .version(shown)
+                    .ok()
+                    .flatten()
+                    .zip(editor.version_edits(shown).ok())
+                    .map(|(version, edits)| (Some(version.name), edits)),
+                None => editor
+                    .stored_look(&photo.id)
+                    .map(|(version, edits)| (Some(version.name), edits)),
+            }
         };
         match look {
             Some((version, edits)) => jobs.push(ExportJob {

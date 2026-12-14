@@ -19,6 +19,23 @@ enum Action {
     Rename(VersionId, String, String),
     Current(VersionId, VersionId),
     Delete(Box<DeletedVersion>),
+    /// Delete in an open stack (#320 step 3): several versions, maybe of
+    /// several photos, in the order they were deleted.
+    DeleteMany(Vec<DeletedVersion>),
+}
+
+impl VersionStep {
+    /// The step for versions deleted together, in that order.
+    pub(super) fn deleted(label: String, deleted: Vec<DeletedVersion>) -> Self {
+        Self {
+            label,
+            photo: deleted
+                .first()
+                .map(|gone| gone.version.photo.clone())
+                .unwrap_or_else(|| PhotoId::from_catalog("")),
+            action: Action::DeleteMany(deleted),
+        }
+    }
 }
 
 impl LibraryController {
@@ -35,6 +52,13 @@ impl LibraryController {
                 self.set_settings(&version.photo, settings, mosaic)
             }
             Ok(Some(version)) => {
+                // An open stack's cell (#320 step 3) shows it.
+                if self
+                    .looks
+                    .set_version_settings(&version.id, settings.clone())
+                {
+                    self.update_tiles();
+                }
                 if let Some(renderer) = &self.renderer {
                     match self.version_photo(&version.id) {
                         Ok(photo) => self.looks.render_version(
@@ -160,7 +184,7 @@ impl LibraryController {
             .map_err(|error| format!("versions are unavailable: {error}"))
     }
 
-    fn edit_versions(&mut self) -> Result<&mut Library, String> {
+    pub(super) fn edit_versions(&mut self) -> Result<&mut Library, String> {
         self.commit_pending()?;
         self.trash_idle()?;
         self.catalog
@@ -185,6 +209,7 @@ impl LibraryController {
     ) -> Result<PhotoId, String> {
         let catalog = self.edit_versions()?;
         let mut purge = None;
+        let mut photos = vec![step.photo.clone()];
         match (&mut step.action, redo) {
             (Action::New(created, snapshot), false) => {
                 let deleted = catalog
@@ -224,12 +249,43 @@ impl LibraryController {
                 purge = Some(removed.previews.clone());
                 **deleted = removed;
             }
+            (Action::DeleteMany(deleted), false) => {
+                for gone in deleted.iter().rev() {
+                    catalog
+                        .restore_version(gone)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            (Action::DeleteMany(deleted), true) => {
+                let mut previews = Vec::new();
+                for gone in deleted.iter_mut() {
+                    let removed = catalog
+                        .delete_version(&gone.version.id)
+                        .map_err(|error| error.to_string())?;
+                    previews.extend(removed.previews.iter().cloned());
+                    *gone = removed;
+                }
+                purge = Some(previews);
+            }
+        }
+        if let Action::DeleteMany(deleted) = &step.action {
+            for gone in deleted {
+                if !photos.contains(&gone.version.photo) {
+                    photos.push(gone.version.photo.clone());
+                }
+            }
         }
         if let Some(previews) = purge {
             self.purge_previews(&previews);
         }
-        self.refresh_versions(&step.photo);
+        for photo in &photos {
+            self.refresh_versions(photo);
+        }
         Ok(step.photo.clone())
+    }
+
+    pub(super) fn purge_deleted_previews(&self, deleted: &DeletedVersion) {
+        self.purge_previews(&deleted.previews);
     }
 
     fn purge_version_previews(&self, deleted: &DeletedVersion) {
@@ -250,7 +306,9 @@ impl LibraryController {
         }
     }
 
-    fn refresh_versions(&mut self, photo: &PhotoId) {
+    pub(super) fn refresh_versions(&mut self, photo: &PhotoId) {
+        self.stacks.forget(photo);
+        self.looks.forget_versions();
         if self.row_of.contains_key(photo) {
             match self
                 .version_catalog()

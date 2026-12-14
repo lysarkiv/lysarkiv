@@ -24,6 +24,8 @@ export struct FilmstripTile {
     label: int,
     // In the target collection (#228).
     in-target: bool,
+    // A stack's count (#320 step 3): "3", or "2/3" in an open stack.
+    stack-badge: string,
 }
 
 export global FilmstripState {
@@ -104,6 +106,24 @@ component StripTile inherits Rectangle {
         y: LibraryMetrics.strip-inset;
         width: LibraryMetrics.strip-flag-chip-size;
         height: LibraryMetrics.strip-flag-chip-size;
+    }
+    if root.tile.stack-badge != "": Rectangle {
+        x: LibraryMetrics.strip-inset;
+        y: parent.height - self.height - LibraryMetrics.strip-inset;
+        width: strip-stack.preferred-width + 2 * LibraryMetrics.strip-inset;
+        height: LibraryMetrics.strip-badge-height;
+        border-radius: Metrics.radius-sm;
+        background: Palette.badge-scrim;
+        accessible-role: text;
+        accessible-label: "Versions " + root.tile.stack-badge;
+        accessible-id: "filmstrip." + root.tile.index + ".stack_badge";
+        strip-stack := Text {
+            text: root.tile.stack-badge;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
     }
     if root.tile.rating > 0 || root.tile.label > 0: Rectangle {
         x: parent.width - self.width - LibraryMetrics.strip-inset;

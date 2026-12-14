@@ -216,6 +216,7 @@ pub fn register(
     super::remove::register(registry, &context);
     super::versions::register(registry, &context);
     super::sidecars::register(registry, &context);
+    super::stacks::register(registry, &context);
     register_volumes(registry, &context);
 }
 

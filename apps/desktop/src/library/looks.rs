@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId, VolumeId};
+use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId, VersionId, VolumeId};
 use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
     developed_entry, developed_key, developed_look, photo_camera, photo_develops_without_preview,
@@ -87,6 +87,14 @@ pub(super) struct Looks {
     /// Volumes known to be internal disks, which are never offline: their
     /// photos' last developed thumbnails are not recorded.
     local_volumes: HashSet<VolumeId>,
+    /// The committed settings of versions shown in cells of their own
+    /// (#320 step 3), other than a photo's current one; `None` unedited.
+    version_settings: HashMap<VersionId, Option<DevelopSettings>>,
+    /// The image each such version showed last.
+    version_shown: HashMap<VersionId, String>,
+    /// Which version wants an image key, so a developed thumbnail missing
+    /// from the cache is rendered with that version's settings.
+    version_keys: HashMap<String, VersionId>,
 }
 
 impl Looks {
@@ -99,6 +107,9 @@ impl Looks {
             rendering: HashSet::new(),
             visible: HashSet::new(),
             local_volumes: HashSet::new(),
+            version_settings: HashMap::new(),
+            version_shown: HashMap::new(),
+            version_keys: HashMap::new(),
         }
     }
 
@@ -107,6 +118,105 @@ impl Looks {
         self.unreadable.clear();
         self.settings.clear();
         self.rendering.clear();
+        self.forget_versions();
+    }
+
+    /// Forgets the versions' settings read for their cells: they are read
+    /// again when shown.
+    pub fn forget_versions(&mut self) {
+        self.version_settings.clear();
+        self.version_keys.clear();
+    }
+
+    /// Whether `version`'s settings are read.
+    pub fn has_version_settings(&self, version: &VersionId) -> bool {
+        self.version_settings.contains_key(version)
+    }
+
+    /// Records `version`'s committed settings (`None`: unedited). Returns
+    /// whether they changed.
+    pub fn set_version_settings(
+        &mut self,
+        version: &VersionId,
+        settings: impl Into<Option<DevelopSettings>>,
+    ) -> bool {
+        let mut settings = settings.into();
+        if let Some(settings) = &mut settings {
+            settings.guides = Default::default();
+        }
+        if self.version_settings.get(version) == Some(&settings) {
+            return false;
+        }
+        self.version_settings.insert(version.clone(), settings);
+        true
+    }
+
+    /// The look of `version` of `photo`, from its own settings.
+    fn version_look(&self, photo: &LibraryPhoto, version: &VersionId) -> Option<Look> {
+        let settings = self.version_settings.get(version).and_then(Option::as_ref);
+        self.developed_look(photo, settings)
+            .or_else(|| self.embedded_with(photo, settings))
+    }
+
+    /// The image for the cell of `version`, a version of `photo` other than
+    /// its current one, and whether its look is unreadable; as
+    /// [`Self::fetch`] does for the photo.
+    pub fn fetch_version(
+        &mut self,
+        photo: &LibraryPhoto,
+        version: &VersionId,
+        sources: &Sources<'_>,
+        wanted: &mut HashSet<String>,
+    ) -> (Option<slint::Image>, bool) {
+        self.visible.insert(photo.id.clone());
+        let Some(look) = self.version_look(photo, version) else {
+            return (None, false);
+        };
+        let key = look.key();
+        wanted.insert(key.clone());
+        self.version_keys.insert(key.clone(), version.clone());
+        if let Some(image) = self.images.get(&key) {
+            self.version_shown.insert(version.clone(), key);
+            return (Some(image.clone()), false);
+        }
+        let unreadable = self.unreadable.contains(&key);
+        let mut fall_back = unreadable;
+        match &look {
+            Look::Embedded { entry, frame } => {
+                if !unreadable && let Some(loader) = sources.loader {
+                    loader.request(photo.id.clone(), entry.clone(), *frame);
+                }
+            }
+            Look::Developed { entry, .. } if !unreadable => {
+                if self.rendering.contains(&key) {
+                    fall_back = true;
+                    if let Some(renderer) = sources.renderer
+                        && photo.availability == Availability::Online
+                    {
+                        let mut job = render_job(photo, &look, &key, None, false);
+                        job.version = Some(version.clone());
+                        renderer.request(job);
+                    }
+                } else if let Some(loader) = sources.loader {
+                    loader.request(photo.id.clone(), entry.clone(), None);
+                }
+            }
+            Look::Developed { .. } => {}
+            Look::Pending { .. } => fall_back = true,
+        }
+        if let Some(image) = self
+            .version_shown
+            .get(version)
+            .and_then(|shown| self.images.get(shown))
+        {
+            return (Some(image.clone()), false);
+        }
+        let settings = self.version_settings.get(version).and_then(Option::as_ref);
+        if fall_back && let Some(embedded) = self.embedded_with(photo, settings) {
+            let (image, _) = self.fetch_look(photo, &embedded, sources, wanted);
+            return (image, false);
+        }
+        (None, unreadable)
     }
 
     /// The volumes that are not offline-capable (internal disks), from the
@@ -205,10 +315,17 @@ impl Looks {
     }
 
     fn embedded(&self, photo: &LibraryPhoto) -> Option<Look> {
+        self.embedded_with(photo, self.settings.get(&photo.id))
+    }
+
+    /// The embedded thumbnail framed by `settings`' geometry.
+    fn embedded_with(
+        &self,
+        photo: &LibraryPhoto,
+        settings: Option<&DevelopSettings>,
+    ) -> Option<Look> {
         let entry = photo.thumbnail.clone()?;
-        let geometry = self
-            .settings
-            .get(&photo.id)
+        let geometry = settings
             .map(|settings| settings.adjustments.geometry)
             .unwrap_or_default();
         let frame = Frame::of(photo, geometry);
@@ -384,7 +501,12 @@ impl Looks {
         let Some(photo) = photo else {
             return;
         };
-        let Some(look @ Look::Developed { .. }) = self.look(photo) else {
+        let version = self.version_keys.get(key).cloned();
+        let look = match &version {
+            Some(version) => self.version_look(photo, version),
+            None => self.look(photo),
+        };
+        let Some(look @ Look::Developed { .. }) = look else {
             return;
         };
         if look.key() != key {
@@ -394,7 +516,10 @@ impl Looks {
         if let Some(renderer) = renderer
             && photo.availability == Availability::Online
         {
-            renderer.request(render_job(photo, &look, key, None, self.remembers(photo)));
+            let remember = version.is_none() && self.remembers(photo);
+            let mut job = render_job(photo, &look, key, None, remember);
+            job.version = version;
+            renderer.request(job);
         }
     }
 
@@ -451,6 +576,9 @@ impl Looks {
             && self.current_key(photo).as_ref() == Some(&key)
         {
             self.shown.insert(photo.id.clone(), key.clone());
+        }
+        if let Some(version) = self.version_keys.get(&key) {
+            self.version_shown.insert(version.clone(), key.clone());
         }
         self.images.insert(key, image);
     }

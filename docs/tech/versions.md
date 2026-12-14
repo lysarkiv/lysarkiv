@@ -76,7 +76,8 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
   files on disk retain their content keys. A non-current version can
   reuse its stored preview or a developed thumbnail that matches its
   committed edits without taking over the grid thumbnail.
-- Export uses the open look in Develop, or the current look in the grid.
+- Export uses the open look in Develop, or the current look in the grid
+  (from step 3, the exact versions of an open stack's selected cells).
   `pwl render` and `pwl export` can read current looks with `--catalog`
   without writing to the catalog.
 - Library undo records create, rename, make current and delete as
@@ -87,8 +88,54 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
   `ui.inspect` reports `version_name`; `control-demo --only versions`
   walks through editing, naming an export and comparing versions.
 
-The Library grid still shows only the current look. Showing the stack and
-selecting exact versions in collections come in the next Library step.
+### Grid stacks (step 3)
+
+- **Cells.** The grid is a list of cells (`library/stacks.rs`). A photo
+  with one version, or a closed stack, takes one cell; an open stack
+  takes one cell per version, side by side, never nested. `Stacks::cells`
+  runs parallel to `grid` and names each cell's exact version (`None`:
+  the photo's current one). `grid` may repeat a row, so it stays sorted
+  and `partition_point` still works. `positions` keeps each photo's first
+  cell; `Stacks::positions` the open cells by version.
+- **Badge.** `LibraryPhoto::version_count` (a sub-query, no schema change)
+  gives "N" on a closed stack; open cells show "k/N" and are tinted. S, or
+  a click on the badge (`library.stack.toggle_at`), opens and closes a
+  stack. Photo ▸ Open Stack / Close Stack is `library.stack.toggle`.
+- **Selection.** Culling and the description stay per photo, so
+  `selection` stays a set of photos. An open stack's selected cells add
+  their exact versions (`Stacks::selection`, `selected`, `anchor`). Shift
+  ranges and arrow keys move by cell. Status counts photos, not cells.
+- **Develop and the filmstrip.** The `PhotoSequence` carries each cell's
+  version. Opening a cell opens its version without making it current.
+  Left/Right step cell by cell; culling auto-advance skips the rest of
+  the photo's open stack. The filmstrip marks the open version's cell.
+- **Thumbnails.** A non-current version's cell reads that version's
+  committed settings (`Looks::set_version_settings`) and renders with
+  `RenderJob::version`. The photo's own tile keeps the current look.
+- **Collections (decision 3).** B on a closed stack adds the current
+  version, as before. With an open stack's cells selected, B adds or
+  removes exactly those versions (`add_versions_to_collection`,
+  `remove_versions_from_collection`), and Delete in a collection takes
+  out exactly them. Both are one undo step (`AddedVersions`,
+  `RemovedVersions`). A collection shows only the versions it holds
+  (`Library::collection_versions`): a stack there counts those, and a
+  closed stack whose current version is not held shows the first one it
+  holds. The ● badge of an open cell follows its own version.
+- **Smart collections.** **Version name** and **Develop settings** are per
+  version: a rule matches a photo when one version matches, and a stack
+  in the smart collection shows just the versions that match (every
+  per-version rule together, for "all" rules). **Has versions** is per
+  photo. Other fields stay per photo.
+- **Delete.** Delete on an open stack's selected cells
+  (`library.stack.delete`) removes those versions from the catalog as one
+  `Versions` step, with no dialog, never the file. A photo whose every
+  version is selected keeps them all and goes to Remove Photo… (#316),
+  which asks first.
+- **Export** from the grid exports the selected cells' exact versions.
+- `ui.inspect` reports `library.stacks` (cells, open stacks, badges, the
+  current cell's version, selected versions and the filmstrip's cell).
+  `control-demo --only stacks` makes a stack, opens it, adds one version
+  to the Quick Collection and closes it.
 
 ### Lightroom copies (step 4)
 

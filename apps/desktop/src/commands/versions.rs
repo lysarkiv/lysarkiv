@@ -136,7 +136,8 @@ fn focused(app: &AppWindow, library: &LibraryController, editor: &Editor) -> Opt
         {
             return None;
         }
-        return library.current_version(&photo.id).ok();
+        // An open stack's cell (#320 step 3) names its own version.
+        return library.selected_version().ok().flatten();
     }
     library
         .version(&editor.edits.borrow().version()?.id)

@@ -655,6 +655,80 @@ impl Library {
         Ok(members)
     }
 
+    /// Adds exactly `versions` to a collection (#320 step 3: an open
+    /// stack's versions), even when another version of the same photo is a
+    /// member already; returns the memberships that are new.
+    pub fn add_versions_to_collection(
+        &mut self,
+        id: CollectionId,
+        versions: &[VersionId],
+    ) -> Result<Vec<Membership>, CatalogError> {
+        let now = unix_time_ms();
+        let mut memberships = Vec::with_capacity(versions.len());
+        for version in versions {
+            memberships.push(Membership {
+                photo: crate::versions::read_version(&self.connection, version)?.photo,
+                version: version.clone(),
+                added_unix_ms: now,
+            });
+        }
+        self.insert_members(id, &memberships)
+    }
+
+    /// Removes exactly these versions from a collection, leaving the
+    /// photos' other versions in it; returns the memberships that existed,
+    /// for undo.
+    pub fn remove_versions_from_collection(
+        &mut self,
+        id: CollectionId,
+        versions: &[VersionId],
+    ) -> Result<Vec<Membership>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        kind_and_name(&transaction, id)?;
+        let mut removed = Vec::new();
+        {
+            let mut delete = transaction.prepare_cached(
+                "DELETE FROM collection_photos WHERE collection_id = ?1 AND version_id = ?2
+                 RETURNING (SELECT photo_id FROM versions WHERE id = ?2), added_unix_ms",
+            )?;
+            for version in versions {
+                let gone: Option<(String, i64)> = delete
+                    .query_row(params![id.0, version.as_str()], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .optional()?;
+                if let Some((photo, added_unix_ms)) = gone {
+                    removed.push(Membership {
+                        photo: PhotoId::from_catalog(photo),
+                        version: version.clone(),
+                        added_unix_ms,
+                    });
+                }
+            }
+        }
+        if !removed.is_empty() {
+            touch(&transaction, id)?;
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    /// The versions that are a collection's own members: for the ● badge
+    /// of an open stack's versions.
+    pub fn collection_member_versions(
+        &self,
+        id: CollectionId,
+    ) -> Result<HashSet<VersionId>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT version_id FROM collection_photos WHERE collection_id = ?1")?;
+        let members = statement
+            .query_map([id.0], |row| row.get::<_, String>(0))?
+            .map(|id| id.map(VersionId::from_catalog))
+            .collect::<Result<_, _>>()?;
+        Ok(members)
+    }
+
     /// The collections any version of `photo` is a member of, by id.
     pub fn photo_collections(&self, photo: &PhotoId) -> Result<Vec<CollectionId>, CatalogError> {
         let mut statement = self.connection.prepare_cached(

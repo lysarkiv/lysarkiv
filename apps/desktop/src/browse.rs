@@ -374,14 +374,7 @@ pub fn open_strip_photo(
         app.set_status_label(blocker.as_str().into());
         return Err(blocker);
     }
-    let target = library
-        .borrow()
-        .sequence()
-        .get(index)
-        .map(|entry| entry.id.clone());
-    if let Some(target) = target {
-        step_to(app, library, editor, &target);
-    }
+    step_to_index(app, library, editor, index);
     Ok(())
 }
 
@@ -560,7 +553,12 @@ pub(crate) fn show_selected(
         library.borrow_mut().report(blocker);
         return;
     }
-    step_to(app, library, editor, &photo.id);
+    // An open stack's cell opens its own version (#320 step 3).
+    let index = library.borrow().selected_index();
+    match index {
+        Some(index) => step_to_index(app, library, editor, index),
+        None => step_to(app, library, editor, &photo.id),
+    }
 }
 
 /// Shows `path` in Develop with nothing prefetched around it (a photo
@@ -606,7 +604,13 @@ pub fn develop(
         editor.open_photo(path, around);
     }
     let photo = editor.edits.borrow().photo_id().cloned();
+    let version = editor
+        .edits
+        .borrow()
+        .version()
+        .map(|version| version.id.clone());
     library.borrow_mut().set_develop_photo(photo);
+    library.borrow_mut().set_develop_version(version);
     crate::layout::sync(app);
     app.invoke_focus_current();
     let mode = if crate::loupe::active(app) {
@@ -705,16 +709,21 @@ pub(crate) fn step(
         return;
     }
     let sequence = library.borrow().sequence();
-    let target = match open_index(&sequence, editor) {
-        Some(from) => sequence
-            .next_developable(&sequence.entries()[from].id, delta > 0)
-            .map(|entry| entry.id.clone()),
-        None => {
-            let open = editor.edits.borrow().photo_id().cloned();
-            open.and_then(|open| next_in_sequence(library, &open, delta > 0))
+    if let Some(from) = open_index(&sequence, editor) {
+        // Cell by cell, through an open stack's versions too (#320 step 3).
+        let entries = sequence.entries();
+        let next = if delta > 0 {
+            (from + 1..entries.len()).find(|&index| entries[index].developable)
+        } else {
+            (0..from).rev().find(|&index| entries[index].developable)
+        };
+        if let Some(index) = next {
+            step_to_index(app, library, editor, index);
         }
-    };
-    if let Some(target) = target {
+        return;
+    }
+    let open = editor.edits.borrow().photo_id().cloned();
+    if let Some(target) = open.and_then(|open| next_in_sequence(library, &open, delta > 0)) {
         step_to(app, library, editor, &target);
     }
 }
@@ -748,15 +757,41 @@ pub fn step_to(
     editor: &Editor,
     target: &PhotoId,
 ) {
-    let sequence = library.borrow().sequence();
-    let Some(index) = sequence.position(target) else {
+    // An open stack shows its current version in a cell of its own.
+    let index = {
+        let library = library.borrow();
+        let current = library
+            .current_version(target)
+            .ok()
+            .map(|version| version.id);
+        library.cell_of(target, current.as_ref())
+    };
+    let Some(index) = index else {
         return;
     };
-    let entry = &sequence.entries()[index];
+    step_to_index(app, library, editor, index);
+}
+
+/// [`step_to`] the sequence's entry at `index`: an open stack's cell opens
+/// its own version (#320 step 3), any other its photo's current one.
+pub fn step_to_index(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    index: usize,
+) {
+    let sequence = library.borrow().sequence();
+    let Some(entry) = sequence.get(index) else {
+        return;
+    };
     if !entry.developable {
         return;
     }
-    let current = library.borrow().current_version(target).ok();
+    let target = &entry.id;
+    let current = match &entry.version {
+        Some(version) => library.borrow().version(version).ok().flatten(),
+        None => library.borrow().current_version(target).ok(),
+    };
     let candidate = editor
         .candidate_version()
         .zip(editor.develop.candidate_path());
@@ -769,7 +804,9 @@ pub fn step_to(
             crate::compare::swap(app, library, editor);
             return;
         }
-        library.borrow_mut().select_id(target);
+        library
+            .borrow_mut()
+            .select_look(target, entry.version.as_ref());
         let mut around = crate::compare::surroundings(library, editor, target, (candidate, path));
         around.version = current;
         around.set_thumbnail(library.borrow_mut().thumbnail(target));
@@ -779,7 +816,9 @@ pub fn step_to(
         crate::compare::bring_in_version(library, editor, candidate);
         return;
     }
-    library.borrow_mut().select_id(target);
+    library
+        .borrow_mut()
+        .select_look(target, entry.version.as_ref());
     let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
     let mut around = surroundings(&sequence, index, forward, editor);
     around.version = current;
@@ -825,13 +864,19 @@ pub fn reopen(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
 /// path when its edits are not in the catalog.
 pub(crate) fn open_index(sequence: &PhotoSequence, editor: &Editor) -> Option<usize> {
     let id = editor.edits.borrow().photo_id().cloned();
-    id.and_then(|id| sequence.position(&id)).or_else(|| {
-        let path = editor.photo()?;
-        sequence
-            .entries()
-            .iter()
-            .position(|entry| entry.path == path)
-    })
+    let version = editor
+        .edits
+        .borrow()
+        .version()
+        .map(|version| version.id.clone());
+    id.and_then(|id| sequence.position_of(&id, version.as_ref()))
+        .or_else(|| {
+            let path = editor.photo()?;
+            sequence
+                .entries()
+                .iter()
+                .position(|entry| entry.path == path)
+        })
 }
 
 /// The developable neighbours of `index` in prefetch order (the direction

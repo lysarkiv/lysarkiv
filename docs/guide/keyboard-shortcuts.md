@@ -21,8 +21,8 @@ Where a key works:
 | **Shift-Tab** | All panels | All panels | All panels | All panels | All panels |
 | **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
 | **L** | — | — | [Presets](presets.md#presets) | Link zoom | — |
-| **S** | — | — | — | Swap sides | — |
-| **Backspace**, **Delete** | Remove from the collection shown, else [Remove Photo…](culling.md#deleting-rejected-photos) | Remove Photo… | — | — | Remove from survey |
+| **S** | Open or close the stack of versions | — | — | Swap sides | — |
+| **Backspace**, **Delete** | Remove from the collection shown, else delete the selected versions of an [open stack](develop.md#stacks-in-the-grid), else [Remove Photo…](culling.md#deleting-rejected-photos) | Remove Photo… | — | — | Remove from survey |
 | **Cmd-Backspace** | Delete Rejected Photos… | Delete Rejected Photos… | — | — | — |
 | **/** | — | — | — | — | Remove from survey |
 

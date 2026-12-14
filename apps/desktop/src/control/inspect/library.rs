@@ -96,6 +96,8 @@ pub(in crate::control) fn add(
         report["sidecars"] = library.inspect_sidecars();
         // Delete Rejected Photos… and Remove Photo…'s dialog (#316).
         report["remove_photos"] = library.inspect_removal();
+        // The grid's stacks of versions (#320 step 3).
+        report["stacks"] = library.inspect_stacks();
         report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
         report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
         report

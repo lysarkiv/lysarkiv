@@ -342,6 +342,7 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
                 has_develop_state: false,
                 descriptive: None,
                 keywords: Default::default(),
+                version_count: 1,
             }
         })
         .collect()

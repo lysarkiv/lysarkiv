@@ -5,7 +5,8 @@ This is an exploratory direction rather than a final architecture.
 [File metadata freshness](tech/file-metadata.md) covers sidecar scans, XMP GPS
 and first-index ratings and labels (library schema v16).
 [Versions inside one photo](tech/versions.md) covers the library v17
-model, how Develop, Compare, Export and Library undo work with it, and
+model, how Develop, Compare, Export and Library undo work with it,
+[stacks in the grid](tech/versions.md#grid-stacks-step-3), and
 [how Lightroom copies are imported](tech/versions.md#lightroom-copies-step-4).
 
 Process 18 adds [Fujifilm exposure-bias compensation](tech/fujifilm-exposure-bias.md)
@@ -85,6 +86,7 @@ still wait (library schema v18, #191).
   - <a name="lightroom-roots-and-offline-import-227-step-5"></a>[Lightroom roots and offline import (#227, step 5)](tech/lightroom-roots-and-offline-import.md#lightroom-roots-and-offline-import-227-step-5)
   - <a name="versions-inside-one-photo-320-step-1"></a>[Versions inside one photo (#320, step 1)](tech/versions.md#versions-inside-one-photo-320-step-1)
   - [Develop, Export and Compare (#320, step 2)](tech/versions.md#develop-export-and-compare-320-step-2)
+  - [Grid stacks (#320, step 3)](tech/versions.md#grid-stacks-step-3)
   - <a name="importing-photos-305"></a>[Importing photos (#305)](tech/importing-photos.md#importing-photos-305)
   - <a name="crop-and-rotate-61"></a>[Crop and rotate (#61)](tech/crop-and-rotate.md#crop-and-rotate-61)
   - <a name="perspective-and-lens-distortion-121"></a>[Perspective and lens distortion (#121)](tech/perspective-and-lens-distortion.md#perspective-and-lens-distortion-121)

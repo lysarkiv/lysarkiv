@@ -27,6 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::collections::{CollectionId, CollectionKind};
 use crate::keywords::{KeywordId, KeywordTree, nfc, read_tree};
 use crate::library::{AVAILABILITY_SQL, Library, LibraryPhoto, PhotoFilter};
+use crate::versions::Version;
 use crate::volumes::relative_subtree_bounds;
 use crate::{CatalogError, PhotoId};
 
@@ -56,6 +57,17 @@ pub(crate) struct Condition {
     pub(crate) values: Vec<Box<dyn ToSql>>,
     /// Whether it reads `f` (folders) or `v` (volumes).
     place: bool,
+}
+
+/// What a version-level rule (#320 step 3) reads: one version of `p`,
+/// aliased `ver`. A photo matches when one of its versions meets every
+/// version-level rule together with the photo's own.
+fn per_version(sql: String, version: bool) -> String {
+    if version {
+        format!("EXISTS (SELECT 1 FROM versions ver WHERE ver.photo_id = p.id AND ({sql}))")
+    } else {
+        sql
+    }
 }
 
 impl Condition {
@@ -167,7 +179,9 @@ named_enum!(
         FileName => "file_name", "File name";
         Title => "title", "Title";
         Caption => "caption", "Caption";
-        Develop => "develop", "Develop settings";
+        Develop => "develop", "Develop settings (per version)";
+        VersionName => "version_name", "Version name (per version)";
+        HasVersions => "has_versions", "Has versions";
         Lightroom => "lightroom", "Lightroom link";
     }
 );
@@ -244,7 +258,7 @@ impl RuleField {
             Self::Flag | Self::Availability | Self::Format => &[RuleOp::Is, RuleOp::IsNot],
             Self::Rating => &[RuleOp::Gte, RuleOp::Lte, RuleOp::Eq, RuleOp::Ne],
             Self::Label => &[RuleOp::Is, RuleOp::IsNot, RuleOp::AnyOf],
-            Self::Reviewed | Self::Develop => &[RuleOp::Is],
+            Self::Reviewed | Self::Develop | Self::HasVersions => &[RuleOp::Is],
             Self::Keyword => &[
                 RuleOp::Has,
                 RuleOp::HasNot,
@@ -265,7 +279,12 @@ impl RuleField {
                 RuleOp::On,
                 RuleOp::Between,
             ],
-            Self::Camera | Self::Lens | Self::FileName | Self::Title | Self::Caption => TEXT_OPS,
+            Self::Camera
+            | Self::Lens
+            | Self::FileName
+            | Self::Title
+            | Self::Caption
+            | Self::VersionName => TEXT_OPS,
             Self::Iso | Self::FocalLength | Self::Aperture | Self::Shutter => NUMBER_OPS,
             Self::Lightroom => &[RuleOp::From, RuleOp::Any, RuleOp::None],
         }
@@ -403,7 +422,7 @@ impl CollectionRule {
                     .try_for_each(|label| one_of(label, &LABEL_VALUES))
             }
             RuleField::Label => one_of(value, &LABEL_VALUES),
-            RuleField::Reviewed | RuleField::Develop => value
+            RuleField::Reviewed | RuleField::Develop | RuleField::HasVersions => value
                 .is_boolean()
                 .then_some(())
                 .ok_or_else(|| "`value` is true or false".to_owned()),
@@ -449,6 +468,7 @@ impl CollectionRule {
             | RuleField::FileName
             | RuleField::Title
             | RuleField::Caption
+            | RuleField::VersionName
             | RuleField::Lightroom => value
                 .as_str()
                 .is_some_and(|text| !text.trim().is_empty())
@@ -706,6 +726,8 @@ struct Compiler<'a> {
     values: Vec<Box<dyn ToSql>>,
     /// Whether the condition reads `f` or `v`.
     place: bool,
+    /// Whether it reads `ver`, a version of the photo.
+    version: bool,
 }
 
 impl<'a> Compiler<'a> {
@@ -717,6 +739,7 @@ impl<'a> Compiler<'a> {
             visiting: Vec::new(),
             values,
             place: false,
+            version: false,
         }
     }
 
@@ -808,10 +831,18 @@ impl<'a> Compiler<'a> {
                 }
             }
             RuleField::Develop => {
-                let exists =
-                    "EXISTS (SELECT 1 FROM develop_state d WHERE d.version_id = p.current_version)";
+                self.version = true;
+                let exists = "EXISTS (SELECT 1 FROM develop_state d WHERE d.version_id = ver.id)";
                 negate(exists.to_owned(), !value.as_bool().unwrap_or(true))
             }
+            RuleField::VersionName => {
+                self.version = true;
+                self.text("ver.name", rule)
+            }
+            RuleField::HasVersions => negate(
+                "(SELECT COUNT(*) FROM versions hv WHERE hv.photo_id = p.id) > 1".to_owned(),
+                !value.as_bool().unwrap_or(true),
+            ),
             RuleField::Keyword => self.keyword(rule)?,
             RuleField::Collection => {
                 let id = value.as_i64().unwrap_or(0);
@@ -1000,6 +1031,52 @@ impl<'a> Compiler<'a> {
                 }
             }
         })
+    }
+
+    /// The versions collection `id` shows (#320 step 3), as a condition on
+    /// `ver` (and `p`, its photo): a collection's own member versions, a
+    /// smart collection's matching versions (every version of a matching
+    /// photo when no rule reads a version), and for a set those of every
+    /// collection below it.
+    fn shown_versions(&mut self, id: i64) -> Result<String, CatalogError> {
+        let kind: Option<String> = self
+            .connection
+            .prepare_cached("SELECT kind FROM collections WHERE id = ?1")?
+            .query_row([id], |row| row.get(0))
+            .optional()?;
+        let Some(kind) = kind else {
+            return self.missing(format!("there is no collection {id}"));
+        };
+        let kind = CollectionKind::parse(&kind).ok_or(CatalogError::Corrupt("collections.kind"))?;
+        match kind {
+            CollectionKind::Collection | CollectionKind::Quick => Ok(format!(
+                "ver.id IN (SELECT version_id FROM collection_photos WHERE collection_id = {id})"
+            )),
+            CollectionKind::Smart => self.collection(id),
+            CollectionKind::Set => {
+                let smart: Vec<i64> = self
+                    .connection
+                    .prepare_cached(&format!(
+                        "SELECT id FROM collections WHERE kind = 'smart' AND id IN ({})
+                         ORDER BY id",
+                        crate::collections::subtree_sql(1)
+                    ))?
+                    .query_map([id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                let mut parts = vec![format!(
+                    "ver.id IN (SELECT version_id FROM collection_photos WHERE collection_id IN (
+                         WITH RECURSIVE subtree(id) AS (
+                             SELECT {id}
+                             UNION ALL SELECT c.id FROM collections c
+                                 JOIN subtree s ON c.parent_id = s.id
+                         ) SELECT id FROM subtree))"
+                )];
+                for smart in smart {
+                    parts.push(self.collection(smart)?);
+                }
+                Ok(combine(RuleMatch::Any, parts))
+            }
+        }
     }
 
     /// The photos of collection `id`: a collection's members, a set's
@@ -1263,7 +1340,7 @@ pub(crate) fn rules_condition(
     let mut compiler = Compiler::new(connection, false, Vec::new());
     let sql = compiler.rules(rules)?;
     Ok(Condition {
-        sql,
+        sql: per_version(sql, compiler.version),
         values: compiler.values,
         place: compiler.place,
     })
@@ -1277,7 +1354,7 @@ pub(crate) fn collection_condition(
     let mut compiler = Compiler::new(connection, false, Vec::new());
     let sql = compiler.collection(id.value())?;
     Ok(Condition {
-        sql,
+        sql: per_version(sql, compiler.version),
         values: compiler.values,
         place: compiler.place,
     })
@@ -1403,6 +1480,38 @@ impl Library {
             .map(|id| id.map(PhotoId::from_catalog))
             .collect::<Result<_, _>>()?;
         Ok(ids)
+    }
+
+    /// The versions collection `id` shows, by photo in stack order (#320
+    /// step 3): a collection's member versions, a smart collection's
+    /// matching ones, a set's of every collection below it. The grid shows
+    /// only these in a photo's stack.
+    pub fn collection_versions(
+        &self,
+        id: CollectionId,
+    ) -> Result<HashMap<PhotoId, Vec<Version>>, CatalogError> {
+        let mut compiler = Compiler::new(&self.connection, false, Vec::new());
+        let condition = compiler.shown_versions(id.value())?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT ver.id, ver.photo_id, ver.name, ver.position, ver.created_unix_ms,
+                    COALESCE(p.current_version, p.id) = ver.id
+             FROM {SMART_FROM} JOIN versions ver ON ver.photo_id = p.id
+             WHERE {condition}
+             ORDER BY ver.photo_id, ver.position, ver.created_unix_ms, ver.id"
+        ))?;
+        let mut shown: HashMap<PhotoId, Vec<Version>> = HashMap::new();
+        let versions = statement.query_map(
+            params_from_iter(compiler.values.iter()),
+            crate::versions::version_of,
+        )?;
+        for version in versions {
+            let version = version?;
+            shown
+                .entry(version.photo.clone())
+                .or_default()
+                .push(version);
+        }
+        Ok(shown)
     }
 
     /// The photos `rules` match, filtered: for the editor's tests and

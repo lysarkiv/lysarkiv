@@ -945,3 +945,118 @@ fn a_group_undo_acts_on_the_version_it_edited() {
     library.delete_version(&third).expect("delete");
     assert!(edits.undo_group(&later).expect("undo").is_empty());
 }
+
+#[test]
+fn stacks_count_versions_and_collections_hold_exact_versions() {
+    let workspace = Workspace::new("stacks");
+    let (mut library, ids) = catalog_with_photos(&workspace, 2);
+    let photo = &ids[0];
+    let original = VersionId::original_of(photo);
+    let bw = library
+        .create_version(&original, Some("B&W"))
+        .expect("create")
+        .version
+        .id;
+    let rows = library.all_photos(&Default::default()).expect("rows");
+    let counts: Vec<u32> = rows.iter().map(|row| row.version_count).collect();
+    assert_eq!(counts, [2, 1]);
+
+    let collection = library
+        .create_collection(CollectionKind::Collection, "Portfolio", None)
+        .expect("collection")
+        .id;
+    // Both looks of one photo can be in the same collection.
+    library
+        .add_to_collection(collection, std::slice::from_ref(photo))
+        .expect("current");
+    let added = library
+        .add_versions_to_collection(collection, &[bw.clone(), original.clone()])
+        .expect("exact");
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].version, original);
+    assert_eq!(
+        library
+            .collection_member_versions(collection)
+            .expect("members"),
+        [bw.clone(), original.clone()].into_iter().collect()
+    );
+    let shown = library.collection_versions(collection).expect("shown");
+    let names: Vec<&str> = shown[photo].iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["Original", "B&W"]);
+
+    let removed = library
+        .remove_versions_from_collection(collection, std::slice::from_ref(&original))
+        .expect("remove one");
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].photo, *photo);
+    let shown = library.collection_versions(collection).expect("shown");
+    assert_eq!(shown[photo].len(), 1);
+    assert_eq!(shown[photo][0].id, bw);
+    library
+        .restore_memberships(collection, &removed)
+        .expect("undo");
+    assert_eq!(
+        library.collection_versions(collection).expect("shown")[photo].len(),
+        2
+    );
+}
+
+#[test]
+fn smart_rules_on_a_look_match_single_versions() {
+    let workspace = Workspace::new("smart-versions");
+    let (mut library, ids) = catalog_with_photos(&workspace, 2);
+    let photo = &ids[0];
+    let original = VersionId::original_of(photo);
+    let bw = library
+        .create_version(&original, Some("B&W"))
+        .expect("create")
+        .version
+        .id;
+    let smart = |library: &mut Library, json: serde_json::Value| {
+        let rules = catalog_sqlite::CollectionRules::from_value(&json).expect("rules");
+        let name = format!("Smart {}", json["rules"][0]);
+        library
+            .create_smart_collection(&name, None, &rules)
+            .expect("smart")
+    };
+    let rule = |field: &str, op: &str, value: serde_json::Value| serde_json::json!({"rules": [{"field": field, "op": op, "value": value}]});
+    // A new version has develop settings ("Created from …"), the
+    // Original of a never-edited photo has none.
+    let edited = smart(&mut library, rule("develop", "is", true.into()));
+    assert_eq!(edited.photos, 1);
+    let shown = library.collection_versions(edited.id).expect("edited");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[photo].len(), 1);
+    assert_eq!(shown[photo][0].id, bw);
+
+    let named = library
+        .create_smart_collection(
+            "Named",
+            None,
+            &catalog_sqlite::CollectionRules::from_value(&rule(
+                "version_name",
+                "contains",
+                "b&w".into(),
+            ))
+            .expect("rules"),
+        )
+        .expect("named");
+    assert_eq!(named.photos, 1);
+    assert_eq!(
+        library.collection_photo_ids(named.id).expect("ids"),
+        [photo.clone()].into_iter().collect()
+    );
+
+    let stacked = smart(&mut library, rule("has_versions", "is", true.into()));
+    assert_eq!(stacked.photos, 1);
+    // A photo-level rule shows every version of a matching photo.
+    assert_eq!(
+        library.collection_versions(stacked.id).expect("stacked")[photo].len(),
+        2
+    );
+    let single = smart(&mut library, rule("has_versions", "is", false.into()));
+    assert_eq!(
+        library.collection_photo_ids(single.id).expect("ids"),
+        [ids[1].clone()].into_iter().collect()
+    );
+}
