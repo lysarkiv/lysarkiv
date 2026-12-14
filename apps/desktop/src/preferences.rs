@@ -250,8 +250,18 @@ impl Preferences {
                 text.push_str(&format!("{key}={value}\n"));
             }
         }
-        for line in &self.preserved {
-            text.push_str(line);
+        for line in self
+            .preserved
+            .iter()
+            .filter(|line| {
+                !line
+                    .split_once('=')
+                    .is_some_and(|(key, _)| crate::catalogs::preferences::owns(key))
+            })
+            .cloned()
+            .chain(crate::catalogs::preferences::current_lines(path)?)
+        {
+            text.push_str(&line);
             text.push('\n');
         }
         write_atomically(path, text.as_bytes(), Flush::Durable)
@@ -424,6 +434,7 @@ impl Controller {
         }
         let window = self.window.as_ref().expect("created");
         self.preferences.apply_window(window);
+        crate::catalogs::sync_settings(window);
         info_overlay::publish_preview(app);
         window
             .global::<Appearance>()

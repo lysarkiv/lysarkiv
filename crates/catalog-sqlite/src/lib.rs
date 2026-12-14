@@ -56,6 +56,7 @@ mod collections;
 mod edits;
 mod folders;
 mod imports;
+mod inspect_catalog;
 mod keywords;
 mod library;
 mod lightroom;
@@ -85,6 +86,7 @@ pub use folders::{CataloguedFolder, FolderCount, relative_within};
 pub use imports::{
     IMPORTS_KEPT, ImportChoice, ImportTwin, PhotoImport, PhotoImportId, PhotoImportMode,
 };
+pub use inspect_catalog::check_catalog;
 pub use keywords::{
     Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget, KeywordTree,
     KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR, TYPED_SEPARATOR,

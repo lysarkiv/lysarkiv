@@ -54,6 +54,7 @@ mod accent_checks;
 mod accessibility_checks;
 mod appearance_checks;
 mod benchmark_checks;
+mod catalog_checks;
 mod clipping_checks;
 mod collections_checks;
 mod colour_grading_checks;

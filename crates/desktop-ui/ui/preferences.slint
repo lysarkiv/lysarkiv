@@ -1,5 +1,6 @@
 import { Button, DialogKeys } from "button.slint";
 import { Field } from "field.slint";
+import { CatalogLaunch } from "catalogs.slint";
 import { Accent, Appearance, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
 import { OverlaySize, OverlayStyle } from "info-overlay.slint";
 
@@ -365,6 +366,9 @@ export component SettingsWindow inherits Window {
                 Section {
                     horizontal-stretch: 1;
                     title: "At Launch";
+                    CatalogLaunch {
+                        run(id, params) => { root.run(id, params); }
+                    }
                     Button {
                         text: "Reopen where I left off";
                         accessible-id: "settings.reopen";

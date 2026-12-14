@@ -4,7 +4,7 @@
 | Menu | Items |
 |---|---|
 | **Photo Workflow Lab** | Settings… |
-| **File** | Import Photos…, Import Lightroom Catalog…, Export…, Export with |
+| **File** | New Catalog…, Open Catalog…, Open Recent, Catalog Info…, Import Photos…, Import Lightroom Catalog…, Export…, Export with |
 | **Edit** | Undo, Redo, Select All |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Delete Rejected Photos…, Remove Photo…, Undo Library Step, Redo Library Step, Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections |
 | **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Offline Previews…, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Smart Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |

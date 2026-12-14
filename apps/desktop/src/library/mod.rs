@@ -21,6 +21,7 @@
 //! one undo step per commit. A Lightroom catalog import (#185, see
 //! `crate::lightroom`) is one more step on the same stack.
 
+mod catalog_switch;
 pub mod collections;
 pub mod culling;
 pub mod describe;
