@@ -184,6 +184,7 @@ mod tests {
                 .into_iter()
                 .map(|id| GroupMember {
                     photo: PhotoId::from_catalog(id),
+                    version: catalog_sqlite::VersionId::from_catalog(id),
                     seq: 1,
                 })
                 .collect(),

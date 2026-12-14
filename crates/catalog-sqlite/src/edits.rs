@@ -196,6 +196,7 @@ impl EditCatalog {
             save_document(&transaction, &version, &document, now)?;
             members.push(GroupMember {
                 photo: photo.clone(),
+                version,
                 seq,
             });
         }
@@ -226,10 +227,11 @@ impl EditCatalog {
         let now = unix_time_ms();
         let mut changed = Vec::new();
         for member in members {
-            let version = current_version(&transaction, &member.photo)?;
-            let mut document = load_document(&transaction, &version, capacity)?;
+            let Some(mut document) = member_document(&transaction, member, capacity)? else {
+                continue;
+            };
             if step(&mut document, member.seq) {
-                save_document(&transaction, &version, &document, now)?;
+                save_document(&transaction, &member.version, &document, now)?;
                 changed.push(member.photo.clone());
             }
         }
@@ -243,14 +245,37 @@ impl EditCatalog {
     }
 }
 
-/// One photo's part of a multi-photo step: the photo and the sequence
-/// number of the step in its current version's history. A group step is
-/// undone on the version that is current then; a version whose history
-/// lacks the step is left alone.
+/// One photo's part of a multi-photo step: the photo, the version the step
+/// was written to (the one current then) and the step's sequence number in
+/// that version's history. Undo and redo act on exactly that version, even
+/// when another one has become current since; a deleted version is left
+/// alone. Step numbers are per version, so the version is needed to tell
+/// one version's step 1 from another's.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GroupMember {
     pub photo: PhotoId,
+    pub version: VersionId,
     pub seq: u64,
+}
+
+/// The settings of a group member's version, or `None` once that version
+/// is gone or belongs to another photo.
+pub(crate) fn member_document(
+    connection: &Connection,
+    member: &GroupMember,
+    capacity: usize,
+) -> Result<Option<EditDocument>, CatalogError> {
+    let owner: Option<String> = connection
+        .query_row(
+            "SELECT photo_id FROM versions WHERE id = ?1",
+            [member.version.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if owner.as_deref() != Some(member.photo.as_str()) {
+        return Ok(None);
+    }
+    load_document(connection, &member.version, capacity).map(Some)
 }
 
 pub(crate) fn load_document(

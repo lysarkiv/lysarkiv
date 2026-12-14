@@ -23,7 +23,7 @@ use develop_settings::{Adjustments, DEFAULT_HISTORY_CAPACITY};
 use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::edits::{GroupMember, load_document, save_document};
+use crate::edits::{GroupMember, load_document, member_document, save_document};
 use crate::library::{upsert_cache_entry, utf8};
 use crate::lightroom_roots::{ImportRoot, PlacedRoot, parent_of, pinned_location, place_roots};
 use crate::lightroom_tree::{
@@ -408,15 +408,18 @@ impl Library {
             write_state(&transaction, id, state, now)?;
         }
         for member in develop {
-            let version = current_version(&transaction, &member.photo)?;
-            let mut document = load_document(&transaction, &version, DEFAULT_HISTORY_CAPACITY)?;
+            let Some(mut document) =
+                member_document(&transaction, member, DEFAULT_HISTORY_CAPACITY)?
+            else {
+                continue;
+            };
             let stepped = if undone {
                 document.undo_step(member.seq)
             } else {
                 document.redo_step(member.seq)
             };
             if stepped {
-                save_document(&transaction, &version, &document, now)?;
+                save_document(&transaction, &member.version, &document, now)?;
             }
         }
         let kept = if undone {
@@ -977,6 +980,7 @@ fn import_develop(
     )?;
     Ok(seq.map(|seq| GroupMember {
         photo: photo.clone(),
+        version,
         seq,
     }))
 }

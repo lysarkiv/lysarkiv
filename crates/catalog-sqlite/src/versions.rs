@@ -103,12 +103,14 @@ pub struct NewVersion {
 /// [`Library::restore_version`] can put it back exactly: the version row,
 /// its develop settings and history, its collection places and its
 /// Lightroom develop reports, its place in the stack, and whether it was
-/// current. Its previews are not kept: they are listed in
-/// [`Self::previews`] so their files can be deleted, and render again.
+/// current. Its previews are not kept: the ones no other version shares
+/// are listed in [`Self::previews`] so their files can be deleted, and
+/// render again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeletedVersion {
     pub version: Version,
-    /// The thumbnail and previews the version had.
+    /// The thumbnail and previews the version had whose files no other
+    /// version uses; safe to delete.
     pub previews: Vec<CacheEntry>,
     /// The photo's versions in stack order before the delete.
     order: Vec<VersionId>,
@@ -435,6 +437,9 @@ fn read_look_rows(
     })
 }
 
+/// The version's cache entries whose files no other row uses. Cache keys do
+/// not include the version (a new version renders what its source did
+/// until edited), so a key can be shared and its file must then stay.
 fn version_previews(
     connection: &Connection,
     version: &VersionId,
@@ -442,7 +447,13 @@ fn version_previews(
     let mut statement = connection.prepare_cached(
         "SELECT kind, cache_key, pipeline_version, origin, width, height, byte_size,
                 source_fingerprint, edit_revision, store
-         FROM preview_cache WHERE version_id = ?1 ORDER BY kind",
+         FROM preview_cache r
+         WHERE r.version_id = ?1
+           AND NOT EXISTS (
+               SELECT 1 FROM preview_cache o
+               WHERE o.cache_key = r.cache_key AND o.version_id != ?1
+           )
+         ORDER BY kind",
     )?;
     let mut rows = statement.query([version.as_str()])?;
     let mut previews = Vec::new();

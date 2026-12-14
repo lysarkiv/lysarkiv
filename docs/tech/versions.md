@@ -33,7 +33,12 @@ Step 1 is the catalog only; the Library, Develop and export steps follow.
   takes a `PhotoId` for a look (load and save settings, group edits,
   thumbnails and previews, Lightroom develop reports, smart collection
   rules) works on the photo's current version. `load_version` and
-  `save_version` take a `VersionId`.
+  `save_version` take a `VersionId`. A multi-photo step (`GroupMember`,
+  also a Lightroom import's develop step) records the version it wrote
+  to, and its undo and redo act on exactly that version even after
+  another has become current; step numbers are per version, so the
+  version is what tells one version's step 1 from another's. A version
+  deleted since is left alone.
 - **The versions API** in `catalog_sqlite::versions`: `versions`,
   `version`, `current_version`, `create_version` (copies the source's
   settings with one history step "Created from …", goes last and becomes
@@ -45,8 +50,10 @@ Step 1 is the catalog only; the Library, Develop and export steps follow.
   NFC-normalised, at most 255 bytes and unique within the photo, compared
   as collection names are. The last version cannot be deleted; deleting
   the current one makes the next one current. Deleting a version never
-  touches the file; its preview files are handed back for the caller to
-  remove, and are not restored by undo.
+  touches the file. Cache keys do not include the version (a fresh
+  version renders the same preview as its source, under the same key),
+  so only the preview files no other version uses are handed back for
+  the caller to remove; they are not restored by undo.
 - **Collections (decision 3).** Adding a photo to a collection adds its
   current version, and that version stays in the collection when another
   version becomes current. A photo that already has a version in the
@@ -59,8 +66,7 @@ Step 1 is the catalog only; the Library, Develop and export steps follow.
   Other names are sanitised like every token. Export passes no version
   yet; step 4 does.
 
-Left for the next steps: group undo (`GroupMember`) is still keyed by
-photo, so it acts on the version current at undo time; previews of two
-versions of one photo can share a cache file name until per-version
-rendering lands; collection calls for one exact version come with the
-Library step.
+Left for the next steps: per-version rendering (two versions with
+different settings already get different developed keys; embedded
+thumbnails stay shared), and collection calls for one exact version
+come with the Library step.

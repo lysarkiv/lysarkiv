@@ -584,6 +584,11 @@ fn deleting_a_version_keeps_the_file_and_undo_restores_it_exactly() {
         library.delete_version(&original),
         Err(CatalogError::InvalidVersion(_))
     ));
+    // Cache keys do not include the version: a fresh version renders the
+    // same preview as its source, under the same key.
+    library
+        .record_preview(photo, &preview_entry("shared"), false)
+        .expect("preview");
     let mono = library
         .create_version(&original, Some("Mono"))
         .expect("create")
@@ -607,8 +612,19 @@ fn deleting_a_version_keeps_the_file_and_undo_restores_it_exactly() {
         .add_to_collection(collection.id, std::slice::from_ref(photo))
         .expect("add");
     library
-        .record_preview(photo, &preview_entry("mono"), false)
+        .record_preview(photo, &preview_entry("shared"), false)
         .expect("preview");
+    workspace
+        .raw()
+        .execute(
+            "INSERT INTO preview_cache (version_id, kind, cache_key, pipeline_version, origin,
+                                        encoding, width, height, byte_size,
+                                        source_fingerprint, created_unix_ms, store)
+             VALUES (?1, 'thumbnail', 'mono-thumb', 1, 'developed', 'jpeg', 512, 341, 99,
+                     'fp', 3, 'cache')",
+            [mono.as_str()],
+        )
+        .expect("thumbnail");
     library
         .set_rating(std::slice::from_ref(photo), 3)
         .expect("rate");
@@ -617,8 +633,32 @@ fn deleting_a_version_keeps_the_file_and_undo_restores_it_exactly() {
     let deleted = library.delete_version(&mono).expect("delete");
     assert_eq!(deleted.version.name, "Mono");
     assert!(deleted.version.current);
-    assert_eq!(deleted.previews.len(), 1);
-    assert_eq!(deleted.previews[0].cache_key, "mono");
+    // Only the file no other version uses is handed back to delete;
+    // Original's preview keeps its file.
+    assert_eq!(
+        deleted
+            .previews
+            .iter()
+            .map(|entry| entry.cache_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["mono-thumb"]
+    );
+    assert_eq!(
+        library.stored_preview(photo).expect("preview").map(|_| ()),
+        None,
+        "Last, now current, has no preview of its own"
+    );
+    library.make_current(&original).expect("current");
+    assert_eq!(
+        library
+            .stored_preview(photo)
+            .expect("preview")
+            .expect("Original keeps its preview")
+            .entry
+            .cache_key,
+        "shared"
+    );
+    library.make_current(&last).expect("current");
     // The next version in the stack is current; the file and the photo's
     // shared rows stay.
     assert_eq!(library.current_version(photo).expect("current"), last);
@@ -850,4 +890,59 @@ fn group_edits_and_thumbnails_follow_the_current_version() {
             .expect("forget"),
         1
     );
+}
+
+#[test]
+fn a_group_undo_acts_on_the_version_it_edited() {
+    let workspace = Workspace::new("group-undo");
+    let (mut library, ids) = catalog_with_photos(&workspace, 2);
+    let original = VersionId::original_of(&ids[0]);
+    let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    // The group step is step 1 of each Original's history.
+    let members = edits
+        .apply_group(&ids, |document| {
+            expose(document, 0.7);
+            true
+        })
+        .expect("group");
+    assert!(members.iter().all(|member| member.seq == 1));
+    assert_eq!(members[0].version, original);
+    // A new version starts with its own step 1 ("Created from Original")
+    // and becomes current.
+    let second = library
+        .create_version(&original, None)
+        .expect("create")
+        .version
+        .id;
+    assert_eq!(exposure_of(&edits.load_version(&second).expect("v2")), 0.7);
+
+    assert_eq!(edits.undo_group(&members).expect("undo"), ids);
+    assert_eq!(
+        exposure_of(&edits.load_version(&original).expect("v1")),
+        0.0
+    );
+    let second_document = edits.load_version(&second).expect("v2");
+    assert_eq!(exposure_of(&second_document), 0.7);
+    assert!(second_document.history().undo_seq().is_some());
+    assert_eq!(edits.redo_group(&members).expect("redo"), ids);
+    assert_eq!(
+        exposure_of(&edits.load_version(&original).expect("v1")),
+        0.7
+    );
+
+    // A version deleted since is left alone.
+    let third = library
+        .create_version(&original, Some("Third"))
+        .expect("create")
+        .version
+        .id;
+    let later = edits
+        .apply_group(std::slice::from_ref(&ids[0]), |document| {
+            expose(document, 1.5);
+            true
+        })
+        .expect("group");
+    assert_eq!(later[0].version, third);
+    library.delete_version(&third).expect("delete");
+    assert!(edits.undo_group(&later).expect("undo").is_empty());
 }
