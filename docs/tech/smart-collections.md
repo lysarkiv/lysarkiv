@@ -26,6 +26,20 @@ schema change: v8's `collections.rules_json` holds the rules and
   lookup each, several times slower for metadata rules at 100,000 photos.
   For the same reason the grid's row query (`Condition::rows_sql`) selects
   the matching ids in a subquery and joins the rest by id.
+- **Descriptive fields (#191 D).** Title, caption, copyright, city and
+  country read the catalog's edit when there is one, else the file's
+  (`descriptive_at`: an edit's `$.edits.city` over the file's
+  `$.descriptive.location.city`). Creator reads the edit as a one-entry
+  list over the file's `creators`: *is*, *starts with* and *ends with*
+  match one creator (`json_each`), *is not* means none does, and the
+  other operators read the creators joined as one text. **Has location**
+  is a GPS position (sidecar, embedded XMP or EXIF, as
+  `PhotoDetails::gps`) or any location text, the same fields export's
+  *All except location* leaves out. All are photo-level, so they never
+  take the per-version path. They are new field names in rules format 1:
+  older files load unchanged, and an older build refuses a rule with a
+  field it does not know (as for #320's fields), rather than every rule a
+  version bump would make unreadable.
 - **Library API.** `create_smart_collection`, `smart_rules`,
   `set_smart_rules`, `check_rules`, `count_rules`, `smart_counts` (every
   smart collection, and every set with one below it, in one pass),

@@ -165,8 +165,10 @@ only** (on a disk or share, with no offline preview: away, they show only
 their thumbnail).
 
 The **Search** field filters as you type: every word must appear, in any
-case, in the file name, title, caption or keywords (with the levels above
-them, and their synonyms). Keywords whose name or synonym matches what you type appear beside
+case, in the file name, title, headline, caption, creator, copyright, the
+place (sublocation, city, state, country, country code) or keywords (with
+the levels above them, and their synonyms). So "Copenhagen" finds the
+photos with that city, not only those with that keyword. Keywords whose name or synonym matches what you type appear beside
 it as **+ keyword** chips (with the levels above in brackets when two
 keywords share a name, e.g. *Georgia (Places)*); click one, or press
 **Tab** for the first, to filter on that keyword instead. A keyword chip

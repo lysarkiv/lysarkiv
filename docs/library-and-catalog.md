@@ -447,7 +447,8 @@ including "never reviewed". `PhotoFilter` composes flags, minimum rating,
 labels, "unreviewed" and availability as indexed SQL, then the search text
 and keywords (#191) in Rust over the rows the query returns: every
 whitespace-separated term must appear, ignoring case, in the file name,
-title, caption or a keyword, and every chosen keyword must be one of the
+title, headline, caption, creators, copyright, a location field
+(sublocation, city, state, country, country code) or a keyword, and every chosen keyword must be one of the
 photo's (ignoring case). `PhotoFilter::matches` decides it the same way for
 a list the UI already holds.
 
