@@ -62,6 +62,28 @@ fn jpeg_metadata_privacy_modes_round_trip() {
         };
         export_ok(&source, edits(0.0), &options, &output);
         let bytes = std::fs::read(output).unwrap();
+        for (element, expected) in [
+            (
+                "<xmp:Rating>",
+                usize::from(matches!(
+                    metadata,
+                    MetadataMode::All | MetadataMode::AllExceptLocation
+                )),
+            ),
+            (
+                "<Iptc4xmpCore:CreatorContactInfo ",
+                usize::from(metadata != MetadataMode::None),
+            ),
+        ] {
+            assert_eq!(
+                bytes
+                    .windows(element.len())
+                    .filter(|window| *window == element.as_bytes())
+                    .count(),
+                expected,
+                "{metadata:?}: {element}"
+            );
+        }
         let read = read_jpeg_metadata(&bytes);
         let mut decoder = JpegDecoder::new(Cursor::new(&bytes)).unwrap();
         assert_eq!(decoder.icc_profile().unwrap().unwrap(), srgb_icc_profile());

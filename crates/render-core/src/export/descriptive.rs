@@ -206,24 +206,24 @@ pub(crate) fn xmp_packet(descriptive: &Descriptive) -> String {
         if let Some(value) = non_empty(value) {
             body.push_str(&format!("   <{name}>{}</{name}>\n", escape(value)));
         }
-        if let Some(rating) = xmp_rating(descriptive) {
-            body.push_str(&format!("   <xmp:Rating>{rating}</xmp:Rating>\n"));
+    }
+    if let Some(rating) = xmp_rating(descriptive) {
+        body.push_str(&format!("   <xmp:Rating>{rating}</xmp:Rating>\n"));
+    }
+    if let Some(contact) = &descriptive.creator_contact {
+        let mut fields = String::new();
+        for (name, value) in contact.fields() {
+            if let Some(value) = non_empty(value) {
+                fields.push_str(&format!(
+                    "    <Iptc4xmpCore:{name}>{}</Iptc4xmpCore:{name}>\n",
+                    escape(value)
+                ));
+            }
         }
-        if let Some(contact) = &descriptive.creator_contact {
-            let mut fields = String::new();
-            for (name, value) in contact.fields() {
-                if let Some(value) = non_empty(value) {
-                    fields.push_str(&format!(
-                        "    <Iptc4xmpCore:{name}>{}</Iptc4xmpCore:{name}>\n",
-                        escape(value)
-                    ));
-                }
-            }
-            if !fields.is_empty() {
-                body.push_str("   <Iptc4xmpCore:CreatorContactInfo rdf:parseType=\"Resource\">\n");
-                body.push_str(&fields);
-                body.push_str("   </Iptc4xmpCore:CreatorContactInfo>\n");
-            }
+        if !fields.is_empty() {
+            body.push_str("   <Iptc4xmpCore:CreatorContactInfo rdf:parseType=\"Resource\">\n");
+            body.push_str(&fields);
+            body.push_str("   </Iptc4xmpCore:CreatorContactInfo>\n");
         }
     }
     format!(
@@ -398,7 +398,7 @@ fn push_resource(out: &mut Vec<u8>, id: u16, data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photo_metadata::Location;
+    use photo_metadata::{CreatorContact, Location};
 
     fn sample() -> Descriptive {
         Descriptive {
@@ -410,6 +410,10 @@ mod tests {
             copyright: Some("© 2024 Ida Ørsted".into()),
             rating: Some(4),
             label: Some("R&D".into()),
+            creator_contact: Some(Box::new(CreatorContact {
+                email: Some("photos@example.invalid".into()),
+                ..CreatorContact::default()
+            })),
             location: Location {
                 sublocation: Some("Orchard".into()),
                 city: Some("Odense".into()),
@@ -419,6 +423,16 @@ mod tests {
             },
             ..Descriptive::default()
         }
+    }
+
+    #[test]
+    fn rating_and_creator_contact_are_written_once() {
+        let packet = xmp_packet(&sample());
+        assert_eq!(packet.matches("<xmp:Rating>").count(), 1);
+        assert_eq!(
+            packet.matches("<Iptc4xmpCore:CreatorContactInfo ").count(),
+            1
+        );
     }
 
     /// A minimal JPEG-like stream: SOI, APP0, DQT, EOI.
