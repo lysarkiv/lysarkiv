@@ -51,7 +51,7 @@ Processes so far:
 | 17 | Noise reduction (`ProcessVersion::has_noise_reduction_controls`, #321): Detail ▸ Noise Reduction's six controls render. Luminance is a 7×7 joint bilateral pre-pass of the spatial stage, in units of the ISO noise model (`image_domain::LuminanceNoiseReduction`); Colour, Colour Detail and Smoothness reshape process 6's chroma noise reduction. `TILE_HALO` is 28. At the defaults (Luminance 0, Colour 25, Colour Detail 50, Smoothness 50) every factor is exactly 1, so process 17 renders process 16's bytes; processes 6–16 ignore the controls. See [Noise reduction](noise-reduction.md#noise-reduction-process-17-321) |
 
 Process **18** replaces Fujifilm DR-only compensation with the file's combined
-exposure bias on calibrated bodies, correcting high ISO and extended low ISO.
+exposure bias on calibrated bodies, brightening high ISO; it never darkens.
 Other bodies fall back to DR, and processes 1-17 are unchanged. See
 [Fujifilm exposure bias](fujifilm-exposure-bias.md).
 

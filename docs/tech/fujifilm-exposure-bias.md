@@ -12,8 +12,10 @@ denominators and values beyond +/-8 EV.
 
 Process 18 uses `base - RawExposureBias` as its baseline EV, replacing
 (not adding to) DR compensation. The tag already includes DR's one or
-two stops. Positive corrections use the existing hue-preserving highlight
-roll-off; negative ones (extended low ISO) are a plain gain.
+two stops. Corrections use the existing hue-preserving highlight roll-off.
+A bias above the base (ISO 100 on the GFX bodies, extended low ISO on the
+X-Pro2) gets no correction: darkening the public GFX 50R ISO 100 fixture
+by 0.23 EV moved it from -0.06 to -0.18 stops against the camera JPEG.
 
 The calibrated normal-ISO bases are **-0.72 EV** for GFX 50R, GFX 50S,
 X-Pro1 and X-Pro2, and **0 EV** for XF10. These are the exact stored

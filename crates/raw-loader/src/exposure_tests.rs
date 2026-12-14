@@ -91,9 +91,10 @@ fn bias_replaces_dr_and_handles_low_iso_missing_and_unknown_bodies() {
         let base = if model == "XF10" { 0.0 } else { -0.72 };
         for correction in [-1.0, -0.23, 0.0, 1.0, 2.0, 3.2] {
             metadata.raw_exposure_bias = Some(base - correction);
+            let expected: f32 = correction.max(0.0);
             assert!(
-                (ev(&metadata).unwrap_or(0.0) - correction).abs() < 1e-5,
-                "{model}"
+                (ev(&metadata).unwrap_or(0.0) - expected).abs() < 1e-5,
+                "{model} {correction}"
             );
         }
     }

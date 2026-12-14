@@ -49,8 +49,9 @@
 //! plain gain instead, as the DNG SDK applies it (#284, `gain_map`).
 //!
 //! Process 18 (#342) replaces DR-only compensation on calibrated Fujifilm
-//! bodies with `base - RawExposureBias`. The RAF directory's combined bias
-//! includes DR, high-ISO underexposure and extended low ISO. Unknown bodies
+//! bodies with `base - RawExposureBias`, never below zero. The RAF
+//! directory's combined bias includes DR and high-ISO underexposure; a bias
+//! above the base (extended low ISO) gets no correction. Unknown bodies
 //! or missing tags retain the DR setting; earlier processes are unchanged.
 
 use image_domain::ProcessVersion;
@@ -196,7 +197,9 @@ impl DynamicRangeCompensation {
                 .raw_exposure_bias
                 .filter(|ev| ev.is_finite() && ev.abs() <= 8.0)
         {
-            return BaselineExposure::from_ev(base - bias);
+            // Brighten only: a bias above the base (extended low ISO) keeps
+            // the earlier look, which matched the camera JPEG better.
+            return BaselineExposure::from_ev((base - bias).max(0.0));
         }
         match metadata.baseline_exposure {
             Some(ev) => BaselineExposure::from_ev(ev),
