@@ -9,9 +9,11 @@
 //!   `NAME.EXT.xmp`), keeping its name as it is on disk; else a new
 //!   `NAME.xmp`. A JPEG or DNG that shares its name with another photo in
 //!   the folder (a RAW+JPEG or RAW+DNG pair) only ever uses `NAME.EXT.xmp`,
-//!   so it never writes into the other photo's sidecar. The reader and
-//!   [`xmp_sidecar_stamps`] follow the same rule, so the pair's two
-//!   sidecars are read back and checked for changes separately.
+//!   so it never writes into the other photo's sidecar, and only that
+//!   file's stamp counts for its conflict check. The reader and
+//!   [`xmp_sidecar_stamps`] keep #351's rule (they still see `NAME.xmp`
+//!   for such a photo), so catalogs that already stored those stamps don't
+//!   see a change; A2 decides whether to move them over.
 //! - **Merging:** [`super::merge_xmp_packet`] keeps every property we don't
 //!   own (decision 5). A sidecar it cannot read is left alone.
 //! - **Changed since we read it** (decision 4): with
@@ -46,7 +48,9 @@ pub enum SidecarExpectation {
     /// still a conflict.
     Any,
     /// The photo's sidecar stamps ([`xmp_sidecar_stamps`]) as the catalog
-    /// last read or wrote them, in any order; empty means no sidecar.
+    /// last read or wrote them, in any order; empty means no sidecar. Only
+    /// the stamps of the files this photo may write count: for a paired
+    /// JPEG or DNG, `NAME.xmp` belongs to the other photo and is ignored.
     Unchanged(Vec<SidecarStamp>),
 }
 
@@ -167,35 +171,39 @@ fn has_paired_photo(photo: &Path) -> bool {
         .any(|extension| fs::symlink_metadata(photo.with_extension(extension)).is_ok())
 }
 
-/// Whether `photo` is a JPEG or DNG paired with another photo of the same
-/// name, so the `NAME.xmp` sidecars in `shared` belong to that photo and
-/// `photo` keeps to its own `NAME.EXT.xmp`. The folder is only searched for
-/// a pair when one of `shared` exists.
-pub(super) fn keeps_to_its_own_sidecar(photo: &Path, shared: &[PathBuf]) -> bool {
-    kind(photo) == Some(Kind::JpegOrDng)
-        && shared
-            .iter()
-            .any(|candidate| fs::symlink_metadata(candidate).is_ok())
-        && has_paired_photo(photo)
+/// The sidecars `photo` may write, in the reader's order: all of them,
+/// except that a JPEG or DNG paired with another photo of the same name
+/// keeps to its own `NAME.EXT.xmp`, as `NAME.xmp` belongs to that photo.
+fn writing_candidates(photo: &Path) -> Option<Vec<PathBuf>> {
+    let kind = kind(photo)?;
+    let mut candidates = sidecar_candidates(photo);
+    if kind == Kind::JpegOrDng && has_paired_photo(photo) {
+        candidates.drain(..candidates.len().saturating_sub(1));
+    }
+    Some(candidates)
+}
+
+/// The stamps among `stamps` of the sidecars `photo` may write.
+fn own_stamps(candidates: &[PathBuf], stamps: &[SidecarStamp]) -> Vec<SidecarStamp> {
+    stamps
+        .iter()
+        .filter(|stamp| {
+            candidates
+                .iter()
+                .any(|candidate| candidate.file_name() == Some(stamp.file_name.as_ref()))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The sidecar [`write_xmp_sidecar`] would write for `photo`; `None` when
 /// the photo is not a RAW file, JPEG or DNG.
 pub fn sidecar_path_for_writing(photo: &Path) -> Option<PathBuf> {
-    let kind = kind(photo)?;
-    let candidates = sidecar_candidates(photo);
-    if let Some(existing) = candidates
+    let candidates = writing_candidates(photo)?;
+    let existing = candidates
         .iter()
-        .find(|candidate| fs::symlink_metadata(candidate).is_ok())
-    {
-        return Some(name_on_disk(existing));
-    }
-    let paired = kind == Kind::JpegOrDng && has_paired_photo(photo);
-    if paired {
-        candidates.last().cloned()
-    } else {
-        candidates.first().cloned()
-    }
+        .find(|candidate| fs::symlink_metadata(candidate).is_ok());
+    Some(existing.map_or_else(|| candidates[0].clone(), |path| name_on_disk(path)))
 }
 
 /// `path` with its file name as the folder lists it: on a file system that
@@ -236,6 +244,7 @@ pub fn write_xmp_sidecar(
     photo: &Path,
     write: &SidecarWrite<'_>,
 ) -> Result<SidecarWritten, SidecarWriteError> {
+    let candidates = writing_candidates(photo).ok_or(SidecarWriteError::Unsupported)?;
     let path = sidecar_path_for_writing(photo).ok_or(SidecarWriteError::Unsupported)?;
     let file_name = file_name(&path);
     let plan = merge::plan(&write.update)?;
@@ -244,12 +253,13 @@ pub fn write_xmp_sidecar(
         ..write.update
     })?;
 
-    let current = xmp_sidecar_stamps(photo);
-    check(&write.expected, &current)?;
+    let all = xmp_sidecar_stamps(photo);
+    let current = own_stamps(&candidates, &all);
+    check(&write.expected, &candidates, &current, &all)?;
     let existing = read_existing(&path, &file_name)?;
     let unchanged = || -> Result<(), SidecarWriteError> {
         let now = xmp_sidecar_stamps(photo);
-        if same_stamps(&now, &current) {
+        if same_stamps(&own_stamps(&candidates, &now), &current) {
             Ok(())
         } else {
             Err(SidecarWriteError::Conflict { current: now })
@@ -266,7 +276,7 @@ pub fn write_xmp_sidecar(
     };
     let Some((bytes, permissions)) = existing else {
         if plan.sets_nothing() {
-            return Ok(not_written(current));
+            return Ok(not_written(all));
         }
         let merged = merge::merge(None, &plan)?;
         replace(&path, &merged, None, &unchanged)?;
@@ -278,7 +288,7 @@ pub fn write_xmp_sidecar(
         });
     };
     if merge::merge(Some(&bytes), &undated)? == bytes {
-        return Ok(not_written(current));
+        return Ok(not_written(all));
     }
     let merged = merge::merge(Some(&bytes), &plan)?;
     let backup = match write.backup {
@@ -315,12 +325,21 @@ fn same_stamps(a: &[SidecarStamp], b: &[SidecarStamp]) -> bool {
     sorted(a) == sorted(b)
 }
 
-fn check(expected: &SidecarExpectation, current: &[SidecarStamp]) -> Result<(), SidecarWriteError> {
+fn check(
+    expected: &SidecarExpectation,
+    candidates: &[PathBuf],
+    current: &[SidecarStamp],
+    all: &[SidecarStamp],
+) -> Result<(), SidecarWriteError> {
     match expected {
         SidecarExpectation::Any => Ok(()),
-        SidecarExpectation::Unchanged(stamps) if same_stamps(stamps, current) => Ok(()),
+        SidecarExpectation::Unchanged(stamps)
+            if same_stamps(&own_stamps(candidates, stamps), current) =>
+        {
+            Ok(())
+        }
         SidecarExpectation::Unchanged(_) => Err(SidecarWriteError::Conflict {
-            current: current.to_vec(),
+            current: all.to_vec(),
         }),
     }
 }

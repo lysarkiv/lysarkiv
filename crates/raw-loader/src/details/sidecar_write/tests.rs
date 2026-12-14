@@ -3,7 +3,7 @@ use std::cell::Cell;
 use photo_metadata::Descriptive;
 
 use super::*;
-use crate::details::{SidecarField, read_xmp_sidecar};
+use crate::details::{SidecarField, read_xmp_packet, read_xmp_sidecar};
 
 const LIGHTROOM_SIDECAR: &str = include_str!("../../../fixtures/xmp/lightroom-classic.xmp");
 const DARKTABLE_SIDECAR: &str = include_str!("../../../fixtures/xmp/darktable.RAF.xmp");
@@ -164,7 +164,7 @@ fn which_file_is_written() {
 }
 
 #[test]
-fn a_paired_photo_reads_stamps_and_writes_only_its_own_sidecar() {
+fn a_paired_dng_writes_only_its_own_sidecar_and_keeps_the_read_rule() {
     let dir = scratch("pair");
     // Adobe DNG Converter output beside its RAF; both are in the catalog.
     let raf = photo(&dir, "DSCF0001.RAF");
@@ -179,20 +179,36 @@ fn a_paired_photo_reads_stamps_and_writes_only_its_own_sidecar() {
         names.dedup();
         names
     };
-    assert_eq!(file_names(&xmp_sidecar_stamps(&dng)), Vec::<String>::new());
-    assert_eq!(read_xmp_sidecar(&dng), None);
+    let title = |photo: &Path| read_xmp_sidecar(photo).map(|s| (s.file_name, s.descriptive.title));
+    let lightroom_title = read_xmp_packet(LIGHTROOM_SIDECAR.as_bytes()).unwrap().title;
+
+    // A rescan of a DNG the catalog stored with `[NAME.xmp]` stamps (#351):
+    // the stamps and the sidecar read are as they were, so nothing reads
+    // as changed and the metadata the user sees stays.
+    let stored = xmp_sidecar_stamps(&dng);
+    assert_eq!(file_names(&stored), ["dscf0001.xmp"]);
+    assert_eq!(xmp_sidecar_stamps(&dng), stored);
+    assert_eq!(
+        title(&dng),
+        Some(("DSCF0001.xmp".into(), lightroom_title.clone()))
+    );
+    assert_eq!(
+        sidecar_path_for_writing(&dng).unwrap(),
+        dir.join("DSCF0001.dng.xmp")
+    );
 
     let values = descriptive();
-    let raf_stamps = xmp_sidecar_stamps(&raf);
     let raf_written = write_xmp_sidecar(
         &raf,
         &write(
             &values,
-            SidecarExpectation::Unchanged(raf_stamps),
+            SidecarExpectation::Unchanged(xmp_sidecar_stamps(&raf)),
             SidecarBackup::Skip,
         ),
     )
     .unwrap();
+    // The RAF's write changed `NAME.xmp`, which the DNG's stored stamps
+    // include: no conflict, as the DNG doesn't write that file.
     let dng_values = Descriptive {
         title: Some("The DNG".into()),
         ..values.clone()
@@ -201,30 +217,37 @@ fn a_paired_photo_reads_stamps_and_writes_only_its_own_sidecar() {
         &dng,
         &write(
             &dng_values,
-            SidecarExpectation::Unchanged(Vec::new()),
+            SidecarExpectation::Unchanged(stored),
             SidecarBackup::Skip,
         ),
     )
     .unwrap();
     assert_eq!(dng_written.file_name, "DSCF0001.dng.xmp");
-    assert_eq!(file_names(&dng_written.stamps), ["dscf0001.dng.xmp"]);
+    assert!(dng_written.created);
+    assert_eq!(dng_written.stamps, xmp_sidecar_stamps(&dng));
+    assert_eq!(
+        file_names(&dng_written.stamps),
+        ["dscf0001.xmp", "dscf0001.dng.xmp"]
+    );
     assert_eq!(file_names(&raf_written.stamps), ["dscf0001.xmp"]);
 
-    // Changing the RAF's sidecar is no conflict for the DNG, and back.
+    // And back: each write leaves the other's expectation intact.
     let raf_values = Descriptive {
         title: Some("The RAF".into()),
         ..values.clone()
     };
-    let raf_written = write_xmp_sidecar(
-        &raf,
-        &write(
-            &raf_values,
-            SidecarExpectation::Unchanged(raf_written.stamps),
-            SidecarBackup::Skip,
-        ),
-    )
-    .unwrap();
-    assert!(raf_written.written);
+    assert!(
+        write_xmp_sidecar(
+            &raf,
+            &write(
+                &raf_values,
+                SidecarExpectation::Unchanged(raf_written.stamps),
+                SidecarBackup::Skip,
+            ),
+        )
+        .unwrap()
+        .written
+    );
     let dng_values = Descriptive {
         title: Some("The DNG, again".into()),
         ..values.clone()
@@ -239,28 +262,43 @@ fn a_paired_photo_reads_stamps_and_writes_only_its_own_sidecar() {
     )
     .unwrap();
     assert!(dng_written.written);
-    assert_eq!(xmp_sidecar_stamps(&raf), raf_written.stamps);
-    assert_eq!(xmp_sidecar_stamps(&dng), dng_written.stamps);
-
-    // Each photo reads back its own sidecar.
-    let title = |photo: &Path| read_xmp_sidecar(photo).map(|s| (s.file_name, s.descriptive.title));
+    let own = |name: &str| read_xmp_packet(&fs::read(dir.join(name)).unwrap()).unwrap();
+    assert_eq!(own("DSCF0001.xmp").title.as_deref(), Some("The RAF"));
     assert_eq!(
-        title(&raf),
-        Some(("DSCF0001.xmp".into(), Some("The RAF".into())))
+        own("DSCF0001.dng.xmp").title.as_deref(),
+        Some("The DNG, again")
     );
+    // The reader keeps #351's rule until A2: the DNG still reads `NAME.xmp`.
     assert_eq!(
         title(&dng),
-        Some(("DSCF0001.dng.xmp".into(), Some("The DNG, again".into())))
+        Some(("DSCF0001.xmp".into(), Some("The RAF".into())))
     );
-    // A DNG on its own still reads, stamps and writes `NAME.xmp`.
+
+    // A change to the DNG's own sidecar is still a conflict.
+    let stale = dng_written.stamps;
+    fs::write(dir.join("DSCF0001.dng.xmp"), DARKTABLE_SIDECAR).unwrap();
+    let result = write_xmp_sidecar(
+        &dng,
+        &write(
+            &values,
+            SidecarExpectation::Unchanged(stale),
+            SidecarBackup::Skip,
+        ),
+    );
+    assert!(
+        matches!(result, Err(SidecarWriteError::Conflict { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("DSCF0001.dng.xmp")).unwrap(),
+        DARKTABLE_SIDECAR
+    );
+
+    // A DNG on its own writes `NAME.xmp`, the first sidecar it reads.
     fs::remove_file(&raf).unwrap();
     assert_eq!(
-        title(&dng).map(|(name, _)| name),
-        Some("DSCF0001.xmp".into())
-    );
-    assert_eq!(
-        file_names(&xmp_sidecar_stamps(&dng)),
-        ["dscf0001.xmp", "dscf0001.dng.xmp"]
+        sidecar_path_for_writing(&dng).unwrap(),
+        dir.join("DSCF0001.xmp")
     );
     fs::remove_dir_all(dir).unwrap();
 }

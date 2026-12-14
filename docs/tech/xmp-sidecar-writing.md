@@ -55,10 +55,18 @@ else another app put in the sidecar are kept as they are.
   `NAME.XMP`, `NAME.EXT.xmp`), keeping its name as it is on disk, else a
   new `NAME.xmp`. A JPEG or DNG that shares its name with another photo in
   the folder (a RAW+JPEG or RAW+DNG pair) only uses `NAME.EXT.xmp`, so it
-  never writes into the other photo's sidecar. The reader and the sidecar
-  stamps follow the same rule (one shared list of candidates), so each
-  photo of the pair reads back its own sidecar, and writing one is no
-  conflict for the other.
+  never writes into the other photo's sidecar. Its conflict check only
+  counts that file's stamp, so writing the RAW's `NAME.xmp` is no
+  conflict for the DNG.
+- **The reader doesn't change yet.** `read_xmp_sidecar` and
+  `xmp_sidecar_stamps` keep #351's order, so a paired DNG still reads
+  `NAME.xmp`. Changing that here would make every rescan of a catalog
+  that stored `[NAME.xmp]` stamps for such a DNG see a change and replace
+  the sidecar title, caption and keywords the user sees with the DNG's
+  embedded ones. A2 decides how to move them over (for example, only
+  when the DNG's own sidecar appears). Paired JPEGs aren't catalog
+  photos (the library indexes RAW files only, `discover::is_supported`),
+  so this only affects DNGs today.
 - **Changed since we read it** (decision 4): with
   `SidecarExpectation::Unchanged(stamps)` the write is refused as a
   `Conflict` when the photo's sidecar stamps (#351's size and nanosecond
@@ -89,7 +97,7 @@ else another app put in the sidecar are kept as they are.
 - A time-bounded fuzz test mutates those sidecars and the values
   (`PWL_XMP_FUZZ_SECONDS`, default 1 s; `PWL_XMP_FUZZ_SEED` replays a
   case).
-- File tests cover the file choice, a RAW+DNG pair (stamps, reading back
-  and conflicts), conflicts, the backup, permissions, a read-only sidecar
+- File tests cover the file choice, a RAW+DNG pair (a rescan with stored
+  `[NAME.xmp]` stamps, writes and conflicts), conflicts, the backup, permissions, a read-only sidecar
   and a read-only folder, links and folders, and concurrent writers with a
   reader that must always see a whole sidecar.
