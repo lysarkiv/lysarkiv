@@ -30,8 +30,9 @@ use photo_metadata::{
 use tiff::{Ifd, Tiff};
 
 pub use sidecar_write::{
-    SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExisting, SidecarExpectation, SidecarWrite,
-    SidecarWriteError, SidecarWritten, sidecar_path_for_writing, write_xmp_sidecar,
+    SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExisting, SidecarExpectation, SidecarInstall,
+    SidecarWrite, SidecarWriteError, SidecarWritten, sidecar_path_for_writing, write_xmp_sidecar,
+    write_xmp_sidecar_with,
 };
 pub use xmp::merge::{MergeError, SidecarField, SidecarUpdate, merge_xmp_packet};
 pub use xmp::{XmpProperty, XmpValue};

@@ -191,7 +191,8 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
         .unwrap();
     }
     old.execute_batch(
-        "DROP TABLE photo_sidecar_writes;
+        "DROP TABLE photo_sidecar_pending;
+         DROP TABLE photo_sidecar_writes;
          UPDATE catalog_components SET version = 17 WHERE component = 'library';",
     )
     .unwrap();
@@ -269,5 +270,166 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
     assert_eq!(
         title(named(&fifth, "pair.dng")).as_deref(),
         Some("Shared sidecar")
+    );
+}
+
+/// The RAF's save creates the `NAME.xmp` that its DNG partner (with no
+/// sidecar of its own) reads too. Neither a rescan during the save nor one
+/// after it may turn the RAF's catalog values into the DNG's file metadata,
+/// but a later change from outside the app still reaches both.
+#[test]
+fn a_paired_dng_does_not_adopt_its_partners_save_to_their_shared_sidecar() {
+    let dir = std::env::temp_dir().join(format!("library-index-shared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _scratch = Scratch(dir.clone());
+    let root = dir.join("photos");
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let raf = root.join("pair.raf");
+    let dng = root.join("pair.dng");
+    fs::copy(fixtures.join(RAF), &raf).unwrap();
+    fs::copy(fixtures.join(DNG), &dng).unwrap();
+
+    let mut config = IndexConfig::new(dir.join("catalog.sqlite3"), dir.join("cache"));
+    config.workers = 2;
+    let catalog = config.catalog_path.clone();
+    let mut service = IndexService::new(config);
+    let first = scan(&mut service, &root);
+    let mut library = Library::open(&catalog).unwrap();
+    let raf_id = named(&first, "pair.raf").id.clone();
+    let dng_id = named(&first, "pair.dng").id.clone();
+    let untouched = |library: &Library, id: &PhotoId| {
+        let photo = library.photo(id).unwrap().unwrap();
+        assert_eq!(
+            title(&photo),
+            None,
+            "{} adopted the RAF's save",
+            photo.file_name
+        );
+        assert!(
+            photo.keywords.assigned.is_empty(),
+            "{} took keywords",
+            photo.file_name
+        );
+        assert_eq!(library.photo_details(id).unwrap().unwrap().sidecar, None);
+    };
+    untouched(&library, &dng_id);
+
+    let values = Descriptive {
+        title: Some("RAF catalog title".into()),
+        keywords: vec!["harbour".into()],
+        ..Descriptive::default()
+    };
+    let mut previous = None;
+    let written = raw_loader::write_xmp_sidecar_with(
+        &raf,
+        &SidecarWrite {
+            update: SidecarUpdate {
+                descriptive: &values,
+                fields: &[SidecarField::Title, SidecarField::Keywords],
+                metadata_date: None,
+            },
+            expected: SidecarExpectation::Unchanged(library.sidecar_stamps(&raf_id).unwrap()),
+            backup: SidecarBackup::Skip,
+            existing: SidecarExisting::Merge,
+        },
+        &mut |install| {
+            previous = Some(
+                library
+                    .begin_sidecar_write(&raf_id, &raf, install.installed, install.created)
+                    .map_err(|error| error.to_string())?,
+            );
+            Ok(())
+        },
+    )
+    .expect("RAF write");
+    assert_eq!(written.file_name, "pair.xmp");
+    assert!(previous.is_some());
+
+    // The save is on disk but not yet confirmed: a rescan now must not
+    // adopt it for either photo.
+    scan(&mut service, &root);
+    untouched(&library, &raf_id);
+    untouched(&library, &dng_id);
+    library
+        .record_sidecar_write(
+            &raf_id,
+            &raf,
+            written.installed.as_ref().unwrap(),
+            &written.stamps,
+            written.created,
+        )
+        .unwrap();
+    scan(&mut service, &root);
+    untouched(&library, &raf_id);
+    untouched(&library, &dng_id);
+
+    // Another app changes the shared sidecar: both photos see it.
+    let outside = fs::read_to_string(root.join("pair.xmp"))
+        .unwrap()
+        .replace("RAF catalog title", "Edited elsewhere");
+    fs::write(root.join("pair.xmp"), outside).unwrap();
+    let changed = scan(&mut service, &root);
+    assert_eq!(
+        title(named(&changed, "pair.dng")).as_deref(),
+        Some("Edited elsewhere")
+    );
+    assert_eq!(
+        title(named(&changed, "pair.raf")).as_deref(),
+        Some("Edited elsewhere")
+    );
+}
+
+/// A write whose rename failed is not left recorded: the stamp it gave
+/// must not later excuse a file someone else put there.
+#[test]
+fn a_cancelled_write_restores_the_previous_record() {
+    let dir = std::env::temp_dir().join(format!("library-index-cancel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let _scratch = Scratch(dir.clone());
+    let root = dir.join("photos");
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let raf = root.join("solo.raf");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/raw")
+            .join(RAF),
+        &raf,
+    )
+    .unwrap();
+    let mut config = IndexConfig::new(dir.join("catalog.sqlite3"), dir.join("cache"));
+    config.workers = 1;
+    let catalog = config.catalog_path.clone();
+    let mut service = IndexService::new(config);
+    let id = named(&scan(&mut service, &root), "solo.raf").id.clone();
+    let mut library = Library::open(&catalog).unwrap();
+    let stamp = |modified_ns| photo_metadata::SidecarStamp {
+        file_name: "solo.xmp".into(),
+        byte_size: 10,
+        modified_ns,
+    };
+
+    let none = library
+        .begin_sidecar_write(&id, &raf, &stamp(1), true)
+        .unwrap();
+    library.cancel_sidecar_write(&id, none).unwrap();
+    assert_eq!(library.last_sidecar_write(&id, &raf).unwrap(), None);
+
+    library
+        .record_sidecar_write(&id, &raf, &stamp(2), &[], true)
+        .unwrap();
+    let earlier = library
+        .begin_sidecar_write(&id, &raf, &stamp(3), false)
+        .unwrap();
+    assert_eq!(
+        library.last_sidecar_write(&id, &raf).unwrap(),
+        Some((stamp(3), false))
+    );
+    library.cancel_sidecar_write(&id, earlier).unwrap();
+    assert_eq!(
+        library.last_sidecar_write(&id, &raf).unwrap(),
+        Some((stamp(2), true))
     );
 }

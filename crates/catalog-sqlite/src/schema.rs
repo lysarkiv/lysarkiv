@@ -114,7 +114,8 @@
 //!   to key on `version_id`, every row copied unchanged, with row counts
 //!   checked. A trigger gives each new photo row its first version. See
 //!   [`crate::versions::migrate`].
-//! - `library` v18: the last sidecar this app wrote to each photo (#191).
+//! - `library` v18: the last sidecar this app wrote to each photo, and the
+//!   photos whose sidecar still waits to be saved (#191).
 
 use std::collections::HashMap;
 use std::collections::HashSet;

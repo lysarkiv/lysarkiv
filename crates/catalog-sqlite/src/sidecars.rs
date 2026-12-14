@@ -27,9 +27,50 @@ impl Default for SidecarSettings {
     }
 }
 
+/// The write [`Library::begin_sidecar_write`] replaced.
+#[derive(Debug)]
+#[must_use = "restore it with Library::cancel_sidecar_write if the rename fails"]
+pub struct PreviousSidecarWrite(Option<SavedWrite>);
+
+#[derive(Debug)]
+struct SavedWrite {
+    original_path: String,
+    file_name: String,
+    byte_size: i64,
+    modified_ns: i64,
+    created_here: bool,
+}
+
+fn upsert_write(
+    connection: &Connection,
+    id: &PhotoId,
+    write: &SavedWrite,
+) -> Result<(), CatalogError> {
+    connection.execute(
+        "INSERT INTO photo_sidecar_writes
+             (photo_id, original_path, file_name, byte_size, modified_ns, created_here)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(photo_id) DO UPDATE SET original_path = excluded.original_path,
+             file_name = excluded.file_name, byte_size = excluded.byte_size,
+             modified_ns = excluded.modified_ns, created_here = excluded.created_here",
+        params![
+            id.as_str(),
+            write.original_path,
+            write.file_name,
+            write.byte_size,
+            write.modified_ns,
+            write.created_here,
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn migrate_writes(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     // Recheck DNGs that already had both names under the old read rule.
     // The library will pick the private sidecar only if it can read it.
+    // `photo_sidecar_pending` survives quitting, so a queued or failed save
+    // is retried; `generation` goes up with every new request, so a save
+    // that read older values does not clear a newer one.
     transaction.execute_batch(
         "CREATE TABLE photo_sidecar_writes (
              photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
@@ -38,6 +79,10 @@ pub(crate) fn migrate_writes(transaction: &Transaction<'_>) -> Result<(), Catalo
              byte_size INTEGER NOT NULL CHECK(byte_size >= 0),
              modified_ns INTEGER NOT NULL,
              created_here INTEGER NOT NULL CHECK(created_here IN (0, 1))
+         ) WITHOUT ROWID;
+         CREATE TABLE photo_sidecar_pending (
+             photo_id TEXT PRIMARY KEY NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             generation INTEGER NOT NULL CHECK(generation >= 1)
          ) WITHOUT ROWID;
          DELETE FROM photo_sidecars WHERE EXISTS (
              SELECT 1 FROM photos p
@@ -96,23 +141,44 @@ pub(crate) fn is_catalog_output(
     let Some(sidecar) = &details.sidecar else {
         return Ok(false);
     };
-    let saved = connection
+    let Some(read) = details
+        .sidecar_stamps
+        .iter()
+        .find(|stamp| stamp.file_name == sidecar.file_name)
+    else {
+        return Ok(false);
+    };
+    let bytes =
+        i64::try_from(read.byte_size).map_err(|_| CatalogError::InvalidValue("sidecar size"))?;
+    let Some(own) = connection
         .query_row(
-            "SELECT w.file_name, w.byte_size, w.modified_ns
-             FROM photo_sidecar_writes w JOIN photos p ON p.id = w.photo_id
-             WHERE w.photo_id = ?1 AND w.original_path = p.source_path",
+            "SELECT source_path FROM photos WHERE id = ?1",
             [id.as_str()],
-            Library::read_stamp,
+            |row| row.get::<_, String>(0),
         )
-        .optional()?;
-    Ok(saved.is_some_and(|saved| {
-        sidecar.file_name.eq_ignore_ascii_case(&saved.file_name)
-            && details.sidecar_stamps.iter().any(|stamp| {
-                stamp.file_name == sidecar.file_name
-                    && stamp.byte_size == saved.byte_size
-                    && stamp.modified_ns == saved.modified_ns
-            })
-    }))
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    // Our write for this photo, or for the other photo of a RAW+DNG or
+    // RAW+JPEG pair whose shared `NAME.xmp` this one reads too: either way
+    // the values are the catalog's, not a change made outside the app.
+    let mut query = connection.prepare_cached(
+        "SELECT w.photo_id, w.original_path FROM photo_sidecar_writes w
+         JOIN photos p ON p.id = w.photo_id AND w.original_path = p.source_path
+         WHERE w.file_name = ?1 COLLATE NOCASE AND w.byte_size = ?2 AND w.modified_ns = ?3",
+    )?;
+    let writers = query.query_map(params![sidecar.file_name, bytes, read.modified_ns], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let folder = Path::new(&own).parent();
+    for writer in writers {
+        let (writer, original) = writer?;
+        if writer == id.as_str() || Path::new(&original).parent() == folder {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // Only an import with the option ticked sets `import_file_culling`. Adopted
@@ -212,21 +278,16 @@ impl Library {
         let bytes = i64::try_from(installed.byte_size)
             .map_err(|_| CatalogError::InvalidValue("sidecar size"))?;
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO photo_sidecar_writes
-                 (photo_id, original_path, file_name, byte_size, modified_ns, created_here)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(photo_id) DO UPDATE SET original_path = excluded.original_path,
-                 file_name = excluded.file_name, byte_size = excluded.byte_size,
-                 modified_ns = excluded.modified_ns, created_here = excluded.created_here",
-            params![
-                id.as_str(),
-                crate::library::utf8(path)?,
-                installed.file_name,
-                bytes,
-                installed.modified_ns,
+        upsert_write(
+            &transaction,
+            id,
+            &SavedWrite {
+                original_path: crate::library::utf8(path)?.to_owned(),
+                file_name: installed.file_name.clone(),
+                byte_size: bytes,
+                modified_ns: installed.modified_ns,
                 created_here,
-            ],
+            },
         )?;
         // On a case-insensitive volume the reader may stamp both names.
         // Never acknowledge a different sidecar or an edit after the rename.
@@ -244,6 +305,131 @@ impl Library {
             )?;
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Records `installed` as the photo's last write just before the rename
+    /// puts it in place, so a rescan that sees the new file first treats it
+    /// as the catalog's output. Returns what to restore with
+    /// [`Self::cancel_sidecar_write`] if the rename then fails.
+    pub fn begin_sidecar_write(
+        &mut self,
+        id: &PhotoId,
+        path: &Path,
+        installed: &SidecarStamp,
+        created_here: bool,
+    ) -> Result<PreviousSidecarWrite, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let previous = transaction
+            .query_row(
+                "SELECT original_path, file_name, byte_size, modified_ns, created_here
+                 FROM photo_sidecar_writes WHERE photo_id = ?1",
+                [id.as_str()],
+                |row| {
+                    Ok(SavedWrite {
+                        original_path: row.get(0)?,
+                        file_name: row.get(1)?,
+                        byte_size: row.get(2)?,
+                        modified_ns: row.get(3)?,
+                        created_here: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        upsert_write(
+            &transaction,
+            id,
+            &SavedWrite {
+                original_path: crate::library::utf8(path)?.to_owned(),
+                file_name: installed.file_name.clone(),
+                byte_size: i64::try_from(installed.byte_size)
+                    .map_err(|_| CatalogError::InvalidValue("sidecar size"))?,
+                modified_ns: installed.modified_ns,
+                created_here,
+            },
+        )?;
+        transaction.commit()?;
+        Ok(PreviousSidecarWrite(previous))
+    }
+
+    /// Puts back the write [`Self::begin_sidecar_write`] replaced, when the
+    /// sidecar was not installed after all.
+    pub fn cancel_sidecar_write(
+        &mut self,
+        id: &PhotoId,
+        previous: PreviousSidecarWrite,
+    ) -> Result<(), CatalogError> {
+        match previous.0 {
+            Some(write) => upsert_write(&self.connection, id, &write),
+            None => {
+                self.connection.execute(
+                    "DELETE FROM photo_sidecar_writes WHERE photo_id = ?1",
+                    [id.as_str()],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Marks photos whose sidecar must be saved, until
+    /// [`Self::settle_sidecar_pending`] clears the same generation.
+    pub fn mark_sidecars_pending(&mut self, ids: &[PhotoId]) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut mark = transaction.prepare_cached(
+                "INSERT INTO photo_sidecar_pending(photo_id, generation)
+                 SELECT id, 1 FROM photos WHERE id = ?1
+                 ON CONFLICT(photo_id) DO UPDATE SET generation = generation + 1",
+            )?;
+            for id in ids {
+                mark.execute([id.as_str()])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Marks every photo in the catalog, for Save to Sidecars.
+    pub fn mark_all_sidecars_pending(&mut self) -> Result<(), CatalogError> {
+        self.connection.execute(
+            "INSERT INTO photo_sidecar_pending(photo_id, generation)
+             SELECT id, 1 FROM photos WHERE true
+             ON CONFLICT(photo_id) DO UPDATE SET generation = generation + 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Each waiting photo and its generation, oldest request first.
+    pub fn pending_sidecars(&self) -> Result<Vec<(PhotoId, i64)>, CatalogError> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT photo_id, generation FROM photo_sidecar_pending ORDER BY photo_id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((PhotoId::from_catalog(row.get::<_, String>(0)?), row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn pending_sidecar_count(&self) -> Result<usize, CatalogError> {
+        let count: i64 =
+            self.connection
+                .query_row("SELECT COUNT(*) FROM photo_sidecar_pending", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(usize::try_from(count).unwrap_or_default())
+    }
+
+    /// Clears the mark if no request came in after `generation` was read.
+    pub fn settle_sidecar_pending(
+        &mut self,
+        id: &PhotoId,
+        generation: i64,
+    ) -> Result<(), CatalogError> {
+        self.connection.execute(
+            "DELETE FROM photo_sidecar_pending WHERE photo_id = ?1 AND generation = ?2",
+            params![id.as_str(), generation],
+        )?;
         Ok(())
     }
 

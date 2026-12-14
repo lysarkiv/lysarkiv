@@ -660,6 +660,7 @@ impl LibraryController {
         controller.load_last_import();
         controller.load_import_settings();
         controller.publish_sidecars();
+        controller.retry_sidecars();
         app.global::<crate::CollectionState>()
             .set_reduce_motion(crate::motion::reduced());
         controller.update_ui();
@@ -1048,6 +1049,9 @@ impl LibraryController {
                 // synchronised in the background (#227).
                 let renamed = self.reload_folders();
                 self.synchronise_came_online(&came_online);
+                if !came_online.is_empty() {
+                    self.retry_sidecars();
+                }
                 let changed = self.refresh_availability() || renamed;
                 let back = self
                     .root_volume

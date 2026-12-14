@@ -471,7 +471,7 @@ fn a_change_just_before_the_rename_leaves_both_files_whole() {
         &path,
         b"<new/>",
         None,
-        &|| {
+        &mut |_| {
             checked.set(true);
             Err(SidecarWriteError::Conflict {
                 current: Vec::new(),
@@ -483,6 +483,50 @@ fn a_change_just_before_the_rename_leaves_both_files_whole() {
     assert!(matches!(result, Err(SidecarWriteError::Conflict { .. })));
     assert_eq!(fs::read_to_string(&path).unwrap(), LIGHTROOM_SIDECAR);
     assert_eq!(names(&dir), ["DSCF0005.xmp"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_install_hook_runs_with_the_final_stamp_before_the_rename() {
+    let dir = scratch("hook");
+    let raw = photo(&dir, "DSCF0006.RAF");
+    let sidecar = dir.join("DSCF0006.xmp");
+    let values = descriptive();
+    let mut seen = None;
+    let written = write_xmp_sidecar_with(
+        &raw,
+        &write(&values, SidecarExpectation::Any, SidecarBackup::Skip),
+        &mut |install| {
+            assert!(!sidecar.exists(), "the hook runs before the rename");
+            assert!(install.created && install.previous.is_none());
+            seen = Some(install.installed.clone());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, written.installed);
+    assert!(written.stamps.contains(seen.as_ref().unwrap()));
+
+    let before = fs::read(&sidecar).unwrap();
+    let previous = written.installed.clone();
+    let other = Descriptive {
+        title: Some("Refused".into()),
+        ..Descriptive::default()
+    };
+    let refused = write_xmp_sidecar_with(
+        &raw,
+        &write(&other, SidecarExpectation::Any, SidecarBackup::Skip),
+        &mut |install| {
+            assert!(!install.created);
+            assert_eq!(install.previous, previous.as_ref());
+            Err("catalog is busy".into())
+        },
+    );
+    assert!(
+        matches!(refused, Err(SidecarWriteError::Hook(message)) if message == "catalog is busy")
+    );
+    assert_eq!(fs::read(&sidecar).unwrap(), before);
+    assert_eq!(names(&dir), ["DSCF0006.RAF", "DSCF0006.xmp"]);
     fs::remove_dir_all(dir).unwrap();
 }
 

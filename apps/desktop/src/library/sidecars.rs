@@ -14,7 +14,7 @@ use catalog_sqlite::{
 use photo_metadata::SidecarStamp;
 use raw_loader::{
     SidecarBackup, SidecarExisting, SidecarExpectation, SidecarField, SidecarUpdate, SidecarWrite,
-    SidecarWriteError, write_xmp_sidecar,
+    SidecarWriteError, write_xmp_sidecar_with,
 };
 use serde_json::{Value, json};
 use slint::ComponentHandle;
@@ -178,9 +178,15 @@ impl LibraryController {
     }
 
     pub fn set_sidecar_settings(&mut self, settings: SidecarSettings) -> Result<(), String> {
+        let was_on = self
+            .sidecar_settings()
+            .is_ok_and(|settings| settings.auto_write);
         self.catalog_mut()?
             .set_sidecar_settings(settings)
             .map_err(|error| format!("Could not save sidecar settings: {error}"))?;
+        if settings.auto_write && !was_on {
+            self.retry_sidecars();
+        }
         self.publish_sidecars();
         Ok(())
     }
@@ -192,6 +198,9 @@ impl LibraryController {
         }
         let result = self.sidecar_settings().and_then(|settings| {
             if settings.auto_write {
+                self.catalog_mut()?
+                    .mark_sidecars_pending(&ids)
+                    .map_err(|error| format!("Could not queue sidecar saves: {error}"))?;
                 self.queue_sidecars(Request::Automatic(ids))?;
             }
             Ok(())
@@ -203,15 +212,59 @@ impl LibraryController {
         }
     }
 
+    /// Saves the sidecars still waiting from an earlier session, a volume
+    /// that was offline, or a failed save, when automatic saving is on.
+    pub(super) fn retry_sidecars(&mut self) {
+        let result = self.sidecar_settings().and_then(|settings| {
+            if !settings.auto_write {
+                return Ok(());
+            }
+            let ids: Vec<_> = self
+                .catalog
+                .as_ref()
+                .map_err(|error| error.to_string())?
+                .pending_sidecars()
+                .map_err(|error| format!("Could not read waiting sidecars: {error}"))?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            if ids.is_empty() {
+                return Ok(());
+            }
+            eprintln!("library: saving {} waiting sidecar(s)", ids.len());
+            self.queue_sidecars(Request::Automatic(ids))
+        });
+        if let Err(error) = result {
+            self.sidecars.status = error;
+            self.publish_sidecars();
+        }
+    }
+
     pub fn save_sidecars(&mut self, selection_only: bool) -> Result<(), String> {
         self.commit_pending_edit()?;
         let ids = if selection_only {
-            let ids = self.edit_targets();
+            let mut ids = self.edit_targets();
             if ids.is_empty() {
                 return Err("Select photos to save to sidecars".into());
             }
+            let catalog = self.catalog_mut()?;
+            catalog
+                .mark_sidecars_pending(&ids)
+                .map_err(|error| format!("Could not queue sidecar saves: {error}"))?;
+            // Photos still waiting from earlier saves go along too.
+            let waiting = catalog
+                .pending_sidecars()
+                .map_err(|error| format!("Could not read waiting sidecars: {error}"))?;
+            for (id, _) in waiting {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
             Some(ids)
         } else {
+            self.catalog_mut()?
+                .mark_all_sidecars_pending()
+                .map_err(|error| format!("Could not queue sidecar saves: {error}"))?;
             None
         };
         self.queue_sidecars(Request::Save(ids))?;
@@ -312,17 +365,39 @@ impl LibraryController {
         self.sidecars.pending != 0
     }
 
+    fn waiting_sidecars(&self) -> usize {
+        self.catalog
+            .as_ref()
+            .ok()
+            .and_then(|catalog| catalog.pending_sidecar_count().ok())
+            .unwrap_or_default()
+    }
+
     fn sidecar_status(&self) -> String {
-        let status = &self.sidecars.status;
-        let count = self.sidecars.conflicts.len();
-        if let Some(first) = self.sidecars.conflicts.values().next() {
-            format!(
-                "{status} · {count} sidecar conflict(s): {} changed outside the app. See Settings → This catalog.",
-                first.name
-            )
-        } else {
-            status.clone()
+        let mut parts = Vec::new();
+        if !self.sidecars.status.is_empty() {
+            parts.push(self.sidecars.status.clone());
         }
+        let waiting = self.waiting_sidecars();
+        let conflicts = self.sidecars.conflicts.len();
+        if waiting > conflicts && !self.sidecars_busy() {
+            let waiting = waiting - conflicts;
+            let auto = self
+                .sidecar_settings()
+                .is_ok_and(|settings| settings.auto_write);
+            parts.push(if auto {
+                format!("{waiting} sidecar(s) not saved yet; they are tried again when their photos are available")
+            } else {
+                format!("{waiting} sidecar(s) not saved yet. Use Library → Metadata → Save to Sidecars")
+            });
+        }
+        if let Some(first) = self.sidecars.conflicts.values().next() {
+            parts.push(format!(
+                "{conflicts} sidecar conflict(s): {} changed outside the app. See Settings → This catalog.",
+                first.name
+            ));
+        }
+        parts.join(" · ")
     }
 
     pub(super) fn publish_sidecars(&self) {
@@ -355,6 +430,7 @@ impl LibraryController {
             "merge_changed": settings.as_ref().map(|settings| settings.merge_changed).ok(),
             "merge_existing": settings.as_ref().map(|settings| settings.merge_existing).ok(),
             "busy": self.sidecars_busy(),
+            "waiting": self.waiting_sidecars(),
             "status": self.sidecar_status(),
             "conflicts": self.sidecars.conflicts.values().map(|conflict| &conflict.name).collect::<Vec<_>>(),
         })
@@ -380,6 +456,13 @@ fn run(path: &Path, request: Request, stop: &AtomicBool) -> Result<Batch, String
     }
     let mut catalog = Library::open(path).map_err(error)?;
     let automatic = matches!(request, Request::Automatic(_));
+    // Read before the photos: a request after this bumps the generation,
+    // so its mark stays for the next save.
+    let generations: BTreeMap<PhotoId, i64> = catalog
+        .pending_sidecars()
+        .map_err(error)?
+        .into_iter()
+        .collect();
     let photos = match &request {
         Request::Automatic(ids) | Request::Save(Some(ids)) => catalog.photos(ids),
         Request::Save(None) => catalog.all_photos(&PhotoFilter::default()),
@@ -425,6 +508,11 @@ fn run(path: &Path, request: Request, stop: &AtomicBool) -> Result<Batch, String
             Ok(written) => {
                 batch.written += usize::from(written);
                 batch.unchanged += usize::from(!written);
+                if let Some(generation) = generations.get(&photo.id)
+                    && let Err(problem) = catalog.settle_sidecar_pending(&photo.id, *generation)
+                {
+                    batch.fail(format!("{}: {problem}", photo.file_name));
+                }
                 batch.settled.push(photo.id);
             }
             Err(WriteProblem::Conflict(stamps)) => {
@@ -584,7 +672,10 @@ fn write_checked(
     let keywords = tree.export_keywords(&photo.keywords.assigned);
     descriptive.keywords = keywords.with_hierarchy;
     descriptive.hierarchical_keywords = keywords.paths;
-    let written = write_xmp_sidecar(
+    // Recorded before the rename, so a rescan that sees the new file first
+    // knows it is ours; undone if the rename fails.
+    let mut started = None;
+    let result = write_xmp_sidecar_with(
         &photo.path,
         &SidecarWrite {
             update: SidecarUpdate {
@@ -604,11 +695,31 @@ fn write_checked(
                 SidecarExisting::AppCreated(own)
             },
         },
-    )
-    .map_err(|error| match error {
-        SidecarWriteError::Conflict { current } => WriteProblem::Conflict(current),
-        error => failed(error.to_string()),
-    })?;
+        &mut |install| {
+            let created_here = install.created || (own.is_some() && own == install.previous);
+            started = Some(
+                catalog
+                    .begin_sidecar_write(&photo.id, &photo.path, install.installed, created_here)
+                    .map_err(|error| format!("Could not record the save: {error}"))?,
+            );
+            Ok(())
+        },
+    );
+    let written = match result {
+        Ok(written) => written,
+        Err(error) => {
+            let mut message = error.to_string();
+            if let Some(previous) = started.take()
+                && let Err(undo) = catalog.cancel_sidecar_write(&photo.id, previous)
+            {
+                message.push_str(&format!("; its record could not be undone: {undo}"));
+            }
+            return Err(match error {
+                SidecarWriteError::Conflict { current } => WriteProblem::Conflict(current),
+                _ => failed(message),
+            });
+        }
+    };
     if let Some(installed) = &written.installed {
         let created_here = written.created || (own.is_some() && own == written.previous.as_ref());
         catalog

@@ -12,8 +12,8 @@ Process 18 adds [Fujifilm exposure-bias compensation](tech/fujifilm-exposure-bia
 without changing settings schema 25 or earlier process rendering.
 
 [XMP sidecar writing](tech/xmp-sidecar-writing.md) covers the atomic writer,
-per-catalog settings, conflict handling and last-write stamps (library
-schema v18, #191).
+per-catalog settings, conflict handling, last-write stamps and saves that
+still wait (library schema v18, #191).
 
 <!-- Topic links also keep the former in-page anchors working. -->
 - [Catalog switching (#333)](tech/catalog-switching.md#catalog-switching-333)

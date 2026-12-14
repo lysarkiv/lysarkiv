@@ -95,7 +95,16 @@ turning the switch on or photos that were offline at the time. Files
 that are missing, offline, read-only or unreadable are skipped and
 reported. The library indexes RAW formats, including DNG, but not JPEGs.
 A DNG beside another photo of the same name saves to `NAME.dng.xmp`,
-leaving that other photo's `NAME.xmp` alone.
+leaving that other photo's `NAME.xmp` alone. Until the DNG has its own
+file, it shows the shared `NAME.xmp`. Saving the other photo doesn't
+change the DNG's metadata.
+
+A save that hasn't happened yet is remembered with the catalog: one that
+failed, one for a photo on a disconnected volume, and any still queued
+when you quit or switch catalogs. Settings and the status bar show how
+many are waiting. With automatic saving on, the app tries them again when
+it starts, when the volume comes back and when you turn the switch on.
+With it off, use Save to Sidecars.
 
 If a sidecar has changed since the app read or saved it, the app leaves
 it alone by default and reports a conflict. In **Settings ▸ This catalog**

@@ -31,6 +31,26 @@ catalog**). The original is never written.
   the indexer expects are updated without adopting the app's output as
   new file metadata, so Undo can return to the values before the edit.
   Neither the settings schema nor the render process version changes.
+- The write is recorded just before the rename (`write_xmp_sidecar_with`
+  gives the new file's stamp to a hook, which calls
+  `Library::begin_sidecar_write`), so a rescan that sees the new file
+  before the save finishes still treats it as ours. If the rename fails,
+  `cancel_sidecar_write` restores the previous record.
+- A rescan also treats a sidecar as the catalog's output when another
+  photo in the same folder recorded that exact stamp. This is the RAW of
+  a RAW+DNG or RAW+JPEG pair: its `NAME.xmp` is the shared file the DNG
+  reads while it has no `NAME.dng.xmp`, so the RAW's catalog values do not
+  become the DNG's file metadata. A later change from outside the app has
+  a new stamp and reaches both photos.
+- v18 also keeps `photo_sidecar_pending`: each photo whose save was
+  queued, with a generation that goes up on every new request. A save
+  clears it only if the generation is still the one it read before
+  reading the photo, so a newer edit is not lost. Conflicts and failures
+  (offline volume, read-only file or folder) leave it set, and so does
+  quitting or switching catalogs with saves still queued. With automatic
+  saving on, the waiting photos are saved again at launch, when a volume
+  comes back and when the switch is turned on. Save to Sidecars includes
+  them too. Settings and the status bar show how many are still waiting.
 
 ## What we own
 
@@ -129,8 +149,14 @@ else another app put in the sidecar are kept as they are.
   the catalog: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
   its title, keywords and stamps; both photos then write with the stored
   stamps without a false conflict; the next rescan reads the correct title
-  for each photo.
+  for each photo. A second test saves the RAF into the shared `NAME.xmp`
+  while the DNG has no sidecar of its own and rescans both before and after
+  the save is confirmed: neither photo adopts the RAF's values, and a later
+  outside edit still reaches both. A third checks that a cancelled write
+  restores the previous record.
 - The desktop UI check exercises opt-in, explicit saves, keyword renames
-  across folders, conflict resolution and undo. `cargo xtask control-demo
+  across folders, conflict resolution and undo. Another makes a save fail
+  in a read-only folder, stops the library, starts it again and checks the
+  waiting sidecar is saved. `cargo xtask control-demo
   --only sidecar-writing` uses a copy of the committed PEF fixture and
   checks the default, the Settings switch, a real save and conflict.

@@ -7,6 +7,7 @@ macro_rules! downgrade_v17 {
     () => {
         "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE photo_sidecar_pending;
     DROP TABLE photo_sidecar_writes;
     DROP TRIGGER photos_first_version;
     CREATE TABLE develop_state_v16 (

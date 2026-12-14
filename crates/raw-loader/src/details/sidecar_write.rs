@@ -24,6 +24,9 @@
 //!   folder, are flushed to disk (`fsync`), and are renamed over the
 //!   sidecar; the folder is flushed after. A failure at any step leaves the
 //!   old sidecar whole and removes the temporary file.
+//! - **Recording first:** [`write_xmp_sidecar_with`] tells the caller the
+//!   stamp the sidecar will have just before the rename, so a catalog can
+//!   record its write before another reader can see the new file.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -97,6 +100,18 @@ pub struct SidecarWritten {
     pub previous: Option<SidecarStamp>,
 }
 
+/// The sidecar about to be installed, passed to [`write_xmp_sidecar_with`]'s
+/// hook after the last change check and just before the rename.
+#[derive(Clone, Copy, Debug)]
+pub struct SidecarInstall<'a> {
+    /// The stamp the sidecar will have; the rename keeps it.
+    pub installed: &'a SidecarStamp,
+    /// Whether the sidecar is new.
+    pub created: bool,
+    /// Stamp of the file being replaced, if there is one.
+    pub previous: Option<&'a SidecarStamp>,
+}
+
 /// Why a sidecar was not written. The files on disk are as they were.
 #[derive(Debug)]
 pub enum SidecarWriteError {
@@ -116,6 +131,8 @@ pub enum SidecarWriteError {
     External(String),
     Merge(MergeError),
     Io(io::Error),
+    /// The hook given to [`write_xmp_sidecar_with`] refused the install.
+    Hook(String),
 }
 
 impl fmt::Display for SidecarWriteError {
@@ -130,6 +147,7 @@ impl fmt::Display for SidecarWriteError {
             Self::External(name) => write!(f, "{name} was created or changed outside this catalog"),
             Self::Merge(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
+            Self::Hook(error) => f.write_str(error),
         }
     }
 }
@@ -265,6 +283,18 @@ pub fn write_xmp_sidecar(
     photo: &Path,
     write: &SidecarWrite<'_>,
 ) -> Result<SidecarWritten, SidecarWriteError> {
+    write_xmp_sidecar_with(photo, write, &mut |_| Ok(()))
+}
+
+/// [`write_xmp_sidecar`], calling `before_install` once the new sidecar is
+/// flushed and checked, just before the rename. An error from it cancels
+/// the write. When the rename itself then fails, the caller must undo
+/// whatever `before_install` recorded.
+pub fn write_xmp_sidecar_with(
+    photo: &Path,
+    write: &SidecarWrite<'_>,
+    before_install: &mut dyn FnMut(&SidecarInstall<'_>) -> Result<(), String>,
+) -> Result<SidecarWritten, SidecarWriteError> {
     let candidates = writing_candidates(photo).ok_or(SidecarWriteError::Unsupported)?;
     let plan = merge::plan(&write.update)?;
     let undated = merge::plan(&SidecarUpdate {
@@ -320,7 +350,16 @@ pub fn write_xmp_sidecar(
             return Ok(not_written(all));
         }
         let merged = merge::merge(None, &plan)?;
-        let installed = replace(&path, &merged, None, &unchanged, true)?;
+        let installed = replace(
+            &path,
+            &merged,
+            None,
+            &mut |stamp| {
+                unchanged()?;
+                install(before_install, stamp, true, None)
+            },
+            true,
+        )?;
         return Ok(SidecarWritten {
             written: true,
             created: true,
@@ -337,7 +376,16 @@ pub fn write_xmp_sidecar(
         SidecarBackup::Once => make_backup(&path, &bytes)?,
         SidecarBackup::Skip => None,
     };
-    let installed = replace(&path, &merged, Some(permissions), &unchanged, true)?;
+    let installed = replace(
+        &path,
+        &merged,
+        Some(permissions),
+        &mut |stamp| {
+            unchanged()?;
+            install(before_install, stamp, false, previous.as_ref())
+        },
+        true,
+    )?;
     Ok(SidecarWritten {
         written: true,
         backup,
@@ -345,6 +393,23 @@ pub fn write_xmp_sidecar(
         installed,
         ..not_written(Vec::new())
     })
+}
+
+fn install(
+    hook: &mut dyn FnMut(&SidecarInstall<'_>) -> Result<(), String>,
+    stamp: Option<&SidecarStamp>,
+    created: bool,
+    previous: Option<&SidecarStamp>,
+) -> Result<(), SidecarWriteError> {
+    let Some(installed) = stamp else {
+        return Ok(());
+    };
+    hook(&SidecarInstall {
+        installed,
+        created,
+        previous,
+    })
+    .map_err(SidecarWriteError::Hook)
 }
 
 fn file_name(path: &Path) -> String {
@@ -436,7 +501,7 @@ fn make_backup(path: &Path, bytes: &[u8]) -> Result<Option<String>, SidecarWrite
     if fs::symlink_metadata(&backup).is_ok() {
         return Ok(None);
     }
-    replace(&backup, bytes, None, &|| Ok(()), false)?;
+    replace(&backup, bytes, None, &mut |_| Ok(()), false)?;
     Ok(Some(file_name(&backup)))
 }
 
@@ -454,13 +519,13 @@ fn temporary_path(path: &Path) -> PathBuf {
 }
 
 /// Writes `bytes` to a temporary file beside `path`, flushes it, runs
-/// `before_rename` and renames it over `path`. On any error `path` is as
-/// it was and the temporary file is gone.
+/// `before_rename` with the file's stamp (when `stamp`) and renames it over
+/// `path`. On any error `path` is as it was and the temporary file is gone.
 fn replace(
     path: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
-    before_rename: &dyn Fn() -> Result<(), SidecarWriteError>,
+    before_rename: &mut dyn FnMut(Option<&SidecarStamp>) -> Result<(), SidecarWriteError>,
     stamp: bool,
 ) -> Result<Option<SidecarStamp>, SidecarWriteError> {
     let temporary = temporary_path(path);
@@ -491,7 +556,7 @@ fn replace(
             None
         };
         drop(file);
-        before_rename()?;
+        before_rename(installed.as_ref())?;
         fs::rename(&temporary, path)?;
         Ok(installed)
     })();

@@ -688,6 +688,81 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     fs::remove_dir_all(&workspace).unwrap();
 }
 
+/// A save that could not finish (a read-only folder here; a quit or a
+/// catalog switch leaves the same mark) is shown as waiting and is made
+/// when the library starts again.
+#[test]
+fn a_waiting_sidecar_is_saved_after_a_restart() {
+    crate::assert_test_mode();
+    use serde_json::json;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-sidecar-retry-{}", std::process::id()));
+    let folder = workspace.join("photos");
+    fs::create_dir_all(&folder).unwrap();
+    let fixture = three_fixtures().join("pentax-k10d-iso100.pef");
+    let photo = folder.join("later.pef");
+    fs::copy(&fixture, &photo).unwrap();
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = || library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let execute = |id, params| commands.execute(id, &params).unwrap();
+    library.borrow_mut().open_folder(&folder).unwrap();
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 1);
+    execute("library.select", json!({"index": 0}));
+    execute("library.sidecars.settings", json!({"auto_write": true}));
+
+    let writable = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    writable(0o555);
+    execute(
+        "info.set",
+        json!({"field": "title", "value": "Saved later"}),
+    );
+    wait_for(&mut ui, &library, "failed save", |_, library| {
+        library.is_idle()
+    });
+    let xmp = photo.with_extension("xmp");
+    assert!(!xmp.exists());
+    let state = library.borrow().inspect_sidecars();
+    assert_eq!(state["waiting"], 1, "{state}");
+    assert!(
+        state["status"]
+            .as_str()
+            .unwrap()
+            .contains("1 sidecar(s) not saved yet"),
+        "{state}"
+    );
+    library.borrow_mut().shutdown();
+    drop(library);
+
+    writable(0o755);
+    let restarted = super::test_library(&ui, paths());
+    wait_for(&mut ui, &restarted, "retried save", |_, library| {
+        library.is_idle() && library.inspect_sidecars()["waiting"] == 0
+    });
+    assert_eq!(
+        raw_loader::read_xmp_sidecar(&photo)
+            .unwrap()
+            .descriptive
+            .title
+            .as_deref(),
+        Some("Saved later")
+    );
+    assert_eq!(fs::read(&photo).unwrap(), fs::read(&fixture).unwrap());
+    restarted.borrow_mut().shutdown();
+    drop(ui);
+    fs::remove_dir_all(&workspace).unwrap();
+}
+
 legacy_checks!(metadata_checks;
     info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen,
     info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it,
