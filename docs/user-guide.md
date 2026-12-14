@@ -60,6 +60,7 @@ their menus and keys, as JSON.
 - <a name="masks"></a>[Masks](guide/masks.md#masks)
 - <a name="copying-pasting-and-resetting-settings"></a>[Copying, pasting and resetting settings](guide/copy-paste-reset.md#copying-pasting-and-resetting-settings)
 - <a name="export"></a>[Export](guide/export.md#export)
+  - [Metadata privacy](guide/export.md#metadata-privacy)
   - <a name="file-name-templates"></a>[File-name templates](guide/export.md#file-name-templates)
   - <a name="output-sharpening"></a>[Output sharpening](guide/export.md#output-sharpening)
   - <a name="export-profiles"></a>[Export profiles](guide/export.md#export-profiles)

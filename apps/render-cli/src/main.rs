@@ -14,7 +14,8 @@ use develop_settings::CropRect;
 use develop_settings::{DevelopSettings, ProcessVersion};
 use photo_workflow_render_cli::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
-    KeywordExport, OutputSharpening, OverwritePolicy, SharpenLevel, SharpenParams, run_batch,
+    KeywordExport, MetadataMode, OutputSharpening, OverwritePolicy, SharpenLevel, SharpenParams,
+    run_batch,
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
@@ -214,8 +215,10 @@ export options:
                        {camera} (its model), e.g. '{YYYY}/{date}-{original}'
       --overwrite P    When the file exists: skip, number (default) or
                        overwrite
-      --no-metadata    Write no metadata (EXIF, GPS, XMP or IPTC)
-      --strip-gps      Leave the GPS position out of the metadata
+      --metadata MODE  all (default), all-except-location,
+                       copyright-and-contact-only, or none
+      --no-metadata    Legacy spelling for --metadata none
+      --strip-gps      Legacy spelling for --metadata all-except-location
       --keywords K     hierarchy (default): the file's keywords and their
                        lr:hierarchicalSubject paths; leaves: the keywords
                        without the paths
@@ -325,8 +328,7 @@ struct Arguments {
     quality: u8,
     template: FilenameTemplate,
     policy: OverwritePolicy,
-    metadata: bool,
-    strip_gps: bool,
+    metadata: MetadataMode,
     keywords: KeywordExport,
     /// `--output-sharpen`'s level, `None` for off.
     sharpen: Option<SharpenLevel>,
@@ -381,8 +383,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
         quality: ExportOptions::default().quality,
         template: FilenameTemplate::default(),
         policy: OverwritePolicy::default(),
-        metadata: true,
-        strip_gps: false,
+        metadata: MetadataMode::All,
         keywords: KeywordExport::default(),
         sharpen: None,
         sharpen_given: false,
@@ -390,6 +391,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
     };
     let mut rest = arguments.iter();
     let mut develop_override = None;
+    let (mut metadata, mut include_metadata, mut strip_gps) = (None, true, false);
     while let Some(argument) = rest.next() {
         if matches!(
             argument.as_str(),
@@ -582,8 +584,15 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                     ))
                 })?;
             }
-            (Command::Export, "--no-metadata") => parsed.metadata = false,
-            (Command::Export, "--strip-gps") => parsed.strip_gps = true,
+            (Command::Export, "--metadata") => {
+                let text = value(argument)?;
+                metadata = Some(
+                    MetadataMode::parse(&text)
+                        .ok_or_else(|| usage(format!("unknown --metadata mode '{text}'")))?,
+                );
+            }
+            (Command::Export, "--no-metadata") => include_metadata = false,
+            (Command::Export, "--strip-gps") => strip_gps = true,
             (Command::Export, "--keywords") => {
                 let text = value(argument)?;
                 parsed.keywords = KeywordExport::parse(&text).ok_or_else(|| {
@@ -632,6 +641,8 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             (_, path) => parsed.inputs.push(PathBuf::from(path)),
         }
     }
+    parsed.metadata =
+        metadata.unwrap_or_else(|| MetadataMode::from_legacy(include_metadata, strip_gps));
     if parsed.inputs.is_empty() {
         return Err(usage("missing INPUT".into()));
     }
@@ -870,6 +881,7 @@ fn export_jpegs(
                     source: source.clone(),
                     edits,
                     descriptive: None,
+                    culling: None,
                     keywords: None,
                     naming: None,
                     version,
@@ -880,7 +892,6 @@ fn export_jpegs(
             size: parsed.size.unwrap_or_default(),
             quality: parsed.quality,
             metadata: parsed.metadata,
-            strip_gps: parsed.strip_gps,
             keywords: parsed.keywords,
             sharpening: parsed.sharpening().map_err(Failure::Usage)?,
         },

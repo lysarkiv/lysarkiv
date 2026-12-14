@@ -158,8 +158,7 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
         quality: 80,
         template: "{original}-web".to_owned(),
         policy: render_core::export::OverwritePolicy::Number,
-        metadata: true,
-        strip_gps: false,
+        metadata: render_core::export::MetadataMode::All,
         keywords: render_core::export::KeywordExport::WithHierarchy,
         sharpening: render_core::export::OutputSharpening::OFF,
     };
@@ -307,7 +306,7 @@ pub(super) fn export_profiles_and_export_with() {
     export.borrow_mut().set_folder(web.clone());
     state.set_size_mode(1);
     state.set_long_edge("2000".into());
-    state.set_strip_gps(true);
+    state.set_metadata_index(1);
     for (template, problem) in [
         ("../{original}", "'..'"),
         ("/tmp/{original}", "start with '/'"),
@@ -415,7 +414,7 @@ pub(super) fn export_profiles_and_export_with() {
             folder: Some(web.clone()),
             size: render_core::export::ExportSize::LongEdge(2000),
             template: "{date}-{original}".to_owned(),
-            strip_gps: true,
+            metadata: render_core::export::MetadataMode::AllExceptLocation,
             sharpening: render_core::export::OutputSharpening::screen(
                 render_core::export::SharpenLevel::Standard
             ),
@@ -451,8 +450,7 @@ pub(super) fn export_profiles_and_export_with() {
             state.get_size_mode(),
             state.get_long_edge(),
             state.get_template(),
-            state.get_metadata(),
-            state.get_strip_gps(),
+            state.get_metadata_index(),
             state.get_keywords_mode(),
             (state.get_sharpen_mode(), state.get_sharpen_level()),
             state.get_example(),

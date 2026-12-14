@@ -21,6 +21,7 @@ fn ours() -> Descriptive {
         hierarchical_keywords: vec!["Places|Denmark|Copenhagen".into(), "Subjects|boats".into()],
         creators: vec!["Thomas Kjær".into()],
         copyright: Some("© 2026 Thomas Kjær".into()),
+        creator_contact: None,
         location: Location {
             sublocation: Some("Nyhavn".into()),
             city: Some("København".into()),
@@ -73,7 +74,11 @@ fn a_new_sidecar_reads_back_every_field() {
 fn merging_keeps_other_apps_properties_and_bytes() {
     for (app, sidecar) in FIXTURES {
         let packet = merged(Some(sidecar), &ours(), &SidecarField::ALL);
-        assert_eq!(read(packet.as_bytes()), Some(ours()), "{app}");
+        let expected = Descriptive {
+            creator_contact: read(sidecar.as_bytes()).unwrap().creator_contact,
+            ..ours()
+        };
+        assert_eq!(read(packet.as_bytes()), Some(expected), "{app}");
         assert_eq!(
             foreign(&packet, &SidecarField::ALL),
             foreign(sidecar, &SidecarField::ALL),
@@ -449,6 +454,7 @@ impl Random {
             hierarchical_keywords: self.list(),
             creators: self.list(),
             copyright: self.text(),
+            creator_contact: None,
             location: Location {
                 sublocation: self.text(),
                 city: self.text(),

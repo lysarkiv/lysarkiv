@@ -15,13 +15,8 @@ photo in Develop, as JPEGs with their develop settings:
   subfolder under the destination, created as needed. See
   [File-name templates](#file-name-templates).
 - **If it exists**: skip the photo, add a number, or overwrite.
-- **Metadata**: **Include metadata** (on by default) embeds the camera,
-  lens, exposure, capture time and GPS position, and the title, caption,
-  keywords, creator, copyright and location (your
-  [edits](info-panel.md#editing-metadata) over the file's own) as XMP and IPTC.
-  **Remove location** leaves the GPS position out. Turned off, the JPEG
-  carries no metadata, only its sRGB profile.
-- **Keywords** (with metadata on):
+- **Metadata**: choose [what to include](#metadata-privacy).
+- **Keywords** (with **All** or **All except location**):
   - **With hierarchy** (the default) writes each keyword the photo has,
     the keywords above it if its **Export parents** is on, and its
     synonyms if its **Export synonyms** is on, once each, as the flat
@@ -52,6 +47,26 @@ line as `pwl export` (`--name` takes the same templates,
 `--keywords hierarchy|leaves` and `--output-sharpen` the same sharpening;
 see
 [`apps/render-cli`](../../apps/render-cli/README.md)).
+
+### Metadata privacy
+
+| Choice | What goes into the JPEG |
+|---|---|
+| **All** (default) | Camera, lens, exposure, capture time, GPS, title, caption, keywords, creator, copyright, location, and the rating and colour label. Your [metadata edits](info-panel.md#editing-metadata) take precedence over the file's own values. |
+| **All except location** | The same, minus GPS, the photo's location fields (such as city and country) and the creator's postal address. |
+| **Copyright and contact only** | Only the creator name, copyright and any IPTC creator contact information. No camera, lens, capture time, GPS, keywords, caption, rating or colour label. |
+| **None** | No photo metadata. |
+
+Every JPEG keeps its sRGB colour profile. Camera and lens serial numbers,
+maker notes and thumbnails are never included. Privacy choices don't
+change the pixels, free text or file-name template. For example, a caption
+or keyword might still name a place, and `{date}` can still put the date in
+the file name. Old profiles with **Remove location** now use **All except
+location**; old profiles with **Include metadata** off now use **None**.
+
+On the command line, use `--metadata all`, `all-except-location`,
+`copyright-and-contact-only` or `none`. The older `--strip-gps` and
+`--no-metadata` flags still work.
 
 ### File-name templates
 

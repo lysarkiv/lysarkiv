@@ -63,14 +63,12 @@ cargo run --release --locked -p photo-workflow-render-cli -- export \
 
 `pwl export` writes each input as an 8-bit sRGB baseline JPEG (4:4:4) with an
 embedded sRGB IEC 61966-2-1 ICC profile, rendered upright, with exactly the
-pixels `pwl render` produces for the same settings and size. Unless
-`--no-metadata` is given, a minimal EXIF block carries make, model, lens,
-capture time (with its offset), exposure time, f-number, ISO and focal
-length, with `Orientation` 1, plus the GPS position (unless `--strip-gps`)
-and the ASCII caption, creator and copyright; the file's descriptive
-metadata (an `.xmp` sidecar over what the RAW embeds: title, headline,
-caption, keywords, creators, copyright and location) is written as XMP and
-IPTC-IIM (UTF-8). Maker notes and thumbnails are never copied. Each file is written to a hidden temporary file in the destination
+pixels `pwl render` produces for the same settings and size. By default,
+the JPEG includes camera, lens, capture time, exposure and GPS as Exif;
+the file's descriptive metadata (an `.xmp` sidecar over embedded values)
+as XMP and IPTC-IIM; and rating, label and keyword paths as XMP.
+Camera and lens serial numbers, maker notes and thumbnails are never
+copied. Each file is written to a hidden temporary file in the destination
 and renamed into place, so a failed or cancelled export leaves nothing
 behind.
 
@@ -90,8 +88,9 @@ the file is exactly the unsharpened export. `--timings` adds `sharpen_ms`.
 | `--quality Q` | JPEG quality 1–100 (default 90) |
 | `--name TEMPLATE` | File name without `.jpg`, with `/` for subfolders of the destination, made as needed (#298). Tokens: `{original}` (the input's name; the default is `{original}`), `{date}` (`YYYYMMDD`), `{YYYY}` `{YY}` `{MM}` `{DD}` `{hh}` `{mm}` `{ss}` (the EXIF capture time as the camera recorded it, no time-zone conversion; without one, the file's modification time in local time), `{folder}` (the input's folder name), `{camera}` (its model, e.g. `X-Pro2`) and `{profile}` (empty here; the app's export profiles fill it). E.g. `{YYYY}/{YYYY}-{MM}/{date}-{original}` writes `2026/2026-12/20261203-DSCF1234.jpg`. A template that is absolute or has an empty, `.`, `..` or `.`-led segment, `\`, `:`, a control character or an unknown token is rejected; in token values `/`, `\`, `:` and control characters become `_`, leading dots go and an empty value reads `unknown`, so every file stays inside the destination. Names are cut to 255 bytes and a path over 1024 bytes fails that photo. `--overwrite` applies to each file in its own subfolder |
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
-| `--no-metadata` | Write no metadata: no EXIF, GPS, XMP or IPTC |
-| `--strip-gps` | Write metadata without the GPS position |
+| `--metadata MODE` | `all` (default), `all-except-location` (no GPS, structured location fields or creator postal address), `copyright-and-contact-only` (creator, copyright and IPTC creator contact only), or `none` (no photo metadata). The sRGB profile is always included |
+| `--no-metadata` | Legacy spelling for `--metadata none` |
+| `--strip-gps` | Legacy spelling for `--metadata all-except-location`. If both legacy flags are used, `--no-metadata` wins. An explicit `--metadata` takes precedence over either legacy flag |
 | `--keywords K` | `hierarchy` (default): the file's keywords plus its `lr:hierarchicalSubject` paths; `leaves`: the keywords alone, no paths |
 | `--output-sharpen L` | Output sharpening for screen (#300), after the resize and before encoding: `off` (default), `low` (Amount 40 %, Radius 0.6 px, Threshold 2), `standard` (70 %, 0.7 px, 2) or `high` (110 %, 0.8 px, 2) |
 | `--output-sharpen-amount A`, `--output-sharpen-radius R`, `--output-sharpen-threshold T` | Custom output sharpening: Amount 0–150 (%), Radius 0.3–2.0 (output pixels, to 0.1) and Threshold 0–20 (levels of 255); each one not given is `--output-sharpen`'s (Standard's without it). Not with `--output-sharpen off` |

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use render_core::export::KeywordExport;
+use render_core::export::{KeywordExport, MetadataMode};
 use slint::{ComponentHandle, Model};
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
@@ -245,7 +245,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.profile.save",
             "Save as Export Profile",
             "Saves the export dialog's choices as a new profile called `name` and \
-             chooses it; `size`, `template`, `metadata`, `strip_gps`, `keywords` and the \
+             chooses it; `size`, `template`, `metadata_mode`, `keywords` and the \
              `sharpen` choices set the dialog's choices first.",
         )
         .param(ParamSpec::required(
@@ -268,7 +268,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.profile.update",
             "Update Export Profile",
             "Stores the export dialog's choices in its chosen profile; `size`, \
-             `template`, `metadata`, `strip_gps`, `keywords` and the `sharpen` choices \
+             `template`, `metadata_mode`, `keywords` and the `sharpen` choices \
              set them first.",
         )
         .params(choice_params()),
@@ -340,7 +340,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.start",
             "Start Export",
             "Starts the export with the dialog's choices; `size` (`original` or a long \
-             edge in pixels), `template`, `metadata`, `strip_gps`, `keywords` and the \
+             edge in pixels), `template`, `metadata_mode`, `keywords` and the \
              `sharpen` choices set the dialog's choices first.",
         )
         .params(choice_params()),
@@ -375,7 +375,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
 
 /// The export dialog's choices that `export.start` and the profile
 /// commands set first.
-fn choice_params() -> [ParamSpec; 10] {
+fn choice_params() -> [ParamSpec; 11] {
     [
         ParamSpec::optional(
             "size",
@@ -389,11 +389,25 @@ fn choice_params() -> [ParamSpec; 10] {
              `{YYYY}`, and `/` for subfolders.",
         ),
         ParamSpec::optional(
+            "metadata_mode",
+            ParamKind::choice(&[
+                "all",
+                "all-except-location",
+                "copyright-and-contact-only",
+                "none",
+            ]),
+            "Which photo metadata the export includes.",
+        ),
+        ParamSpec::optional(
             "metadata",
             ParamKind::Bool,
-            "Embed Exif, GPS and the catalog's descriptive metadata.",
+            "Legacy option: embed photo metadata.",
         ),
-        ParamSpec::optional("strip_gps", ParamKind::Bool, "Leave the GPS position out."),
+        ParamSpec::optional(
+            "strip_gps",
+            ParamKind::Bool,
+            "Legacy option: leave location out.",
+        ),
         ParamSpec::optional(
             "keywords",
             ParamKind::Text,
@@ -433,6 +447,12 @@ fn choice_params() -> [ParamSpec; 10] {
 /// Sets the export dialog's choices named in `params`, all or, when one
 /// cannot be used, none.
 fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
+    let metadata_mode = params
+        .text("metadata_mode")
+        .map(|value| {
+            MetadataMode::parse(value).ok_or_else(|| format!("unknown metadata mode `{value}`"))
+        })
+        .transpose()?;
     let keywords = params
         .text("keywords")
         .map(|text| {
@@ -458,11 +478,25 @@ fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
     if let Some(template) = params.text("template") {
         state.set_template(template.into());
     }
-    if let Some(metadata) = params.bool("metadata") {
-        state.set_metadata(metadata);
-    }
-    if let Some(strip) = params.bool("strip_gps") {
-        state.set_strip_gps(strip);
+    if let Some(mode) = metadata_mode {
+        state.set_metadata_index(crate::export::metadata_index(mode));
+    } else {
+        let current = crate::export::metadata_choice(state.get_metadata_index());
+        let (include, strip) = (params.bool("metadata"), params.bool("strip_gps"));
+        let mode = match (include, strip) {
+            (Some(false), _) => MetadataMode::None,
+            (Some(true), strip) => MetadataMode::from_legacy(
+                true,
+                strip.unwrap_or(current == MetadataMode::AllExceptLocation),
+            ),
+            (None, Some(strip))
+                if matches!(current, MetadataMode::All | MetadataMode::AllExceptLocation) =>
+            {
+                MetadataMode::from_legacy(true, strip)
+            }
+            _ => current,
+        };
+        state.set_metadata_index(crate::export::metadata_index(mode));
     }
     if let Some(choice) = keywords {
         state.set_keywords_mode(crate::export::keywords_mode(choice));

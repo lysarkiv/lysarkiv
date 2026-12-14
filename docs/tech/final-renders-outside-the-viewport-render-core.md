@@ -54,9 +54,15 @@ kernel's reach, is in. No whole-frame floating-point RGB exists; a full-size GFX
 equals `pwl render` for the same settings and size (pinned by
 `crates/render-core/tests/export.rs`): `image`'s baseline JPEG encoder at
 4:4:4 with the chosen quality (default 90), an sRGB IEC 61966-2-1 ICC profile
-built in code by `moxcms`, and a project-written minimal EXIF block (camera,
-lens, capture time, exposure; `Orientation` 1 because the pixels are
-upright; never GPS or maker notes). Each file is written to a hidden
+built in code by `moxcms`. `MetadataMode` selects what to embed: full Exif,
+XMP and IPTC-IIM; the same without GPS and the structured location fields;
+creator, copyright and creator contact only; or no photo metadata.
+Exif includes camera, lens, capture time, exposure and `Orientation` 1
+because the pixels are upright. Serial numbers, maker notes and thumbnails
+are never written. XMP carries rating, label, keyword paths and IPTC creator
+contact information; the
+Photoshop APP13 block pairs IPTC with the MD5 digest of the exact written
+record. Each file is written to a hidden
 temporary file in the destination and renamed into place, so cancel or
 failure leaves no partial file. `run_batch` exports photos one after another
 with strips in parallel, reporting progress per photo and honouring an
@@ -91,12 +97,15 @@ The desktop app's export profiles (`apps/desktop/src/export/profiles.rs`)
 are app-wide: `Export Profiles.json` in the per-user data folder (next to
 `Presets/`; `--presets-root` moves both), a versioned JSON file
 (`{"version": 1, "profiles": [{"name", "folder", "size", "quality",
-"template", "overwrite", "metadata", "strip_gps", "keywords", "sharpen"}]}`,
+"template", "overwrite", "metadata", "keywords", "sharpen"}]}`,
 `size`
 a long edge in pixels or `"original"`)
 written atomically with sorted keys. Unknown keys and entries this version
 cannot read are kept on save; a newer version or a file that does not parse
-is used read-only and never written. The catalog's `.export-settings` gains
+is used read-only and never written. Profiles and catalog export settings
+write `metadata` as `all`, `all-except-location`, `copyright-and-contact-only`
+or `none` but still read the old boolean `metadata` and `strip_gps` fields.
+The catalog's `.export-settings` gains
 `template=` (an old `suffix=-web` reads as `{original}-web`, and a
 template that is `{original}` plus plain text also writes `suffix=` for
 older builds) and `profile=`, the profile the dialog last exported with. File ▸ Export with ▸ *profile*

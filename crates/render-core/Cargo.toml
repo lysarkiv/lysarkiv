@@ -10,6 +10,8 @@ develop-pyramid = { path = "../develop-pyramid" }
 develop-settings = { path = "../develop-settings" }
 image.workspace = true
 image-domain = { path = "../image-domain" }
+# Photoshop's IPTCDigest uses MD5; already in the graph through `rawler`.
+md5 = "0.8.1"
 # Builds the embedded sRGB ICC profile. Already in the graph through `image`.
 moxcms.workspace = true
 photo-metadata = { path = "../photo-metadata" }

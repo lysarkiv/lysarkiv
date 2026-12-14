@@ -7,8 +7,8 @@
 //! creators, copyright and the IPTC location. IIM is written as UTF-8
 //! (record 1:90) and cut to IIM's per-dataset lengths at a character
 //! boundary; XMP holds the full text. XMP also carries the keyword paths
-//! (`lr:hierarchicalSubject`, `|`-separated, #228), which IIM has no field
-//! for. Ratings and labels are not written.
+//! (`lr:hierarchicalSubject`, `|`-separated, #228), rating and label.
+//! The Photoshop resources include the MD5 digest of the IPTC record as written.
 //!
 //! Each segment holds at most 64 KiB. When the XMP packet is larger it is
 //! shortened in this order: keyword paths from the end, then the caption,
@@ -56,6 +56,7 @@ fn has_content(descriptive: &Descriptive) -> bool {
         &descriptive.headline,
         &descriptive.caption,
         &descriptive.copyright,
+        &descriptive.label,
         &location.sublocation,
         &location.city,
         &location.state,
@@ -67,6 +68,17 @@ fn has_content(descriptive: &Descriptive) -> bool {
         || !descriptive.keywords.is_empty()
         || !descriptive.hierarchical_keywords.is_empty()
         || !descriptive.creators.is_empty()
+        || descriptive
+            .creator_contact
+            .as_ref()
+            .is_some_and(|contact| !contact.is_empty())
+        || xmp_rating(descriptive).is_some()
+}
+
+fn xmp_rating(descriptive: &Descriptive) -> Option<i32> {
+    descriptive
+        .rating
+        .filter(|rating| (-1..=5).contains(rating))
 }
 
 fn push_segment(out: &mut Vec<u8>, marker: u8, parts: &[&[u8]]) {
@@ -189,9 +201,29 @@ pub(crate) fn xmp_packet(descriptive: &Descriptive) -> String {
         ("photoshop:Country", &location.country),
         ("Iptc4xmpCore:Location", &location.sublocation),
         ("Iptc4xmpCore:CountryCode", &location.country_code),
+        ("xmp:Label", &descriptive.label),
     ] {
         if let Some(value) = non_empty(value) {
             body.push_str(&format!("   <{name}>{}</{name}>\n", escape(value)));
+        }
+    }
+    if let Some(rating) = xmp_rating(descriptive) {
+        body.push_str(&format!("   <xmp:Rating>{rating}</xmp:Rating>\n"));
+    }
+    if let Some(contact) = &descriptive.creator_contact {
+        let mut fields = String::new();
+        for (name, value) in contact.fields() {
+            if let Some(value) = non_empty(value) {
+                fields.push_str(&format!(
+                    "    <Iptc4xmpCore:{name}>{}</Iptc4xmpCore:{name}>\n",
+                    escape(value)
+                ));
+            }
+        }
+        if !fields.is_empty() {
+            body.push_str("   <Iptc4xmpCore:CreatorContactInfo rdf:parseType=\"Resource\">\n");
+            body.push_str(&fields);
+            body.push_str("   </Iptc4xmpCore:CreatorContactInfo>\n");
         }
     }
     format!(
@@ -202,6 +234,7 @@ pub(crate) fn xmp_packet(descriptive: &Descriptive) -> String {
          xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n    \
          xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"\n    \
          xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\"\n    \
+         xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n    \
          xmlns:lr=\"http://ns.adobe.com/lightroom/1.0/\">\n\
          {body}  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n\
          <?xpacket end=\"w\"?>"
@@ -235,7 +268,6 @@ fn escape(text: &str) -> String {
 }
 
 const IIM_MARKER: u8 = 0x1c;
-const RECORD_VERSION: u8 = 0;
 const OBJECT_NAME: u8 = 5;
 const KEYWORDS: u8 = 25;
 const BY_LINE: u8 = 80;
@@ -252,8 +284,7 @@ const CAPTION: u8 = 120;
 /// 2's descriptive datasets, each cut to its IIM maximum length.
 pub(crate) fn iim_record(descriptive: &Descriptive) -> Vec<u8> {
     let mut out = Vec::new();
-    push_dataset(&mut out, 1, 90, b"\x1b%G");
-    push_dataset(&mut out, 2, RECORD_VERSION, &4_u16.to_be_bytes());
+    out.extend_from_slice(IIM_HEADER);
     let location = &descriptive.location;
     let mut text = |dataset: u8, value: Option<&str>, limit: usize| {
         if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
@@ -275,13 +306,22 @@ pub(crate) fn iim_record(descriptive: &Descriptive) -> Vec<u8> {
     text(CITY, location.city.as_deref(), 32);
     text(SUBLOCATION, location.sublocation.as_deref(), 32);
     text(PROVINCE_STATE, location.state.as_deref(), 32);
-    text(COUNTRY_CODE, location.country_code.as_deref(), 3);
+    // IIM requires three letters; XMP can keep a two-letter code.
+    let country_code = location
+        .country_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    text(COUNTRY_CODE, country_code, 3);
     text(COUNTRY_NAME, location.country.as_deref(), 64);
     text(HEADLINE, descriptive.headline.as_deref(), 256);
     text(COPYRIGHT_NOTICE, descriptive.copyright.as_deref(), 128);
     text(CAPTION, descriptive.caption.as_deref(), 2000);
     out
 }
+
+// Record 1:90: UTF-8. Record 2:00: Application Record 4.
+const IIM_HEADER: &[u8] = b"\x1c\x01\x5a\x00\x03\x1b%G\x1c\x02\x00\x00\x02\x00\x04";
 
 fn push_dataset(out: &mut Vec<u8>, record: u8, dataset: u8, data: &[u8]) {
     out.extend_from_slice(&[IIM_MARKER, record, dataset]);
@@ -317,6 +357,10 @@ fn fitting_photoshop_resources(descriptive: &Descriptive) -> Option<Vec<u8>> {
             };
             iim_record(&shortened)
         };
+        // A character encoding and record version alone are not IPTC content.
+        if record.len() == IIM_HEADER.len() {
+            return None;
+        }
         let resources = photoshop_resources(&record);
         if PHOTOSHOP_HEADER.len() + resources.len() <= MAX_SEGMENT_BODY {
             return Some(resources);
@@ -331,25 +375,30 @@ fn fitting_photoshop_resources(descriptive: &Descriptive) -> Option<Vec<u8>> {
     }
 }
 
-/// A Photoshop image resource block with one IPTC-NAA resource (0x0404).
+/// The IPTC-NAA resource (0x0404) and its IPTC digest (0x0425).
 fn photoshop_resources(iim: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(iim.len() + 13);
+    let mut out = Vec::with_capacity(iim.len() + 41);
+    push_resource(&mut out, 0x0404, iim);
+    push_resource(&mut out, 0x0425, &md5::compute(iim).0);
+    out
+}
+
+fn push_resource(out: &mut Vec<u8>, id: u16, data: &[u8]) {
     out.extend_from_slice(b"8BIM");
-    out.extend_from_slice(&0x0404_u16.to_be_bytes());
+    out.extend_from_slice(&id.to_be_bytes());
     // An empty Pascal name, padded to an even length.
     out.extend_from_slice(&[0, 0]);
-    out.extend_from_slice(&(iim.len() as u32).to_be_bytes());
-    out.extend_from_slice(iim);
-    if iim.len() % 2 == 1 {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
         out.push(0);
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photo_metadata::Location;
+    use photo_metadata::{CreatorContact, Location};
 
     fn sample() -> Descriptive {
         Descriptive {
@@ -359,6 +408,12 @@ mod tests {
             keywords: vec!["æble".into(), "autumn".into()],
             creators: vec!["Ida Ørsted".into()],
             copyright: Some("© 2024 Ida Ørsted".into()),
+            rating: Some(4),
+            label: Some("R&D".into()),
+            creator_contact: Some(Box::new(CreatorContact {
+                email: Some("photos@example.invalid".into()),
+                ..CreatorContact::default()
+            })),
             location: Location {
                 sublocation: Some("Orchard".into()),
                 city: Some("Odense".into()),
@@ -368,6 +423,16 @@ mod tests {
             },
             ..Descriptive::default()
         }
+    }
+
+    #[test]
+    fn rating_and_creator_contact_are_written_once() {
+        let packet = xmp_packet(&sample());
+        assert_eq!(packet.matches("<xmp:Rating>").count(), 1);
+        assert_eq!(
+            packet.matches("<Iptc4xmpCore:CreatorContactInfo ").count(),
+            1
+        );
     }
 
     /// A minimal JPEG-like stream: SOI, APP0, DQT, EOI.
@@ -394,6 +459,8 @@ mod tests {
         assert_eq!(read.creators, sample().creators);
         assert_eq!(read.copyright, sample().copyright);
         assert_eq!(read.location, sample().location);
+        assert_eq!(read.rating, sample().rating);
+        assert_eq!(read.label, sample().label);
     }
 
     #[test]
@@ -434,14 +501,65 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_write_leaves_the_jpeg_alone() {
+    fn rating_and_label_without_iptc_content_write_only_xmp() {
         assert_eq!(embed_descriptive(jpeg(), &Descriptive::default()), jpeg());
         let only_rating = Descriptive {
             rating: Some(4),
             label: Some("Red".into()),
             ..Descriptive::default()
         };
-        assert_eq!(embed_descriptive(jpeg(), &only_rating), jpeg());
+        let embedded = embed_descriptive(jpeg(), &only_rating);
+        assert_eq!(
+            raw_loader::read_jpeg_metadata(&embedded).embedded,
+            only_rating
+        );
+        assert!(!embedded.windows(4).any(|window| window == b"8BIM"));
+    }
+
+    #[test]
+    fn app13_pads_the_iptc_record_but_does_not_hash_its_padding() {
+        let embedded = embed_descriptive(
+            jpeg(),
+            &Descriptive {
+                copyright: Some("ABC".into()),
+                ..Descriptive::default()
+            },
+        );
+        let start = embedded
+            .windows(PHOTOSHOP_HEADER.len())
+            .position(|bytes| bytes == PHOTOSHOP_HEADER)
+            .expect("Photoshop APP13");
+        assert_eq!(&embedded[start - 4..start - 2], &[0xff, APP13]);
+        let container_length = u16::from_be_bytes(embedded[start - 2..start].try_into().unwrap());
+        let resources =
+            &embedded[start + PHOTOSHOP_HEADER.len()..start - 2 + usize::from(container_length)];
+        assert_eq!(
+            resources,
+            b"8BIM\x04\x04\0\0\0\0\0\x17\
+              \x1c\x01\x5a\x00\x03\x1b%G\x1c\x02\x00\x00\x02\x00\x04\x1c\x02\x74\x00\x03ABC\0\
+              8BIM\x04\x25\0\0\0\0\0\x10\
+              \xeb\x26\x76\xec\x6e\xf5\x0f\xd3\x3a\x33\xbd\x75\x75\x34\x97\xeb"
+        );
+    }
+
+    #[test]
+    fn the_digest_covers_the_written_iptc_after_app13_trimming() {
+        let mut descriptive = sample();
+        descriptive.keywords = (0..1200)
+            .map(|index| format!("{index:04}-{}", "x".repeat(59)))
+            .collect();
+        let resources = fitting_photoshop_resources(&descriptive).expect("fitting resources");
+        assert!(resources.len() + PHOTOSHOP_HEADER.len() <= MAX_SEGMENT_BODY);
+        assert_eq!(&resources[..8], b"8BIM\x04\x04\0\0");
+        let size = u32::from_be_bytes(resources[8..12].try_into().unwrap()) as usize;
+        let iptc = &resources[12..12 + size];
+        assert!(
+            size < iim_record(&descriptive).len(),
+            "keywords were removed"
+        );
+        let digest = &resources[12 + size.next_multiple_of(2)..];
+        assert_eq!(&digest[..12], b"8BIM\x04\x25\0\0\0\0\0\x10");
+        assert_eq!(&digest[12..], &md5::compute(iptc).0);
     }
 
     #[test]
