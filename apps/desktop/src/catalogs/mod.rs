@@ -21,8 +21,8 @@ use preferences::Preferences;
 mod tests;
 
 pub fn prepare(path: &Path, create: bool) -> Result<CatalogLock, String> {
-    if create {
-        std::fs::OpenOptions::new()
+    let created = if create {
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
@@ -32,7 +32,59 @@ pub fn prepare(path: &Path, create: bool) -> Result<CatalogLock, String> {
                     path.display()
                 )
             })?;
+        match file.metadata() {
+            Ok(created) => Some(created),
+            Err(error) => {
+                // Without its identity, remove the file create_new just made.
+                drop(file);
+                if let Err(remove) = std::fs::remove_file(path) {
+                    eprintln!("catalog: could not remove {}: {remove}", path.display());
+                }
+                return Err(format!("Cannot create {}: {error}", path.display()));
+            }
+        }
+    } else {
+        None
+    };
+    let result = open_prepared(path, create);
+    // A failed New must not leave an empty file that blocks a retry.
+    if result.is_err()
+        && let Some(created) = created
+    {
+        remove_created(path, &created);
     }
+    result
+}
+
+/// Removes only the file this launch created, never one that replaced it.
+fn remove_created(path: &Path, created: &std::fs::Metadata) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = std::fs::symlink_metadata(path)
+            .is_ok_and(|now| now.dev() == created.dev() && now.ino() == created.ino());
+        if !same {
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = created;
+    if let Err(error) = std::fs::remove_file(path) {
+        eprintln!("catalog: could not remove {}: {error}", path.display());
+    }
+}
+
+/// True if `catalog` is the default catalog, under any path that names it.
+/// It then keeps the platform cache folder even when opened with --catalog,
+/// as a switch back to it does.
+pub fn is_default(catalog: &Path, default: Option<&Path>) -> bool {
+    let canonical = |path: &Path| path.canonicalize().ok();
+    default
+        .and_then(canonical)
+        .is_some_and(|default| canonical(catalog) == Some(default))
+}
+
+fn open_prepared(path: &Path, create: bool) -> Result<CatalogLock, String> {
     let lock = CatalogLock::acquire(path)?;
     if !create {
         catalog_sqlite::check_catalog(&lock.path)
@@ -140,13 +192,29 @@ pub fn sync_settings(window: &SettingsWindow) {
 
 pub struct Switching {
     pending: Rc<RefCell<Option<CatalogLock>>>,
+    /// Set only when the switch itself ends the event loop, after settling.
+    exec: Rc<std::cell::Cell<bool>>,
     _timer: Rc<slint::Timer>,
     _recent_timer: slint::Timer,
 }
 
 impl Switching {
+    /// The prepared destination, whether or not settling has finished.
     pub fn take(&self) -> Option<CatalogLock> {
         self.pending.borrow_mut().take()
+    }
+
+    /// The destination to restart on, if the switch ended the event loop.
+    /// A Cmd-Q or a closed window while it waits drops the destination lock
+    /// and the app quits normally.
+    pub fn exec_target(&self) -> Option<CatalogLock> {
+        let pending = self.take();
+        if self.exec.get() { pending } else { None }
+    }
+
+    /// Settling finished and the switch has asked the event loop to end.
+    pub fn restarting(&self) -> bool {
+        self.exec.get()
     }
 }
 
@@ -156,6 +224,7 @@ pub fn install(
     library: &Rc<RefCell<crate::LibraryController>>,
 ) -> Switching {
     let pending = Rc::new(RefCell::new(None));
+    let exec = Rc::new(std::cell::Cell::new(false));
     let timer = Rc::new(slint::Timer::default());
     let recent_timer = slint::Timer::default();
     let weak = app.as_weak();
@@ -191,6 +260,7 @@ pub fn install(
         ("catalog.recent", "Open Recent Catalog", false),
     ] {
         let (weak, pending, current) = (app.as_weak(), Rc::clone(&pending), current.clone());
+        let exec = Rc::clone(&exec);
         let (library, timer) = (Rc::clone(library), Rc::clone(&timer));
         let enabled = app.as_weak();
         editor.commands.register(
@@ -218,7 +288,7 @@ pub fn install(
                     return Ok(());
                 }
                 let path = params.text("path").map(PathBuf::from);
-                let pending = Rc::clone(&pending);
+                let (pending, exec) = (Rc::clone(&pending), Rc::clone(&exec));
                 let current = current.clone();
                 let (library, timer) = (Rc::clone(&library), Rc::clone(&timer));
                 crate::library::picker::run(
@@ -265,9 +335,12 @@ pub fn install(
                                     if let Some(timer) = ticking.upgrade() {
                                         timer.stop();
                                     }
+                                    // Only this exit restarts; any other quit just quits.
+                                    exec.set(true);
                                     if !crate::test_support::enabled()
                                         && let Err(error) = slint::quit_event_loop()
                                     {
+                                        exec.set(false);
                                         eprintln!("catalog switch: {error}");
                                     }
                                 }
@@ -390,6 +463,7 @@ pub fn install(
     );
     Switching {
         pending,
+        exec,
         _timer: timer,
         _recent_timer: recent_timer,
     }

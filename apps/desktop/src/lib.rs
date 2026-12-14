@@ -331,16 +331,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let catalog_lock = catalogs::prepare(&catalog_path, !catalog_path.exists())?;
     let catalog_path = catalog_lock.path.clone();
-    let use_default_cache = options.catalog_path.is_none()
-        && default_catalog
-            .as_ref()
-            .and_then(|path| path.canonicalize().ok())
-            .as_ref()
-            == Some(&catalog_path);
+    // A restart always passes --catalog, so match the default by path:
+    // switching back to it keeps its platform cache folder.
+    let use_default_cache = catalogs::is_default(&catalog_path, default_catalog.as_deref());
     let start = match options.raw_path {
         Some(path) if path.is_dir() => Start::Folder(path),
         Some(path) => Start::Photo(path),
-        None => Start::Resume(if use_default_cache {
+        None => Start::Resume(if use_default_cache && options.catalog_path.is_none() {
             launch::default_raw_path(launch::running_from_app_bundle())
         } else {
             None
@@ -570,7 +567,7 @@ fn run_window(
     if let Some(error) = editor.fatal_error.borrow_mut().take() {
         return Err(error.into());
     }
-    Ok(installed.catalogs.take())
+    Ok(installed.catalogs.exec_target())
 }
 
 /// With the control channel open, `PHOTO_WORKFLOW_TRASH_DIR` makes Move

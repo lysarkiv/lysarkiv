@@ -40,6 +40,39 @@ fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
 }
 
 #[test]
+fn a_failed_new_catalog_removes_only_the_file_it_created() {
+    let dir = Workspace::new("failed-new");
+    let path = dir.0.join("Trip.sqlite3");
+    // Another instance holds this name's lock, so New fails after creating it.
+    let sidecar = fs::File::create(dir.0.join("Trip.sqlite3.lock")).unwrap();
+    sidecar.try_lock().unwrap();
+    assert!(prepare(&path, true).err().unwrap().contains("already open"));
+    assert!(!path.exists(), "no empty file is left behind");
+    drop(sidecar);
+    drop(prepare(&path, true).expect("a retry can create it"));
+    // A failed Open never removes an existing file.
+    let held = CatalogLock::acquire(&path).unwrap();
+    assert!(prepare(&path, false).is_err());
+    assert!(path.exists());
+    drop(held);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_default_catalog_is_recognised_under_any_path() {
+    let dir = Workspace::new("default");
+    let default = dir.0.join("catalog.sqlite3");
+    let other = dir.0.join("Trip.sqlite3");
+    fs::write(&default, b"").unwrap();
+    fs::write(&other, b"").unwrap();
+    let alias = dir.0.join("alias");
+    std::os::unix::fs::symlink(&dir.0, &alias).unwrap();
+    assert!(is_default(&alias.join("catalog.sqlite3"), Some(&default)));
+    assert!(!is_default(&other, Some(&default)));
+    assert!(!is_default(&default, None));
+}
+
+#[test]
 fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
     let dir = Workspace::new("preferences");
     let prefs_path = dir.0.join("preferences");

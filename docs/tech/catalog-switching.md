@@ -12,7 +12,9 @@ stalled read workers behind and closes a process-wide write gate. Reusing
 either in a new Editor would risk crossing catalog boundaries. Exec keeps
 the PID and control directory, but replaces every old worker and global.
 Session/layout/cache/LUT paths follow the selected catalog; presets and
-preferences stay app-wide.
+preferences stay app-wide. The default catalog is recognised by canonical
+path, so a restart onto it (always with `--catalog`) keeps the platform
+cache folder.
 
 Before quitting, the destination is exclusively locked, checked read-only
 for PWL tables and supported component versions, then opened by the normal
@@ -21,6 +23,10 @@ truncation, even if a save panel offers to replace an existing file.
 The UI cancels photo imports through `stop_import`, waits for them to
 settle, and drains Move to Trash through its catalog commit before exiting
 the event loop. Indexing and rendering then use the normal quit grace.
+Only that settled exit execs: if the user quits while a switch waits, the
+destination lock is dropped and the app quits normally. A New that fails
+after creating its file removes that file (checked by device/inode), so a
+retry is not refused as "existing".
 
 The OS advisory lock is on a canonical-path `.lock` sidecar, never a PID
 claim. Its descriptor is normally close-on-exec. Only the destination

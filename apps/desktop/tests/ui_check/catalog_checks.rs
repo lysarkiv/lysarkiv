@@ -69,7 +69,20 @@ fn switch_item(name: &str, command: &str, panel: bool) {
         catalogs::prepare(&target, false).is_err(),
         "destination is locked before quitting"
     );
-    drop(installed.catalogs.take().unwrap());
+    // The settle timer, with nothing in flight, asks for the restart.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !installed.catalogs.restarting() {
+        assert!(std::time::Instant::now() < deadline, "the switch settles");
+        ui.wait(40);
+        ui.render();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let lock = installed
+        .catalogs
+        .exec_target()
+        .expect("a settled switch restarts");
+    assert_eq!(lock.path, target);
+    drop(lock);
     drop(catalogs::prepare(&target, false).unwrap());
     installed.shutdown();
     library.borrow_mut().shutdown();
@@ -220,6 +233,19 @@ fn catalog_switch_waits_for_move_to_trash_and_its_catalog_commit() {
         .execute("catalog.new", &json!({"path": dir.join("Next.sqlite3")}))
         .unwrap();
     assert!(library.borrow().trash_busy());
+    for _ in 0..5 {
+        ui.wait(40);
+        ui.render();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !installed.catalogs.restarting(),
+        "a switch waits for Move to Trash"
+    );
+    // Cmd-Q or closing the window now ends the event loop without the switch:
+    // the app quits normally and releases the new catalog instead of restarting.
+    assert!(installed.catalogs.exec_target().is_none());
+    drop(catalogs::prepare(&dir.join("Next.sqlite3"), false).unwrap());
     assert!(!library.borrow_mut().settle_for_catalog_switch().unwrap());
     assert!(shoot.join("photo.pef").exists());
     let (release, wake) = &*gate;
