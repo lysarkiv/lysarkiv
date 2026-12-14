@@ -27,7 +27,11 @@ use crate::keywords::{
     StoredKeyword, clean_synonyms, decode_synonyms, encode_synonyms, insert_pairs, nfc,
     stored_keyword, write_keyword_row,
 };
-use crate::{CatalogError, KeywordId, KeywordsOrigin, PhotoId, checked_keyword_name, unix_time_ms};
+use crate::lightroom::CopyChanges;
+use crate::versions::current_version;
+use crate::{
+    CatalogError, KeywordId, KeywordsOrigin, PhotoId, VersionId, checked_keyword_name, unix_time_ms,
+};
 
 /// Lightroom's export flags of a keyword.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -140,7 +144,7 @@ struct LinkChange {
 }
 
 /// Everything one import or backfill did to keywords and collections.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TreeChange {
     created_keywords: Vec<StoredKeyword>,
     /// Reused keywords whose synonyms or flags changed.
@@ -152,7 +156,8 @@ pub struct TreeChange {
     pairs_added: Vec<(PhotoId, i64)>,
     pairs_removed: Vec<(PhotoId, i64)>,
     origins: Vec<(PhotoId, KeywordsOrigin, KeywordsOrigin)>,
-    memberships_added: Vec<(i64, PhotoId, i64)>,
+    memberships_added: Vec<(i64, PhotoId, VersionId, i64)>,
+    pub(crate) copies: CopyChanges,
     links: Vec<LinkChange>,
     counts: TreeCounts,
 }
@@ -176,6 +181,7 @@ impl TreeChange {
             && self.pairs_removed.is_empty()
             && self.origins.is_empty()
             && self.memberships_added.is_empty()
+            && self.copies.is_empty()
             && self.links.is_empty()
     }
 
@@ -215,8 +221,9 @@ impl TreeChange {
         photos.extend(
             self.memberships_added
                 .iter()
-                .map(|(_, photo, _)| photo.clone()),
+                .map(|(_, photo, _, _)| photo.clone()),
         );
+        photos.extend(self.copies.photos().cloned());
         photos.sort();
         photos.dedup();
         photos
@@ -651,21 +658,71 @@ pub(crate) fn add_memberships(
     placed: &PlacedTree,
     change: &mut TreeChange,
 ) -> Result<(), CatalogError> {
+    let version = current_version(connection, photo)?;
+    insert_memberships(
+        connection,
+        photo,
+        &version,
+        collections,
+        placed,
+        change,
+        true,
+    )
+}
+
+pub(crate) fn add_version_memberships(
+    connection: &Connection,
+    photo: &PhotoId,
+    version: &VersionId,
+    collections: &[usize],
+    placed: &PlacedTree,
+    change: &mut TreeChange,
+) -> Result<(), CatalogError> {
+    insert_memberships(
+        connection,
+        photo,
+        version,
+        collections,
+        placed,
+        change,
+        false,
+    )
+}
+
+fn insert_memberships(
+    connection: &Connection,
+    photo: &PhotoId,
+    version: &VersionId,
+    collections: &[usize],
+    placed: &PlacedTree,
+    change: &mut TreeChange,
+    dedup_by_photo: bool,
+) -> Result<(), CatalogError> {
     let now = unix_time_ms();
     let mut insert = connection.prepare_cached(
         "INSERT OR IGNORE INTO collection_photos (collection_id, version_id, added_unix_ms)
-         SELECT c.id, p.current_version, ?3 FROM collections c JOIN photos p ON p.id = ?2
+         SELECT c.id, ?2, ?3 FROM collections c
          WHERE c.id = ?1 AND c.kind IN ('collection', 'quick')
-           AND NOT EXISTS (SELECT 1 FROM collection_photos m JOIN versions v ON v.id = m.version_id
-                           WHERE m.collection_id = c.id AND v.photo_id = p.id)",
+           AND (NOT ?4 OR NOT EXISTS (
+               SELECT 1 FROM collection_photos m JOIN versions v ON v.id = m.version_id
+               WHERE m.collection_id = c.id AND v.photo_id = ?5))",
     )?;
     for index in collections {
         let id = *placed
             .collections
             .get(*index)
             .ok_or(CatalogError::InvalidValue("collection"))?;
-        if insert.execute(params![id, photo.as_str(), now])? > 0 {
-            change.memberships_added.push((id, photo.clone(), now));
+        if insert.execute(params![
+            id,
+            version.as_str(),
+            now,
+            dedup_by_photo,
+            photo.as_str()
+        ])? > 0
+        {
+            change
+                .memberships_added
+                .push((id, photo.clone(), version.clone(), now));
             change.counts.memberships_added += 1;
         }
     }
@@ -772,11 +829,10 @@ pub(crate) fn undo_tree(
 ) -> Result<TreeUndone, CatalogError> {
     {
         let mut delete = connection.prepare_cached(
-            "DELETE FROM collection_photos WHERE collection_id = ?1
-                 AND version_id IN (SELECT id FROM versions WHERE photo_id = ?2)",
+            "DELETE FROM collection_photos WHERE collection_id = ?1 AND version_id = ?2",
         )?;
-        for (collection, photo, _) in &change.memberships_added {
-            delete.execute(params![collection, photo.as_str()])?;
+        for (collection, _, version, _) in &change.memberships_added {
+            delete.execute(params![collection, version.as_str()])?;
         }
         let mut delete = connection
             .prepare_cached("DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2")?;
@@ -926,14 +982,11 @@ pub(crate) fn redo_tree(connection: &Connection, change: &TreeChange) -> Result<
     {
         let mut insert = connection.prepare_cached(
             "INSERT OR IGNORE INTO collection_photos (collection_id, version_id, added_unix_ms)
-             SELECT ?1, p.current_version, ?3 FROM photos p
-             WHERE p.id = ?2 AND EXISTS (SELECT 1 FROM collections WHERE id = ?1)
-                 AND NOT EXISTS (SELECT 1 FROM collection_photos m
-                                 JOIN versions v ON v.id = m.version_id
-                                 WHERE m.collection_id = ?1 AND v.photo_id = ?2)",
+             SELECT ?1, ?2, ?3 FROM versions v
+             WHERE v.id = ?2 AND EXISTS (SELECT 1 FROM collections WHERE id = ?1)",
         )?;
-        for (collection, photo, added) in &change.memberships_added {
-            insert.execute(params![collection, photo.as_str(), added])?;
+        for (collection, _, version, added) in &change.memberships_added {
+            insert.execute(params![collection, version.as_str(), added])?;
         }
     }
     {

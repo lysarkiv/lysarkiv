@@ -30,6 +30,7 @@ their menus and keys, as JSON.
   - <a name="info-overlay"></a>[Info overlay](guide/info-panel.md#info-overlay)
   - <a name="editing-metadata"></a>[Editing metadata](guide/info-panel.md#editing-metadata)
 - <a name="importing-a-lightroom-catalog"></a>[Importing a Lightroom catalog](guide/lightroom.md#importing-a-lightroom-catalog)
+  - [Lightroom virtual copies](guide/lightroom.md#lightroom-virtual-copies)
   - <a name="keywords-and-collections-from-lightroom"></a>[Keywords and collections from Lightroom](guide/keywords-and-collections-from-lightroom.md#keywords-and-collections-from-lightroom)
   - <a name="develop-settings-from-lightroom"></a>[Develop settings from Lightroom](guide/develop-settings-from-lightroom.md#develop-settings-from-lightroom)
   - <a name="roots-and-offline-photos"></a>[Roots and offline photos](guide/roots-and-offline-photos.md#roots-and-offline-photos)

@@ -161,7 +161,7 @@ registry! {
         metadata_fresh: ("metadata fresh", Library, ["metadata-fresh"]);
         grid_return: ("grid return", Library, ["grid-return"]);
         survey_return: ("survey return", Library, ["survey-return"]);
-        lightroom: ("lightroom", Library, []);
+        lightroom: ("lightroom", Library, ["lightroom"]);
         culling: ("", Culling, ["panels"]);
         filter: ("filter", Culling, []);
         collections: ("collections", Culling, []);

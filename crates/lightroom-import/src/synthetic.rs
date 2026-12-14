@@ -159,7 +159,7 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
              (3, '00000000-0000-4000-8000-000000000003', 'Client A', NULL, NULL, 0.0, 5.0, 32),
              (4, '00000000-0000-4000-8000-000000000004', '', NULL, NULL, 0.0, 4.0, 33),
              (5, '00000000-0000-4000-8000-000000000005', '', NULL, NULL, 0.0, 1.0, 34),
-             (6, '00000000-0000-4000-8000-000000000006', 'Purple', 'Copy 1', 1, 0.0, NULL, 30),
+             (6, '00000000-0000-4000-8000-000000000006', 'Purple', 'Copy 1', 1, 0.0, 4.0, 30),
              (7, '00000000-0000-4000-8000-000000000007', 'Blue', NULL, NULL, 1.0, 2.0, 35);
          INSERT INTO AgLibraryKeyword (id_local, id_global, lc_name, name, parent) VALUES
              (40, 'K40', NULL, NULL, NULL), (41, 'K41', 'places', 'Places', 40),
@@ -170,7 +170,7 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
          UPDATE AgLibraryKeyword SET includeOnExport = 0 WHERE id_local = 44;
          INSERT INTO AgLibraryKeywordSynonym (keyword, lc_name, name) VALUES (43, 'københavn', 'København');
          INSERT INTO AgLibraryKeywordImage (image, tag) VALUES
-             (1, 43), (1, 44), (2, 44), (6, 44), (5, 47), (4, 48);
+             (1, 43), (1, 44), (2, 44), (6, 44), (6, 48), (5, 47), (4, 48);
          INSERT INTO AgLibraryCollection (id_local, creationId, name, parent, systemOnly) VALUES
              (50, 'com.adobe.ag.library.group', 'Trips', NULL, 0.0),
              (51, 'com.adobe.ag.library.collection', 'Copenhagen', 50, 0.0),

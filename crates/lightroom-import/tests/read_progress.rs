@@ -19,7 +19,7 @@ fn read_progress_is_ordered_and_counted() {
     let plan = Plan::new_observed(catalog, &library, &observer).unwrap();
     let scan = plan.scan_develop_observed(&observer).unwrap();
     observer.finish();
-    assert_eq!(scan.images.len(), 3);
+    assert_eq!(scan.images.len(), 4);
     assert_eq!(plan.report(Policy::default(), false).new_photos, 3);
     assert_eq!(original, std::fs::read(&fixture.catalog).unwrap());
     let reports = reports.borrow();

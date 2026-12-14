@@ -400,9 +400,9 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     wait(&mut ui);
     assert!(!state.get_busy());
     assert_eq!(state.get_problem(), "");
-    assert_eq!(value("With settings"), "2");
+    assert_eq!(value("With settings"), "3");
     assert_eq!(value("Edited here"), "1");
-    assert_eq!(value("Will import"), "1");
+    assert_eq!(value("Will import"), "2");
     assert_eq!(value("At defaults"), "1", "forest");
     assert!(develop("Edits replaced").is_none());
     let (kinds, detail) = develop("Not carried").expect("not carried");
@@ -478,12 +478,12 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     // Overwrite: harbour's edit would go, and the note says so.
     run("lightroom.develop", json!({"policy": "overwrite"})).expect("policy");
     assert_eq!(state.get_develop_policy(), 1);
-    assert_eq!(value("Will import"), "2");
+    assert_eq!(value("Will import"), "3");
     assert_eq!(value("Edits replaced"), "1");
     assert!(develop("Edited here").is_none());
     assert_eq!(
         develop("Carried").expect("carried").1,
-        "1 crop, 1 mask on 1 photo, 2 spots on 1 photo"
+        "2 crops, 1 mask on 1 photo, 2 spots on 1 photo"
     );
     assert!(state.get_develop_warning());
     assert_eq!(
@@ -525,7 +525,10 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     run("lightroom.import", Value::Null).expect("import");
     wait(&mut ui);
     let status = app.global::<LibraryState>().get_status_label().to_string();
-    assert!(status.contains("develop settings for 2 photos"), "{status}");
+    assert!(
+        status.contains("develop settings for 3 versions"),
+        "{status}"
+    );
     assert!(library.borrow().lightroom_delta_e_progress().is_some());
     let carried = adjustments(&harbour);
     assert!(!carried.geometry.is_default(), "the crop");
@@ -616,7 +619,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     assert!(!state.get_import_develop(), "off again for each catalog");
     run("lightroom.develop", json!({"import": true})).expect("develop");
     wait(&mut ui);
-    assert_eq!(value("Edited here"), "2");
+    assert_eq!(value("Edited here"), "3");
     assert_eq!(value("Will import"), "0");
     run("lightroom.cancel", Value::Null).expect("close");
 
@@ -931,6 +934,13 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
     assert_eq!(count("Found on disk"), "3");
     assert_eq!(count("Missing"), "2");
     assert_eq!(count("Virtual copies"), "1");
+    let details: Vec<_> = state.get_copy_details().iter().collect();
+    let [copy] = details.as_slice() else {
+        panic!("{details:?}")
+    };
+    assert!(copy.contains("harbour.raf - Copy 1"));
+    assert!(copy.contains("Rating: 4★; master: 3★"));
+    assert!(copy.contains("Mouritz/Hørslev"));
     assert_eq!(count("Other formats"), "1");
     // Lightroom has a preview of harbour and beach, not of forest.
     assert_eq!(count("Lightroom previews"), "2");

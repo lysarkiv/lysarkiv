@@ -129,11 +129,13 @@ fn import_creates_links_and_undoes_in_one_step() {
             path: known.clone(),
             image: image(10, &known),
             collections: Vec::new(),
+            copies: Vec::new(),
         },
         LightroomPhoto {
             path: fresh.clone(),
             image: image(11, &fresh),
             collections: Vec::new(),
+            copies: Vec::new(),
         },
     ];
     let mut seen = Vec::new();
@@ -264,6 +266,7 @@ fn reimport_replaces_the_link_and_unchanged_photos_are_not_rewritten() {
         path: path.clone(),
         image: image(1, &path),
         collections: Vec::new(),
+        copies: Vec::new(),
     }];
     let first = library
         .import_lightroom(
@@ -291,6 +294,7 @@ fn reimport_replaces_the_link_and_unchanged_photos_are_not_rewritten() {
                 path: path.clone(),
                 image: moved.clone(),
                 collections: Vec::new(),
+                copies: Vec::new(),
             }],
             |_, current| {
                 decision(ImportState {
@@ -320,6 +324,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
         path: path.clone(),
         image: image(1, &path),
         collections: Vec::new(),
+        copies: Vec::new(),
     }];
     let error = library.import_lightroom(
         &import(&workspace),
@@ -406,6 +411,7 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
                 path: path.clone(),
                 image: image(1, &path),
                 collections: Vec::new(),
+                copies: Vec::new(),
             }],
             |_, current| {
                 decision(ImportState {
@@ -642,6 +648,7 @@ fn the_tree_is_placed_merged_by_path_and_undone_unless_used_since() {
         path: workspace.0.join("photos/a.raf"),
         image: image(1, &workspace.0.join("photos/a.raf")),
         collections: vec![1],
+        copies: Vec::new(),
     }];
     let outcome = library
         .import_lightroom(&import(&workspace), &tree, &photos, |_, current| {
@@ -754,6 +761,7 @@ fn links_in_the_first_form_are_read_and_rewritten_by_the_backfill() {
                 path: path.clone(),
                 image: image(1, &path),
                 collections: Vec::new(),
+                copies: Vec::new(),
             }],
             |_, current| {
                 decision(ImportState {
@@ -857,6 +865,7 @@ fn develop_settings_import_as_one_step_with_their_report() {
             path: (*path).clone(),
             image: image(20 + index as i64, path),
             collections: Vec::new(),
+            copies: Vec::new(),
         })
         .collect();
     let mut theirs = develop_settings::Adjustments::default();

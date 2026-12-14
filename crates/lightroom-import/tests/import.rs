@@ -230,6 +230,14 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
     let report = plan.report(Policy::FillEmpty, false);
     assert_eq!(report.lightroom_images, 7);
     assert_eq!(report.virtual_copies, 1);
+    let [copy] = report.copies.as_slice() else {
+        panic!("{:?}", report.copies)
+    };
+    assert_eq!(copy.name, "Copy 1");
+    let details = copy.detail();
+    assert!(details.contains("Rating: 4★; master: 3★"), "{details}");
+    assert!(details.contains("Purple; master: Red"), "{details}");
+    assert!(details.contains("Mouritz/Hørslev"), "{details}");
     assert_eq!(report.unsupported, vec![("jpg".to_owned(), 1)]);
     assert_eq!(report.importable, 5);
     assert_eq!(report.matched_on_disk, 3);
@@ -258,10 +266,7 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
         (2, 4, 1)
     );
     assert_eq!(tree.quick_photos, 1);
-    assert_eq!(
-        tree.memberships_not_imported, 2,
-        "the virtual copy and gone.raf"
-    );
+    assert_eq!(tree.memberships_not_imported, 1, "gone.raf");
     assert_eq!(tree.smart_imported, vec!["Five Stars".to_owned()]);
     assert_eq!(tree.smart_skipped.len(), 1);
     assert_eq!(tree.smart_skipped[0].0, "Trips \u{203a} Located");
@@ -273,7 +278,7 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
     assert_eq!(tree.placement.keywords_created, 6);
     assert_eq!(tree.placement.sets_created, 2);
     assert_eq!(tree.placement.collections_created, 4);
-    assert_eq!(tree.placement.memberships_added, 3);
+    assert_eq!(tree.placement.memberships_added, 4);
     let with_unused = plan.report(Policy::FillEmpty, true).tree;
     assert!(with_unused.unused_included);
     assert_eq!(with_unused.placement.keywords_created, 8);
@@ -308,6 +313,66 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
     assert_eq!(old.path, fixture.moved.join("2023/old.raf"));
     plan.remap(moved, None, &library).expect("reset");
     assert_eq!(plan.report(Policy::FillEmpty, false).missing, 2);
+}
+
+#[test]
+fn a_copy_follows_its_master_not_its_own_path() {
+    let workspace = Workspace::new("copy remap");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = workspace.library();
+    rusqlite::Connection::open(&fixture.catalog)
+        .expect("source")
+        .execute(
+            "UPDATE Adobe_images SET rootFile = 0 WHERE id_local = 6",
+            [],
+        )
+        .expect("copy without a separate file");
+    let mut catalog = Catalog::read(&fixture.catalog).expect("read");
+    let copy = catalog
+        .images
+        .iter_mut()
+        .find(|image| image.id == 6)
+        .expect("copy");
+    // Its recorded file is still harbour.raf, which is on disk; the master
+    // id instead points to the photo under the moved root.
+    copy.master = Some(7);
+    copy.copy_name = None;
+    let mut plan = Plan::new(catalog, &library).expect("plan");
+    assert!(plan.report(Policy::FillEmpty, false).copies.is_empty());
+    let moved = plan
+        .reported_roots()
+        .into_iter()
+        .find(|&root| !plan.roots[root].folder_found)
+        .expect("moved root");
+    plan.remap(moved, Some(fixture.moved.clone()), &library)
+        .expect("remap master");
+    let applied = plan
+        .apply(Policy::FillEmpty, false, &mut library)
+        .expect("import");
+    assert_eq!(applied.report.copies.len(), 1);
+    assert_eq!(applied.outcome.created.len(), 4, "only the originals");
+    let harbour = harbour(&library, &fixture);
+    assert_eq!(
+        library
+            .versions(&harbour.id)
+            .expect("harbour versions")
+            .len(),
+        1
+    );
+    let (master, _) = library
+        .photo_states(&[fixture.moved.join("2023/old.raf")])
+        .expect("state")
+        .pop()
+        .flatten()
+        .expect("master");
+    let versions = library.versions(&master).expect("master versions");
+    assert_eq!(
+        versions
+            .iter()
+            .map(|version| version.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Original", "Copy 1"]
+    );
 }
 
 /// Registers `harbour.raf` and `beach.raf` with values of our own.
@@ -389,7 +454,11 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     assert_eq!(descriptive.title.as_deref(), Some("Harbour lights"));
     assert_eq!(
         keyword_paths(&library, &fixture, "2024/harbour.raf"),
-        vec!["Holiday", "Places › Denmark › Copenhagen"]
+        vec![
+            "Holiday",
+            "Places › Denmark › Copenhagen",
+            "Places › Mouritz/Hørslev"
+        ]
     );
     assert_eq!(descriptive.creators, vec!["Synthetic Photographer"]);
 
@@ -440,12 +509,39 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
             .iter()
             .any(|collection| collection.name == "Located")
     );
+    let versions = library.versions(&photo.id).expect("versions");
+    let [original, copy] = versions.as_slice() else {
+        panic!("{versions:?}")
+    };
+    assert!(original.current && !copy.current);
+    assert_eq!(copy.name, "Copy 1");
+    let connection = rusqlite::Connection::open(workspace.0.join("pwl.sqlite3")).expect("catalog");
+    let members = |name| {
+        let mut query = connection.prepare(
+            "SELECT version_id FROM collection_photos WHERE collection_id = ?1 ORDER BY version_id",
+        ).expect("members");
+        query
+            .query_map([named(name).id.value()], |row| row.get::<_, String>(0))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("ids")
+    };
+    assert_eq!(
+        members("Copenhagen"),
+        [original.id.as_str(), copy.id.as_str()]
+    );
+    assert_eq!(
+        members("Quick Collection (Lightroom)"),
+        [original.id.as_str()]
+    );
     let records = library.lightroom_imports().expect("imports");
     assert_eq!(records[0].import.policy, "fill-empty");
     let summary: serde_json::Value =
         serde_json::from_str(&records[0].import.summary_json).expect("summary");
-    assert_eq!(summary["schema"], 2);
-    assert_eq!(summary["virtual_copies_skipped"], 1);
+    assert_eq!(summary["schema"], 3);
+    assert_eq!(summary["virtual_copies_imported"], 1);
+    assert_eq!(summary["virtual_copies_skipped"], 0);
+    assert_eq!(summary["virtual_copy_details"][0]["name"], "Copy 1");
     assert_eq!(summary["keywords"]["created"], 6);
     assert_eq!(
         summary["collections"]["smart_skipped"][0]["first_rule"],
@@ -481,6 +577,7 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     assert_eq!(effective(&photo).title, None);
     assert_eq!(effective(&photo).caption.as_deref(), Some("Our caption"));
     assert!(keyword_paths(&library, &fixture, "2024/harbour.raf").is_empty());
+    assert!(library.version(&copy.id).expect("copy").is_none());
     assert!(library.keyword_tree().expect("tree").is_empty());
     let left: Vec<_> = library
         .collections()
@@ -640,7 +737,11 @@ fn flat_keywords_are_tidied_into_lightroom_paths_and_others_follow_the_policy() 
         .expect("apply");
     assert_eq!(
         keyword_paths(&library, &fixture, "2024/harbour.raf"),
-        vec!["Holiday", "Places › Denmark › Copenhagen"]
+        vec![
+            "Holiday",
+            "Places › Denmark › Copenhagen",
+            "Places › Mouritz/Hørslev"
+        ]
     );
     assert_eq!(
         keyword_paths(&library, &fixture, "2024/beach.raf"),

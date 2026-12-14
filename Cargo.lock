@@ -697,6 +697,7 @@ dependencies = [
  "photo-metadata",
  "rusqlite",
  "serde_json",
+ "sha2",
  "uuid",
 ]
 

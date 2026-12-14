@@ -16,6 +16,8 @@
 //! transaction, with the report of what was carried, and undone with the
 //! import.
 
+mod copies;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -23,20 +25,24 @@ use develop_settings::{Adjustments, DEFAULT_HISTORY_CAPACITY};
 use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+pub(crate) use copies::CopyChanges;
+pub use copies::LightroomCopy;
+use copies::{import_copies, master_version, redo_copies, undo_copies};
+
 use crate::edits::{GroupMember, load_document, member_document, save_document};
 use crate::library::{upsert_cache_entry, utf8};
 use crate::lightroom_roots::{ImportRoot, PlacedRoot, parent_of, pinned_location, place_roots};
 use crate::lightroom_tree::{
     AssignedKeyword, KeywordRef, LightroomTree, TreeChange, TreeCounts, TreeUndone,
-    add_memberships, assigned_keywords, delete_flat_copies, items_of, place_tree, redo_tree,
-    rewrite_link, set_photo_keywords, undo_tree,
+    add_memberships, add_version_memberships, assigned_keywords, delete_flat_copies, items_of,
+    place_tree, redo_tree, rewrite_link, set_photo_keywords, undo_tree,
 };
 use crate::schema::{file_name_text, format_of, parent_text};
 use crate::versions::{CURRENT, current_version};
 use crate::volumes::{Located, VolumeId, folder_row, locate_or_create, photo_at};
 use crate::{
     CacheEntry, CatalogError, ColorLabel, Culling, Flag, Library, PhotoId, PreviewKind,
-    PreviewOrigin, unix_time_ms,
+    PreviewOrigin, VersionId, unix_time_ms,
 };
 
 /// One recorded import.
@@ -121,7 +127,7 @@ pub struct LightroomLink {
 }
 
 /// One matched original to import into.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LightroomPhoto {
     /// The original on disk: absolute, canonical, UTF-8. A path the catalog
     /// does not know yet gets a new pending photo.
@@ -129,6 +135,8 @@ pub struct LightroomPhoto {
     pub image: LightroomImage,
     /// The collections of the import's [`LightroomTree`] it joins.
     pub collections: Vec<usize>,
+    /// Matched through this master, never through the copy's own path.
+    pub copies: Vec<LightroomCopy>,
 }
 
 /// The values an import may change: culling and the catalog's descriptive
@@ -352,18 +360,33 @@ impl Library {
             if let Some(keywords) = &decision.keywords {
                 set_photo_keywords(&transaction, &id, keywords, &placed, &mut outcome.tree)?;
             }
-            if let Some(develop) = decision.develop
-                && let Some(member) = import_develop(&transaction, &id, import_id, develop, now)?
-            {
-                outcome.develop.push(member);
+            if let Some(version) = master_version(&transaction, &id)? {
+                if let Some(develop) = &decision.develop
+                    && let Some(member) =
+                        import_develop(&transaction, &id, &version, import_id, develop, now)?
+                {
+                    outcome.develop.push(member);
+                }
+                add_version_memberships(
+                    &transaction,
+                    &id,
+                    &version,
+                    &photo.collections,
+                    &placed,
+                    &mut outcome.tree,
+                )?;
             }
-            add_memberships(
-                &transaction,
-                &id,
-                &photo.collections,
-                &placed,
-                &mut outcome.tree,
-            )?;
+            if !photo.copies.is_empty() {
+                import_copies(
+                    &transaction,
+                    import,
+                    &id,
+                    &photo.copies,
+                    &placed,
+                    &mut outcome,
+                    now,
+                )?;
+            }
             link(&transaction, &id, &catalog_path, import_id, &photo.image)?;
             outcome.linked.push(id);
         }
@@ -407,6 +430,9 @@ impl Library {
             }
             write_state(&transaction, id, state, now)?;
         }
+        if !undone {
+            redo_copies(&transaction, import, &tree.copies, now)?;
+        }
         for member in develop {
             let Some(mut document) =
                 member_document(&transaction, member, DEFAULT_HISTORY_CAPACITY)?
@@ -423,7 +449,9 @@ impl Library {
             }
         }
         let kept = if undone {
-            undo_tree(&transaction, tree)?
+            let kept = undo_tree(&transaction, tree)?;
+            undo_copies(&transaction, &tree.copies)?;
+            kept
         } else {
             redo_tree(&transaction, tree)?;
             TreeUndone::default()
@@ -531,6 +559,43 @@ impl Library {
             }
         }
         counts.memberships_added += change.counts().memberships_added;
+        Ok(counts)
+    }
+
+    /// Counts memberships by exact version, including copies not created yet.
+    pub fn preview_lightroom_versions(
+        &self,
+        catalog_path: &Path,
+        tree: &LightroomTree,
+        versions: &[(Option<VersionId>, Vec<usize>)],
+        mut check: impl FnMut() -> Result<(), CatalogError>,
+    ) -> Result<TreeCounts, CatalogError> {
+        check()?;
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut change = TreeChange::default();
+        let placed = place_tree(&transaction, utf8(catalog_path)?, tree, &mut change)?;
+        let mut counts = change.counts();
+        let mut exists = transaction.prepare_cached(
+            "SELECT 1 FROM collection_photos WHERE version_id = ?1 AND collection_id = ?2",
+        )?;
+        for (version, collections) in versions {
+            check()?;
+            let mut ids = std::collections::HashSet::new();
+            for index in collections {
+                let id = *placed
+                    .collections
+                    .get(*index)
+                    .ok_or(CatalogError::InvalidValue("collection"))?;
+                if ids.insert(id)
+                    && match version {
+                        Some(version) => !exists.exists(params![version.as_str(), id])?,
+                        None => true,
+                    }
+                {
+                    counts.memberships_added += 1;
+                }
+            }
+        }
         Ok(counts)
     }
 
@@ -745,6 +810,7 @@ impl Library {
              FROM lightroom_develop d JOIN lightroom_imports i ON i.id = d.import_id
              JOIN photos p ON p.current_version = d.version_id
              WHERE i.undone_unix_ms IS NULL AND d.delta_e IS NULL
+               AND d.version_id NOT GLOB 'lightroom-copy:*'
                AND d.import_id = (
                    SELECT MAX(l.import_id)
                    FROM lightroom_develop l JOIN lightroom_imports n ON n.id = l.import_id
@@ -789,7 +855,7 @@ impl Library {
         self.connection
             .prepare_cached(
                 "SELECT COUNT(*), COUNT(delta_e), AVG(delta_e)
-                 FROM lightroom_develop WHERE import_id = ?1",
+                 FROM lightroom_develop WHERE import_id = ?1 AND version_id NOT GLOB 'lightroom-copy:*'",
             )?
             .query_row([import.0], |row| {
                 Ok(DevelopDeltaE {
@@ -873,7 +939,10 @@ pub(crate) fn state_of(
         file,
         edits,
         keywords: assigned_keywords(connection, &photo.id)?,
-        developed: developed(connection, &photo.id)?,
+        developed: match master_version(connection, &photo.id)? {
+            Some(version) => developed(connection, &version)?,
+            None => false,
+        },
         orientation: photo
             .metadata
             .as_ref()
@@ -915,7 +984,7 @@ fn develop_is_current(
     let seq: Option<i64> = connection
         .prepare_cached(&format!(
             "SELECT history_seq FROM lightroom_develop
-             WHERE version_id = {CURRENT} AND import_id = ?2"
+             WHERE version_id = {CURRENT} AND import_id = ?2 AND version_id NOT GLOB 'lightroom-copy:*'"
         ))?
         .query_row(params![photo.as_str(), import.0], |row| row.get(0))
         .optional()?;
@@ -925,14 +994,11 @@ fn develop_is_current(
     }
 }
 
-/// Whether the committed develop settings of a photo's current version
-/// are not the neutral ones.
-fn developed(connection: &Connection, photo: &PhotoId) -> Result<bool, CatalogError> {
+/// Whether the committed develop settings are not the neutral ones.
+fn developed(connection: &Connection, version: &VersionId) -> Result<bool, CatalogError> {
     let json: Option<String> = connection
-        .prepare_cached(&format!(
-            "SELECT settings_json FROM develop_state WHERE version_id = {CURRENT}"
-        ))?
-        .query_row([photo.as_str()], |row| row.get(0))
+        .prepare_cached("SELECT settings_json FROM develop_state WHERE version_id = ?1")?
+        .query_row([version.as_str()], |row| row.get(0))
         .optional()?;
     let Some(json) = json else {
         return Ok(false);
@@ -946,18 +1012,18 @@ fn developed(connection: &Connection, photo: &PhotoId) -> Result<bool, CatalogEr
 fn import_develop(
     transaction: &Transaction<'_>,
     photo: &PhotoId,
+    version: &VersionId,
     import: ImportId,
-    develop: DevelopImport,
+    develop: &DevelopImport,
     now: i64,
 ) -> Result<Option<GroupMember>, CatalogError> {
-    let version = current_version(transaction, photo)?;
-    let mut document = load_document(transaction, &version, DEFAULT_HISTORY_CAPACITY)?;
-    let seq = if document.apply_adjustments(develop.adjustments, DEVELOP_IMPORT_LABEL) {
+    let mut document = load_document(transaction, version, DEFAULT_HISTORY_CAPACITY)?;
+    let seq = if document.apply_adjustments(develop.adjustments.clone(), DEVELOP_IMPORT_LABEL) {
         let seq = document
             .history()
             .undo_seq()
             .ok_or(CatalogError::Corrupt("an applied step has no history"))?;
-        save_document(transaction, &version, &document, now)?;
+        save_document(transaction, version, &document, now)?;
         Some(seq)
     } else {
         None
@@ -980,7 +1046,7 @@ fn import_develop(
     )?;
     Ok(seq.map(|seq| GroupMember {
         photo: photo.clone(),
-        version,
+        version: version.clone(),
         seq,
     }))
 }

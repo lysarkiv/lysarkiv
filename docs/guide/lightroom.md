@@ -16,8 +16,8 @@ is used when reading develop settings or older Lightroom links.
 
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
    **dry run**: how many photos Lightroom has, how many are RAW files
-   this app opens, how many are other formats or virtual
-   copies (both skipped), how many it found **on disk** by their full path,
+   this app opens, how many are other formats (skipped), how many virtual
+   copies will become versions, how many it found **on disk** by their full path,
    how many are **missing**, how many are new to this catalog and how many
    would change. **Lightroom previews** counts the matched photos
    Lightroom has a preview of (see *The Lightroom reference* below); a note
@@ -58,3 +58,20 @@ is used when reading develop settings or older Lightroom links.
    (or **Photo ▸ Undo Library Step**) takes the whole import back, like a
    culling change. Like culling undo, it lasts for the session; every
    import is also logged in the catalog with the dry run you confirmed.
+
+### Lightroom virtual copies
+
+Each virtual copy becomes a named version of its master photo, not
+another file. Copies whose master can't be matched are skipped. The
+import doesn't change the current version. The copy keeps its own collection
+places, and gets its own Lightroom adjustments when **Import develop
+settings** is on.
+
+The master's flag, stars and colour label are the only ones considered
+by **When a photo has values**. The master and copies share their
+combined Lightroom keywords, also subject to that policy. Choose
+**Show Copy Differences** in the dry run to see what differed.
+
+Importing the same catalog again updates the same versions by their
+Lightroom identity, even if a copy was renamed. Use **Also photos edited
+here** to replace develop settings that were already imported.

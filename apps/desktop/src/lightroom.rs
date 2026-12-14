@@ -225,6 +225,7 @@ impl LightroomController {
             state.set_develop_policy(0);
             state.set_develop_details_open(false);
             state.set_details_open(false);
+            state.set_copy_details_open(false);
             state.set_problem(SharedString::default());
         }
     }
@@ -761,11 +762,20 @@ impl LightroomController {
             ));
         }
         message.push_str(&tree_summary(&outcome.tree.counts()));
+        if !applied.report.copies.is_empty() {
+            message.push_str(&format!(
+                ", {} imported as versions",
+                counted(
+                    applied.report.copies.len() as u64,
+                    "virtual copy",
+                    "virtual copies"
+                )
+            ));
+        }
         if !outcome.develop.is_empty() {
             message.push_str(&format!(
-                ", develop settings for {}; measuring how close they come to Lightroom's \
-                 previews…",
-                photos(outcome.develop.len() as u64)
+                ", develop settings for {}",
+                counted(outcome.develop.len() as u64, "version", "versions")
             ));
         }
         message.push('.');
@@ -831,6 +841,14 @@ impl LightroomController {
             return;
         };
         state.set_counts(model(counts(report)));
+        state.set_copy_details(model(
+            report
+                .copies
+                .iter()
+                .filter(|copy| !copy.differences.is_empty())
+                .map(|copy| copy.detail().into())
+                .collect(),
+        ));
         let indices = self
             .plan
             .as_ref()
@@ -949,6 +967,8 @@ impl LightroomController {
             state.set_catalog_name(format!("{} Lightroom catalogs", report.sources.len()).into());
         }
         state.set_counts(model(backfill_counts(report)));
+        state.set_copy_details(ModelRc::default());
+        state.set_copy_details_open(false);
         state.set_roots(ModelRc::default());
         state.set_root_choices(ModelRc::default());
         state.set_fields(ModelRc::default());
@@ -978,6 +998,8 @@ fn clear(state: &LightroomState<'_>) {
     state.set_develop_note(SharedString::default());
     state.set_develop_warning(false);
     state.set_counts(ModelRc::default());
+    state.set_copy_details(ModelRc::default());
+    state.set_copy_details_open(false);
     state.set_roots(ModelRc::default());
     state.set_root_choices(ModelRc::default());
     state.set_fields(ModelRc::default());
@@ -1197,11 +1219,20 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
             format!("not imported: {}{more}", formats.join(", ")),
         ));
     }
-    if report.virtual_copies > 0 {
+    let imported_copies = report.copies.len() as u64;
+    if imported_copies > 0 {
         rows.push(count(
             "Virtual copies",
-            report.virtual_copies,
-            "skipped in this version",
+            imported_copies,
+            "will import as versions",
+        ));
+    }
+    let skipped_copies = report.virtual_copies.saturating_sub(imported_copies);
+    if skipped_copies > 0 {
+        rows.push(count(
+            "Skipped copies",
+            skipped_copies,
+            "master not matched",
         ));
     }
     rows.push(count(
@@ -1359,13 +1390,20 @@ fn notes(report: &Report) -> Vec<String> {
         if report.develop.is_some() {
             "Develop settings are a starting point made with this app's own tools, not a copy \
              of Lightroom's look: each photo keeps a report of what was carried and what was \
-             not (Info panel). Virtual copies are not imported in this version."
+             not (Info panel)."
         } else {
-            "Develop settings are imported only with Import develop settings below. Virtual \
-             copies are not imported in this version."
+            "Develop settings are imported only with Import develop settings below."
         }
         .to_owned(),
     );
+    if !report.copies.is_empty() {
+        notes.push(
+            "Virtual copies keep their own develop settings and collection places. \
+            The master's flag, stars and colour label follow the selected policy. \
+            Keywords from the master and copies are combined before applying that policy."
+                .to_owned(),
+        );
+    }
     notes.push(
         if report.develop.is_some() {
             "Lightroom's previews are not copied now. Each is read once into this app's cache, \
@@ -1719,7 +1757,7 @@ fn tree_details(tree: &TreeReport) -> Vec<String> {
     let mut details = Vec::new();
     if tree.memberships_not_imported > 0 {
         details.push(format!(
-            "{} of images not imported (other formats, virtual copies, missing photos) are \
+            "{} of images not imported (other formats or missing originals) are \
              left out; their collections are created all the same.",
             counted(tree.memberships_not_imported, "membership", "memberships")
         ));

@@ -63,10 +63,33 @@ Step 1 is the catalog only; the Library, Develop and export steps follow.
   carries the version's name. It prints nothing for "Original" (or when
   unknown), and a `-` written directly before the token goes too, so
   `{original}-{version}` gives `DSCF1234.jpg` and `DSCF1234-B&W.jpg`.
-  Other names are sanitised like every token. Export passes no version
-  yet; step 4 does.
+  Other names are sanitised like every token. The Develop/Export step
+  wires this into export.
 
 Left for the next steps: per-version rendering (two versions with
 different settings already get different developed keys; embedded
 thumbnails stay shared), and collection calls for one exact version
 come with the Library step.
+
+### Lightroom copies (step 4)
+
+The dry run groups Lightroom's `masterImage` references before matching
+files. Only the master is matched, so root remaps and offline imports
+apply to all its copies. The master supplies culling and descriptive
+fields; the union of its keywords and the copies' is passed to the usual
+metadata conflict policy. The report lists each copy's differing culling
+and keywords. The master's develop settings target the Original
+version where it still exists, never an imported copy. The master link
+and reference preview still describe the master; ΔE is measured only
+against master previews.
+
+Each matched copy gets a version at the end of the stack without
+changing the current version. Its version id is derived from the local
+photo id, the Lightroom catalog's identity (canonical path if absent)
+and the copy's global image id (local image id if absent). This makes
+re-import independent of the copy name, with no new schema. The name
+defaults to "Copy 1" and gains a suffix if already taken. Develop
+settings and reports go to that exact version, and collection memberships
+use its version id even when the master belongs to the same collection.
+Undo and redo use those ids too, including when a different version has
+since become current. No settings schema or process version changes.

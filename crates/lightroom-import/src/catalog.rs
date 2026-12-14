@@ -498,22 +498,24 @@ fn read_tables(
         }
     }
 
+    // Copies can inherit a file from their master rather than name it.
+    const IMAGE_FILES: &str = "FROM Adobe_images i
+         LEFT JOIN Adobe_images master ON master.id_local = i.masterImage
+         JOIN AgLibraryFile f ON f.id_local = COALESCE(master.rootFile, i.rootFile)
+         JOIN AgLibraryFolder fo ON fo.id_local = f.folder";
     // Count the same join, including rows whose root is no longer recorded.
-    let total = connection.query_row(
-        "SELECT COUNT(*) FROM Adobe_images i JOIN AgLibraryFile f ON f.id_local = i.rootFile JOIN AgLibraryFolder fo ON fo.id_local = f.folder",
-        [], |row| row.get::<_, i64>(0),
-    )?;
+    let total = connection.query_row(&format!("SELECT COUNT(*) {IMAGE_FILES}"), [], |row| {
+        row.get::<_, i64>(0)
+    })?;
     progress.start("Reading photos and virtual copies", Some(total as u64))?;
     let mut image_index = HashMap::new();
     {
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT i.id_local, i.id_global, i.masterImage, i.copyName, i.pick, i.rating,
                     i.colorLabels, f.baseName, f.extension, fo.pathFromRoot, fo.rootFolder
-             FROM Adobe_images i
-             JOIN AgLibraryFile f ON f.id_local = i.rootFile
-             JOIN AgLibraryFolder fo ON fo.id_local = f.folder
+             {IMAGE_FILES}
              ORDER BY i.id_local",
-        )?;
+        ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             progress.advance(None)?;

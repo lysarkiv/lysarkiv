@@ -13,8 +13,8 @@
 //! [`Plan::apply`] then writes flags, ratings, colour labels, title,
 //! caption, creator and copyright in one catalog transaction, and links
 //! each photo to its Lightroom image (id and UUID, keyword and collection
-//! paths with Lightroom's item ids). Virtual copies and unsupported formats
-//! are reported and skipped.
+//! paths with Lightroom's item ids). Virtual copies of matched masters
+//! become versions (#320). Files in unsupported formats are skipped.
 //!
 //! Since #319 the import can also bring each photo's develop settings as a
 //! starting point ([`develop`]): [`Plan::scan_develop`] converts every
@@ -72,9 +72,9 @@ pub use develop::{
 };
 pub use labels::{LABEL_NAMES, color_label, color_name};
 pub use plan::{
-    Applied, Field, FieldReport, Found, LabelReport, Match, Plan, Policy, PreviewReport,
-    QUICK_COLLECTION, Report, RootPlan, RootReport, TreeReport, Values, decide, keyword_name,
-    same_keywords,
+    Applied, CopyReport, Field, FieldReport, Found, LabelReport, Match, Plan, Policy,
+    PreviewReport, QUICK_COLLECTION, Report, RootPlan, RootReport, TreeReport, Values, decide,
+    keyword_name, same_keywords,
 };
 pub use previews::{
     PreviewEntry, PreviewIndex, PreviewSource, PreviewState, Previews, PreviewsError,
