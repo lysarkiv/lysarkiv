@@ -151,6 +151,15 @@ impl LibraryController {
                 known.insert(version.id.clone(), version);
             }
         }
+        // A stack left with one version is closed, so a new version does
+        // not open it again by surprise.
+        let open_photos: HashSet<PhotoId> = open_positions
+            .values()
+            .map(|&at: &usize| self.rows[grid[at]].id.clone())
+            .collect();
+        self.stacks
+            .open
+            .retain(|id| open_photos.contains(id) || !positions.contains_key(id));
         self.stacks.photos = positions.len();
         self.stacks.any = !open_positions.is_empty()
             || positions
