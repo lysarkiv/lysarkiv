@@ -46,8 +46,9 @@ catalog**). The original is never written.
   a new stamp and reaches both photos.
 - v18 also keeps `photo_sidecar_pending`: each photo whose save was
   queued, with a generation that goes up on every new request. With
-  automatic saving on, a metadata or keyword edit marks its photos in the
-  same transaction that stores the edit, so a crash before the save is
+  automatic saving on, a metadata or keyword edit, a Lightroom import or
+  backfill, and their undo and redo mark their photos in the same
+  transaction that stores the change, so a crash before the save is
   queued cannot lose it. A save
   clears it only if the generation is still the one it read before
   reading the photo, so a newer edit is not lost. Conflicts and failures
@@ -155,6 +156,8 @@ else another app put in the sidecar are kept as they are.
 - `catalog-sqlite` `tests/keywords.rs` checks that edits mark their
   sidecars waiting only when automatic saving is on, and that the marks
   survive closing the catalog before any save is queued.
+  `tests/lightroom_sidecars.rs` does the same for a Lightroom import, a
+  backfill and their undo and redo; a backfill's dry run marks nothing.
 - `library-index` `tests/paired_sidecar.rs` runs a real RAF+DNG pair through
   the catalog: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
   its title, keywords and stamps; both photos then write with the stored

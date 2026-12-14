@@ -38,6 +38,7 @@ use crate::lightroom_tree::{
     place_tree, redo_tree, rewrite_link, set_photo_keywords, undo_tree,
 };
 use crate::schema::{file_name_text, format_of, parent_text};
+use crate::sidecars::mark_edited;
 use crate::versions::{CURRENT, current_version};
 use crate::volumes::{Located, VolumeId, folder_row, locate_or_create, photo_at};
 use crate::{
@@ -391,6 +392,16 @@ impl Library {
             outcome.linked.push(id);
         }
         delete_flat_copies(&transaction, &placed, &mut outcome.tree)?;
+        // The photos the Library saves sidecars for after the import.
+        let keyword_photos = outcome.tree.keyword_photos();
+        mark_edited(
+            &transaction,
+            outcome
+                .changes
+                .iter()
+                .map(|change| &change.id)
+                .chain(&keyword_photos),
+        )?;
         transaction.commit()?;
         Ok(outcome)
     }
@@ -463,6 +474,11 @@ impl Library {
         if changed != 1 {
             return Err(CatalogError::InvalidValue("lightroom import"));
         }
+        let keyword_photos = tree.keyword_photos();
+        mark_edited(
+            &transaction,
+            states.iter().map(|(id, _)| id).chain(&keyword_photos),
+        )?;
         transaction.commit()?;
         Ok(kept)
     }
@@ -674,6 +690,7 @@ impl Library {
             delete_flat_copies(&transaction, &placed, &mut change)?;
         }
         if apply {
+            mark_backfill(&transaction, &change)?;
             transaction.commit()?;
         }
         Ok(change)
@@ -692,6 +709,7 @@ impl Library {
             redo_tree(&transaction, change)?;
             TreeUndone::default()
         };
+        mark_backfill(&transaction, change)?;
         transaction.commit()?;
         Ok(kept)
     }
@@ -1242,4 +1260,13 @@ fn decode_paths(json: &str, separator: char) -> (Vec<LinkedPath>, bool) {
         })
         .collect();
     (paths, legacy)
+}
+
+/// The photos the Library saves sidecars for after a backfill or its undo
+/// (it rereads keywords only when the tree's keywords changed).
+fn mark_backfill(transaction: &Transaction<'_>, change: &TreeChange) -> Result<(), CatalogError> {
+    if change.keywords_changed() {
+        mark_edited(transaction, &change.keyword_photos())?;
+    }
+    Ok(())
 }
