@@ -30,6 +30,7 @@ pub const FIRST_CANDIDATE_IMAGE: u64 = 1 << 40;
 /// A photo to show in the compare pane.
 pub struct CandidatePhoto {
     pub path: PathBuf,
+    pub version: catalog_sqlite::Version,
     /// Its stored edits (under its own process version).
     pub edits: EditParameters,
     /// Stand-ins to prepare for the next candidates.
@@ -47,6 +48,7 @@ pub struct CandidatePhoto {
 /// The compare pane's state while comparing.
 pub struct CandidatePane {
     path: PathBuf,
+    version: String,
     edits: EditParameters,
     session: AppState,
     /// Whether a developed frame has replaced the stand-in.
@@ -80,6 +82,14 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+fn version_label(file: &str, version: &str) -> String {
+    if version.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{file} ({version})")
+    }
 }
 
 impl DevelopController {
@@ -118,23 +128,27 @@ impl DevelopController {
             app.window().request_redraw();
             return;
         };
-        let request = PhotoRequest::new(candidate.path.clone(), candidate.edits);
+        let version = candidate.version.id.to_string();
+        let request =
+            PhotoRequest::new(candidate.path.clone(), candidate.edits).with_version(Some(&version));
         let offline = candidate.offline;
         let same = self.compare.borrow().as_ref().is_some_and(|pane| {
             pane.path == candidate.path
+                && pane.version == version
                 && pane.edits.process == candidate.edits.process
                 && pane.offline == offline
         });
         let select = self.path();
-        let open = select
-            .clone()
-            .map(|path| StandinRequest::new(path, self.edits.get().geometry));
+        let open = select.clone().map(|path| {
+            StandinRequest::new(path, self.edits.get().geometry)
+                .with_version(self.version.borrow().as_deref())
+        });
         let window = open
             .into_iter()
-            .chain([StandinRequest::new(
-                candidate.path.clone(),
-                candidate.edits.geometry,
-            )])
+            .chain([
+                StandinRequest::new(candidate.path.clone(), candidate.edits.geometry)
+                    .with_version(Some(&version)),
+            ])
             .chain(candidate.standins)
             .collect();
         self.standins.borrow_mut().set_window(window);
@@ -143,6 +157,7 @@ impl DevelopController {
             self.candidate_images.set(image);
             *self.compare.borrow_mut() = Some(CandidatePane {
                 path: candidate.path.clone(),
+                version: version.clone(),
                 edits: candidate.edits,
                 session: AppState::with_edits(ImageId::new(image), candidate.edits),
                 presented: false,
@@ -153,7 +168,6 @@ impl DevelopController {
                 offline,
             });
             state.set_active(true);
-            state.set_candidate_name(file_name(&candidate.path).into());
             state.set_candidate_texture(slint::Image::default());
             state.set_candidate_ready(false);
             state.set_candidate_draft(false);
@@ -165,7 +179,7 @@ impl DevelopController {
                 state.set_candidate_loading(false);
                 state.set_candidate_status("Read-only".into());
             }
-            let standin = self.standins.borrow().get(&candidate.path);
+            let standin = self.standins.borrow().get(&candidate.path, Some(&version));
             let standin = match candidate.developed_thumbnail && !offline {
                 true => candidate.thumbnail.or(standin),
                 false => standin.or(candidate.thumbnail),
@@ -181,7 +195,22 @@ impl DevelopController {
                 }
             }
         }
-        state.set_select_name(select.as_deref().map(file_name).unwrap_or_default().into());
+        let same_file = select.as_ref() == Some(&candidate.path);
+        let name = |file: &str, version: &str| {
+            if same_file || version != catalog_sqlite::ORIGINAL_VERSION_NAME {
+                version_label(file, version)
+            } else {
+                file.to_owned()
+            }
+        };
+        state.set_candidate_name(name(&file_name(&candidate.path), &candidate.version.name).into());
+        state.set_select_name(
+            name(
+                &select.as_deref().map(file_name).unwrap_or_default(),
+                &app.get_version_name(),
+            )
+            .into(),
+        );
         state.set_linked(self.linked.get());
         state.set_active_pane(self.active_pane.get() as i32);
         let opened = {
@@ -332,8 +361,10 @@ impl DevelopController {
         else {
             return;
         };
-        let (Some(app), Some(image)) = (self.app.upgrade(), self.standins.borrow().get(&pane.path))
-        else {
+        let (Some(app), Some(image)) = (
+            self.app.upgrade(),
+            self.standins.borrow().get(&pane.path, Some(&pane.version)),
+        ) else {
             return;
         };
         let state = app.global::<CompareState>();

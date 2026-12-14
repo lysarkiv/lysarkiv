@@ -50,19 +50,21 @@ pub fn install_callbacks(
     crate::commands::keywords::install(app, library);
 
     let controller = Rc::downgrade(library);
-    editor.set_framing_listener(move |photo, settings, mosaic| {
+    editor.set_framing_listener(move |version, settings, mosaic| {
         let Some(library) = controller.upgrade() else {
             return;
         };
         // A Library action may be running (and committing a crop first);
         // the thumbnail can follow once it is done.
         if let Ok(mut library) = library.try_borrow_mut() {
-            library.set_settings(photo, settings.clone(), mosaic);
+            library.set_version_settings(version, settings.clone(), mosaic);
             return;
         }
-        let (photo, settings) = (photo.clone(), settings.clone());
+        let (version, settings) = (version.clone(), settings.clone());
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-            library.borrow_mut().set_settings(&photo, settings, mosaic);
+            library
+                .borrow_mut()
+                .set_version_settings(&version, settings, mosaic);
         });
     });
 
@@ -480,6 +482,13 @@ fn report_library_step(
     let message = match outcome {
         Ok(Some(step)) => {
             crate::settings_changed(library, editor, &step.settings_changed);
+            if let Some(photo) = &step.versions_changed
+                && let Err(error) = sync_open_version(app, library, editor, photo)
+            {
+                eprintln!("library: {error}");
+                tell(app, library, error);
+                return;
+            }
             if step.presets_changed {
                 editor.presets.borrow_mut().refresh();
                 crate::presets::publish_rows(app, editor);
@@ -571,13 +580,28 @@ pub fn develop(
     library: &RefCell<LibraryController>,
     editor: &Editor,
     path: &Path,
-    around: Surroundings,
+    mut around: Surroundings,
 ) {
+    if around.version.is_none() {
+        let lookup = {
+            let library = library.borrow();
+            match &around.offline {
+                Some(photo) => library.current_version(photo).map(Some),
+                None => library.version_at_path(path),
+            }
+        };
+        around.version = lookup
+            .inspect_err(|error| eprintln!("develop: {error}"))
+            .ok()
+            .flatten();
+    }
     app.global::<LibraryState>().set_active(false);
     // An open photo whose original went offline or came back opens again
     // (#227 step 3).
     if editor.photo().as_deref() != Some(path)
         || editor.develop.is_offline() != around.offline.is_some()
+        || around.version.as_ref().map(|version| &version.id)
+            != editor.edits.borrow().version().map(|version| &version.id)
     {
         editor.open_photo(path, around);
     }
@@ -591,6 +615,79 @@ pub fn develop(
         "develop"
     };
     crate::window_chrome::check(app, mode);
+}
+
+/// Opens a specific version without making it the grid's current version.
+pub(crate) fn show_version(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    version: &catalog_sqlite::Version,
+) -> Result<(), String> {
+    let photo = library.borrow().version_photo(&version.id)?;
+    if let Some(reason) = LibraryController::develop_blocker(&photo)
+        .or_else(|| library.borrow().trash_blocker(&photo.id))
+    {
+        return Err(reason);
+    }
+    let sequence = library.borrow().sequence();
+    let mut around = sequence
+        .position(&photo.id)
+        .map(|index| surroundings(&sequence, index, true, editor))
+        .unwrap_or_default();
+    around.version = Some(version.clone());
+    if version.current {
+        around.set_thumbnail(library.borrow_mut().thumbnail(&photo.id));
+    }
+    around.offline = LibraryController::read_only(&photo).then(|| photo.id.clone());
+    library.borrow_mut().select_id(&photo.id);
+    app.global::<crate::LoupeState>().set_active(false);
+    develop(app, library, editor, &photo.path, around);
+    Ok(())
+}
+
+pub(crate) fn sync_open_version(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    photo: &PhotoId,
+) -> Result<(), String> {
+    let open = editor
+        .edits
+        .borrow()
+        .version()
+        .filter(|version| &version.photo == photo)
+        .cloned();
+    let candidate = editor
+        .candidate_version()
+        .filter(|version| &version.photo == photo);
+    let candidate = candidate
+        .map(|version| library.borrow().version(&version.id))
+        .transpose()?;
+    if candidate == Some(None) {
+        crate::compare::end(library, editor);
+    }
+    if let Some(open) = open {
+        let version = library.borrow().version(&open.id)?;
+        match version {
+            Some(version) => {
+                editor.edits.borrow_mut().update_version(version);
+                editor.sync_version_label(app);
+            }
+            None if !app.global::<LibraryState>().get_active() => {
+                crate::compare::end(library, editor);
+                let current = library.borrow().current_version(photo)?;
+                show_version(app, library, editor, &current)?;
+            }
+            None => {}
+        }
+    }
+    if let Some(Some(candidate)) = candidate
+        && editor.comparing()
+    {
+        crate::compare::bring_in_version(library, editor, &candidate);
+    }
+    Ok(())
 }
 
 /// Left/Right in Develop: the nearest developable photo `delta`'s way in
@@ -659,25 +756,33 @@ pub fn step_to(
     if !entry.developable {
         return;
     }
-    let candidate = editor.candidate().zip(editor.develop.candidate_path());
+    let current = library.borrow().current_version(target).ok();
+    let candidate = editor
+        .candidate_version()
+        .zip(editor.develop.candidate_path());
     if let Some((candidate, path)) = &candidate {
         // Stepping onto the compare candidate swaps the sides.
-        if candidate == target {
+        if current
+            .as_ref()
+            .is_some_and(|version| version.id == candidate.id)
+        {
             crate::compare::swap(app, library, editor);
             return;
         }
         library.borrow_mut().select_id(target);
         let mut around = crate::compare::surroundings(library, editor, target, (candidate, path));
+        around.version = current;
         around.set_thumbnail(library.borrow_mut().thumbnail(target));
         around.offline = entry.offline.then(|| target.clone());
         develop(app, library, editor, &entry.path, around);
         // Keep the candidate beside the new photo.
-        crate::compare::bring_in(library, editor, candidate);
+        crate::compare::bring_in_version(library, editor, candidate);
         return;
     }
     library.borrow_mut().select_id(target);
     let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
     let mut around = surroundings(&sequence, index, forward, editor);
+    around.version = current;
     around.set_thumbnail(library.borrow_mut().thumbnail(target));
     around.offline = entry.offline.then(|| target.clone());
     develop(app, library, editor, &entry.path, around);
@@ -701,14 +806,18 @@ pub fn reopen(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
     }
     let target = entry.id.clone();
     let mut around = surroundings(&sequence, index, true, editor);
-    around.set_thumbnail(library.borrow_mut().thumbnail(&target));
+    let open = editor.edits.borrow().version().cloned();
+    if open.as_ref().is_none_or(|version| version.current) {
+        around.set_thumbnail(library.borrow_mut().thumbnail(&target));
+    }
+    around.version = open;
     around.offline = entry.offline.then(|| target.clone());
     editor.open_photo(&entry.path, around);
     library.borrow_mut().set_develop_photo(Some(target));
     if editor.comparing()
-        && let Some(candidate) = editor.candidate()
+        && let Some(candidate) = editor.candidate_version()
     {
-        crate::compare::bring_in(library, editor, &candidate);
+        crate::compare::bring_in_version(library, editor, &candidate);
     }
 }
 
@@ -744,8 +853,11 @@ pub(crate) fn surroundings(
         .take(PoolConfig::default().neighbours)
         .filter(|entry| !entry.offline)
         .filter_map(|entry| {
-            let edits = editor.stored_edits(&entry.id)?;
-            Some(PhotoRequest::new(entry.path.clone(), edits))
+            let (version, edits) = editor.stored_look(&entry.id)?;
+            Some(
+                PhotoRequest::new(entry.path.clone(), edits)
+                    .with_version(Some(version.id.as_str())),
+            )
         })
         .collect();
     Surroundings {
@@ -753,12 +865,17 @@ pub(crate) fn surroundings(
         standins: neighbours
             .iter()
             .map(|entry| {
-                let geometry = editor.stored_geometry(&entry.id);
-                StandinRequest::new(entry.path.clone(), geometry)
+                if let Some((version, geometry)) = editor.standin_look(&entry.id) {
+                    StandinRequest::new(entry.path.clone(), geometry)
+                        .with_version(Some(version.as_str()))
+                } else {
+                    StandinRequest::new(entry.path.clone(), Default::default())
+                }
             })
             .collect(),
         thumbnail: None,
         developed_thumbnail: false,
         offline: None,
+        version: None,
     }
 }

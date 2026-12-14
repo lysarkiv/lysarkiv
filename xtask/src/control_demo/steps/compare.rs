@@ -9,7 +9,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 /// The two sides of a comparison and the active one, once the open photo
 /// has settled and the candidate shows its first frame.
 #[derive(Debug, PartialEq, Eq)]
-struct Sides {
+pub(super) struct Sides {
     select: String,
     candidate: String,
     active_pane: i64,
@@ -20,12 +20,12 @@ impl Sides {
         (self.candidate.clone(), self.select.clone())
     }
 
-    fn names(&self) -> (String, String) {
+    pub(super) fn names(&self) -> (String, String) {
         (self.select.clone(), self.candidate.clone())
     }
 }
 
-fn compare_settled(client: &mut Client, stage: &str) -> Result<Sides, Box<dyn Error>> {
+pub(super) fn compare_settled(client: &mut Client, stage: &str) -> Result<Sides, Box<dyn Error>> {
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let deadline = Instant::now() + Duration::from_millis(SETTLE_TIMEOUT_MS);
     loop {

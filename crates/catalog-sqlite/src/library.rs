@@ -1261,6 +1261,25 @@ impl Library {
         query_photo(&self.connection, id)
     }
 
+    /// The shared photo data with the thumbnail and preview of one exact version.
+    pub fn version_photo(
+        &self,
+        version: &crate::VersionId,
+    ) -> Result<Option<LibraryPhoto>, CatalogError> {
+        let columns = PHOTO_COLUMNS.replace("p.current_version", "?1");
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {columns} WHERE p.id = (SELECT photo_id FROM versions WHERE id = ?1)"
+        ))?;
+        let mut rows = statement.query([version.as_str()])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let mut photo = [photo_from_row(row)?];
+        annotate_rows(&self.connection, &mut photo)?;
+        let [photo] = photo;
+        Ok(Some(photo))
+    }
+
     /// The full read-only metadata (#191) the indexer stored for `id`, read
     /// on demand (the Info panel) rather than with every grid row. `None`
     /// when there is none yet (not indexed, or indexed by an extractor

@@ -151,7 +151,7 @@ impl CommandSpec {
 
     /// Checks `params` against the spec: an object (or null) with only
     /// known names, every required one, and values of the declared kind.
-    fn validate(&self, params: &Value) -> Result<Params, String> {
+    pub(super) fn validate(&self, params: &Value) -> Result<Params, String> {
         let map = match params {
             Value::Null => Map::new(),
             Value::Object(map) => map.clone(),

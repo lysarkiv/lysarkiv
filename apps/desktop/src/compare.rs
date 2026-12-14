@@ -19,8 +19,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use catalog_sqlite::{Flag, PhotoId};
-use image_domain::EditParameters;
+use catalog_sqlite::{Flag, PhotoId, Version};
 use preview_service::develop::PhotoRequest;
 use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
@@ -28,7 +27,6 @@ use slint::ComponentHandle;
 use crate::browse;
 use crate::develop::Surroundings;
 use crate::develop::compare::CandidatePhoto;
-use crate::edits::EditController;
 use crate::library::LibraryController;
 use crate::library::culling::CullCommand;
 use crate::library::sequence::{PhotoSequence, SequenceEntry};
@@ -97,28 +95,53 @@ pub fn start(
     select: &PhotoId,
     candidate: &PhotoId,
 ) {
-    let Some(path) = path_of(library, editor, candidate) else {
-        return;
+    let pair = {
+        let library = library.borrow();
+        let in_grid = app.global::<LibraryState>().get_active();
+        let open = editor.edits.borrow();
+        let select = match open
+            .version()
+            .filter(|version| !in_grid && &version.photo == select)
+        {
+            Some(version) => Ok(version.clone()),
+            None => library.current_version(select),
+        };
+        select.and_then(|select| Ok((select, library.current_version(candidate)?)))
     };
+    if let Err(error) = pair
+        .and_then(|(select, candidate)| start_versions(app, library, editor, &select, &candidate))
+    {
+        report(app, library, error);
+    }
+}
+
+pub(crate) fn start_versions(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    select: &Version,
+    candidate: &Version,
+) -> Result<(), String> {
+    if select.id == candidate.id {
+        return Err("Choose two different versions to compare".to_owned());
+    }
+    let photo = library.borrow().version_photo(&candidate.id)?;
+    if let Some(reason) = LibraryController::develop_blocker(&photo)
+        .or_else(|| library.borrow().trash_blocker(&photo.id))
+    {
+        return Err(reason);
+    }
+    editor.version_edits(&candidate.id)?;
     editor.finish_crop();
     editor.finish_spots();
     editor.finish_masks();
     // From the Loupe, Compare replaces it; ending returns to the grid or
     // Develop (#190).
     app.global::<crate::LoupeState>().set_active(false);
-    *editor.candidate.borrow_mut() = Some(candidate.clone());
-    if open_photo(editor).as_ref() != Some(select) {
-        browse::step_to(app, library, editor, select);
-    } else if let Some(open) = editor.photo() {
-        // Already open (from Develop, or last developed): leave the grid.
-        let around = Surroundings {
-            offline: is_offline(library, select).then(|| select.clone()),
-            ..Surroundings::default()
-        };
-        browse::develop(app, library, editor, &open, around);
-    }
-    show_candidate(library, editor, candidate, path);
+    browse::show_version(app, library, editor, select)?;
+    show_candidate(library, editor, candidate, photo.path)?;
     crate::layout::sync(app);
+    Ok(())
 }
 
 /// Ends the comparison; the select stays open, for Develop.
@@ -193,7 +216,10 @@ pub fn advance(
 /// S: the candidate becomes the open photo (for editing) and the open
 /// photo the candidate. Both views move as they are, with no decode.
 pub fn swap(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
-    let (Some(select), Some(candidate)) = (open_photo(editor), editor.candidate()) else {
+    let (Some(select), Some(candidate)) = (
+        editor.edits.borrow().version().cloned(),
+        editor.candidate_version(),
+    ) else {
         return;
     };
     let (Some(select_path), Some(candidate_path)) =
@@ -203,12 +229,19 @@ pub fn swap(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
     };
     let pane = editor.develop.active_pane();
     *editor.candidate.borrow_mut() = Some(select.clone());
-    let mut around = surroundings(library, editor, &candidate, (&select, &select_path));
-    library.borrow_mut().select_id(&candidate);
-    around.set_thumbnail(library.borrow_mut().thumbnail(&candidate));
-    around.offline = is_offline(library, &candidate).then(|| candidate.clone());
+    let mut around = surroundings(library, editor, &candidate.photo, (&select, &select_path));
+    library.borrow_mut().select_id(&candidate.photo);
+    if candidate.current {
+        around.set_thumbnail(library.borrow_mut().thumbnail(&candidate.photo));
+    }
+    around.offline = is_offline(library, &candidate.photo).then(|| candidate.photo.clone());
+    around.version = Some(candidate);
     browse::develop(app, library, editor, &candidate_path, around);
-    show_candidate(library, editor, &select, select_path);
+    if let Err(error) = show_candidate(library, editor, &select, select_path) {
+        end(library, editor);
+        report(app, library, error);
+        return;
+    }
     editor.develop.set_active_pane(1 - pane);
 }
 
@@ -281,17 +314,28 @@ pub fn surroundings(
     library: &RefCell<LibraryController>,
     editor: &Editor,
     select: &PhotoId,
-    candidate: (&PhotoId, &Path),
+    candidate: (&Version, &Path),
 ) -> Surroundings {
-    let mut photos = vec![(candidate.0.clone(), candidate.1.to_path_buf())];
-    photos.extend(next_photos(library, editor, select, candidate.0));
-    let (prefetch, standins) = prepare(library, editor, photos);
+    let (mut prefetch, mut standins) = prepare(
+        library,
+        editor,
+        next_photos(library, editor, select, &candidate.0.photo),
+    );
+    if let Ok(edits) = editor.version_edits(&candidate.0.id) {
+        let request =
+            PhotoRequest::new(candidate.1, edits).with_version(Some(candidate.0.id.as_str()));
+        standins.insert(0, standin_of(&request));
+        if !is_offline(library, &candidate.0.photo) {
+            prefetch.insert(0, request);
+        }
+    }
     Surroundings {
         standins,
         prefetch,
         thumbnail: None,
         developed_thumbnail: false,
         offline: None,
+        version: None,
     }
 }
 
@@ -305,7 +349,10 @@ fn prepare(
     let mut prefetch = Vec::new();
     let mut standins = Vec::new();
     for (id, path) in photos {
-        let request = PhotoRequest::new(path, edits_of(editor, &id));
+        let Some((version, edits)) = editor.stored_look(&id) else {
+            continue;
+        };
+        let request = PhotoRequest::new(path, edits).with_version(Some(version.id.as_str()));
         standins.push(standin_of(&request));
         if !is_offline(library, &id) {
             prefetch.push(request);
@@ -326,6 +373,7 @@ fn is_offline(library: &RefCell<LibraryController>, id: &PhotoId) -> bool {
 /// A prefetched photo's stand-in, framed by its edits.
 fn standin_of(request: &PhotoRequest) -> StandinRequest {
     StandinRequest::new(request.path.clone(), request.edits.geometry)
+        .with_version(request.version.as_deref())
 }
 
 /// The candidates after and before `candidate`, with their files.
@@ -347,8 +395,27 @@ fn next_photos(
 
 /// Shows the candidate `id`.
 pub fn bring_in(library: &RefCell<LibraryController>, editor: &Editor, id: &PhotoId) {
-    if let Some(path) = path_of(library, editor, id) {
-        show_candidate(library, editor, id, path);
+    let version = library.borrow().current_version(id);
+    match version {
+        Ok(version) => bring_in_version(library, editor, &version),
+        Err(error) => {
+            if let Some(app) = editor.app.upgrade() {
+                report(&app, library, error);
+            }
+        }
+    }
+}
+
+pub(crate) fn bring_in_version(
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    version: &Version,
+) {
+    if let Some(path) = path_of(library, editor, &version.photo)
+        && let Err(error) = show_candidate(library, editor, version, path)
+        && let Some(app) = editor.app.upgrade()
+    {
+        report(&app, library, error);
     }
 }
 
@@ -357,40 +424,38 @@ pub fn bring_in(library: &RefCell<LibraryController>, editor: &Editor, id: &Phot
 fn show_candidate(
     library: &RefCell<LibraryController>,
     editor: &Editor,
-    candidate: &PhotoId,
+    candidate: &Version,
     path: PathBuf,
-) {
+) -> Result<(), String> {
     let Some(select) = open_photo(editor) else {
-        return;
+        return Err("Open a version before comparing".to_owned());
     };
+    let edits = editor.version_edits(&candidate.id)?;
     *editor.candidate.borrow_mut() = Some(candidate.clone());
     let (prefetch, standins) = prepare(
         library,
         editor,
-        next_photos(library, editor, &select, candidate),
+        next_photos(library, editor, &select, &candidate.photo),
     );
-    let thumbnail = library.borrow_mut().thumbnail(candidate);
+    let thumbnail = candidate
+        .current
+        .then(|| library.borrow_mut().thumbnail(&candidate.photo))
+        .flatten();
+    let offline = LibraryController::read_only(&library.borrow().version_photo(&candidate.id)?);
     let photo = CandidatePhoto {
         path,
-        edits: edits_of(editor, candidate),
-        offline: is_offline(library, candidate),
+        version: candidate.clone(),
+        edits,
+        offline,
         standins,
         developed_thumbnail: thumbnail.as_ref().is_some_and(|thumbnail| thumbnail.1),
         thumbnail: thumbnail.map(|thumbnail| thumbnail.0),
     };
     library
         .borrow_mut()
-        .set_compare_photo(Some(candidate.clone()));
+        .set_compare_photo(Some(candidate.photo.clone()));
     editor.develop.set_candidate(Some(photo), prefetch);
-}
-
-/// A photo's stored edits, or neutral ones when the catalog cannot be read.
-fn edits_of(editor: &Editor, photo: &PhotoId) -> EditParameters {
-    editor.stored_edits(photo).unwrap_or_else(|| {
-        EditController::unsaved("")
-            .edit_parameters()
-            .expect("neutral develop settings are valid")
-    })
+    Ok(())
 }
 
 fn open_photo(editor: &Editor) -> Option<PhotoId> {

@@ -31,7 +31,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::library::{CacheEntry, Flag, PreviewKind, PreviewOrigin, Storage, query_photo};
 use crate::versions::{CURRENT, VERSIONS};
 use crate::volumes::{VolumeId, derive_path, photo_at};
-use crate::{CatalogError, CollectionId, Library, LibraryPhoto, PhotoId, unix_time_ms};
+use crate::{CatalogError, CollectionId, Library, LibraryPhoto, PhotoId, VersionId, unix_time_ms};
 
 /// The budget for previews that are not pinned (decision 13): about 25,000
 /// previews at 0.8 MB.
@@ -338,6 +338,7 @@ impl StoredPreview {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewCandidate {
     pub id: PhotoId,
+    pub version: VersionId,
     /// Derived from its volume's current mount path.
     pub path: PathBuf,
     pub fingerprint: Option<String>,
@@ -634,7 +635,7 @@ impl Library {
                     r.source_fingerprint, r.edit_revision, r.store, r.created_unix_ms,
                     r.last_shown_unix_ms, r.stale,
                     t.cache_key, t.pipeline_version, t.origin, t.width, t.height, t.byte_size,
-                    t.source_fingerprint, t.edit_revision, t.store, m.make, m.model
+                    t.source_fingerprint, t.edit_revision, t.store, m.make, m.model, p.current_version
              FROM photos p
              JOIN folders f ON f.id = p.folder_id
              LEFT JOIN photo_metadata m ON m.photo_id = p.id
@@ -680,6 +681,7 @@ impl Library {
             };
             candidates.push(PreviewCandidate {
                 id: PhotoId(id),
+                version: VersionId::from_catalog(row.get::<_, String>(34)?),
                 path: PathBuf::from(row.get::<_, String>(1)?),
                 fingerprint: row.get(2)?,
                 byte_size: row.get::<_, Option<i64>>(3)?.map(|size| size.max(0) as u64),
@@ -704,23 +706,58 @@ impl Library {
         entry: &CacheEntry,
         shown: bool,
     ) -> Result<(), CatalogError> {
+        self.record_preview_for(photo, None, entry, shown)?;
+        Ok(())
+    }
+
+    /// Records a background render only if the look it planned is still current.
+    pub fn record_current_preview(
+        &mut self,
+        photo: &PhotoId,
+        version: &VersionId,
+        entry: &CacheEntry,
+        shown: bool,
+    ) -> Result<bool, CatalogError> {
+        self.record_preview_for(photo, Some(version), entry, shown)
+    }
+
+    fn record_preview_for(
+        &mut self,
+        photo: &PhotoId,
+        expected: Option<&VersionId>,
+        entry: &CacheEntry,
+        shown: bool,
+    ) -> Result<bool, CatalogError> {
         if entry.kind != PreviewKind::Preview {
             return Err(CatalogError::InvalidValue("preview kind"));
         }
-        let transaction = self.connection.transaction()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version = crate::versions::current_version(&transaction, photo)?;
+        if expected.is_some_and(|expected| expected != &version) {
+            return Ok(false);
+        }
         let now = unix_time_ms();
-        crate::library::upsert_cache_entry(&transaction, photo, entry, now)?;
+        crate::library::upsert_version_cache_entry(&transaction, &version, entry, now)?;
         if shown {
             transaction.execute(
-                &format!(
-                    "UPDATE preview_cache SET last_shown_unix_ms = ?2
-                     WHERE version_id = {CURRENT} AND kind = 'preview'"
-                ),
-                params![photo.as_str(), now],
+                "UPDATE preview_cache SET last_shown_unix_ms = ?2
+                 WHERE version_id = ?1 AND kind = 'preview'",
+                params![version.as_str(), now],
             )?;
         }
         transaction.commit()?;
-        Ok(())
+        Ok(true)
+    }
+
+    pub fn preview_key_in_use(&self, cache_key: &str) -> Result<bool, CatalogError> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT 1 FROM preview_cache WHERE cache_key = ?1 AND kind = 'preview'",
+            )?
+            .exists([cache_key])?)
     }
 
     /// A photo's preview record.

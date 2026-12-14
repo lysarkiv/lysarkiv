@@ -53,10 +53,18 @@ pub fn usable(view: &StoredView) -> bool {
 /// preview ("Thumbnail only").
 fn offline_thumbnail(previews: &OfflinePreviews, path: &Path) -> Option<StoredStandin> {
     let (photo, entry, pixels) = previews.offline_thumbnail(path)?;
+    Some(thumbnail_standin(&photo, &entry, pixels))
+}
+
+fn thumbnail_standin(
+    photo: &catalog_sqlite::LibraryPhoto,
+    entry: &catalog_sqlite::CacheEntry,
+    pixels: library_index::ThumbnailPixels,
+) -> StoredStandin {
     let metadata = photo.metadata.as_ref();
     // A developed thumbnail (#291) is oriented and framed already.
     let framed = entry.origin == PreviewOrigin::Developed;
-    Some(StoredStandin {
+    StoredStandin {
         image: PreviewImage {
             width: pixels.width,
             height: pixels.height,
@@ -66,7 +74,7 @@ fn offline_thumbnail(previews: &OfflinePreviews, path: &Path) -> Option<StoredSt
         orientation: Orientation::from_exif(metadata.map_or(1, |metadata| metadata.orientation)),
         in_camera_aspect: metadata.and_then(|metadata| metadata.in_camera_aspect),
         origin: StandinOrigin::Thumbnail,
-    })
+    }
 }
 
 impl StandinStore for StandinSlot {
@@ -75,34 +83,19 @@ impl StandinStore for StandinSlot {
         let Some(view) = previews.stored_view(path) else {
             return offline_thumbnail(&previews, path);
         };
-        if !usable(&view) {
-            return None;
-        }
-        let image = previews.store().load_preview(&view.entry).ok()?;
-        let (width, height) = image.dimensions();
-        let rgba8 = image
-            .pixels()
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect();
-        let metadata = view.photo.metadata.as_ref();
-        let developed = view.entry.origin == PreviewOrigin::Developed;
-        Some(StoredStandin {
-            image: PreviewImage {
-                width,
-                height,
-                rgba8,
-            },
-            framed: developed,
-            orientation: Orientation::from_exif(
-                metadata.map_or(1, |metadata| metadata.orientation),
-            ),
-            in_camera_aspect: metadata.and_then(|metadata| metadata.in_camera_aspect),
-            origin: if developed {
-                StandinOrigin::DevelopedPreview
-            } else {
-                StandinOrigin::OfflinePreview
-            },
-        })
+        preview_standin(&previews, &view)
+    }
+
+    fn stored_version(&self, path: &Path, version: &str) -> Option<StoredStandin> {
+        let previews = self.previews()?;
+        let version = catalog_sqlite::VersionId::from_catalog(version);
+        previews
+            .stored_version_view(path, &version)
+            .and_then(|view| preview_standin(&previews, &view))
+            .or_else(|| {
+                let (photo, entry, pixels) = previews.version_thumbnail(&version)?;
+                Some(thumbnail_standin(&photo, &entry, pixels))
+            })
     }
 
     fn captured(&self, path: &Path, oriented: &PreviewImage) {
@@ -117,4 +110,33 @@ impl StandinStore for StandinSlot {
             );
         }
     }
+}
+
+fn preview_standin(previews: &OfflinePreviews, view: &StoredView) -> Option<StoredStandin> {
+    if !usable(view) {
+        return None;
+    }
+    let image = previews.store().load_preview(&view.entry).ok()?;
+    let (width, height) = image.dimensions();
+    let rgba8 = image
+        .pixels()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+        .collect();
+    let metadata = view.photo.metadata.as_ref();
+    let developed = view.entry.origin == PreviewOrigin::Developed;
+    Some(StoredStandin {
+        image: PreviewImage {
+            width,
+            height,
+            rgba8,
+        },
+        framed: developed,
+        orientation: Orientation::from_exif(metadata.map_or(1, |metadata| metadata.orientation)),
+        in_camera_aspect: metadata.and_then(|metadata| metadata.in_camera_aspect),
+        origin: if developed {
+            StandinOrigin::DevelopedPreview
+        } else {
+            StandinOrigin::OfflinePreview
+        },
+    })
 }

@@ -39,6 +39,7 @@ their menus and keys, as JSON.
 - <a name="compare"></a>[Compare](guide/compare.md#compare)
 - <a name="survey"></a>[Survey](guide/survey.md#survey)
 - <a name="develop"></a>[Develop](guide/develop.md#develop)
+  - [Photo versions](guide/develop.md#photo-versions)
   - <a name="status-chip"></a>[Status chip](guide/develop.md#status-chip)
   - <a name="zoom-and-pan"></a>[Zoom and pan](guide/zoom-and-pan.md#zoom-and-pan)
   - <a name="the-develop-panel"></a>[The develop panel](guide/the-develop-panel.md#the-develop-panel)

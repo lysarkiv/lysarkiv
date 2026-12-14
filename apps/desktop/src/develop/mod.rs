@@ -273,6 +273,7 @@ impl DevelopController {
 /// thumbnail to show until the photo's own stand-in is ready.
 #[derive(Default)]
 pub struct Surroundings {
+    pub version: Option<catalog_sqlite::Version>,
     pub prefetch: Vec<PhotoRequest>,
     pub standins: Vec<StandinRequest>,
     pub thumbnail: Option<slint::Image>,
@@ -644,6 +645,7 @@ pub struct DevelopController {
     app: slint::Weak<AppWindow>,
     /// The photo being developed; `None` until the Library opens one.
     path: RefCell<Option<PathBuf>>,
+    version: RefCell<Option<String>>,
     state: Rc<RefCell<AppState>>,
     fatal_error: Rc<RefCell<Option<String>>>,
     /// Created with the renderer; `None` before and after it.
@@ -746,6 +748,7 @@ impl DevelopController {
             this: this.clone(),
             app: app.as_weak(),
             path: RefCell::new(path),
+            version: RefCell::new(None),
             state,
             fatal_error,
             pool: RefCell::new(None),
@@ -959,6 +962,10 @@ impl DevelopController {
             );
         }
         *self.path.borrow_mut() = Some(path.clone());
+        *self.version.borrow_mut() = around
+            .version
+            .as_ref()
+            .map(|version| version.id.to_string());
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
         self.show_detail_preview(ViewPreview::Off);
@@ -975,7 +982,10 @@ impl DevelopController {
         self.developed_standin.set(developed);
         // A developed thumbnail is the open photo's stand-in: its embedded
         // preview would show it unedited.
-        let open = (!developed).then(|| StandinRequest::new(path.clone(), edits.geometry));
+        let version = self.version.borrow();
+        let open = (!developed).then(|| {
+            StandinRequest::new(path.clone(), edits.geometry).with_version(version.as_deref())
+        });
         let window = open.into_iter().chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
@@ -988,7 +998,7 @@ impl DevelopController {
             app.global::<DevelopInput>().set_ready(false);
             app.set_viewport_texture(slint::Image::default());
             self.shown_frame.take();
-            let standin = self.standins.borrow().get(&path);
+            let standin = self.standins.borrow().get(&path, version.as_deref());
             match (standin, around.thumbnail) {
                 (_, Some(image)) if developed => {
                     self.show_standin(&app, image, "developed thumbnail");
@@ -1658,7 +1668,8 @@ impl DevelopController {
             let Some(pool) = pool.as_mut() else {
                 return;
             };
-            let request = PhotoRequest::new(path, self.edits.get());
+            let request = PhotoRequest::new(path, self.edits.get())
+                .with_version(self.version.borrow().as_deref());
             let neighbours = self.prefetch.borrow().clone();
             pool.show(request, neighbours, Instant::now())
         };
@@ -1784,12 +1795,16 @@ impl DevelopController {
     /// frame (replacing the Library thumbnail).
     fn collect_standins(&self) {
         let path = self.path();
-        let arrived = self.standins.borrow_mut().drain(path.as_deref());
+        let version = self.version.borrow();
+        let arrived = self
+            .standins
+            .borrow_mut()
+            .drain(path.as_deref().map(|path| (path, version.as_deref())));
         self.show_candidate_standin();
         if arrived.is_none() || self.presented.get() || self.developed_standin.get() {
             return;
         }
-        let image = path.and_then(|path| self.standins.borrow().get(&path));
+        let image = path.and_then(|path| self.standins.borrow().get(&path, version.as_deref()));
         if let (Some(app), Some(image)) = (self.app.upgrade(), image) {
             self.show_standin(&app, image, "embedded preview");
         }

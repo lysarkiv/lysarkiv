@@ -32,6 +32,24 @@ pub struct ExportJob {
     /// capture time and camera. `None` reads them from the file when the
     /// template uses them.
     pub naming: Option<NamingFacts>,
+    /// The look's name, even when its camera and capture time aren't indexed.
+    pub version: Option<String>,
+}
+
+impl ExportJob {
+    pub fn naming_facts(&self, read_capture_facts: bool) -> NamingFacts {
+        let mut facts = self.naming.clone().unwrap_or_else(|| {
+            if read_capture_facts {
+                NamingFacts::read(&self.source)
+            } else {
+                NamingFacts::default()
+            }
+        });
+        if self.version.is_some() {
+            facts.version.clone_from(&self.version);
+        }
+        facts
+    }
 }
 
 /// Photos and where and how to export them.
@@ -55,17 +73,9 @@ impl ExportBatch {
     /// Where `job` lands under [`Self::folder`], before any collision
     /// numbering.
     pub fn relative_path(&self, job: &ExportJob) -> RelativePath {
-        let read;
-        let facts = match &job.naming {
-            Some(facts) => facts,
-            None if self.template.uses_capture_facts() => {
-                read = NamingFacts::read(&job.source);
-                &read
-            }
-            None => &NamingFacts::default(),
-        };
+        let facts = job.naming_facts(self.template.uses_capture_facts());
         self.template
-            .relative_path(&job.source, facts, &self.profile)
+            .relative_path(&job.source, &facts, &self.profile)
     }
 
     /// `job`'s full destination path, or why it cannot be written: it

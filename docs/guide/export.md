@@ -66,6 +66,10 @@ see
 | `{profile}` | The export profile's name (empty without one) |
 | `{version}` | The photo version's name; nothing for the Original, and a `-` just before it goes too, so `{original}-{version}` gives `DSCF1234` or `DSCF1234-B&W` |
 
+Export in Develop uses the open version's edits and name, even if it is
+not current. Export from the Library grid uses each photo's current
+version.
+
 The capture time is the camera's own clock as the catalog read it from
 EXIF, with no time-zone conversion. A photo without one uses its file's
 modification time on this Mac; with neither, the date tokens read

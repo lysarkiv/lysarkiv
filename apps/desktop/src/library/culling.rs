@@ -152,6 +152,11 @@ impl<T> LibraryHistory<T> {
         self.steps.get(self.cursor)
     }
 
+    pub fn replace_step(&mut self, redo: bool, step: T) {
+        let index = if redo { self.cursor } else { self.cursor - 1 };
+        self.steps[index] = step;
+    }
+
     /// Moves the cursor back after the undo step was written.
     pub fn undone(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);

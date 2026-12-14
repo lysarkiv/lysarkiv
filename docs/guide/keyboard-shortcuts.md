@@ -65,6 +65,7 @@ Everywhere (menu shortcuts):
 | **Cmd-A** | Select All |
 | **Cmd-N** | New Collection… |
 | **Cmd-K** | Add Keywords… (grid, Loupe, Develop) |
+| **Cmd-'** | New Version (grid, Loupe, Develop) |
 | **Cmd-0** / **Cmd-1** / **Cmd-2** | Fit / 100 % / 1:2 |
 | **Cmd-[** / **Cmd-]** | Rotate left / right |
 | **Shift-Cmd-C** / **Shift-Cmd-V** / **Shift-Cmd-S** | Copy / Paste / Sync Settings |

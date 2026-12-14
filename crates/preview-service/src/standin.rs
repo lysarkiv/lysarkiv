@@ -39,11 +39,21 @@ pub const STANDIN_LONG_EDGE: u32 = 2048;
 pub struct StandinRequest {
     pub path: PathBuf,
     pub geometry: Geometry,
+    pub version: Option<String>,
 }
 
 impl StandinRequest {
     pub fn new(path: PathBuf, geometry: Geometry) -> Self {
-        Self { path, geometry }
+        Self {
+            path,
+            geometry,
+            version: None,
+        }
+    }
+
+    pub fn with_version(mut self, version: Option<&str>) -> Self {
+        self.version = version.map(str::to_owned);
+        self
     }
 }
 
@@ -51,6 +61,7 @@ impl StandinRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Standin {
     pub path: PathBuf,
+    pub version: Option<String>,
     /// The geometry it is framed with.
     pub geometry: Geometry,
     pub width: u32,
@@ -99,6 +110,10 @@ pub trait StandinStore: Send + Sync {
     /// if there is a suitable one.
     fn stored(&self, path: &Path) -> Option<StoredStandin>;
 
+    fn stored_version(&self, _path: &Path, _version: &str) -> Option<StoredStandin> {
+        None
+    }
+
     /// The embedded preview just read from `path` (display orientation,
     /// unframed, bounded), which may become its viewed offline preview.
     fn captured(&self, path: &Path, oriented: &PreviewImage);
@@ -117,6 +132,8 @@ pub enum StandinResult {
     /// The file has no usable embedded preview, or could not be read.
     Unavailable {
         path: PathBuf,
+        version: Option<String>,
+        geometry: Geometry,
         reason: String,
     },
 }
@@ -144,8 +161,25 @@ pub fn load_standin_from(
     geometry: Geometry,
     long_edge: u32,
 ) -> StandinResult {
+    load_request(
+        store,
+        &StandinRequest::new(path.to_path_buf(), geometry),
+        long_edge,
+    )
+}
+
+fn load_request(
+    store: Option<&dyn StandinStore>,
+    request: &StandinRequest,
+    long_edge: u32,
+) -> StandinResult {
+    let path = &request.path;
+    let geometry = request.geometry;
     let started = Instant::now();
-    if let Some(stored) = store.and_then(|store| store.stored(path)) {
+    if let Some(stored) = store.and_then(|store| match request.version.as_deref() {
+        Some(version) => store.stored_version(path, version),
+        None => store.stored(path),
+    }) {
         let image = bound_rgba(stored.image, long_edge);
         let framed = if stored.framed {
             image
@@ -160,6 +194,7 @@ pub fn load_standin_from(
         };
         return StandinResult::Ready(Standin {
             path: path.to_path_buf(),
+            version: request.version.clone(),
             geometry,
             width: framed.width,
             height: framed.height,
@@ -196,6 +231,8 @@ pub fn load_standin_from(
         Err(reason) => {
             return StandinResult::Unavailable {
                 path: path.to_path_buf(),
+                version: request.version.clone(),
+                geometry,
                 reason,
             };
         }
@@ -221,6 +258,7 @@ pub fn load_standin_from(
     let framed = frame_preview(&oriented, orientation, geometry, aspect).unwrap_or(oriented);
     StandinResult::Ready(Standin {
         path: path.to_path_buf(),
+        version: request.version.clone(),
         geometry,
         width: framed.width,
         height: framed.height,
@@ -439,7 +477,7 @@ fn work(
                 };
             }
         };
-        let result = load_standin_from(store, &request.path, request.geometry, long_edge);
+        let result = load_request(store, &request, long_edge);
         if results.send(result).is_err() {
             return;
         }

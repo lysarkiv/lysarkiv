@@ -211,6 +211,13 @@ cargo run --release --locked -p photo-workflow-render-cli -- export \
   fixtures/raw/pentax-k10d-iso100.pef --size 2048 --quality 90 -d /tmp/pwl-export
 ```
 
+`pwl render` and `pwl export` can take `--catalog CATALOG_PATH` to read
+the current version of each original already in that catalog. With it,
+`pwl export --name '{original}-{version}'` uses the saved version name.
+The catalog is read-only and develop overrides such as `--set` are not
+accepted in this mode. Without `--catalog` these commands work on files
+alone as before.
+
 ## Control channel and screenshots
 
 `--control DIR` (or `PHOTO_WORKFLOW_CONTROL=DIR`) opens a loopback control

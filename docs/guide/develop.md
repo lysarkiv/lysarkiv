@@ -16,6 +16,22 @@ quality.
 - **Esc** or **G** returns to the grid; **E** opens the Loupe and **C**
   Compare.
 
+### Photo versions
+
+**Photo ▸ New Version** (**Cmd-'**) makes another look of the same RAW.
+It starts with the open or selected look's edits, has its own edit
+history, and becomes the version the Library grid shows. Flags, stars,
+colour labels and keywords still belong to the photo, not to the look.
+
+The Develop header shows the version's name. **Photo ▸ Rename Version…**
+changes it. **Open Version…** opens another look without changing the
+grid; **Make Current** makes the open look the one the grid shows.
+**Compare Versions…** puts the open or selected look beside another of
+the same file. **Delete Version** removes that look, not the RAW; a photo
+always keeps at least one version. **Photo ▸ Undo Library Step** takes
+back these version changes, including restoring a deleted look's edits,
+history and collection places.
+
 ### Status chip
 
 A small chip at the top left of the photo, in Develop, the Loupe and each

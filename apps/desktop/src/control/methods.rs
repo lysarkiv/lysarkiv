@@ -10,6 +10,34 @@ pub const METHODS: &[(&str, &str)] = &[
         "{id, params?}: runs a command as its menu item or key would.",
     ),
     (
+        "library.versions.list",
+        "{photo?}: lists a photo's versions and the open and compared IDs.",
+    ),
+    (
+        "library.versions.new",
+        "{id?, name?}: copies a version and opens the new current version.",
+    ),
+    (
+        "library.versions.open",
+        "{id?}: opens a version, or shows the picker.",
+    ),
+    (
+        "library.versions.rename",
+        "{id?, name?}: renames a version, or shows the name field.",
+    ),
+    (
+        "library.versions.current",
+        "{id?}: makes a version current.",
+    ),
+    (
+        "library.versions.delete",
+        "{id?}: deletes a version, not its photo.",
+    ),
+    (
+        "library.versions.compare",
+        "{id?, right?}: compares two versions, or shows the picker.",
+    ),
+    (
         "ui.widgets",
         "{role?, contains?, window?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists main-window interactive elements without a role or label. window: settings selects the Settings window.",
     ),

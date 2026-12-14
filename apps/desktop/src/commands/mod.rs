@@ -29,6 +29,7 @@ mod registry;
 pub mod relink;
 mod remove;
 mod tone_curve;
+pub(crate) mod versions;
 
 use std::rc::Rc;
 
@@ -435,6 +436,7 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + Z", "edit.undo", ""),
     key("menu", "Control + Shift + Z", "edit.redo", ""),
     key("menu", "Control + A", "library.select_all", ""),
+    key("menu", "Control + \"'\"", "library.versions.new", ""),
     key(
         "menu",
         "Control + Backspace",
