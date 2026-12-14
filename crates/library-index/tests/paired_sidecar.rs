@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use catalog_sqlite::{IndexState, Library, LibraryPhoto, PhotoId};
-use library_index::{IndexConfig, IndexEvent, IndexService, ThumbnailStore};
+use library_index::{IndexConfig, IndexEvent, IndexService};
 use photo_metadata::Descriptive;
 use raw_loader::{
     SidecarBackup, SidecarExisting, SidecarExpectation, SidecarField, SidecarUpdate, SidecarWrite,
@@ -113,7 +113,6 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
     let mut config = IndexConfig::new(dir.join("catalog.sqlite3"), dir.join("cache"));
     config.workers = 2;
     let catalog = config.catalog_path.clone();
-    let thumbnails = ThumbnailStore::new(&config.cache_dir);
     let mut service = IndexService::new(config.clone());
     let first = scan(&mut service, &root);
     let library = Library::open(&catalog).unwrap();
@@ -242,14 +241,28 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
         Some("DNG title")
     );
 
-    // A missing derivative goes through full indexing rather than the
+    // An outdated extractor goes through full indexing rather than the
     // sidecar-only path. It still must not adopt the catalog's own title.
-    let thumbnail = named(&fourth, "pair.dng").thumbnail.as_ref().unwrap();
-    fs::remove_file(thumbnails.path(&thumbnail.cache_key)).unwrap();
+    let db = rusqlite::Connection::open(&catalog).unwrap();
+    db.execute(
+        "UPDATE photo_metadata SET extractor_version = 0 WHERE photo_id = ?1",
+        [dng_id.as_str()],
+    )
+    .unwrap();
     let reindexed = scan(&mut service, &root);
-    let dng = named(&reindexed, "pair.dng");
-    assert_eq!(title(dng).as_deref(), Some("DNG title"));
-    assert!(thumbnails.contains(dng.thumbnail.as_ref().unwrap()));
+    assert_eq!(
+        title(named(&reindexed, "pair.dng")).as_deref(),
+        Some("DNG title")
+    );
+    let version: u32 = db
+        .query_row(
+            "SELECT extractor_version FROM photo_metadata WHERE photo_id = ?1",
+            [dng_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(version > 0, "the DNG must have been reindexed");
+    drop(db);
 
     fs::remove_file(root.join("pair.dng.xmp")).unwrap();
     let fifth = scan(&mut service, &root);
