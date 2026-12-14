@@ -33,9 +33,14 @@ directly; wrapping `cargo test` gives the whole suite one budget.
 The scope is the current directory (run at the checkout root). Only
 actual app/demo executables are candidates, not Cargo commands that
 mention their names. A candidate is a leftover if `lsof` shows its cwd or
-executable under this checkout. Matching app/demo processes in kernel
-states `U` or `E` fail the check in **any** checkout: they can indicate a
-shared disk problem. Healthy processes in other worktrees are ignored.
+executable under this checkout. A matching app/demo process in **any**
+checkout fails the check as kernel-stuck if it is in state `U` on two
+`ps` samples 750 ms apart (same PID and command), since that can mean a
+shared disk problem. `U` on a single sample is routine during short disk
+reads and page faults, and `E` alone only means exiting, so neither counts.
+The second sample is taken only when the first shows `U`. The checkout
+scoping always runs, and both kinds of finding are reported together.
+Healthy processes in other worktrees are ignored.
 The scope and ignored count are printed. Preflight never kills a
 leftover or another lane's processes.
 

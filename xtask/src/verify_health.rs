@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PREFLIGHT_FAILED: i32 = 78;
+const STUCK_CONFIRM_DELAY: Duration = Duration::from_millis(750);
 const HUNG: i32 = 124;
 const TOOL_FAILED: i32 = 125;
 const PROBE_BUDGET: Duration = Duration::from_secs(10);
@@ -281,23 +282,61 @@ fn scoped_pids(output: &str, root: &Path) -> Vec<u32> {
     found
 }
 
-fn process_check(root: &Path, deadline: Instant) -> Result<String> {
+fn app_processes(deadline: Instant) -> Result<Vec<Process>> {
     let output = probe(
         Command::new("/bin/ps").args(["-axo", "pid=,stat=,etime=,command="]),
         deadline,
     )?
     .checked("ps")?;
-    let candidates: Vec<_> = processes(&output)
+    Ok(processes(&output)
         .into_iter()
         .filter(|process| app_process(&process.command))
+        .collect())
+}
+
+/// `U` (uninterruptible wait) is routine during short disk reads and page
+/// faults, and `E` alone only means exiting, so a process counts as stuck
+/// only if the same process is still in `U` on a later sample.
+fn kernel_stuck<'a>(first: &[Process], second: &'a [Process]) -> Vec<&'a Process> {
+    second
+        .iter()
+        .filter(|later| {
+            later.state.contains('U')
+                && first.iter().any(|earlier| {
+                    earlier.pid == later.pid
+                        && earlier.command == later.command
+                        && earlier.state.contains('U')
+                })
+        })
+        .collect()
+}
+
+fn process_check(root: &Path, deadline: Instant) -> Result<String> {
+    let first = app_processes(deadline)?;
+    let (candidates, stuck) = if first.iter().any(|process| process.state.contains('U')) {
+        thread::sleep(STUCK_CONFIRM_DELAY);
+        let second = app_processes(deadline)?;
+        let stuck: Vec<u32> = kernel_stuck(&first, &second)
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        (second, stuck)
+    } else {
+        (first, Vec::new())
+    };
+    let mut leftovers: Vec<String> = candidates
+        .iter()
+        .filter(|process| stuck.contains(&process.pid))
+        .map(|process| {
+            format!(
+                "kernel-stuck (any checkout, U on two samples {} ms apart): {}",
+                STUCK_CONFIRM_DELAY.as_millis(),
+                process.line
+            )
+        })
         .collect();
-    let mut leftovers = Vec::new();
-    for process in &candidates {
-        if process.state.contains(['U', 'E']) {
-            leftovers.push(format!("kernel-stuck (any checkout): {}", process.line));
-        }
-    }
-    if !candidates.is_empty() && leftovers.is_empty() {
+    let mut scope_error = None;
+    if !candidates.is_empty() {
         let pids = candidates
             .iter()
             .map(|p| p.pid.to_string())
@@ -313,29 +352,51 @@ fn process_check(root: &Path, deadline: Instant) -> Result<String> {
                 .status
                 .is_some_and(|status| !status.success() && status.code() != Some(1))
         {
-            return paths.checked("lsof process scope");
-        }
-        let scoped = scoped_pids(&paths.output, root);
-        let inspected = scoped_pids(&paths.output, Path::new("/"));
-        for process in &candidates {
-            if scoped.contains(&process.pid) {
-                leftovers.push(format!("this checkout: {}", process.line));
-            } else if !inspected.contains(&process.pid) {
-                // Signal zero checks existence without signalling the process.
-                let exists = unsafe { libc::kill(process.pid as i32, 0) } == 0
-                    || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
-                if exists {
-                    return Err(format!("could not inspect cwd/executable (permissions?) for {}; scope is unknown, not assumed healthy", process.line).into());
+            scope_error = Some(
+                paths
+                    .checked("lsof process scope")
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string()),
+            );
+        } else {
+            let scoped = scoped_pids(&paths.output, root);
+            let inspected = scoped_pids(&paths.output, Path::new("/"));
+            for process in candidates
+                .iter()
+                .filter(|process| !stuck.contains(&process.pid))
+            {
+                if scoped.contains(&process.pid) {
+                    leftovers.push(format!("this checkout: {}", process.line));
+                } else if !inspected.contains(&process.pid) {
+                    // Signal zero checks existence without signalling the process.
+                    let exists = unsafe { libc::kill(process.pid as i32, 0) } == 0
+                        || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+                    if exists {
+                        scope_error = Some(format!(
+                            "could not inspect cwd/executable (permissions?) for {}; scope is unknown, not assumed healthy",
+                            process.line
+                        ));
+                        break;
+                    }
                 }
             }
         }
     }
-    if !leftovers.is_empty() {
-        return Err(format!(
-            "leftover app/demo processes (not killed):\n{}",
-            leftovers.join("\n")
-        )
-        .into());
+    if !leftovers.is_empty() || scope_error.is_some() {
+        let mut message = String::new();
+        if !leftovers.is_empty() {
+            message = format!(
+                "leftover app/demo processes (not killed):\n{}",
+                leftovers.join("\n")
+            );
+        }
+        if let Some(error) = scope_error {
+            if !message.is_empty() {
+                message.push('\n');
+            }
+            message.push_str(&error);
+        }
+        return Err(message.into());
     }
     Ok(format!(
         "no leftovers ({} app/demo processes in other checkouts ignored)",
@@ -372,8 +433,9 @@ fn preflight_checks(
     log_command: &mut Command,
 ) -> Result<i32> {
     eprintln!(
-        "verify-health: scope cwd/executable under {}; U/E app/demo processes anywhere; existing processes are never killed",
-        root.display()
+        "verify-health: scope cwd/executable under {}; app/demo processes anywhere still in U after {} ms; existing processes are never killed",
+        root.display(),
+        STUCK_CONFIRM_DELAY.as_millis()
     );
     let start = Instant::now();
     let deadline = start + PROBE_BUDGET;
@@ -521,6 +583,31 @@ mod tests {
         let parsed = processes("12 UE 01:00 /repo/photo_workflow_desktop --test\n");
         assert_eq!(parsed[0].pid, 12);
         assert!(parsed[0].state.contains(['U', 'E']));
+    }
+
+    #[test]
+    fn transient_u_and_exiting_processes_are_not_kernel_stuck() {
+        let sample = |text: &str| processes(text);
+        let first = sample(
+            "10 U 00:01 /a/photo_workflow_desktop-x\n\
+             11 E 00:01 /a/photo-workflow-desktop\n\
+             12 U 00:05 /a/photo_workflow_desktop-y\n\
+             13 UE 00:09 /a/photo-workflow-desktop\n\
+             14 U 00:09 /a/photo_workflow_old\n",
+        );
+        let second = sample(
+            "10 R 00:02 /a/photo_workflow_desktop-x\n\
+             11 E 00:02 /a/photo-workflow-desktop\n\
+             12 U 00:06 /a/photo_workflow_desktop-y\n\
+             13 UE 00:10 /a/photo-workflow-desktop\n\
+             14 U 00:00 /a/photo_workflow_reused_pid\n\
+             15 U 00:00 /a/photo_workflow_new\n",
+        );
+        let stuck: Vec<u32> = kernel_stuck(&first, &second)
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        assert_eq!(stuck, [12, 13]);
     }
 
     #[test]
