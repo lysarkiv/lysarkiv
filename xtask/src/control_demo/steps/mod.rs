@@ -168,6 +168,7 @@ registry! {
         folders: ("folders", Culling, []);
         keywords: ("keywords", Culling, []);
         smart_collections: ("smart_collections", Culling, ["smart-folders"]);
+        smart_descriptive: ("smart descriptive", Culling, ["smart-descriptive"]);
         relink: ("relink", None, ["relink"]);
         import: ("import", None, ["import"]);
         import_copy: ("import copy", None, ["import"]);

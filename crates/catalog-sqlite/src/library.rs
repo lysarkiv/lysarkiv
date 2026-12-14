@@ -464,8 +464,9 @@ pub struct PhotoFilter {
     pub unreviewed_only: bool,
     pub availability: Option<Availability>,
     /// Whitespace-separated search terms; every one must appear (ignoring
-    /// case) in the file name, title, caption, or a keyword's name, its
-    /// ancestors' names or its synonyms.
+    /// case) in the file name, title, headline, caption, creators,
+    /// copyright, location fields, or a keyword's name, its ancestors'
+    /// names or its synonyms.
     pub text: String,
     /// Every one of these keywords, or a keyword below it; empty means any.
     pub keywords: Vec<KeywordId>,
@@ -509,9 +510,21 @@ impl PhotoFilter {
         }
         let mut haystack = photo.file_name.to_lowercase();
         if let Some(descriptive) = photo.effective_descriptive() {
-            for text in [&descriptive.title, &descriptive.caption]
-                .into_iter()
-                .flatten()
+            let location = &descriptive.location;
+            for text in [
+                &descriptive.title,
+                &descriptive.headline,
+                &descriptive.caption,
+                &descriptive.copyright,
+                &location.sublocation,
+                &location.city,
+                &location.state,
+                &location.country,
+                &location.country_code,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(&descriptive.creators)
             {
                 haystack.push('\n');
                 haystack.push_str(&text.to_lowercase());

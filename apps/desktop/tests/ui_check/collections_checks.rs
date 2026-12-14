@@ -689,7 +689,131 @@ pub(super) fn smart_collections_counts_editor_and_undo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Search and smart rules on creator, copyright and place (#191 D): the
+/// editor lists Creator, Copyright, City, Country and Has location with
+/// clear labels; a city typed in Edit Metadata is found by the search and
+/// counted by City and Has location rules, and the GFX's own creator by a
+/// Creator rule.
+pub(super) fn smart_rules_and_search_read_creator_copyright_and_place() {
+    use serde_json::{Value, json};
+
+    let fixtures = three_fixtures();
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-smart-describe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths);
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let smart = app.global::<SmartState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name: &str, params: Value| commands.execute(name, &params);
+    let settle = |ui: &mut Harness, what: &str, check: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            library.borrow_mut().drain();
+            ui.render();
+            if library.borrow().smart_counts_settled() && check() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // The GFX (first) gets a city in the catalog.
+    ui.press_key(Key::Home);
+    run("info.edit", json!({ "on": true })).expect("edit");
+    run(
+        "info.set",
+        json!({ "field": "city", "value": "Copenhagen" }),
+    )
+    .expect("city");
+    run("info.edit", json!({ "on": false })).expect("done");
+    ui.render();
+
+    // The search finds it by its city and by its file's creator.
+    run("library.filter", json!({ "text": "copenhagen" })).expect("search");
+    ui.render();
+    assert_eq!(library.borrow().shown_count(), 1, "the city");
+    ui.snapshot("smart-3-search-city");
+    run("library.filter", json!({ "text": "Lawrence" })).expect("search");
+    ui.render();
+    assert_eq!(library.borrow().shown_count(), 1, "the creator");
+    run("library.filter", json!({ "clear": true })).expect("clear");
+    ui.render();
+    assert_eq!(library.borrow().shown_count(), 3);
+
+    // The editor lists the new fields with their labels.
+    run("library.collection.new", json!({ "kind": "smart" })).expect("editor");
+    ui.render();
+    assert!(smart.get_open());
+    let fields: Vec<(String, String)> = smart
+        .get_field_items()
+        .iter()
+        .map(|item| (item.id.to_string(), item.label.to_string()))
+        .collect();
+    for (id, label) in [
+        ("creator", "Creator"),
+        ("copyright", "Copyright"),
+        ("city", "City"),
+        ("country", "Country"),
+        ("has_location", "Has location"),
+    ] {
+        assert!(
+            fields.contains(&(id.to_owned(), label.to_owned())),
+            "{id}: {fields:?}"
+        );
+    }
+    let editor = || library.borrow().inspect_collections()["smart_editor"].clone();
+    smart.invoke_set_field(0, "city".into());
+    assert_eq!(editor()["rows"][0]["op"], "contains");
+    smart.invoke_set_value(0, "copenhagen".into());
+    settle(&mut ui, "City contains", &|| {
+        smart.get_count() == "1 photo match"
+    });
+    smart.invoke_add_rule(0);
+    smart.invoke_set_field(1, "has_location".into());
+    assert_eq!(editor()["rows"][1]["op"], "is");
+    assert_eq!(editor()["rows"][1]["value"], "true");
+    smart.invoke_add_rule(1);
+    smart.invoke_set_field(2, "creator".into());
+    smart.invoke_set_op(2, "is".into());
+    smart.invoke_set_value(2, "daniel lawrence lu".into());
+    assert_eq!(editor()["rows"][2]["value"], "daniel lawrence lu");
+    settle(&mut ui, "Creator is", &|| {
+        smart.get_count() == "1 photo match"
+    });
+    let problems = crate::control::widgets::unlabelled(&app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    ui.snapshot("smart-4-descriptive-rules");
+    smart.invoke_set_value(2, "nobody".into());
+    settle(&mut ui, "no such creator", &|| {
+        smart.get_count() == "0 photos match"
+    });
+    smart.invoke_cancel();
+    ui.render();
+    assert!(!smart.get_open());
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 legacy_checks!(collections_checks;
     collections_sidebar_target_keys_removal_picker_and_undo,
     smart_collections_counts_editor_and_undo,
+    smart_rules_and_search_read_creator_copyright_and_place,
 );

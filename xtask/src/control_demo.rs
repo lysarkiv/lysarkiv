@@ -50,6 +50,11 @@
 //!    follows a rating; Edit Rules… opens the editor with its live count
 //!    and Cancel closes it; a rules change is one undo step; the rating is
 //!    undone and the collection deleted again;
+//!    `02-search-city.png` and `02-smart-descriptive-editor.png` (#191 D,
+//!    `--only smart-descriptive`): the first photo gets a city and a
+//!    country, the search finds it by the city, and a smart collection of
+//!    City, Country and Has location counts it in its editor; undo takes
+//!    it all back;
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id, a two-finger drag (`ui.scroll`)
 //!    pans at 100 % without zooming (#119), Z glides Fit ↔ 100 % (#71)

@@ -87,6 +87,8 @@ rate, flag, keyword or add photos.
 | Capture date | is in the last, is not in the last | a number of days, weeks, months or years |
 | Capture date | is before, is after, is on, is between | dates, `2024-05-17` |
 | Camera, lens, file name, title, caption | contains, contains all of, does not contain, starts with, ends with, is, is not, is empty, is not empty | text, ignoring case and accents |
+| Creator, copyright, city, country | contains, contains all of, does not contain, starts with, ends with, is, is not, is empty, is not empty | text, ignoring case and accents; your [metadata edits](info-panel.md#editing-metadata) count over the file's own; with several creators, *is*, *starts with* and *ends with* match when one of them does |
+| Has location | is | yes or no: yes when the photo has a GPS position or any place (sublocation, city, state, country or country code) |
 | Format | is, is not | raw, jpg, heic, tif, or an extension (`raf`) |
 | ISO, focal length, aperture, shutter speed | is at least, is at most, is, is between | a number; a shutter speed as `1/250` |
 | Develop settings (per version) | is | yes (edited here) or no; a photo matches when one version does |
@@ -96,6 +98,10 @@ rate, flag, keyword or add photos.
 
 A stack in a smart collection with a per-version rule shows only the
 versions that match ([stacks](develop.md#stacks-in-the-grid)).
+
+For example, **Copyright is empty** finds the photos to check before you
+publish them, and **Has location is yes** finds the ones that
+[All except location](export.md) would change.
 
 "In the last 12 months" counts back from today in your own time zone.
 Photos without a capture date match no date rule. A smart collection that

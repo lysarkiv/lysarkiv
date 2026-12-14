@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use catalog_sqlite::{
     CatalogError, CollectionId, CollectionKind, CollectionRule, CollectionRules, ColorLabel,
     FileIdentity, Flag, KeywordEdit, KeywordTarget, Library, PhotoFilter, PhotoId, RuleEntry,
-    RuleField, RuleMatch, RuleOp, SourceFile,
+    RuleField, RuleMatch, RuleOp, SourceFile, VersionId,
 };
+use photo_metadata::{DescriptiveEdits, EditField};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
@@ -390,6 +391,207 @@ fn dates_metadata_and_text_rules() {
     assert_eq!(
         matched(&library, &one("title", "empty", Value::Null)),
         ["a.raf", "f.raf"]
+    );
+}
+
+/// Descriptive metadata and GPS straight into the catalog, as the indexer
+/// would write them.
+fn described(workspace: &Workspace, id: &PhotoId, descriptive: Value, details: Option<Value>) {
+    Connection::open(workspace.catalog())
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO photo_metadata (photo_id, extractor_version,
+                 descriptive_json, details_json)
+             VALUES (?1, 1, ?2, ?3)",
+            params![
+                id.as_str(),
+                json!({"schema": 1, "descriptive": descriptive}).to_string(),
+                details.map(|details| json!({"schema": 1, "details": details}).to_string()),
+            ],
+        )
+        .unwrap();
+}
+
+/// Photos a to f with creators, copyright and location (#191 D): a with
+/// everything, b with GPS only, c with its city edited away and its
+/// creator edited, d with only an edited country, e with a headline and a
+/// country code, f with nothing.
+fn described_catalog(workspace: &Workspace) -> (Library, Vec<PhotoId>) {
+    let (mut library, ids) = catalog(workspace);
+    described(
+        workspace,
+        &ids[0],
+        json!({"creators": ["Jane Doe", "Bob Ray"], "copyright": "© Jane Doe",
+            "location": {"city": "Copenhagen", "country": "Denmark"}}),
+        None,
+    );
+    described(
+        workspace,
+        &ids[1],
+        json!({"creators": ["Bob Ray"]}),
+        Some(json!({"capture": {"gps": {"latitude": 55.68, "longitude": 12.57}}})),
+    );
+    described(
+        workspace,
+        &ids[2],
+        json!({"creators": ["Bob Ray"], "location": {"city": "Aarhus"}}),
+        None,
+    );
+    described(
+        workspace,
+        &ids[4],
+        json!({"headline": "Harbour at night", "location": {"country_code": "DK"}}),
+        None,
+    );
+    let mut c = DescriptiveEdits::default();
+    c.set_text(EditField::City, "");
+    c.set_text(EditField::Creator, "Ann Lee");
+    let mut d = DescriptiveEdits::default();
+    d.set_text(EditField::Country, "Sweden");
+    library
+        .set_descriptive_edits(&[(ids[2].clone(), c), (ids[3].clone(), d)])
+        .unwrap();
+    (library, ids)
+}
+
+#[test]
+fn creator_copyright_and_location_rules() {
+    let workspace = Workspace::new("described");
+    let (library, _) = described_catalog(&workspace);
+    let check = |field: &str, op: &str, value: Value, expected: &[&str]| {
+        assert_eq!(
+            matched(&library, &one(field, op, value.clone())),
+            expected,
+            "{field} {op} {value}"
+        );
+    };
+    // One of several creators; the catalog's edit replaces the file's.
+    check("creator", "is", json!("JANE DOE"), &["a.raf"]);
+    check("creator", "is", json!("bob ray"), &["a.raf", "b.raf"]);
+    check(
+        "creator",
+        "is_not",
+        json!("bob ray"),
+        &["c.raf", "d.raf", "e.pef", "f.raf"],
+    );
+    check("creator", "starts_with", json!("ann"), &["c.raf"]);
+    check("creator", "ends_with", json!("ray"), &["a.raf", "b.raf"]);
+    check("creator", "contains_all", json!("jane bob"), &["a.raf"]);
+    check(
+        "creator",
+        "empty",
+        Value::Null,
+        &["d.raf", "e.pef", "f.raf"],
+    );
+    check("copyright", "contains", json!("jane"), &["a.raf"]);
+    check(
+        "copyright",
+        "empty",
+        Value::Null,
+        &["b.raf", "c.raf", "d.raf", "e.pef", "f.raf"],
+    );
+    check("city", "is", json!("copenhagen"), &["a.raf"]);
+    check("city", "contains", json!("aarhus"), &[]);
+    check("country", "is", json!("sweden"), &["d.raf"]);
+    check("country", "not_empty", Value::Null, &["a.raf", "d.raf"]);
+    // GPS or any location text, edits included.
+    check(
+        "has_location",
+        "is",
+        json!(true),
+        &["a.raf", "b.raf", "d.raf", "e.pef"],
+    );
+    check("has_location", "is", json!(false), &["c.raf", "f.raf"]);
+}
+
+#[test]
+fn search_finds_creators_copyright_headline_and_places() {
+    let workspace = Workspace::new("search-described");
+    let (library, _) = described_catalog(&workspace);
+    let every = CollectionRules::default();
+    let all = library
+        .rules_photos(&every, &PhotoFilter::default())
+        .unwrap();
+    let search = |text: &str| -> Vec<String> {
+        let filter = PhotoFilter {
+            text: text.into(),
+            ..PhotoFilter::default()
+        };
+        let mut names: Vec<String> = library
+            .rules_photos(&every, &filter)
+            .unwrap()
+            .into_iter()
+            .map(|photo| photo.file_name)
+            .collect();
+        names.sort();
+        let mut matched: Vec<String> = all
+            .iter()
+            .filter(|photo| filter.matches(photo))
+            .map(|photo| photo.file_name.clone())
+            .collect();
+        matched.sort();
+        assert_eq!(names, matched, "{text}: the catalog and matches agree");
+        names
+    };
+    assert_eq!(search("copenhagen"), ["a.raf"]);
+    assert_eq!(search("Bob"), ["a.raf", "b.raf"]);
+    assert_eq!(search("ann lee"), ["c.raf"], "the edited creator");
+    assert_eq!(search("aarhus"), Vec::<String>::new(), "edited away");
+    assert_eq!(search("sweden"), ["d.raf"]);
+    assert_eq!(search("harbour"), ["e.pef"]);
+    assert_eq!(search("dk"), ["e.pef"]);
+    assert_eq!(search("© jane"), ["a.raf"]);
+}
+
+#[test]
+fn location_rules_are_per_photo_beside_version_rules() {
+    let workspace = Workspace::new("described-versions");
+    let (mut library, ids) = described_catalog(&workspace);
+    for photo in [&ids[0], &ids[2]] {
+        library
+            .create_version(&VersionId::original_of(photo), Some("B&W"))
+            .unwrap();
+    }
+    let located = library
+        .create_smart_collection("Located", None, &one("has_location", "is", json!(true)))
+        .unwrap();
+    assert_eq!(located.photos, 4);
+    // A photo-level rule shows every version of a matching photo.
+    let shown = library.collection_versions(located.id).unwrap();
+    assert_eq!(shown[&ids[0]].len(), 2);
+
+    let located_bw = rules(json!({"rules": [
+        {"field": "has_location", "op": "is", "value": true},
+        {"field": "version_name", "op": "is", "value": "b&w"}]}));
+    assert_eq!(matched(&library, &located_bw), ["a.raf"]);
+    let both = library
+        .create_smart_collection("Located B&W", None, &located_bw)
+        .unwrap();
+    let shown = library.collection_versions(both.id).unwrap();
+    assert_eq!(shown.keys().collect::<Vec<_>>(), [&ids[0]]);
+    assert_eq!(shown[&ids[0]].len(), 1);
+    assert_eq!(shown[&ids[0]][0].name, "B&W");
+
+    assert_eq!(
+        matched(
+            &library,
+            &one("collection", "in", json!(located.id.value()))
+        ),
+        ["a.raf", "b.raf", "d.raf", "e.pef"]
+    );
+    assert_eq!(
+        matched(
+            &library,
+            &one("collection", "not_in", json!(located.id.value()))
+        ),
+        ["c.raf", "f.raf"]
+    );
+    assert_eq!(
+        matched(
+            &library,
+            &one("collection", "not_in", json!(both.id.value()))
+        ),
+        ["b.raf", "c.raf", "d.raf", "e.pef", "f.raf"]
     );
 }
 

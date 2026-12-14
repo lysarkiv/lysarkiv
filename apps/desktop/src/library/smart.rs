@@ -418,6 +418,7 @@ fn choices(field: RuleField, op: RuleOp, controller: &LibraryController) -> Vec<
         RuleField::Reviewed => fixed(&[("true", "Yes"), ("false", "No")]),
         RuleField::Develop => fixed(&[("true", "Edited"), ("false", "Not edited")]),
         RuleField::HasVersions => fixed(&[("true", "Yes"), ("false", "No")]),
+        RuleField::HasLocation => fixed(&[("true", "Yes"), ("false", "No")]),
         RuleField::Folder => controller.smart_folder_choices(),
         RuleField::Volume => controller
             .folders
@@ -462,6 +463,10 @@ fn placeholder(field: RuleField, op: RuleOp) -> &'static str {
         (RuleField::Shutter, _) => "1/250",
         (RuleField::Lightroom, _) => "a .lrcat path",
         (RuleField::VersionName, _) => "Black & White",
+        (RuleField::Creator, _) => "a name",
+        (RuleField::Copyright, _) => "a name or ©",
+        (RuleField::City, _) => "Copenhagen",
+        (RuleField::Country, _) => "Denmark",
         _ => "",
     }
 }
@@ -1053,9 +1058,10 @@ impl LibraryController {
                     .parse::<i64>()
                     .map(Value::from)
                     .map_err(|_| Some(format!("{text} is not a rating")))?,
-                RuleField::Reviewed | RuleField::Develop | RuleField::HasVersions => {
-                    Value::Bool(text == "true")
-                }
+                RuleField::Reviewed
+                | RuleField::Develop
+                | RuleField::HasVersions
+                | RuleField::HasLocation => Value::Bool(text == "true"),
                 RuleField::Volume => text
                     .parse::<i64>()
                     .map(Value::from)

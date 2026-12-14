@@ -179,6 +179,11 @@ named_enum!(
         FileName => "file_name", "File name";
         Title => "title", "Title";
         Caption => "caption", "Caption";
+        Creator => "creator", "Creator";
+        Copyright => "copyright", "Copyright";
+        City => "city", "City";
+        Country => "country", "Country";
+        HasLocation => "has_location", "Has location";
         Develop => "develop", "Develop settings (per version)";
         VersionName => "version_name", "Version name (per version)";
         HasVersions => "has_versions", "Has versions";
@@ -258,7 +263,7 @@ impl RuleField {
             Self::Flag | Self::Availability | Self::Format => &[RuleOp::Is, RuleOp::IsNot],
             Self::Rating => &[RuleOp::Gte, RuleOp::Lte, RuleOp::Eq, RuleOp::Ne],
             Self::Label => &[RuleOp::Is, RuleOp::IsNot, RuleOp::AnyOf],
-            Self::Reviewed | Self::Develop | Self::HasVersions => &[RuleOp::Is],
+            Self::Reviewed | Self::Develop | Self::HasVersions | Self::HasLocation => &[RuleOp::Is],
             Self::Keyword => &[
                 RuleOp::Has,
                 RuleOp::HasNot,
@@ -284,6 +289,10 @@ impl RuleField {
             | Self::FileName
             | Self::Title
             | Self::Caption
+            | Self::Creator
+            | Self::Copyright
+            | Self::City
+            | Self::Country
             | Self::VersionName => TEXT_OPS,
             Self::Iso | Self::FocalLength | Self::Aperture | Self::Shutter => NUMBER_OPS,
             Self::Lightroom => &[RuleOp::From, RuleOp::Any, RuleOp::None],
@@ -422,7 +431,10 @@ impl CollectionRule {
                     .try_for_each(|label| one_of(label, &LABEL_VALUES))
             }
             RuleField::Label => one_of(value, &LABEL_VALUES),
-            RuleField::Reviewed | RuleField::Develop | RuleField::HasVersions => value
+            RuleField::Reviewed
+            | RuleField::Develop
+            | RuleField::HasVersions
+            | RuleField::HasLocation => value
                 .is_boolean()
                 .then_some(())
                 .ok_or_else(|| "`value` is true or false".to_owned()),
@@ -468,6 +480,10 @@ impl CollectionRule {
             | RuleField::FileName
             | RuleField::Title
             | RuleField::Caption
+            | RuleField::Creator
+            | RuleField::Copyright
+            | RuleField::City
+            | RuleField::Country
             | RuleField::VersionName
             | RuleField::Lightroom => value
                 .as_str()
@@ -948,6 +964,11 @@ impl<'a> Compiler<'a> {
             RuleField::FileName => self.text("p.file_name", rule),
             RuleField::Title => self.text(&descriptive("title"), rule),
             RuleField::Caption => self.text(&descriptive("caption"), rule),
+            RuleField::Creator => self.creator(rule),
+            RuleField::Copyright => self.text(&descriptive("copyright"), rule),
+            RuleField::City => self.text(&location("city"), rule),
+            RuleField::Country => self.text(&location("country"), rule),
+            RuleField::HasLocation => negate(has_location(), !value.as_bool().unwrap_or(true)),
             RuleField::Lightroom => match rule.op {
                 RuleOp::From => {
                     let catalog = self.bind(value.as_str().unwrap_or("").to_owned());
@@ -1217,6 +1238,35 @@ impl<'a> Compiler<'a> {
         format!("IFNULL({compare}, 0)")
     }
 
+    /// A creator rule. A photo can have several creators: "is", "starts
+    /// with" and "ends with" match when one of them does, "is not" when
+    /// none does; the others read them all as one text.
+    fn creator(&mut self, rule: &CollectionRule) -> String {
+        let list = "(CASE WHEN json_type(e.edits_json, '$.edits.creator') IS NOT NULL
+                 THEN json_array(json_extract(e.edits_json, '$.edits.creator'))
+                 ELSE json_extract(m.descriptive_json, '$.descriptive.creators') END)";
+        let each = |compiler: &mut Self, rule: &CollectionRule| {
+            format!(
+                "EXISTS (SELECT 1 FROM json_each({list}) cr WHERE {})",
+                compiler.text("cr.value", rule)
+            )
+        };
+        match rule.op {
+            RuleOp::Is | RuleOp::StartsWith | RuleOp::EndsWith => each(self, rule),
+            RuleOp::IsNot => {
+                let is = CollectionRule {
+                    op: RuleOp::Is,
+                    ..rule.clone()
+                };
+                format!("NOT {}", each(self, &is))
+            }
+            _ => self.text(
+                &format!("(SELECT group_concat(cr.value, char(10)) FROM json_each({list}) cr)"),
+                rule,
+            ),
+        }
+    }
+
     fn text(&mut self, expression: &str, rule: &CollectionRule) -> String {
         let folded = format!("pwl_fold(IFNULL({expression}, ''))");
         let value = fold(rule.value.as_str().unwrap_or("")).trim().to_owned();
@@ -1248,11 +1298,38 @@ impl<'a> Compiler<'a> {
 /// A descriptive field as the photo shows it: the catalog's edit when
 /// there is one (an empty edit clears the file's value), else the file's.
 fn descriptive(field: &str) -> String {
+    descriptive_at(field, field)
+}
+
+/// A location field ([`descriptive`]): the file keeps it under `location`.
+fn location(field: &str) -> String {
+    descriptive_at(field, &format!("location.{field}"))
+}
+
+/// [`descriptive`] for an edit named `edit` of the file's `file` path.
+fn descriptive_at(edit: &str, file: &str) -> String {
     format!(
-        "(CASE WHEN json_type(e.edits_json, '$.edits.{field}') IS NOT NULL
-             THEN json_extract(e.edits_json, '$.edits.{field}')
-             ELSE json_extract(m.descriptive_json, '$.descriptive.{field}') END)"
+        "(CASE WHEN json_type(e.edits_json, '$.edits.{edit}') IS NOT NULL
+             THEN json_extract(e.edits_json, '$.edits.{edit}')
+             ELSE json_extract(m.descriptive_json, '$.descriptive.{file}') END)"
     )
+}
+
+/// Whether a photo has a location: a GPS position (from a sidecar, the
+/// embedded XMP or EXIF) or any location text (sublocation, city, state,
+/// country or country code). This is what export's "All except location"
+/// leaves out, so the rule finds the photos that choice affects.
+fn has_location() -> String {
+    let mut parts: Vec<String> = ["sidecar.gps", "embedded_gps", "capture.gps"]
+        .iter()
+        .map(|path| format!("json_type(m.details_json, '$.details.{path}') IS 'object'"))
+        .collect();
+    parts.extend(
+        ["sublocation", "city", "state", "country", "country_code"]
+            .iter()
+            .map(|field| format!("TRIM(IFNULL({}, '')) != ''", location(field))),
+    );
+    combine(RuleMatch::Any, parts)
 }
 
 fn combine(matching: RuleMatch, parts: Vec<String>) -> String {
@@ -1574,6 +1651,37 @@ mod tests {
         assert_eq!(rules.entries.len(), 3);
         assert_eq!(rules.rules().count(), 4);
         assert_eq!(CollectionRules::parse(&rules.encode()).unwrap(), rules);
+    }
+
+    /// The descriptive fields (#191 D) are new field names in format 1:
+    /// files written before them still load, and a newer format still
+    /// fails as before.
+    #[test]
+    fn descriptive_fields_keep_rules_format_1() {
+        let json = r#"{"version":1,"rules":[
+            {"field":"creator","op":"is","value":"Jane Doe"},
+            {"field":"copyright","op":"empty"},
+            {"field":"city","op":"contains","value":"Copenhagen"},
+            {"field":"country","op":"is_not","value":"Denmark"},
+            {"field":"has_location","op":"is","value":false}]}"#;
+        let rules = CollectionRules::parse(json).unwrap();
+        assert_eq!(rules.rules().count(), 5);
+        let encoded = rules.encode();
+        assert!(encoded.contains(r#""version":1"#), "{encoded}");
+        assert_eq!(CollectionRules::parse(&encoded).unwrap(), rules);
+        assert!(
+            CollectionRules::parse(r#"{"rules":[{"field":"rating","op":"gte","value":3}]}"#)
+                .is_ok(),
+            "an older file without a version"
+        );
+        let error = CollectionRules::parse(r#"{"rules":[{"field":"has_location","op":"is"}]}"#)
+            .unwrap_err();
+        assert!(error.contains("true or false"), "{error}");
+        assert!(
+            CollectionRules::parse(r#"{"version":2,"rules":[]}"#)
+                .unwrap_err()
+                .contains("version 2")
+        );
     }
 
     #[test]

@@ -367,7 +367,8 @@ it is never out of date.
   `catalog_sqlite::CollectionRules` parses and writes it; unknown
   versions, fields and operators are refused, not dropped.
 - **Fields beyond the table:** text fields (camera, lens, file name,
-  title, caption) take contains, contains all of, does not contain,
+  title, caption, and since #191 creator, copyright, city and country)
+  take contains, contains all of, does not contain,
   starts with, ends with, is, is not, is empty and is not empty, folded
   for case and accents (`pwl_fold`, as the Library search); keywords also
   take *has any* and name matches (*name contains*, which also reads
