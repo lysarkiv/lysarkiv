@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use catalog_sqlite::PhotoId;
+use catalog_sqlite::{PhotoId, VersionId};
 use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
     DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, render_developed,
@@ -50,6 +50,8 @@ const TRIM_EVERY: usize = 64;
 #[derive(Clone, Debug)]
 pub struct RenderJob {
     pub photo: PhotoId,
+    /// An explicitly opened non-current look, separate from the grid job.
+    pub version: Option<VersionId>,
     /// The image key ([`super::thumbnails::image_key`]) of its look.
     pub key: String,
     /// The cache key, [`library_index::developed_key`].
@@ -93,6 +95,7 @@ struct Pending {
 
 struct InFlight {
     photo: PhotoId,
+    version: Option<VersionId>,
     key: String,
     cancel: Arc<AtomicBool>,
 }
@@ -123,14 +126,14 @@ impl Queue {
             return false;
         }
         for flight in &self.in_flight {
-            if flight.photo == job.photo && flight.key != job.key {
+            if flight.photo == job.photo && flight.version == job.version && flight.key != job.key {
                 flight.cancel.store(true, Ordering::Relaxed);
             }
         }
         if let Some(pending) = self
             .pending
             .iter_mut()
-            .find(|pending| pending.job.photo == job.photo)
+            .find(|pending| pending.job.photo == job.photo && pending.job.version == job.version)
         {
             if pending.job.key == job.key {
                 pending.job.eager |= job.eager;
@@ -146,10 +149,9 @@ impl Queue {
             };
             return true;
         }
-        let rendering = self
-            .in_flight
-            .iter()
-            .any(|flight| flight.photo == job.photo && flight.key == job.key);
+        let rendering = self.in_flight.iter().any(|flight| {
+            flight.photo == job.photo && flight.version == job.version && flight.key == job.key
+        });
         if rendering {
             return false;
         }
@@ -164,9 +166,10 @@ impl Queue {
     /// Drops `photo`'s queued job and cancels its render: it no longer
     /// needs a developed thumbnail.
     fn forget(&mut self, photo: &PhotoId) {
-        self.pending.retain(|pending| &pending.job.photo != photo);
+        self.pending
+            .retain(|pending| &pending.job.photo != photo || pending.job.version.is_some());
         for flight in &self.in_flight {
-            if &flight.photo == photo {
+            if &flight.photo == photo && flight.version.is_none() {
                 flight.cancel.store(true, Ordering::Relaxed);
             }
         }
@@ -200,6 +203,7 @@ impl Queue {
             let visible = self.visible.contains(&job.photo);
             self.in_flight.push(InFlight {
                 photo: job.photo.clone(),
+                version: job.version.clone(),
                 key: job.key.clone(),
                 cancel: Arc::clone(&cancel),
             });
@@ -213,8 +217,12 @@ impl Queue {
         Next::Wait(wait)
     }
 
-    fn finish(&mut self, key: &str) {
-        if let Some(index) = self.in_flight.iter().position(|flight| flight.key == key) {
+    fn finish(&mut self, key: &str, version: Option<&VersionId>) {
+        if let Some(index) = self
+            .in_flight
+            .iter()
+            .position(|flight| flight.key == key && flight.version.as_ref() == version)
+        {
             self.in_flight.swap_remove(index);
         }
     }
@@ -447,7 +455,7 @@ fn render_loop(
         let outcome = make(shared, store, &job, &cancel, visible, priority);
         let trim_now = {
             let mut queue = shared.queue.lock().expect("thumbnail render queue");
-            queue.finish(&job.key);
+            queue.finish(&job.key, job.version.as_ref());
             if matches!(outcome, Outcome::Rendered(_)) {
                 queue.writes += 1;
             }
@@ -599,6 +607,7 @@ mod tests {
 
     fn job(photo: &str, key: &str, eager: bool, not_before: Instant) -> RenderJob {
         RenderJob {
+            version: None,
             photo: PhotoId::from_catalog(photo),
             key: key.to_owned(),
             cache_key: key.to_owned(),
@@ -660,7 +669,7 @@ mod tests {
             _ => panic!("debounced"),
         }
         assert_eq!(key_of(queue.next(later)), "a2");
-        queue.finish("a1");
+        queue.finish("a1", None);
         assert_eq!(queue.in_flight.len(), 1);
         let Next::Job(..) = ({
             queue.submit(job("b", "b1", true, now));

@@ -45,7 +45,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use catalog_sqlite::{EditCatalog, PhotoId};
+use catalog_sqlite::{EditCatalog, PhotoId, Version, VersionId};
 use develop::{DevelopController, Surroundings, WhiteBalanceEvent};
 use develop_settings::WhiteBalanceMode;
 use edits::{Change, EditController};
@@ -607,7 +607,7 @@ pub struct Editor {
     /// process); opened on first use.
     neighbour_catalog: RefCell<Option<EditCatalog>>,
     /// The photo compared with the open one (#57), while comparing.
-    candidate: RefCell<Option<PhotoId>>,
+    candidate: RefCell<Option<Version>>,
     /// The crop tool, while it is open (#61).
     pub crop: RefCell<Option<crop::CropSession>>,
     /// The user's saved aspect ratios (#93).
@@ -649,7 +649,7 @@ pub struct Editor {
     curve_tool: tone_curve::CurveTool,
 }
 
-type FramingListener = Box<dyn Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>)>;
+type FramingListener = Box<dyn Fn(&Version, &develop_settings::DevelopSettings, Option<Mosaic>)>;
 type Mosaic = std::sync::Arc<raw_loader::MosaicSource>;
 
 impl Editor {
@@ -712,6 +712,13 @@ impl Editor {
 
     /// The photo compared with the open one.
     pub fn candidate(&self) -> Option<PhotoId> {
+        self.candidate
+            .borrow()
+            .as_ref()
+            .map(|version| version.photo.clone())
+    }
+
+    fn candidate_version(&self) -> Option<Version> {
         self.candidate.borrow().clone()
     }
 
@@ -723,31 +730,50 @@ impl Editor {
     /// The stored edits of a photo in the catalog, without its history: to
     /// prefetch it under its process version. `None` when the catalog cannot
     /// be read (the photo then opens cold).
-    fn stored_edits(&self, photo: &PhotoId) -> Option<EditParameters> {
+    fn stored_look(&self, photo: &PhotoId) -> Option<(Version, EditParameters)> {
         let mut catalog = self.neighbour_catalog.borrow_mut();
         if catalog.is_none() {
             *catalog = Some(EditCatalog::open(self.catalog_path.as_deref()?).ok()?);
         }
-        let document = catalog.as_ref()?.load(photo).ok()?;
-        document.live().to_edit_parameters().ok()
+        let catalog = catalog.as_ref()?;
+        let version = catalog.current_version(photo).ok()?;
+        let settings = catalog
+            .committed_version_settings(&version.id)
+            .ok()?
+            .unwrap_or_default();
+        Some((version, settings.to_edit_parameters().ok()?))
     }
 
-    /// A photo's committed geometry, to frame its stand-in (#87); the
-    /// default when it is unedited or the catalog cannot be read.
-    fn stored_geometry(&self, photo: &PhotoId) -> image_domain::Geometry {
+    fn version_edits(&self, version: &VersionId) -> Result<EditParameters, String> {
         let mut catalog = self.neighbour_catalog.borrow_mut();
         if catalog.is_none() {
-            *catalog = self
-                .catalog_path
-                .as_deref()
-                .and_then(|path| EditCatalog::open(path).ok());
+            let path = self.catalog_path.as_deref().ok_or("no catalog location")?;
+            *catalog = Some(EditCatalog::open(path).map_err(|error| error.to_string())?);
         }
         catalog
             .as_ref()
-            .and_then(|catalog| catalog.committed_settings(std::slice::from_ref(photo)).ok())
-            .and_then(|mut settings| settings.remove(photo))
+            .ok_or("no catalog location")?
+            .load_version(version)
+            .map_err(|error| error.to_string())?
+            .committed()
+            .to_edit_parameters()
+            .map_err(|error| error.to_string())
+    }
+
+    /// The current look and geometry for a nearby stand-in, without its history.
+    fn standin_look(&self, photo: &PhotoId) -> Option<(VersionId, image_domain::Geometry)> {
+        let mut catalog = self.neighbour_catalog.borrow_mut();
+        if catalog.is_none() {
+            *catalog = Some(EditCatalog::open(self.catalog_path.as_deref()?).ok()?);
+        }
+        let catalog = catalog.as_ref()?;
+        let version = catalog.current_version(photo).ok()?;
+        let geometry = catalog
+            .committed_version_settings(&version.id)
+            .ok()?
             .map(|settings| settings.adjustments.geometry)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        Some((version.id, geometry))
     }
 
     /// Loads `path`'s develop settings and undo history from the catalog and
@@ -760,18 +786,23 @@ impl Editor {
         self.cancel_mixer_drag();
         self.develop.begin_step();
         let offline = around.offline.clone();
-        let edits = match (&self.catalog_path, &offline) {
-            (Some(catalog_path), Some(photo)) => {
-                EditController::open_catalogued(catalog_path, photo)
+        let edits = match (&self.catalog_path, around.version.as_ref(), &offline) {
+            (Some(catalog_path), Some(version), _) => {
+                EditController::open_catalogued(catalog_path, &version.photo, Some(&version.id))
             }
-            (Some(catalog_path), None) => EditController::open(catalog_path, path),
-            (None, _) => EditController::unsaved("edits will not be saved: no catalog location"),
+            (Some(catalog_path), None, Some(photo)) => {
+                EditController::open_catalogued(catalog_path, photo, None)
+            }
+            (Some(catalog_path), None, None) => EditController::open(catalog_path, path),
+            (None, _, _) => EditController::unsaved("edits will not be saved: no catalog location"),
         };
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
         }
         let parameters = edits.edit_parameters();
         let summary = edits.summary();
+        let mut around = around;
+        around.version = edits.version().cloned();
         *self.edits.borrow_mut() = edits;
         let image_id = ImageId::new(self.image_id.get().get() + 1);
         self.image_id.set(image_id);
@@ -788,6 +819,7 @@ impl Editor {
                 )
                 .into(),
         );
+        self.sync_version_label(&app);
         app.set_metadata_label("".into());
         app.set_loading(true);
         app.set_controls_enabled(false);
@@ -939,13 +971,11 @@ impl Editor {
     /// a Library step (paste, sync, or their undo) changed it, so this
     /// editor never saves over that step.
     fn reload_edits(&self, changed: &[PhotoId]) {
-        let open = self.edits.borrow().photo_id().cloned();
-        let (Some(open), Some(path), Some(catalog_path)) =
-            (open, self.photo(), self.catalog_path.as_deref())
-        else {
+        let open = self.edits.borrow().version().cloned();
+        let (Some(open), Some(catalog_path)) = (open, self.catalog_path.as_deref()) else {
             return;
         };
-        if !changed.contains(&open) {
+        if !changed.contains(&open.photo) {
             return;
         }
         // The tool's session belongs to the replaced edits.
@@ -953,7 +983,7 @@ impl Editor {
         self.close_spots();
         self.close_masks();
         self.cancel_mixer_drag();
-        let mut edits = EditController::open(catalog_path, &path);
+        let mut edits = EditController::open_catalogued(catalog_path, &open.photo, Some(&open.id));
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
         }
@@ -963,9 +993,19 @@ impl Editor {
         self.apply(Ok(Change::Committed));
     }
 
+    fn sync_version_label(&self, app: &AppWindow) {
+        let edits = self.edits.borrow();
+        app.set_version_name(
+            edits
+                .version()
+                .map_or("", |version| version.name.as_str())
+                .into(),
+        );
+    }
+
     fn set_framing_listener(
         &self,
-        listener: impl Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>) + 'static,
+        listener: impl Fn(&Version, &develop_settings::DevelopSettings, Option<Mosaic>) + 'static,
     ) {
         *self.framing_listener.borrow_mut() = Some(Box::new(listener));
     }
@@ -987,7 +1027,7 @@ impl Editor {
         let committed = {
             let edits = self.edits.borrow();
             edits
-                .photo_id()
+                .version()
                 .cloned()
                 .map(|photo| (photo, edits.document().committed().clone()))
         };
@@ -1031,8 +1071,11 @@ impl Editor {
 /// the compare candidate, so neither keeps showing (or saves) stale edits.
 fn settings_changed(library: &RefCell<LibraryController>, editor: &Editor, changed: &[PhotoId]) {
     editor.reload_edits(changed);
-    if let Some(candidate) = editor.candidate().filter(|id| changed.contains(id)) {
-        compare::bring_in(library, editor, &candidate);
+    if let Some(candidate) = editor
+        .candidate_version()
+        .filter(|version| changed.contains(&version.photo))
+    {
+        compare::bring_in_version(library, editor, &candidate);
     }
 }
 

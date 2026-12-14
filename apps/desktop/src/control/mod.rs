@@ -439,6 +439,24 @@ impl Host {
                     })?;
                 Ok(Answer::Now(json!({ "executed": id })))
             }
+            "library.versions.list" => Ok(Answer::Now(crate::commands::versions::list(
+                app,
+                &self.library.borrow(),
+                &self.editor,
+                text("photo"),
+            )?)),
+            action @ ("library.versions.new"
+            | "library.versions.open"
+            | "library.versions.rename"
+            | "library.versions.current"
+            | "library.versions.delete"
+            | "library.versions.compare") => Ok(Answer::Now(crate::commands::versions::control(
+                app,
+                &self.library,
+                &self.editor,
+                action,
+                params,
+            )?)),
             "ui.widgets" => {
                 let (role, contains) = (text("role"), text("contains"));
                 if text("window") == Some("settings") {
@@ -832,6 +850,7 @@ impl Host {
         let mut inspected = json!({
             "mode": mode,
             "file": app.get_file_label().as_str(),
+            "version_name": app.get_version_name().as_str(),
             "metadata": app.get_metadata_label().as_str(),
             "status": inspect::status(
                 !in_develop,

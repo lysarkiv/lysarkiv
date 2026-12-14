@@ -50,6 +50,7 @@ mod smart;
 pub mod survey;
 mod system_trash;
 mod thumbnails;
+pub mod versions;
 pub mod volumes;
 
 use std::cell::{Cell, RefCell};
@@ -141,6 +142,7 @@ enum LibraryStep {
     Trash(remove::TrashStep),
     /// Lightroom develop presets imported as PWL presets (#175).
     PresetImport(PresetImportStep),
+    Versions(versions::VersionStep),
 }
 
 /// The preset files a Lightroom preset import wrote (#175). Undo removes
@@ -191,6 +193,7 @@ impl LibraryStep {
             Self::Remove(step) => &step.label,
             Self::Trash(step) => &step.label,
             Self::PresetImport(step) => &step.label,
+            Self::Versions(step) => &step.label,
         }
     }
 
@@ -227,6 +230,7 @@ impl LibraryStep {
             | Self::Relink(_)
             | Self::Remove(_)
             | Self::Trash(_)
+            | Self::Versions(_)
             | Self::PresetImport(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
@@ -289,6 +293,7 @@ pub struct Undone {
     /// Photos whose develop settings changed: the Develop view reloads its
     /// photo if it is one of them.
     pub settings_changed: Vec<PhotoId>,
+    pub versions_changed: Option<PhotoId>,
     /// The presets folder changed (a preset import, #175): the presets
     /// are read again.
     pub presets_changed: bool,
@@ -1762,13 +1767,14 @@ impl LibraryController {
     pub fn undo(&mut self) -> Result<Option<Undone>, String> {
         self.commit_pending()?;
         self.trash_idle()?;
-        let Some(step) = self.history.undo_step().cloned() else {
+        let Some(mut step) = self.history.undo_step().cloned() else {
             return Ok(None);
         };
         let mut kept = TreeUndone::default();
         let mut presets_kept = None;
         let mut note = None;
-        let photos = match &step {
+        let mut versions_changed = None;
+        let photos = match &mut step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.before)?;
                 Vec::new()
@@ -1821,7 +1827,14 @@ impl LibraryController {
                 presets_kept = Some(preset_import::remove_written(&step.written));
                 Vec::new()
             }
+            LibraryStep::Versions(step) => {
+                versions_changed = Some(self.replay_versions(step, false)?);
+                Vec::new()
+            }
         };
+        if versions_changed.is_some() {
+            self.history.replace_step(false, step.clone());
+        }
         self.history.undone();
         self.previews_changed();
         self.reveal_selection();
@@ -1831,6 +1844,7 @@ impl LibraryController {
                 note,
             ),
             settings_changed: photos,
+            versions_changed,
             presets_changed: presets_kept.is_some(),
         }))
     }
@@ -1838,13 +1852,14 @@ impl LibraryController {
     pub fn redo(&mut self) -> Result<Option<Undone>, String> {
         self.commit_pending()?;
         self.trash_idle()?;
-        let Some(step) = self.history.redo_step().cloned() else {
+        let Some(mut step) = self.history.redo_step().cloned() else {
             return Ok(None);
         };
         let kept = TreeUndone::default();
         let mut presets_kept = None;
         let mut note = None;
-        let photos = match &step {
+        let mut versions_changed = None;
+        let photos = match &mut step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.after)?;
                 Vec::new()
@@ -1891,7 +1906,14 @@ impl LibraryController {
                 presets_kept = Some(preset_import::restore_written(&step.written)?);
                 Vec::new()
             }
+            LibraryStep::Versions(step) => {
+                versions_changed = Some(self.replay_versions(step, true)?);
+                Vec::new()
+            }
         };
+        if versions_changed.is_some() {
+            self.history.replace_step(true, step.clone());
+        }
         self.history.redone();
         self.previews_changed();
         self.reveal_selection();
@@ -1905,6 +1927,7 @@ impl LibraryController {
                 note,
             ),
             settings_changed: photos,
+            versions_changed,
             presets_changed: presets_kept.is_some(),
         }))
     }
@@ -2669,6 +2692,8 @@ impl LibraryController {
         self.publish_relink(&app);
         self.publish_removal(&app);
         self.publish_import(&app);
+        let versions = app.global::<crate::VersionsState>();
+        versions.set_revision(versions.get_revision().wrapping_add(1));
         if !self.drain_survey() {
             self.update_survey();
         }

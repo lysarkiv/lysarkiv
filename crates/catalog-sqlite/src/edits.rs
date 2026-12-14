@@ -8,12 +8,12 @@ use develop_settings::{
     DEFAULT_HISTORY_CAPACITY, DevelopSettings, EditDocument, EditHistory, HistoryEntry,
     SETTINGS_SCHEMA_VERSION,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::schema::{DEVELOP_COMPONENT, component_version, file_name_text, format_of, parent_text};
 use crate::versions::current_version;
 use crate::volumes::{folder_row, locate_or_create, photo_at};
-use crate::{CatalogError, PhotoId, VersionId, open_connection, unix_time_ms};
+use crate::{CatalogError, PhotoId, Version, VersionId, open_connection, unix_time_ms};
 
 /// A SQLite catalog of develop settings and history.
 pub struct EditCatalog {
@@ -29,6 +29,20 @@ impl EditCatalog {
             connection,
             history_capacity: DEFAULT_HISTORY_CAPACITY,
         })
+    }
+
+    /// Reads an existing catalog without writing to it or migrating it.
+    pub fn open_read_only(path: &Path) -> Result<Self, CatalogError> {
+        Ok(Self {
+            connection: Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            history_capacity: DEFAULT_HISTORY_CAPACITY,
+        })
+    }
+
+    /// Finds a catalogued source without registering a new photo.
+    pub fn find_source(&self, source: &Path) -> Result<Option<PhotoId>, CatalogError> {
+        let canonical = std::fs::canonicalize(source)?;
+        Ok(photo_at(&self.connection, &canonical)?.map(PhotoId))
     }
 
     /// Sets how many steps per photo are retained by later loads and saves.
@@ -99,6 +113,15 @@ impl EditCatalog {
         load_document(&self.connection, &version, self.history_capacity)
     }
 
+    /// Resolves the current look before opening a document for editing.
+    pub fn current_version(&self, photo: &PhotoId) -> Result<Version, CatalogError> {
+        self.version(&current_version(&self.connection, photo)?)
+    }
+
+    pub fn version(&self, version: &VersionId) -> Result<Version, CatalogError> {
+        crate::versions::read_version(&self.connection, version)
+    }
+
     /// [`Self::load`] for one version.
     pub fn load_version(&self, version: &VersionId) -> Result<EditDocument, CatalogError> {
         load_document(&self.connection, version, self.history_capacity)
@@ -137,6 +160,19 @@ impl EditCatalog {
             }
         }
         Ok(settings)
+    }
+
+    /// Reads one version's committed settings without loading its history.
+    pub fn committed_version_settings(
+        &self,
+        version: &VersionId,
+    ) -> Result<Option<DevelopSettings>, CatalogError> {
+        let json: Option<String> = self
+            .connection
+            .prepare_cached("SELECT settings_json FROM develop_state WHERE version_id = ?1")?
+            .query_row([version.as_str()], |row| row.get(0))
+            .optional()?;
+        Ok(json.as_deref().map(DevelopSettings::decode).transpose()?)
     }
 
     /// Persists the committed settings and history of a photo's current

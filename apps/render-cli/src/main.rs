@@ -37,6 +37,9 @@ File > Export does. An INPUT is a RAW file in one of these formats:
 {formats}
 
 Common options:
+      --catalog PATH   Read each input's current version from this catalog.
+                       The inputs must already be in the catalog. Cannot
+                       be combined with develop overrides such as --set.
       --preset FILE    Apply a preset first, as the app's Apply Preset does
                        at 100 %: a PWL preset, or a Lightroom or Camera
                        Raw develop preset (.lrtemplate or .xmp content,
@@ -310,6 +313,7 @@ enum Command {
 
 struct Arguments {
     settings: DevelopSettings,
+    catalog: Option<PathBuf>,
     inputs: Vec<PathBuf>,
     output: Option<PathBuf>,
     size: Option<ExportSize>,
@@ -365,6 +369,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
     let usage = |message: String| Failure::Usage(message);
     let mut parsed = Arguments {
         settings: DevelopSettings::default(),
+        catalog: None,
         inputs: Vec::new(),
         output: None,
         size: None,
@@ -384,7 +389,35 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
         sharpen_custom: [None; 3],
     };
     let mut rest = arguments.iter();
+    let mut develop_override = None;
     while let Some(argument) = rest.next() {
+        if matches!(
+            argument.as_str(),
+            "--set"
+                | "--preset"
+                | "--process"
+                | "--white-balance"
+                | "--black-white"
+                | "--vignette-style"
+                | "--grain"
+                | "--curve"
+                | "--curve-splits"
+                | "--grade"
+                | "--lut"
+                | "--lut-input"
+                | "--profile"
+                | "--frame"
+                | "--full-frame"
+                | "--straighten"
+                | "--rotate"
+                | "--flip"
+                | "--no-lens-profile"
+                | "--mask"
+                | "--mask-component"
+                | "--spot"
+        ) {
+            develop_override = Some(argument.as_str());
+        }
         let mut value = |name: &str| {
             rest.next()
                 .cloned()
@@ -397,6 +430,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                 .ok_or_else(|| usage(format!("{name} needs a positive integer, got '{text}'")))
         };
         match (command, argument.as_str()) {
+            (_, "--catalog") => parsed.catalog = Some(PathBuf::from(value(argument)?)),
             (Command::Render, "-o" | "--output") => {
                 parsed.output = Some(PathBuf::from(value(argument)?));
             }
@@ -601,6 +635,11 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
     if parsed.inputs.is_empty() {
         return Err(usage("missing INPUT".into()));
     }
+    if parsed.catalog.is_some()
+        && let Some(flag) = develop_override
+    {
+        return Err(usage(format!("--catalog cannot be combined with {flag}")));
+    }
     parsed.sharpening().map_err(usage)?;
     if parsed.output.is_none() {
         return Err(usage(match command {
@@ -654,15 +693,44 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
             )));
         }
     };
-    let parsed = parse(command, &arguments[1..])?;
-    let edits = parsed
-        .settings
-        .to_edit_parameters()
-        .map_err(|error| Failure::Usage(error.to_string()))?;
+    let mut parsed = parse(command, &arguments[1..])?;
+    let catalog = parsed
+        .catalog
+        .as_deref()
+        .map(catalog_sqlite::EditCatalog::open_read_only)
+        .transpose()
+        .map_err(|error| Failure::Render(format!("cannot read the catalog: {error}")))?;
     match command {
-        Command::Render => render_png(&parsed, edits),
-        Command::Export => export_jpegs(&parsed, edits),
+        Command::Render => {
+            if let Some(catalog) = &catalog {
+                parsed.settings = catalog_look(catalog, &parsed.inputs[0])?.1;
+            }
+            let edits = parsed
+                .settings
+                .to_edit_parameters()
+                .map_err(|error| Failure::Usage(error.to_string()))?;
+            render_png(&parsed, edits)
+        }
+        Command::Export => export_jpegs(&parsed, catalog.as_ref()),
     }
+}
+
+fn catalog_look(
+    catalog: &catalog_sqlite::EditCatalog,
+    source: &std::path::Path,
+) -> Result<(String, DevelopSettings), Failure> {
+    let failed = |error| Failure::Render(format!("{}: {error}", source.display()));
+    let photo = catalog
+        .find_source(source)
+        .map_err(|error| failed(error.to_string()))?
+        .ok_or_else(|| failed("not in the catalog".to_owned()))?;
+    let version = catalog
+        .current_version(&photo)
+        .map_err(|error| failed(error.to_string()))?;
+    let document = catalog
+        .load_version(&version.id)
+        .map_err(|error| failed(error.to_string()))?;
+    Ok((version.name, document.committed().clone()))
 }
 
 /// `pwl presets import <PATH> [--dry-run] [--group NAME] [--to FOLDER]
@@ -779,19 +847,35 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
     Ok(())
 }
 
-fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> {
+fn export_jpegs(
+    parsed: &Arguments,
+    catalog: Option<&catalog_sqlite::EditCatalog>,
+) -> Result<(), Failure> {
     let batch = ExportBatch {
         jobs: parsed
             .inputs
             .iter()
-            .map(|source| ExportJob {
-                source: source.clone(),
-                edits,
-                descriptive: None,
-                keywords: None,
-                naming: None,
+            .map(|source| {
+                let (version, settings) = match catalog {
+                    Some(catalog) => {
+                        let (name, settings) = catalog_look(catalog, source)?;
+                        (Some(name), settings)
+                    }
+                    None => (None, parsed.settings.clone()),
+                };
+                let edits = settings
+                    .to_edit_parameters()
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+                Ok(ExportJob {
+                    source: source.clone(),
+                    edits,
+                    descriptive: None,
+                    keywords: None,
+                    naming: None,
+                    version,
+                })
             })
-            .collect(),
+            .collect::<Result<_, Failure>>()?,
         options: ExportOptions {
             size: parsed.size.unwrap_or_default(),
             quality: parsed.quality,
@@ -816,11 +900,9 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
         match outcome {
             ExportOutcome::Written(path) => {
                 println!("written {}", path.display());
-                if let Some(warning) = progress
-                    .exported
-                    .as_ref()
-                    .and_then(|exported| profile_warning(&edits, &exported.camera))
-                {
+                if let Some(warning) = progress.exported.as_ref().and_then(|exported| {
+                    profile_warning(&batch.jobs[progress.index].edits, &exported.camera)
+                }) {
                     eprintln!("pwl: warning: {}: {warning}", progress.source.display());
                 }
             }

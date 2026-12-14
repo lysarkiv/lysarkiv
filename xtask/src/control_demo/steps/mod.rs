@@ -223,6 +223,7 @@ registry! {
         exposure_bias: ("18 exposure bias", Full, ["exposure-bias"]);
         lightroom_reference: ("12 lightroom reference", Full, ["lightroom-reference"]);
         remove_photos: ("remove-photos", Full, ["remove-photos"]);
+        versions: ("versions", Full, ["versions"]);
         lightroom_offline: ("lightroom-offline", KeepOpen, ["lightroom-offline"]);
     }
 }

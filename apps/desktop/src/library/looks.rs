@@ -128,6 +128,10 @@ impl Looks {
         self.settings.contains_key(photo)
     }
 
+    pub fn forget_shown(&mut self, photo: &PhotoId) {
+        self.shown.remove(photo);
+    }
+
     /// `photo`'s committed settings, once read (edited photos only).
     pub fn settings(&self, photo: &PhotoId) -> Option<&DevelopSettings> {
         self.settings.get(photo)
@@ -146,10 +150,16 @@ impl Looks {
     }
 
     fn look(&self, photo: &LibraryPhoto) -> Option<Look> {
-        let settings = developed_look(
-            self.settings.get(&photo.id),
-            photo_develops_without_preview(photo),
-        );
+        self.developed_look(photo, self.settings.get(&photo.id))
+            .or_else(|| self.embedded(photo))
+    }
+
+    fn developed_look(
+        &self,
+        photo: &LibraryPhoto,
+        settings: Option<&DevelopSettings>,
+    ) -> Option<Look> {
+        let settings = developed_look(settings, photo_develops_without_preview(photo));
         if let (Some(settings), Some(fingerprint)) = (settings, &photo.fingerprint) {
             let camera = photo_camera(photo.metadata.as_ref());
             let Some(render_key) = settings.settled_render_key_for(camera.as_deref()) else {
@@ -165,7 +175,33 @@ impl Looks {
                 camera,
             });
         }
-        self.embedded(photo)
+        None
+    }
+
+    pub fn render_version(
+        &self,
+        photo: &LibraryPhoto,
+        version: &catalog_sqlite::VersionId,
+        settings: &DevelopSettings,
+        renderer: &DevelopedRenderer,
+        delay: std::time::Duration,
+        mosaic: Option<Arc<MosaicSource>>,
+    ) {
+        if photo.availability != Availability::Online {
+            return;
+        }
+        if let Some(look @ Look::Developed { .. }) = self.developed_look(photo, Some(settings)) {
+            let mut job = render_job(
+                photo,
+                &look,
+                &look.key(),
+                Some(Instant::now() + delay),
+                false,
+            );
+            job.version = Some(version.clone());
+            job.mosaic = mosaic;
+            renderer.request(job);
+        }
     }
 
     fn embedded(&self, photo: &LibraryPhoto) -> Option<Look> {
@@ -487,6 +523,7 @@ fn render_job(
     };
     RenderJob {
         photo: photo.id.clone(),
+        version: None,
         key: key.to_owned(),
         cache_key: entry.cache_key.clone(),
         path: photo.path.clone(),

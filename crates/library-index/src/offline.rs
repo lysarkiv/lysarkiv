@@ -555,6 +555,22 @@ impl OfflinePreviews {
     /// The stored offline preview of the photo at `path`, if any. Reads the
     /// catalog (on the caller's thread, which must not be the UI's).
     pub fn stored_view(&self, path: &Path) -> Option<StoredView> {
+        self.stored_view_for(path, None)
+    }
+
+    pub fn stored_version_view(
+        &self,
+        path: &Path,
+        version: &catalog_sqlite::VersionId,
+    ) -> Option<StoredView> {
+        self.stored_view_for(path, Some(version))
+    }
+
+    fn stored_view_for(
+        &self,
+        path: &Path,
+        version: Option<&catalog_sqlite::VersionId>,
+    ) -> Option<StoredView> {
         let mut lookup = self.lookup.lock().ok()?;
         if lookup.is_none() {
             *lookup = Some((
@@ -563,9 +579,14 @@ impl OfflinePreviews {
             ));
         }
         let (library, edits) = lookup.as_ref()?;
-        let photo = library.photo_at_path(path).ok()??;
+        let photo = match version {
+            Some(id) => library.version_photo(id).ok()??,
+            None => library.photo_at_path(path).ok()??,
+        };
         let entry = photo.preview.clone()?;
-        let settings = if photo.has_develop_state {
+        let settings = if let Some(version) = version {
+            edits.committed_version_settings(version).ok()?
+        } else if photo.has_develop_state {
             edits
                 .committed_settings(std::slice::from_ref(&photo.id))
                 .ok()?
@@ -595,6 +616,40 @@ impl OfflinePreviews {
 }
 
 impl OfflinePreviews {
+    /// A cached thumbnail for this look. Developed keys include the committed
+    /// settings, so a cache hit never falls back to another version's edit.
+    pub fn version_thumbnail(
+        &self,
+        version: &catalog_sqlite::VersionId,
+    ) -> Option<(LibraryPhoto, CacheEntry, ThumbnailPixels)> {
+        let lookup = self.lookup.lock().ok()?;
+        let (library, edits) = lookup.as_ref()?;
+        let photo = library.version_photo(version).ok()??;
+        let settings = edits.committed_version_settings(version).ok()?;
+        let developed = developed_look(settings.as_ref(), photo_develops_without_preview(&photo));
+        if let (Some(settings), Some(fingerprint)) = (developed, photo.fingerprint.as_deref()) {
+            let camera = photo_camera(photo.metadata.as_ref());
+            let render_key = settings.resolved_render_key_for(camera.as_deref());
+            let key = developed_key(&photo.id, fingerprint, &render_key);
+            let entry = developed_entry(&key, fingerprint, &render_key);
+            if let Ok(pixels) = self.store.load(&entry) {
+                return Some((photo, entry, pixels));
+            }
+        }
+        // Online, the file can supply the full embedded preview instead.
+        if photo.availability == Availability::Online {
+            return None;
+        }
+        let entry = photo.thumbnail.clone().or_else(|| {
+            let entry = library.photo(&photo.id).ok()??.thumbnail?;
+            (entry.origin == PreviewOrigin::Embedded
+                && photo.fingerprint.as_deref() == Some(&entry.source_fingerprint))
+            .then_some(entry)
+        })?;
+        let pixels = self.store.load(&entry).ok()?;
+        Some((photo, entry, pixels))
+    }
+
     /// The thumbnail of the photo at `path` when its original cannot be
     /// read and it has no offline preview: what the Loupe shows as
     /// "Thumbnail only", with the entry it was read from. A photo with no
@@ -901,14 +956,8 @@ impl Pass {
         let Some(fingerprint) = candidate.fingerprint.clone() else {
             return Ok(());
         };
-        let settings = if candidate.has_develop_state {
-            let edits = &self.catalog.as_ref().expect("opened").1;
-            edits
-                .committed_settings(std::slice::from_ref(&candidate.id))?
-                .remove(&candidate.id)
-        } else {
-            None
-        };
+        let edits = &self.catalog.as_ref().expect("opened").1;
+        let settings = edits.committed_version_settings(&candidate.version)?;
         let wanted = WantedPreview::of(
             &candidate.id,
             &fingerprint,
@@ -950,8 +999,7 @@ impl Pass {
         };
         match made {
             Some(entry) => {
-                self.record(&candidate, &entry, true)?;
-                if candidate.need != PreviewNeed::Pinned {
+                if self.record(&candidate, &entry, true)? && candidate.need != PreviewNeed::Pinned {
                     // Over the budget now: a pass evicts the oldest.
                     self.totals.unpinned_bytes += entry.byte_size;
                     if self.totals.unpinned_bytes > self.totals.budget
@@ -976,15 +1024,26 @@ impl Pass {
         candidate: &PreviewCandidate,
         entry: &CacheEntry,
         shown: bool,
-    ) -> Result<(), CatalogError> {
-        self.library().record_preview(&candidate.id, entry, shown)?;
+    ) -> Result<bool, CatalogError> {
+        if !self.library().record_current_preview(
+            &candidate.id,
+            &candidate.version,
+            entry,
+            shown,
+        )? {
+            if !self.library().preview_key_in_use(&entry.cache_key)? {
+                self.config.store.remove_preview(&entry.cache_key);
+            }
+            return Ok(false);
+        }
         if let Some(old) = &candidate.preview
             && old.entry.cache_key != entry.cache_key
+            && !self.library().preview_key_in_use(&old.entry.cache_key)?
         {
             self.config.store.remove_preview(&old.entry.cache_key);
         }
         self.totals.made += 1;
-        Ok(())
+        Ok(true)
     }
 
     fn discard(&mut self, scope: &PreviewScope) -> Result<(), CatalogError> {
@@ -1073,12 +1132,15 @@ impl Pass {
                 continue;
             }
             let candidates = library.preview_candidates(volume.id, now)?;
-            let edited: Vec<PhotoId> = candidates
+            let mut settings = HashMap::new();
+            for candidate in candidates
                 .iter()
                 .filter(|candidate| candidate.has_develop_state)
-                .map(|candidate| candidate.id.clone())
-                .collect();
-            let settings = edits.committed_settings(&edited)?;
+            {
+                if let Some(look) = edits.committed_version_settings(&candidate.version)? {
+                    settings.insert(candidate.id.clone(), look);
+                }
+            }
             plans.push(Plan {
                 volume,
                 candidates,

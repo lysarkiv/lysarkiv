@@ -23,6 +23,7 @@ component Separator inherits Rectangle {
 export component AppHeader inherits Rectangle {
     // The open photo's file name and full path.
     in property <string> file-name;
+    in property <string> version-name;
     in property <string> file-path;
     in property <string> metadata-label;
     in property <bool> diagnostics-available: false;
@@ -101,7 +102,7 @@ export component AppHeader inherits Rectangle {
             text: root.surveying ? SurveyState.label
                 : LibraryState.active ? (LibraryState.source-label != "" ? LibraryState.source-label : "Library")
                 : root.comparing ? "Compare  ·  " + CompareState.select-name + "  ·  " + CompareState.candidate-name
-                : root.file-name;
+                : root.file-name + (!root.in-loupe && root.version-name != "" ? "  ·  " + root.version-name : "");
             accessible-description: LibraryState.active || root.comparing ? "" : root.file-path;
             color: Palette.text;
             font-size: Metrics.font-body;

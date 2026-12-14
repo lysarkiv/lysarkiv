@@ -214,6 +214,7 @@ pub fn register(
     super::previews::register(registry, &context);
     super::relink::register(registry, &context);
     super::remove::register(registry, &context);
+    super::versions::register(registry, &context);
     register_volumes(registry, &context);
 }
 

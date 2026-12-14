@@ -88,6 +88,7 @@ impl Default for PoolConfig {
 pub struct PhotoRequest {
     pub path: PathBuf,
     pub edits: EditParameters,
+    pub version: Option<String>,
 }
 
 impl PhotoRequest {
@@ -95,7 +96,13 @@ impl PhotoRequest {
         Self {
             path: path.into(),
             edits,
+            version: None,
         }
+    }
+
+    pub fn with_version(mut self, version: Option<&str>) -> Self {
+        self.version = version.map(str::to_owned);
+        self
     }
 }
 
@@ -212,6 +219,7 @@ pub struct PoolPump {
 
 struct Entry {
     path: PathBuf,
+    version: Option<String>,
     edits: EditParameters,
     view: Option<DevelopView>,
     failed: bool,
@@ -225,6 +233,7 @@ impl Entry {
     fn new(request: PhotoRequest) -> Self {
         Self {
             path: request.path,
+            version: request.version,
             edits: request.edits,
             view: None,
             failed: false,
@@ -241,6 +250,10 @@ impl Entry {
                 Some(view) => view.develops(edits),
                 None => SourceVariant::of(&self.edits) == SourceVariant::of(edits),
             }
+    }
+
+    fn matches(&self, request: &PhotoRequest) -> bool {
+        self.version == request.version && self.is(&request.path, &request.edits)
     }
 
     fn opening(&self) -> bool {
@@ -320,7 +333,7 @@ impl DevelopPool {
         if self
             .current
             .as_ref()
-            .is_some_and(|entry| entry.is(&request.path, &request.edits) && !entry.failed)
+            .is_some_and(|entry| entry.matches(&request) && !entry.failed)
         {
             if let Some(entry) = &mut self.current {
                 entry.edits = request.edits;
@@ -334,7 +347,7 @@ impl DevelopPool {
         if self
             .companion
             .as_ref()
-            .is_some_and(|entry| entry.is(&request.path, &request.edits) && !entry.failed)
+            .is_some_and(|entry| entry.matches(&request) && !entry.failed)
         {
             std::mem::swap(&mut self.current, &mut self.companion);
             let mut draft = false;
@@ -380,15 +393,13 @@ impl DevelopPool {
     ) -> Shown {
         let unchanged = match (&request, &self.companion) {
             (None, None) => true,
-            (Some(request), Some(entry)) => {
-                entry.is(&request.path, &request.edits) && !entry.failed
-            }
+            (Some(request), Some(entry)) => entry.matches(request) && !entry.failed,
             _ => false,
         };
         let is_current = request.as_ref().is_some_and(|request| {
             self.current
                 .as_ref()
-                .is_some_and(|entry| entry.is(&request.path, &request.edits))
+                .is_some_and(|entry| entry.matches(request))
         });
         if unchanged || is_current {
             self.set_neighbours(neighbours);
@@ -438,17 +449,14 @@ impl DevelopPool {
             .into_iter()
             .partition(|entry| {
                 entry.path == request.path
-                    && (!entry.is(&request.path, &request.edits) || entry.failed)
+                    && entry.version == request.version
+                    && (!entry.matches(&request) || entry.failed)
             });
         self.parked = kept;
         for entry in stale {
             self.evict(entry);
         }
-        match self
-            .parked
-            .iter()
-            .position(|entry| entry.is(&request.path, &request.edits))
-        {
+        match self.parked.iter().position(|entry| entry.matches(&request)) {
             Some(index) => {
                 let mut entry = self.parked.remove(index);
                 entry.edits = request.edits;
@@ -483,8 +491,11 @@ impl DevelopPool {
             return;
         };
         let path = previous.path.clone();
+        let version = previous.version.clone();
         self.evict(previous);
-        self.current = Some(Entry::new(PhotoRequest::new(path, edits)));
+        self.current = Some(Entry::new(
+            PhotoRequest::new(path, edits).with_version(version.as_deref()),
+        ));
         self.hold_until = None;
     }
 
@@ -492,26 +503,19 @@ impl DevelopPool {
     /// drops parked views that are no longer among them.
     pub fn set_neighbours(&mut self, mut neighbours: Vec<PhotoRequest>) {
         for visible in self.current.iter().chain(&self.companion) {
-            neighbours.retain(|request| !visible.is(&request.path, &request.edits));
+            neighbours.retain(|request| !visible.matches(request));
         }
         neighbours.truncate(self.config.neighbours);
         let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
             .into_iter()
-            .partition(|entry| {
-                neighbours
-                    .iter()
-                    .any(|request| entry.is(&request.path, &request.edits))
-            });
+            .partition(|entry| neighbours.iter().any(|request| entry.matches(request)));
         self.parked = kept;
         for entry in dropped {
             self.evict(entry);
         }
         // Keep edits current (exposure and the like) for when they show.
         for entry in &mut self.parked {
-            if let Some(request) = neighbours
-                .iter()
-                .find(|request| entry.is(&request.path, &request.edits))
-            {
+            if let Some(request) = neighbours.iter().find(|request| entry.matches(request)) {
                 entry.edits = request.edits;
             }
         }
@@ -812,11 +816,7 @@ impl DevelopPool {
         }
         for index in 0..self.neighbours.len() {
             let request = &self.neighbours[index];
-            let Some(entry) = self
-                .parked
-                .iter_mut()
-                .find(|entry| entry.is(&request.path, &request.edits))
-            else {
+            let Some(entry) = self.parked.iter_mut().find(|entry| entry.matches(request)) else {
                 let request = request.clone();
                 self.start_prefetch(request);
                 return;

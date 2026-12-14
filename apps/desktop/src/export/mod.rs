@@ -550,11 +550,7 @@ impl ExportController {
             return;
         }
         let count = jobs.len();
-        self.example_facts = jobs.first().map(|job| {
-            job.naming
-                .clone()
-                .unwrap_or_else(|| NamingFacts::read(&job.source))
-        });
+        self.example_facts = jobs.first().map(|job| job.naming_facts(true));
         self.pending = jobs;
         self.offline = left_out.offline_count();
         state.set_title(
@@ -1275,6 +1271,7 @@ pub fn jobs(
             return (jobs, left_out);
         }
         let edits = editor.edits.borrow();
+        let version = edits.version().map(|version| version.name.clone());
         if let Some(source) = editor.photo() {
             match edits.document().committed().to_edit_parameters() {
                 Ok(edits) => {
@@ -1286,6 +1283,7 @@ pub fn jobs(
                         descriptive,
                         keywords,
                         naming: library.develop_photo_row().and_then(naming_facts),
+                        version,
                     });
                 }
                 Err(error) => left_out
@@ -1308,20 +1306,24 @@ pub fn jobs(
             left_out.other.push(blocker);
             continue;
         }
-        let edits = if editor.catalog_path.is_none() {
+        let look = if editor.catalog_path.is_none() {
             develop_settings::DevelopSettings::default()
                 .to_edit_parameters()
                 .ok()
+                .map(|edits| (None, edits))
         } else {
-            editor.stored_edits(&photo.id)
+            editor
+                .stored_look(&photo.id)
+                .map(|(version, edits)| (Some(version.name), edits))
         };
-        match edits {
-            Some(edits) => jobs.push(ExportJob {
+        match look {
+            Some((version, edits)) => jobs.push(ExportJob {
                 source: photo.path.clone(),
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
                 keywords: library.export_keywords(photo),
                 naming: naming_facts(photo),
+                version,
             }),
             None => left_out.other.push(format!(
                 "{}: its develop settings cannot be read",

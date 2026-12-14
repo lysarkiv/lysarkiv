@@ -455,6 +455,68 @@ fn cli_export_names_files_with_tokens() {
 }
 
 #[test]
+fn cli_catalog_export_uses_the_current_version_without_changing_the_catalog() {
+    let Some(path) = fixture(PEF) else { return };
+    let root = std::env::temp_dir().join(format!("pwl-cli-versions-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("workspace");
+    let catalog_path = root.join("catalog.sqlite3");
+    let mut edits = catalog_sqlite::EditCatalog::open(&catalog_path).expect("edit catalog");
+    let photo = edits.photo_for_source(&path).expect("catalog the fixture");
+    let original = edits.current_version(&photo).expect("original");
+    let mut catalog = catalog_sqlite::Library::open(&catalog_path).expect("catalog");
+    let bright = catalog
+        .create_version(&original.id, Some("Bright"))
+        .expect("copy")
+        .version;
+    let mut document = edits.load_version(&bright.id).expect("document");
+    let control = develop_settings::control(develop_settings::ControlId::EXPOSURE.as_str())
+        .expect("registered control");
+    document.preview(control, 2.0).expect("adjust");
+    assert!(document.commit_control(control));
+    edits.save_version(&bright.id, &document).expect("save");
+    let export = |folder: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pwl"))
+            .arg("export")
+            .arg(&path)
+            .arg("--catalog")
+            .arg(&catalog_path)
+            .args(["--size", "64", "--name", "{original}-{version}", "-d"])
+            .arg(root.join(folder))
+            .output()
+            .expect("pwl runs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    export("bright");
+    assert_eq!(
+        edits.current_version(&photo).expect("current").id,
+        bright.id
+    );
+    assert_eq!(
+        edits.load_version(&bright.id).expect("unchanged document"),
+        document
+    );
+    catalog.make_current(&original.id).expect("restore current");
+    export("original");
+    let luma = |relative: &str| {
+        let image = image::open(root.join(relative))
+            .expect("named output")
+            .to_luma8();
+        let count = f64::from(image.width()) * f64::from(image.height());
+        image.into_raw().iter().map(|&x| f64::from(x)).sum::<f64>() / count
+    };
+    assert!(
+        luma("bright/pentax-k10d-iso100-Bright.jpg")
+            > luma("original/pentax-k10d-iso100.jpg") + 10.0
+    );
+    drop((edits, catalog));
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[test]
 fn cli_mask_darkens_the_top_and_leaves_the_bottom() {
     let Some(path) = fixture(PEF) else { return };
     let output_dir =

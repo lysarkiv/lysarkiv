@@ -35,6 +35,9 @@ import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, Lightro
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { VolumeQuestionDialog, VolumeQuestionState } from "volumes.slint";
 import { RemovePhotosDialog, RemovePhotosState } from "remove-photos.slint";
+import { VersionsDialog, VersionsState } from "versions.slint";
+export { VersionsState }
+export { DropdownItem } from "dropdown.slint";
 import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow } from "offline.slint";
 import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
 import { PresetImportCount, PresetImportDialog, PresetImportRow, PresetImportState } from "preset-import.slint";
@@ -76,6 +79,7 @@ export component AppWindow inherits Window {
     // The open photo's full path, and its file name for the header.
     in property <string> file-label: "No RAW selected";
     in property <string> file-name: "No RAW selected";
+    in property <string> version-name;
     in property <string> metadata-label: "";
     in property <string> status-label: "No photo open";
     in property <bool> loading: true;
@@ -347,6 +351,38 @@ export component AppWindow inherits Window {
                 checkable: true;
                 checked <=> CullState.auto-advance;
                 activated => { Commands.run("cull.auto_advance", self.checked ? "{\"on\":true}" : "{\"on\":false}"); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "New Version";
+                enabled: Commands.is-enabled("library.versions.new");
+                shortcut: @keys(Control + "'");
+                activated => { Commands.run("library.versions.new", ""); }
+            }
+            MenuItem {
+                title: "Open Version…";
+                enabled: Commands.is-enabled("library.versions.open");
+                activated => { Commands.run("library.versions.open", ""); }
+            }
+            MenuItem {
+                title: "Rename Version…";
+                enabled: Commands.is-enabled("library.versions.rename");
+                activated => { Commands.run("library.versions.rename", ""); }
+            }
+            MenuItem {
+                title: "Make Current";
+                enabled: Commands.is-enabled("library.versions.current");
+                activated => { Commands.run("library.versions.current", ""); }
+            }
+            MenuItem {
+                title: "Delete Version";
+                enabled: Commands.is-enabled("library.versions.delete");
+                activated => { Commands.run("library.versions.delete", ""); }
+            }
+            MenuItem {
+                title: "Compare Versions…";
+                enabled: Commands.is-enabled("library.versions.compare");
+                activated => { Commands.run("library.versions.compare", ""); }
             }
             MenuSeparator { }
             // Remove from Catalog or Move to Trash (#316).
@@ -854,6 +890,7 @@ export component AppWindow inherits Window {
         spacing: 0px;
         if LayoutState.header: AppHeader {
             file-name: root.file-name;
+            version-name: root.version-name;
             file-path: root.file-label;
             metadata-label: root.metadata-label;
             diagnostics-available: root.diagnostics-available;
@@ -1126,6 +1163,11 @@ export component AppWindow inherits Window {
     }
 
     if CollectionState.dialog == "pick": CollectionPicker {
+        width: root.width;
+        height: root.height;
+    }
+
+    if VersionsState.action != "": VersionsDialog {
         width: root.width;
         height: root.height;
     }

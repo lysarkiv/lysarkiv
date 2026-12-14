@@ -1,0 +1,101 @@
+import { Button, ButtonKind } from "button.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+import { Field } from "field.slint";
+import { LibraryMetrics, Metrics, Palette } from "theme.slint";
+
+export global VersionsState {
+    in property <int> revision;
+    in property <string> action;
+    in property <string> target;
+    in-out property <string> name;
+    in property <[DropdownItem]> options;
+    in-out property <DropdownItem> choice;
+    in property <string> error;
+    callback cancel();
+    callback confirm();
+}
+
+export component VersionsDialog inherits Rectangle {
+    property <bool> renaming: VersionsState.action == "library.versions.rename";
+    property <bool> comparing: VersionsState.action == "library.versions.compare";
+    background: Palette.modal-scrim;
+    TouchArea { }
+    FocusScope {
+        init => { if (!root.renaming) { self.focus(); } }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                VersionsState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                VersionsState.confirm();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: LibraryMetrics.collection-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: root.renaming ? "Rename Version" : root.comparing ? "Compare Versions" : "Open Version";
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "versions.dialog.title";
+                }
+                if root.renaming: Field {
+                    text <=> VersionsState.name;
+                    font-size: Metrics.font-body;
+                    accessible-label: "Version name";
+                    accessible-id: "versions.dialog.name";
+                    init => { self.focus(); self.select-all(); }
+                    accepted => { VersionsState.confirm(); }
+                }
+                if !root.renaming: Dropdown {
+                    items: VersionsState.options;
+                    current: VersionsState.choice.label;
+                    id-prefix: "versions.dialog.choice";
+                    accessible-label: root.comparing ? "Compare with" : "Version to open";
+                    accessible-id: "versions.dialog.choice";
+                    selected(item) => { VersionsState.choice = item; }
+                }
+                if VersionsState.error != "": Text {
+                    text: VersionsState.error;
+                    color: Palette.danger;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "versions.dialog.error";
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    Button {
+                        compact: false;
+                        text: "Cancel";
+                        accessible-id: "versions.dialog.cancel";
+                        clicked => { VersionsState.cancel(); }
+                    }
+                    Button {
+                        compact: false;
+                        kind: ButtonKind.primary;
+                        text: root.renaming ? "Rename" : root.comparing ? "Compare" : "Open";
+                        accessible-id: "versions.dialog.confirm";
+                        clicked => { VersionsState.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

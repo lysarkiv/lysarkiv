@@ -2,7 +2,6 @@
 
 A photo can have several named looks of the same original, one of them
 current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/issues/320)).
-Step 1 is the catalog only; the Library, Develop and export steps follow.
 
 - **What is shared and what is not.** The file, its sidecars, the camera
   metadata, the culling (flag, stars, colour label) and the description
@@ -63,13 +62,33 @@ Step 1 is the catalog only; the Library, Develop and export steps follow.
   carries the version's name. It prints nothing for "Original" (or when
   unknown), and a `-` written directly before the token goes too, so
   `{original}-{version}` gives `DSCF1234.jpg` and `DSCF1234-B&W.jpg`.
-  Other names are sanitised like every token. The Develop/Export step
-  wires this into export.
+  Other names are sanitised like every token.
 
-Left for the next steps: per-version rendering (two versions with
-different settings already get different developed keys; embedded
-thumbnails stay shared), and collection calls for one exact version
-come with the Library step.
+### Develop, Export and Compare (#320, step 2)
+
+- Develop pins a `VersionId` for loading and saving edits. Opening a file
+  by path or opening from the grid chooses the current version. Opening
+  an exact version does not move that current pointer. The header names
+  the open version.
+- Compare and the Develop pool distinguish requests by version as well
+  as file. Both panes can show the same original, even if their versions
+  have identical edits. Stand-ins also use version identity, while the
+  files on disk retain their content keys. A non-current version can
+  reuse its stored preview or a developed thumbnail that matches its
+  committed edits without taking over the grid thumbnail.
+- Export uses the open look in Develop, or the current look in the grid.
+  `pwl render` and `pwl export` can read current looks with `--catalog`
+  without writing to the catalog.
+- Library undo records create, rename, make current and delete as
+  `Versions` steps. Undoing a delete restores the exact settings, history
+  and collection places. Cache files no other version uses are removed
+  on delete and may be regenerated after undo.
+- `library.versions.*` exposes the same actions over the control channel.
+  `ui.inspect` reports `version_name`; `control-demo --only versions`
+  walks through editing, naming an export and comparing versions.
+
+The Library grid still shows only the current look. Showing the stack and
+selecting exact versions in collections come in the next Library step.
 
 ### Lightroom copies (step 4)
 

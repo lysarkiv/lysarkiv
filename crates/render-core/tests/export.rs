@@ -291,6 +291,7 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
         descriptive,
         keywords: None,
         naming: None,
+        version: None,
     };
     let run = |jobs: Vec<ExportJob>, options: ExportOptions, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -414,6 +415,7 @@ fn keyword_choices_are_embedded_and_read_back() {
         descriptive,
         keywords,
         naming: None,
+        version: None,
     };
     let run = |choice: KeywordExport, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -712,6 +714,7 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
                 descriptive: None,
                 keywords: None,
                 naming: None,
+                version: None,
             })
             .collect(),
         options: options(ExportSize::LongEdge(64)),
@@ -843,6 +846,7 @@ fn templates_make_subfolders_and_number_within_them() {
     let folder = scratch("subfolders");
     let never = AtomicBool::new(false);
     let shot = |capture_time: &str| ExportJob {
+        version: None,
         source: source.clone(),
         edits: edits(0.0),
         descriptive: None,
@@ -928,6 +932,7 @@ fn names_differing_only_in_case_never_lose_a_photo() {
                     descriptive: None,
                     keywords: None,
                     naming: None,
+                    version: None,
                 })
                 .collect(),
             template: FilenameTemplate::new("{folder}/{original}").expect("valid"),

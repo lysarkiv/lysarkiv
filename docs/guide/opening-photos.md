@@ -15,6 +15,9 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
   ```
 
+  **File ▸ Open Files…**, and opening a RAW by path, open the photo's
+  current version if it is already in the catalog.
+
 - Opened without a photo or folder, the app **reopens where you left
   off**: the same view (the grid, the Loupe or Develop), source, filter,
   selection and grid scroll. It keeps them next to the catalog

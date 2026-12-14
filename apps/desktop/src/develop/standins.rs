@@ -28,9 +28,9 @@ pub const STANDIN_NEIGHBOURS: usize = 5;
 pub(crate) struct Standins {
     loader: Option<StandinLoader>,
     window: Vec<StandinRequest>,
-    images: HashMap<PathBuf, (Geometry, slint::Image)>,
+    images: HashMap<(PathBuf, Option<String>), (Geometry, slint::Image)>,
     /// Photos without a usable embedded preview, not asked for again.
-    unavailable: HashSet<PathBuf>,
+    unavailable: HashSet<(PathBuf, Option<String>)>,
 }
 
 impl Standins {
@@ -52,17 +52,21 @@ impl Standins {
     /// Keeps the stand-ins of `window` (most important first) framed as
     /// it asks, drops the rest and queues the missing ones.
     pub fn set_window(&mut self, window: Vec<StandinRequest>) {
-        self.images
-            .retain(|path, (geometry, _)| in_window(&window, path, *geometry));
-        self.unavailable
-            .retain(|path| window.iter().any(|request| &request.path == path));
+        self.images.retain(|(path, version), (geometry, _)| {
+            in_window(&window, path, version.as_deref(), *geometry)
+        });
+        self.unavailable.retain(|(path, version)| {
+            window
+                .iter()
+                .any(|request| &request.path == path && &request.version == version)
+        });
         if let Some(loader) = &self.loader {
             loader.request(
                 window
                     .iter()
                     .filter(|request| {
-                        !self.images.contains_key(&request.path)
-                            && !self.unavailable.contains(&request.path)
+                        let key = (request.path.clone(), request.version.clone());
+                        !self.images.contains_key(&key) && !self.unavailable.contains(&key)
                     })
                     .cloned(),
             );
@@ -70,34 +74,47 @@ impl Standins {
         self.window = window;
     }
 
-    pub fn get(&self, path: &Path) -> Option<slint::Image> {
-        self.images.get(path).map(|(_, image)| image.clone())
+    pub fn get(&self, path: &Path, version: Option<&str>) -> Option<slint::Image> {
+        self.images
+            .get(&(path.to_path_buf(), version.map(str::to_owned)))
+            .map(|(_, image)| image.clone())
     }
 
     /// Collects finished stand-ins. Returns the time the stand-in of
     /// `wanted` took to decode, if it just arrived.
-    pub fn drain(&mut self, wanted: Option<&Path>) -> Option<Duration> {
+    pub fn drain(&mut self, wanted: Option<(&Path, Option<&str>)>) -> Option<Duration> {
         let loader = self.loader.as_ref()?;
         let mut arrived = None;
         while let Some(result) = loader.try_result() {
             let standin = match result {
                 StandinResult::Ready(standin) => standin,
-                StandinResult::Unavailable { path, .. } => {
-                    if self.window.iter().any(|request| request.path == path) {
-                        self.unavailable.insert(path);
+                StandinResult::Unavailable {
+                    path,
+                    version,
+                    geometry,
+                    ..
+                } => {
+                    if in_window(&self.window, &path, version.as_deref(), geometry) {
+                        self.unavailable.insert((path, version));
                     }
                     continue;
                 }
             };
-            if !in_window(&self.window, &standin.path, standin.geometry) {
+            if !in_window(
+                &self.window,
+                &standin.path,
+                standin.version.as_deref(),
+                standin.geometry,
+            ) {
                 continue;
             }
-            if wanted == Some(standin.path.as_path()) {
+            if wanted == Some((standin.path.as_path(), standin.version.as_deref())) {
                 arrived = Some(standin.decoded_in);
             }
             let geometry = standin.geometry;
+            let version = standin.version.clone();
             let (path, image) = to_image(standin);
-            self.images.insert(path, (geometry, image));
+            self.images.insert((path, version), (geometry, image));
         }
         arrived
     }
@@ -109,10 +126,17 @@ impl Standins {
     }
 }
 
-fn in_window(window: &[StandinRequest], path: &Path, geometry: Geometry) -> bool {
-    window
-        .iter()
-        .any(|request| request.path == path && request.geometry == geometry)
+fn in_window(
+    window: &[StandinRequest],
+    path: &Path,
+    version: Option<&str>,
+    geometry: Geometry,
+) -> bool {
+    window.iter().any(|request| {
+        request.path == path
+            && request.version.as_deref() == version
+            && request.geometry == geometry
+    })
 }
 
 fn to_image(standin: Standin) -> (PathBuf, slint::Image) {
@@ -149,18 +173,18 @@ mod tests {
         let mut arrived = None;
         while standins.len() < 2 {
             assert!(Instant::now() < deadline, "stand-ins timed out");
-            arrived = arrived.or(standins.drain(Some(&k10d)));
+            arrived = arrived.or(standins.drain(Some((&k10d, None))));
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(arrived.is_some(), "the wanted stand-in was reported");
-        let image = standins.get(&x_pro2).expect("decoded");
+        let image = standins.get(&x_pro2, None).expect("decoded");
         let size = image.size();
         assert!(size.width.max(size.height) <= STANDIN_LONG_EDGE);
         assert!(size.width > size.height, "landscape, as oriented");
 
         standins.set_window(vec![whole(&x_pro2)]);
         assert_eq!(standins.len(), 1);
-        assert!(standins.get(&k10d).is_none());
+        assert!(standins.get(&k10d, None).is_none());
 
         // Cropped since: the old framing is dropped and decoded anew.
         let square = Geometry {
@@ -175,7 +199,7 @@ mod tests {
             standins.drain(None);
             std::thread::sleep(Duration::from_millis(5));
         }
-        let size = standins.get(&x_pro2).expect("framed").size();
+        let size = standins.get(&x_pro2, None).expect("framed").size();
         assert_eq!(size.width, size.height, "half of 3:2 wide, 3/4 tall");
     }
 }

@@ -648,7 +648,7 @@ pub struct PhotoWhiteBalance {
 }
 
 pub struct EditController {
-    store: Option<(EditCatalog, PhotoId)>,
+    store: Option<(EditCatalog, catalog_sqlite::Version)>,
     document: EditDocument,
     warning: Option<String>,
     photo_white_balance: Option<PhotoWhiteBalance>,
@@ -664,8 +664,8 @@ impl EditController {
     /// in-memory for this session, and [`Self::warning`] says why.
     pub fn open(catalog_path: &Path, source: &Path) -> Self {
         match Self::try_open(catalog_path, source) {
-            Ok((catalog, photo, document)) => Self {
-                store: Some((catalog, photo)),
+            Ok((catalog, version, document)) => Self {
+                store: Some((catalog, version)),
                 document,
                 warning: None,
                 photo_white_balance: None,
@@ -694,14 +694,27 @@ impl EditController {
 
     /// Opens a catalogued photo's edits by its id, without touching its
     /// file: an offline original cannot be resolved (#227, step 3).
-    pub fn open_catalogued(catalog_path: &Path, photo: &PhotoId) -> Self {
+    pub fn open_catalogued(
+        catalog_path: &Path,
+        photo: &PhotoId,
+        version: Option<&catalog_sqlite::VersionId>,
+    ) -> Self {
         let opened = EditCatalog::open(catalog_path).and_then(|catalog| {
-            let document = catalog.load(photo)?;
-            Ok((catalog, document))
+            let version = match version {
+                Some(id) => catalog.version(id)?,
+                None => catalog.current_version(photo)?,
+            };
+            if &version.photo != photo {
+                return Err(catalog_sqlite::CatalogError::InvalidVersion(
+                    "that version belongs to a different photo",
+                ));
+            }
+            let document = catalog.load_version(&version.id)?;
+            Ok((catalog, version, document))
         });
         match opened {
-            Ok((catalog, document)) => Self {
-                store: Some((catalog, photo.clone())),
+            Ok((catalog, version, document)) => Self {
+                store: Some((catalog, version)),
                 document,
                 warning: None,
                 photo_white_balance: None,
@@ -714,7 +727,8 @@ impl EditController {
     fn try_open(
         catalog_path: &Path,
         source: &Path,
-    ) -> Result<(EditCatalog, PhotoId, EditDocument), catalog_sqlite::CatalogError> {
+    ) -> Result<(EditCatalog, catalog_sqlite::Version, EditDocument), catalog_sqlite::CatalogError>
+    {
         if let Some(parent) = catalog_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -722,8 +736,9 @@ impl EditController {
         }
         let mut catalog = EditCatalog::open(catalog_path)?;
         let photo = catalog.photo_for_source(source)?;
-        let document = catalog.load(&photo)?;
-        Ok((catalog, photo, document))
+        let version = catalog.current_version(&photo)?;
+        let document = catalog.load_version(&version.id)?;
+        Ok((catalog, version, document))
     }
 
     pub fn document(&self) -> &EditDocument {
@@ -738,7 +753,19 @@ impl EditController {
     /// The catalog id of the photo being edited, when edits are saved.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn photo_id(&self) -> Option<&PhotoId> {
-        self.store.as_ref().map(|(_, photo)| photo)
+        self.version().map(|version| &version.photo)
+    }
+
+    pub fn version(&self) -> Option<&catalog_sqlite::Version> {
+        self.store.as_ref().map(|(_, version)| version)
+    }
+
+    pub(crate) fn update_version(&mut self, version: catalog_sqlite::Version) {
+        if let Some((_, open)) = &mut self.store
+            && open.id == version.id
+        {
+            *open = version;
+        }
     }
 
     /// The most recent persistence problem, if any.
@@ -1591,8 +1618,8 @@ impl EditController {
                 Change::None
             };
         }
-        if let Some((catalog, photo)) = self.store.as_mut() {
-            match catalog.save(photo, &self.document) {
+        if let Some((catalog, version)) = self.store.as_mut() {
+            match catalog.save_version(&version.id, &self.document) {
                 Ok(()) => self.warning = None,
                 Err(error) => {
                     self.warning = Some(format!("edit not saved: {error}"));

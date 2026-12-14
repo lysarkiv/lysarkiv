@@ -113,6 +113,7 @@ mod survey_return_checks;
 mod thumbnail_checks;
 mod tone_curve_checks;
 mod unsupported_checks;
+mod versions_checks;
 mod volume_checks;
 
 use support::*;
