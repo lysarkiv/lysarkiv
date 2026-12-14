@@ -125,12 +125,16 @@ resets its geometry and guides to the saved document; the write-phase
 wake does this even without further input, before completion reopens
 editing. Done or navigation cannot later save the rejected crop.
 
-An uncommitted Info field is kept as a field-level draft. On completion,
-the Library first adopts the imported rows and records the import's undo
-step, then applies only the pending field against those refreshed rows.
-For example, a pending title keeps a newly imported caption. Undo follows
-the actual write order: the title first, then the import. A failed draft
-save keeps the draft for another attempt and reports the error.
+An Info field still being typed (never submitted) is kept as a
+field-level draft. On completion it is held back for the whole refresh,
+so a refilter, selection change or collection update cannot commit it
+early. The Library first adopts the imported rows and records the
+import's undo step, then applies only the pending field against those
+refreshed rows. For example, a pending title keeps a newly imported
+caption. Undo follows the actual write order: the title first, then the
+import. A submitted field whose save is refused (Return during the write)
+is dropped and reports the error, as any failed save does; it is not
+retried when the import completes.
 
 The worker also sets a per-window atomic flag at the start of the write
 phase. The registry disables catalog-edit commands until the result is

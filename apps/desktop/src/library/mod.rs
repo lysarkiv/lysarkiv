@@ -1930,12 +1930,17 @@ impl LibraryController {
         &mut self,
         outcome: &ImportOutcome,
     ) -> Result<Option<String>, String> {
+        // A field still being typed is held back for the whole refresh, so
+        // no refilter or selection change commits it before the import's
+        // undo step; it is then applied to the imported values.
+        let draft = self.pending_edit.take();
         // New links: the Info panel's Lightroom section is read again.
         self.info_lightroom = None;
         if outcome.roots_added > 0 || !outcome.created.is_empty() {
             self.lightroom_photos_added();
         }
         if outcome.changes.is_empty() && outcome.tree.is_empty() && outcome.develop.is_empty() {
+            self.pending_edit = draft;
             self.commit_pending()?;
             self.update_ui();
             return Ok(None);
@@ -1968,8 +1973,9 @@ impl LibraryController {
             tree: outcome.tree.clone(),
             develop: outcome.develop.clone(),
         }));
-        // Drafts contain only the field the user typed. Apply them to the
+        // The draft holds only the field the user typed. Apply it to the
         // imported rows, after recording the earlier write's undo step.
+        self.pending_edit = draft;
         self.commit_pending()?;
         self.update_ui();
         Ok(Some(label))
@@ -3075,10 +3081,7 @@ impl LibraryController {
             .into_iter()
             .map(|(id, before, after)| ((id.clone(), before), (id, after)))
             .unzip();
-        if let Err(error) = self.write_descriptive(&after) {
-            self.pending_edit = Some(pending);
-            return Err(error);
-        }
+        self.write_descriptive(&after)?;
         self.history.record(LibraryStep::Metadata(MetadataStep {
             label: label.clone(),
             before,

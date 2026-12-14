@@ -217,87 +217,153 @@ fn lightroom_write_pause_discards_crop_drags_before_done_navigation_and_busy_sav
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn lightroom_completion_merges_an_info_draft_after_the_import_in_undo_order() {
-    use super::*;
-    use catalog_sqlite::{
-        ImportDecision, ImportState, LightroomImage, LightroomImport, LightroomPhoto,
-    };
-    use photo_metadata::EditField;
-    let dir = std::env::temp_dir().join(format!("pwl-lightroom-info-draft-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("photos")).unwrap();
-    let source = dir.join("photos/photo.pef");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef"),
-        &source,
-    )
-    .unwrap();
-    let source = std::fs::canonicalize(source).unwrap();
-    let path = dir.join("catalog.sqlite3");
-    let mut ui = Harness::start(&path);
-    let library = test_library(
-        &ui,
-        library::LibraryPaths {
-            catalog: path.clone(),
-            cache_dir: dir.join("cache"),
-        },
-    );
-    library
-        .borrow_mut()
-        .open_folder(source.parent().unwrap())
-        .unwrap();
-    browse::show_grid(&ui.app, &library);
-    wait_for(&mut ui, &library, "indexed photo", |_, library| {
-        library.is_idle() && library.photos().len() == 1
-    });
-    library.borrow_mut().select_index(0);
-    let id = library.borrow().selected_id().unwrap().clone();
-    library
-        .borrow_mut()
-        .stage_descriptive(EditField::Title, "My pending title")
-        .unwrap();
-    let outcome = catalog_sqlite::Library::open(&path)
-        .unwrap()
-        .import_lightroom(
-            &LightroomImport {
-                catalog_path: dir.join("source.lrcat"),
-                policy: "fill-empty".into(),
-                summary_json: "{}".into(),
-                ..Default::default()
-            },
-            &catalog_sqlite::LightroomTree::default(),
-            &[LightroomPhoto {
-                path: source,
-                image: LightroomImage::default(),
-                collections: Vec::new(),
-                copies: Vec::new(),
-            }],
-            |_, current| {
-                let mut edits = current.edits.clone();
-                edits.caption = Some("Imported caption".into());
-                ImportDecision {
-                    state: ImportState {
-                        culling: current.culling,
-                        edits,
-                    },
-                    ..Default::default()
-                }
-            },
+struct InfoDraftFixture {
+    dir: PathBuf,
+    source: PathBuf,
+    path: PathBuf,
+    ui: Harness,
+    library: std::rc::Rc<std::cell::RefCell<library::LibraryController>>,
+    id: catalog_sqlite::PhotoId,
+}
+
+impl InfoDraftFixture {
+    fn start(name: &str, filtered: bool) -> Self {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("pwl-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("photos")).unwrap();
+        let source = dir.join("photos/photo.pef");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef"),
+            &source,
         )
         .unwrap();
-    library.borrow_mut().lightroom_imported(&outcome).unwrap();
-    let values = || {
-        let shown = library
+        let source = std::fs::canonicalize(source).unwrap();
+        if filtered {
+            // A second photo the search keeps showing, after `photo.pef`.
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/raw/canon-eos-5d-iso400.cr2"),
+                dir.join("photos/zz-other.cr2"),
+            )
+            .unwrap();
+        }
+        let count = if filtered { 2 } else { 1 };
+        let path = dir.join("catalog.sqlite3");
+        let mut ui = Harness::start(&path);
+        let library = test_library(
+            &ui,
+            library::LibraryPaths {
+                catalog: path.clone(),
+                cache_dir: dir.join("cache"),
+            },
+        );
+        library
+            .borrow_mut()
+            .open_folder(source.parent().unwrap())
+            .unwrap();
+        browse::show_grid(&ui.app, &library);
+        wait_for(&mut ui, &library, "indexed photo", |_, library| {
+            library.is_idle() && library.photos().len() == count
+        });
+        if filtered {
+            // The search matches the caption the import replaces, so the
+            // completion refresh hides the photo and moves the selection to
+            // the other one, before the import's undo step is recorded.
+            for index in [1, 0] {
+                library.borrow_mut().select_index(index);
+                library
+                    .borrow_mut()
+                    .edit_descriptive(photo_metadata::EditField::Caption, "Harbour")
+                    .unwrap();
+            }
+            library.borrow_mut().search("harbour");
+        }
+        library.borrow_mut().select_index(0);
+        let id = library.borrow().selected_id().unwrap().clone();
+        Self {
+            dir,
+            source,
+            path,
+            ui,
+            library,
+            id,
+        }
+    }
+
+    /// Imports a caption (and, with `collections`, one collection) on
+    /// another connection, as the worker does, and hands the outcome to
+    /// the Library.
+    fn import(&self, collections: bool) {
+        use catalog_sqlite::{
+            ImportDecision, ImportState, LightroomImage, LightroomImport, LightroomPhoto,
+            LightroomTree, TreeCollection,
+        };
+        let tree = LightroomTree {
+            keywords: Vec::new(),
+            collections: if collections {
+                vec![TreeCollection {
+                    parent: None,
+                    name: "Trip".into(),
+                    item: "1".into(),
+                    set: false,
+                    rules: None,
+                }]
+            } else {
+                Vec::new()
+            },
+        };
+        let outcome = catalog_sqlite::Library::open(&self.path)
+            .unwrap()
+            .import_lightroom(
+                &LightroomImport {
+                    catalog_path: self.dir.join("source.lrcat"),
+                    policy: "fill-empty".into(),
+                    summary_json: "{}".into(),
+                    ..Default::default()
+                },
+                &tree,
+                &[LightroomPhoto {
+                    path: self.source.clone(),
+                    image: LightroomImage::default(),
+                    collections: if collections { vec![0] } else { Vec::new() },
+                    copies: Vec::new(),
+                }],
+                |_, current| {
+                    let mut edits = current.edits.clone();
+                    edits.caption = Some("Imported caption".into());
+                    ImportDecision {
+                        state: ImportState {
+                            culling: current.culling,
+                            edits,
+                        },
+                        ..Default::default()
+                    }
+                },
+            )
+            .unwrap();
+        self.library
+            .borrow_mut()
+            .lightroom_imported(&outcome)
+            .unwrap();
+    }
+
+    /// The photo's title and caption, as the Library, the Info panel and a
+    /// reopened catalog show them.
+    fn values(&mut self) -> (Option<String>, Option<String>) {
+        use super::*;
+        use photo_metadata::EditField;
+        let shown = self
+            .library
             .borrow()
-            .photo(&id)
+            .photo(&self.id)
             .unwrap()
             .effective_descriptive()
+            .cloned()
+            .unwrap_or_default();
+        let reopened = catalog_sqlite::Library::open(&self.path)
             .unwrap()
-            .clone();
-        let reopened = catalog_sqlite::Library::open(&path)
-            .unwrap()
-            .photo(&id)
+            .photo(&self.id)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -307,61 +373,106 @@ fn lightroom_completion_merges_an_info_draft_after_the_import_in_undo_order() {
                 .unwrap_or_default(),
             shown
         );
-        for field in [EditField::Title, EditField::Caption] {
-            let value = ui
-                .app
-                .global::<InfoState>()
-                .get_fields()
-                .iter()
-                .find(|item| item.id == field.id())
-                .unwrap()
-                .value
-                .to_string();
-            assert_eq!(value, field.text(&shown));
+        if self.library.borrow().selected_id() == Some(&self.id) {
+            for field in [EditField::Title, EditField::Caption] {
+                let value = self
+                    .ui
+                    .app
+                    .global::<InfoState>()
+                    .get_fields()
+                    .iter()
+                    .find(|item| item.id == field.id())
+                    .unwrap()
+                    .value
+                    .to_string();
+                assert_eq!(value, field.text(&shown));
+            }
         }
         (shown.title, shown.caption)
+    }
+
+    fn undo(&self) -> String {
+        self.library.borrow_mut().undo().unwrap().unwrap().label
+    }
+
+    fn finish(self) {
+        self.library.borrow_mut().shutdown();
+        drop(self.library);
+        drop(self.ui);
+        std::fs::remove_dir_all(self.dir).unwrap();
+    }
+}
+
+fn info_draft_survives_completion(filtered: bool) {
+    use photo_metadata::EditField;
+    let name = if filtered {
+        "lightroom-info-draft-filtered"
+    } else {
+        "lightroom-info-draft"
     };
-    assert_eq!(
-        values(),
-        (
-            Some("My pending title".into()),
-            Some("Imported caption".into())
-        )
+    let mut fixture = InfoDraftFixture::start(name, filtered);
+    fixture
+        .library
+        .borrow_mut()
+        .stage_descriptive(EditField::Title, "My pending title")
+        .unwrap();
+    fixture.import(filtered);
+    if filtered {
+        let moved = fixture.library.borrow().selected_id().cloned();
+        assert!(moved.is_some_and(|other| other != fixture.id));
+        // Show the hidden photo again to read its Info fields.
+        fixture.library.borrow_mut().search("");
+        fixture.library.borrow_mut().select_index(0);
+        assert_eq!(fixture.library.borrow().selected_id(), Some(&fixture.id));
+    }
+    let both = (
+        Some("My pending title".into()),
+        Some("Imported caption".into()),
     );
-    assert!(
-        library
+    assert_eq!(fixture.values(), both);
+    // Undo goes in write order: the draft was saved after the import.
+    assert!(fixture.undo().contains("Title"));
+    assert_eq!(fixture.values(), (None, Some("Imported caption".into())));
+    assert!(fixture.undo().contains("Lightroom"));
+    let earlier = filtered.then(|| "Harbour".to_owned());
+    assert_eq!(fixture.values(), (None, earlier));
+    fixture.library.borrow_mut().redo().unwrap();
+    assert_eq!(fixture.values(), (None, Some("Imported caption".into())));
+    fixture.library.borrow_mut().redo().unwrap();
+    assert_eq!(fixture.values(), both);
+    fixture.finish();
+}
+
+#[test]
+fn lightroom_completion_merges_an_info_draft_after_the_import_in_undo_order() {
+    info_draft_survives_completion(false);
+}
+
+#[test]
+fn lightroom_completion_holds_an_info_draft_through_filter_and_collection_refreshes() {
+    info_draft_survives_completion(true);
+}
+
+#[test]
+fn lightroom_completion_does_not_retry_a_refused_info_save() {
+    use photo_metadata::EditField;
+    let mut fixture = InfoDraftFixture::start("lightroom-info-refused", false);
+    {
+        let _held = HeldWrite::start(&fixture.path);
+        fixture
+            .library
             .borrow_mut()
-            .undo()
-            .unwrap()
-            .unwrap()
-            .label
-            .contains("Title")
-    );
-    assert_eq!(values(), (None, Some("Imported caption".into())));
-    assert!(
-        library
-            .borrow_mut()
-            .undo()
-            .unwrap()
-            .unwrap()
-            .label
-            .contains("Lightroom")
-    );
-    assert_eq!(values(), (None, None));
-    library.borrow_mut().redo().unwrap();
-    assert_eq!(values(), (None, Some("Imported caption".into())));
-    library.borrow_mut().redo().unwrap();
-    assert_eq!(
-        values(),
-        (
-            Some("My pending title".into()),
-            Some("Imported caption".into())
-        )
-    );
-    library.borrow_mut().shutdown();
-    drop(library);
-    drop(ui);
-    std::fs::remove_dir_all(dir).unwrap();
+            .stage_descriptive(EditField::Title, "Refused title")
+            .unwrap();
+        // Return while the import writes: refused at once, and dropped.
+        assert!(fixture.library.borrow_mut().commit_descriptive().is_err());
+    }
+    fixture.import(false);
+    assert_eq!(fixture.values(), (None, Some("Imported caption".into())));
+    assert!(fixture.undo().contains("Lightroom"));
+    assert_eq!(fixture.values(), (None, None));
+    assert!(fixture.library.borrow_mut().undo().unwrap().is_none());
+    fixture.finish();
 }
 
 fn click(ui: &mut Harness, id: &str) {
