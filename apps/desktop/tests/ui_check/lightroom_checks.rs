@@ -492,7 +492,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
          back."
     );
     assert!(
-        details().contains(&"CropLeft: 1 mapped".to_owned()),
+        details().contains(&"CropLeft: 2 mapped".to_owned()),
         "{:#?}",
         details()
     );
@@ -609,7 +609,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     wait_until(&mut ui, &library, "the Info panel", |_| true);
     assert!(lightroom_info(&library, "Develop").is_some());
 
-    // Again: both are edited here now, so the default policy brings none.
+    // Both masters and the copy are edited here now, so the default policy brings none.
     run(
         "lightroom.open",
         json!({"path": fixture.catalog.display().to_string()}),
@@ -1197,7 +1197,10 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
         .cloned()
         .unwrap_or_default();
     assert_eq!(descriptive.title.as_deref(), Some("Harbour lights"));
-    assert_eq!(descriptive.keywords, ["Copenhagen", "Holiday"]);
+    assert_eq!(
+        descriptive.keywords,
+        ["Copenhagen", "Holiday", "Mouritz/Hørslev"]
+    );
     let separate = || catalog_sqlite::Library::open(&catalog).expect("catalog");
     let collection_names = || -> Vec<String> {
         let mut names: Vec<String> = separate()
