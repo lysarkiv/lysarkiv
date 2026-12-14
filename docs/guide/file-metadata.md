@@ -5,9 +5,10 @@ a sidecar updates the file's metadata, search and file-derived keywords.
 Catalog edits and keywords you changed in the app still take priority. This
 does not rebuild thumbnails or previews, and does not change originals.
 
-The Info panel's File section shows the sidecar name and its state: read,
-absent, or ignored because it is unreadable, malformed or oversized. Position
-and altitude can come from XMP, including a sidecar, as well as EXIF.
+The Info panel's File section shows the sidecar name and its last known
+state: read, saved by this catalog, absent, or ignored because it is
+unreadable, malformed or oversized. Position and altitude can come from
+XMP, including a sidecar, as well as EXIF.
 
 Import Photos has **Use ratings and colour labels from files**, checked by
 default and remembered with the catalog's import choices. It applies only
@@ -20,4 +21,5 @@ Yellow, Green, Blue and Purple labels are recognised; custom names are not
 guessed. Later sidecar changes are visible as file metadata but do not change
 the catalog's stars or colour label.
 
-Sidecars are still read-only. Writing sidecars is a separate feature.
+Scans only read sidecars. To write them, use [Save to Sidecars](info-panel.md#saving-metadata-to-sidecars)
+or turn on automatic saving for the catalog.

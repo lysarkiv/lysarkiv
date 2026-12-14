@@ -46,6 +46,7 @@ pub mod remove;
 pub mod resume;
 pub mod sequence;
 pub mod settings;
+pub(crate) mod sidecars;
 mod smart;
 pub mod survey;
 mod system_trash;
@@ -82,7 +83,7 @@ use crate::{
 };
 pub use collections::{SidebarPrefs, Source};
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
-use describe::{FieldState, MetadataStep, SidecarWriter, Target};
+use describe::{FieldState, MetadataStep, Target};
 use developed::DevelopedRenderer;
 use filmstrip::StripLayout;
 use filter::{FilterChange, filter_info};
@@ -319,6 +320,12 @@ enum ScanStatus {
     },
 }
 
+struct InfoDetails {
+    id: PhotoId,
+    read: Option<photo_metadata::PhotoDetails>,
+    saved_sidecar: Option<String>,
+}
+
 pub struct LibraryController {
     app: slint::Weak<AppWindow>,
     catalog: Result<Library, String>,
@@ -406,7 +413,7 @@ pub struct LibraryController {
     survey: survey::Survey,
     /// The Info panel's photo and its stored details (#191), read once per
     /// photo and again after the photo is re-indexed.
-    info_details: Option<(PhotoId, Option<photo_metadata::PhotoDetails>)>,
+    info_details: Option<InfoDetails>,
     /// The sections the Info panel shows now.
     info_sections: Vec<info::Section>,
     info_rows: Rc<VecModel<InfoRow>>,
@@ -425,8 +432,7 @@ pub struct LibraryController {
     keywords: keywords::Keywords,
     /// Smart collections' counts and the rules editor (#228 step 5).
     smart: smart::Smart,
-    /// Writes `.xmp` sidecars once #171 lets a catalog switch it on.
-    sidecars: Option<Box<dyn SidecarWriter>>,
+    sidecars: sidecars::Sidecars,
     /// Lightroom's preview of the photo in Develop (#185).
     reference: reference::ReferenceView,
     /// The Info panel photo's Lightroom section, read once per photo and
@@ -629,7 +635,7 @@ impl LibraryController {
             pending_edit: None,
             keywords: keywords::Keywords::new(app),
             smart: smart::Smart::default(),
-            sidecars: None,
+            sidecars: sidecars::Sidecars::default(),
             reference,
             info_lightroom: None,
             volumes: monitor,
@@ -653,6 +659,7 @@ impl LibraryController {
         controller.refresh_missing();
         controller.load_last_import();
         controller.load_import_settings();
+        controller.publish_sidecars();
         app.global::<crate::CollectionState>()
             .set_reduce_motion(crate::motion::reduced());
         controller.update_ui();
@@ -791,6 +798,7 @@ impl LibraryController {
         }
         changed |= self.drain_lightroom_thumbnails();
         changed |= self.drain_delta_e();
+        changed |= self.drain_sidecars();
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
@@ -1363,11 +1371,9 @@ impl LibraryController {
         }
         self.descriptive_changed();
         // A re-indexed Info photo has new details to read.
-        if self
-            .info_details
-            .as_ref()
-            .is_some_and(|(id, _)| self.row_of.contains_key(id) && reindexed.contains(id))
-        {
+        if self.info_details.as_ref().is_some_and(|details| {
+            self.row_of.contains_key(&details.id) && reindexed.contains(&details.id)
+        }) {
             self.info_details = None;
         }
         self.load_framings();
@@ -2177,7 +2183,6 @@ impl LibraryController {
         self.descriptive_changed();
         // Refilters, for culling and descriptive filters alike.
         self.adopt_culling(&culling);
-        self.write_sidecars(states.iter().map(|(id, _)| id));
     }
 
     fn restore(&mut self, states: &[(PhotoId, Culling)]) -> Result<(), String> {
@@ -2479,7 +2484,7 @@ impl LibraryController {
     /// leaves the rest (see [`crate::quit`]).
     pub fn stop_threads(&mut self) -> crate::quit::Threads {
         offline::standin_slot().set(None);
-        let mut threads = Vec::new();
+        let mut threads = self.sidecars.stop_threads();
         if let Some(offline) = self.offline.take() {
             threads.extend(offline.stop_threads());
         }
@@ -2589,6 +2594,7 @@ impl LibraryController {
             && !self.reference.loading()
             && self.smart.is_idle()
             && !self.trash_busy()
+            && !self.sidecars_busy()
     }
 
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {
@@ -2730,7 +2736,7 @@ impl LibraryController {
         if self
             .info_details
             .as_ref()
-            .is_none_or(|(cached, _)| *cached != id)
+            .is_none_or(|cached| cached.id != id)
         {
             let details = match &self.catalog {
                 Ok(catalog) => catalog.photo_details(&id).unwrap_or_else(|error| {
@@ -2739,7 +2745,12 @@ impl LibraryController {
                 }),
                 Err(_) => None,
             };
-            self.info_details = Some((id, details));
+            let saved_sidecar = self.saved_sidecar_name(photo);
+            self.info_details = Some(InfoDetails {
+                id,
+                read: details,
+                saved_sidecar,
+            });
         }
         let Some(photo) = self.info_photo() else {
             return;
@@ -2747,8 +2758,15 @@ impl LibraryController {
         let details = self
             .info_details
             .as_ref()
-            .and_then(|(_, details)| details.as_ref());
+            .and_then(|details| details.read.as_ref());
         let mut sections = info::sections(photo, details);
+        if let Some(name) = self
+            .info_details
+            .as_ref()
+            .and_then(|details| details.saved_sidecar.as_deref())
+        {
+            info::show_saved_sidecar(&mut sections, name);
+        }
         let overlay = crate::info_overlay::Facts::of(photo, &sections);
         let name = photo.file_name.clone();
         let id = photo.id.clone();
@@ -2847,8 +2865,8 @@ impl LibraryController {
         let details = self
             .info_details
             .as_ref()
-            .filter(|(id, _)| *id == photo.id)
-            .and_then(|(_, details)| details.as_ref());
+            .filter(|details| details.id == photo.id)
+            .and_then(|details| details.read.as_ref());
         let shown = self
             .app
             .upgrade()
@@ -3087,28 +3105,6 @@ impl LibraryController {
         }
         self.write_sidecars(states.iter().map(|(id, _)| id));
         Ok(())
-    }
-
-    fn write_sidecars<'a>(&mut self, ids: impl Iterator<Item = &'a PhotoId>) {
-        if let Some(writer) = self.sidecars.as_mut() {
-            let photos: Vec<(&Path, &Descriptive)> = ids
-                .filter_map(|id| self.row_of.get(id).map(|&row| &self.rows[row]))
-                .filter_map(|photo| Some((photo.path.as_path(), photo.effective_descriptive()?)))
-                .collect();
-            if photos.is_empty() {
-                return;
-            }
-            if let Err(error) = writer.descriptive_changed(&photos) {
-                eprintln!("photo-workflow warning: could not write sidecars: {error}");
-            }
-        }
-    }
-
-    /// Installs the sidecar writer (#171 will, when a catalog switches
-    /// `.xmp` writing on).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn set_sidecar_writer(&mut self, writer: Option<Box<dyn SidecarWriter>>) {
-        self.sidecars = writer;
     }
 
     /// Rows' descriptive metadata may have changed: the edit fields are

@@ -1,17 +1,16 @@
-//! A DNG paired with a RAW of the same name (`NAME.raf` + `NAME.dng`) shares
-//! `NAME.xmp` with it when reading (#351), but writes only `NAME.dng.xmp`
-//! (#191 A1). Rescanning a catalog made before the writer must not see a
-//! change or drop the sidecar metadata the user already sees.
+//! A paired DNG reads the shared sidecar until its own becomes available.
+//! Rescanning an older catalog must not drop the metadata it already shows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use catalog_sqlite::{IndexState, Library, LibraryPhoto, PhotoId};
-use library_index::{IndexConfig, IndexEvent, IndexService};
+use library_index::{IndexConfig, IndexEvent, IndexService, ThumbnailStore};
 use photo_metadata::Descriptive;
 use raw_loader::{
-    SidecarBackup, SidecarExpectation, SidecarField, SidecarUpdate, SidecarWrite, write_xmp_sidecar,
+    SidecarBackup, SidecarExisting, SidecarExpectation, SidecarField, SidecarUpdate, SidecarWrite,
+    write_xmp_sidecar,
 };
 
 const RAF: &str = "fujifilm-x-pro2-iso500-compressed.raf";
@@ -92,6 +91,7 @@ fn write<'a>(descriptive: &'a Descriptive, expected: SidecarExpectation) -> Side
         },
         expected,
         backup: SidecarBackup::Skip,
+        existing: SidecarExisting::Merge,
     }
 }
 
@@ -113,7 +113,8 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
     let mut config = IndexConfig::new(dir.join("catalog.sqlite3"), dir.join("cache"));
     config.workers = 2;
     let catalog = config.catalog_path.clone();
-    let mut service = IndexService::new(config);
+    let thumbnails = ThumbnailStore::new(&config.cache_dir);
+    let mut service = IndexService::new(config.clone());
     let first = scan(&mut service, &root);
     let library = Library::open(&catalog).unwrap();
     let raf_id = named(&first, "pair.raf").id.clone();
@@ -167,12 +168,93 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
     assert_eq!(dng_written.file_name, "pair.dng.xmp");
     assert!(dng_written.created);
 
-    // The next rescan sees the change and keeps a sidecar title. Until A2
-    // decides the read rule, a paired DNG still reads NAME.xmp first.
+    // v17 stamped both names but retained the shared metadata. Opening that
+    // catalog must recheck the DNG's private sidecar even if nothing moved.
+    drop(service);
+    drop(library);
+    let old = rusqlite::Connection::open(&catalog).unwrap();
+    old.execute(
+        "DELETE FROM photo_sidecars WHERE photo_id = ?1",
+        [dng_id.as_str()],
+    )
+    .unwrap();
+    for stamp in &dng_written.stamps {
+        old.execute(
+            "INSERT INTO photo_sidecars(photo_id, file_name, byte_size, modified_ns)
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                dng_id.as_str(),
+                stamp.file_name,
+                i64::try_from(stamp.byte_size).unwrap(),
+                stamp.modified_ns
+            ],
+        )
+        .unwrap();
+    }
+    old.execute_batch(
+        "DROP TABLE photo_sidecar_writes;
+         UPDATE catalog_components SET version = 17 WHERE component = 'library';",
+    )
+    .unwrap();
+    drop(old);
+    let mut library = Library::open(&catalog).unwrap();
+    assert_eq!(stamped(&library, &dng_id), ["pair.xmp"]);
+    let mut service = IndexService::new(config);
+
     let third = scan(&mut service, &root);
     assert_eq!(
         title(named(&third, "pair.dng")).as_deref(),
+        Some("DNG title")
+    );
+    assert_eq!(
+        title(named(&third, "pair.raf")).as_deref(),
         Some("RAF title")
     );
     assert_eq!(stamped(&library, &dng_id), ["pair.dng.xmp", "pair.xmp"]);
+
+    let new_title = Descriptive {
+        title: Some("Catalog edit".into()),
+        ..Descriptive::default()
+    };
+    let saved = write_xmp_sidecar(
+        &dng,
+        &write(
+            &new_title,
+            SidecarExpectation::Unchanged(library.sidecar_stamps(&dng_id).unwrap()),
+        ),
+    )
+    .unwrap();
+    library
+        .record_sidecar_write(
+            &dng_id,
+            &dng,
+            saved.installed.as_ref().unwrap(),
+            &saved.stamps,
+            false,
+        )
+        .unwrap();
+    // A changed shared sidecar must not make the DNG re-adopt our private
+    // write as its file baseline, since catalog undo still needs that baseline.
+    fs::write(root.join("pair.xmp"), PACKET).unwrap();
+    let fourth = scan(&mut service, &root);
+    assert_eq!(
+        title(named(&fourth, "pair.dng")).as_deref(),
+        Some("DNG title")
+    );
+
+    // A missing derivative goes through full indexing rather than the
+    // sidecar-only path. It still must not adopt the catalog's own title.
+    let thumbnail = named(&fourth, "pair.dng").thumbnail.as_ref().unwrap();
+    fs::remove_file(thumbnails.path(&thumbnail.cache_key)).unwrap();
+    let reindexed = scan(&mut service, &root);
+    let dng = named(&reindexed, "pair.dng");
+    assert_eq!(title(dng).as_deref(), Some("DNG title"));
+    assert!(thumbnails.contains(dng.thumbnail.as_ref().unwrap()));
+
+    fs::remove_file(root.join("pair.dng.xmp")).unwrap();
+    let fifth = scan(&mut service, &root);
+    assert_eq!(
+        title(named(&fifth, "pair.dng")).as_deref(),
+        Some("Shared sidecar")
+    );
 }

@@ -171,24 +171,6 @@ pub(super) fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_sc
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Records what the sidecar hook is told, as #171's writer will be.
-struct RecordingSidecars(Rc<RefCell<Vec<(PathBuf, photo_metadata::Descriptive)>>>);
-
-impl library::describe::SidecarWriter for RecordingSidecars {
-    fn descriptive_changed(
-        &mut self,
-        photos: &[(&Path, &photo_metadata::Descriptive)],
-    ) -> Result<(), String> {
-        let mut seen = self.0.borrow_mut();
-        seen.extend(
-            photos
-                .iter()
-                .map(|(path, descriptive)| (path.to_path_buf(), (*descriptive).clone())),
-        );
-        Ok(())
-    }
-}
-
 /// #191 phase 2: the Info panel's Edit Metadata fields edit the catalog
 /// (never the originals) for the selected photo, or every selected photo
 /// with mixed values shown as such; typing never culls, and Cmd+Z while
@@ -230,10 +212,6 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
     library.borrow_mut().open_folder(&fixtures).expect("open");
     browse::show_grid(&ui.app, &library);
     wait_for_grid(&mut ui, &library, 3);
-    let sidecars = Rc::new(RefCell::new(Vec::new()));
-    library
-        .borrow_mut()
-        .set_sidecar_writer(Some(Box::new(RecordingSidecars(Rc::clone(&sidecars)))));
     let commands = Rc::clone(&ui.editor.commands);
     let app = ui.app.clone_strong();
     let info = app.global::<InfoState>();
@@ -413,15 +391,6 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
         .expect("redo keywords");
     assert_eq!(keywords_of(&library, "x-pro2"), ["Denmark"]);
 
-    // The sidecar hook heard of every change, with the effective values.
-    {
-        let seen = sidecars.borrow();
-        assert!(!seen.is_empty());
-        let (path, last) = seen.last().expect("a change");
-        assert!(path.is_file() && raw_loader::formats::is_raw_path(path));
-        assert!(last.keywords.iter().any(|keyword| keyword == "Denmark"));
-    }
-
     // The filter bar: the search field filters as you type on the title
     // (and file name, caption and keywords), suggesting keywords; Tab
     // filters on the first, and its chip stops it.
@@ -545,6 +514,158 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
     // The originals are untouched.
     assert_eq!(originals(()), before_files);
     let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
+    crate::assert_test_mode();
+    use serde_json::json;
+    use std::fs;
+
+    let workspace = std::env::temp_dir().join(format!("desktop-sidecars-{}", std::process::id()));
+    let a = workspace.join("first");
+    let b = workspace.join("second");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let fixture = three_fixtures().join("pentax-k10d-iso100.pef");
+    let original = a.join("first.pef");
+    let second = b.join("second.pef");
+    fs::copy(&fixture, &original).unwrap();
+    fs::copy(&fixture, &second).unwrap();
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let execute = |id, params| commands.execute(id, &params).unwrap();
+    let open = |ui: &mut Harness, folder: &Path| {
+        library.borrow_mut().open_folder(folder).unwrap();
+        browse::show_grid(&ui.app, &library);
+        wait_for_grid(ui, &library, 1);
+        execute("library.select", json!({"index": 0}));
+    };
+    let settled =
+        |ui: &mut Harness| wait_for(ui, &library, "sidecars", |_, library| library.is_idle());
+    let read = |path| raw_loader::read_xmp_sidecar(path).unwrap().descriptive;
+
+    open(&mut ui, &a);
+    assert_eq!(library.borrow().inspect_sidecars()["auto_write"], false);
+    execute(
+        "info.set",
+        json!({"field": "title", "value": "From the catalog"}),
+    );
+    settled(&mut ui);
+    let xmp = original.with_extension("xmp");
+    assert!(!xmp.exists());
+    execute("library.sidecars.save", json!({}));
+    settled(&mut ui);
+    assert_eq!(read(&original).title.as_deref(), Some("From the catalog"));
+
+    execute("library.sidecars.settings", json!({"auto_write": true}));
+    assert!(
+        catalog_sqlite::Library::open(&catalog)
+            .unwrap()
+            .sidecar_settings()
+            .unwrap()
+            .auto_write
+    );
+    assert!(
+        !catalog_sqlite::Library::open(&workspace.join("other.sqlite3"))
+            .unwrap()
+            .sidecar_settings()
+            .unwrap()
+            .auto_write
+    );
+    let assign = || {
+        execute(
+            "library.keyword.assign",
+            json!({"keywords": "Places > Harbour"}),
+        )
+    };
+    assign();
+    settled(&mut ui);
+    assert_eq!(read(&original).hierarchical_keywords, ["Places|Harbour"]);
+    open(&mut ui, &b);
+    assign();
+    settled(&mut ui);
+    let parent = library.borrow().keyword_named("Places").unwrap().value();
+    execute(
+        "library.keyword.edit",
+        json!({"keyword": parent, "name": "Trips"}),
+    );
+    settled(&mut ui);
+    assert_eq!(read(&original).hierarchical_keywords, ["Trips|Harbour"]);
+    assert_eq!(read(&second).hierarchical_keywords, ["Trips|Harbour"]);
+
+    let outside = fs::read_to_string(&xmp)
+        .unwrap()
+        .replace("From the catalog", "Edited elsewhere")
+        .replace(
+            "</dc:title>",
+            "</dc:title><dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">Outside caption</rdf:li></rdf:Alt></dc:description>",
+        );
+    fs::write(&xmp, &outside).unwrap();
+    execute(
+        "library.keyword.edit",
+        json!({"keyword": parent, "name": "Coast"}),
+    );
+    settled(&mut ui);
+    assert_eq!(fs::read_to_string(&xmp).unwrap(), outside);
+    assert_eq!(read(&second).hierarchical_keywords, ["Coast|Harbour"]);
+    assert_eq!(
+        library.borrow().inspect_sidecars()["conflicts"],
+        json!(["first.pef"])
+    );
+    assert!(
+        ui.app
+            .global::<LibraryState>()
+            .get_status_label()
+            .contains("sidecar conflict")
+    );
+    execute(
+        "library.sidecars.settings",
+        json!({"merge_existing": false}),
+    );
+    execute("library.sidecars.merge_conflicts", json!({}));
+    settled(&mut ui);
+    assert_eq!(
+        library.borrow().inspect_sidecars()["conflicts"],
+        json!(["first.pef"]),
+        "a denied merge must leave the conflict visible"
+    );
+    assert_eq!(fs::read_to_string(&xmp).unwrap(), outside);
+    execute("library.sidecars.settings", json!({"merge_existing": true}));
+    execute("library.sidecars.merge_conflicts", json!({}));
+    settled(&mut ui);
+    assert_eq!(read(&original).hierarchical_keywords, ["Coast|Harbour"]);
+    assert_eq!(read(&original).title.as_deref(), Some("From the catalog"));
+    assert_eq!(read(&original).caption.as_deref(), Some("Outside caption"));
+    assert_eq!(
+        fs::read_to_string(a.join("first.xmp.pwl-backup")).unwrap(),
+        outside
+    );
+
+    let title_before = read(&second).title;
+    execute(
+        "info.set",
+        json!({"field": "title", "value": "Undo this title"}),
+    );
+    settled(&mut ui);
+    open(&mut ui, &b);
+    execute("edit.undo", json!({}));
+    settled(&mut ui);
+    assert_eq!(read(&second).title, title_before);
+    assert_eq!(fs::read(&original).unwrap(), fs::read(&fixture).unwrap());
+    assert_eq!(fs::read(&second).unwrap(), fs::read(&fixture).unwrap());
+    library.borrow_mut().shutdown();
+    drop(ui);
+    fs::remove_dir_all(&workspace).unwrap();
 }
 
 legacy_checks!(metadata_checks;

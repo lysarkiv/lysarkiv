@@ -12,11 +12,7 @@
 //! has, and adding or removing one there adds it to or removes it from all
 //! of them, leaving the keywords only some have alone.
 //!
-//! Writing `.xmp` sidecars is out of scope until the Settings window
-//! (#171) can switch it on per catalog: [`SidecarWriter`] is the hook the
-//! Library calls after every change.
-
-use std::path::Path;
+//! The catalog can also save those changes to a separate `.xmp` sidecar.
 
 use catalog_sqlite::{LibraryPhoto, PhotoId};
 use photo_metadata::{Descriptive, DescriptiveEdits, EditField, parse_keywords, same_keyword};
@@ -92,14 +88,6 @@ pub struct MetadataStep {
     pub label: String,
     pub before: Vec<(PhotoId, DescriptiveEdits)>,
     pub after: Vec<(PhotoId, DescriptiveEdits)>,
-}
-
-/// Writes descriptive metadata to `.xmp` sidecars beside the originals.
-/// Unused until #171's Settings window lets a catalog switch it on (off by
-/// default; the originals themselves are never written): the Library calls
-/// it with each photo's effective metadata after an edit, an undo or a redo.
-pub trait SidecarWriter {
-    fn descriptive_changed(&mut self, photos: &[(&Path, &Descriptive)]) -> Result<(), String>;
 }
 
 /// The Info panel's row for a field.

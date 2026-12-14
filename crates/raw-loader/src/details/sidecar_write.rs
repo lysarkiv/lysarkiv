@@ -1,6 +1,4 @@
-//! Writing `.xmp` sidecars beside photos (#191, A1). Nothing in the app
-//! calls this yet: the per-catalog switch, the conflict and backup settings
-//! and the menu come with A2.
+//! Writing `.xmp` sidecars beside photos (#191).
 //!
 //! - **Which photos:** RAW files, JPEGs and DNGs (decision 3); anything else
 //!   is [`SidecarWriteError::Unsupported`].
@@ -10,10 +8,8 @@
 //!   `NAME.xmp`. A JPEG or DNG that shares its name with another photo in
 //!   the folder (a RAW+JPEG or RAW+DNG pair) only ever uses `NAME.EXT.xmp`,
 //!   so it never writes into the other photo's sidecar, and only that
-//!   file's stamp counts for its conflict check. The reader and
-//!   [`xmp_sidecar_stamps`] keep #351's rule (they still see `NAME.xmp`
-//!   for such a photo), so catalogs that already stored those stamps don't
-//!   see a change; A2 decides whether to move them over.
+//!   file's stamp counts for its conflict check. The reader falls back to
+//!   `NAME.xmp` until the paired photo has its own readable sidecar.
 //! - **Merging:** [`super::merge_xmp_packet`] keeps every property we don't
 //!   own (decision 5). A sidecar it cannot read is left alone.
 //! - **Changed since we read it** (decision 4): with
@@ -62,12 +58,22 @@ pub enum SidecarBackup {
     Once,
 }
 
+/// Which existing sidecars may be changed.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum SidecarExisting<'a> {
+    #[default]
+    Merge,
+    /// Only a sidecar the catalog created, and only at its last written stamp.
+    AppCreated(Option<&'a SidecarStamp>),
+}
+
 /// One sidecar write.
 #[derive(Clone, Debug)]
 pub struct SidecarWrite<'a> {
     pub update: SidecarUpdate<'a>,
     pub expected: SidecarExpectation,
     pub backup: SidecarBackup,
+    pub existing: SidecarExisting<'a>,
 }
 
 /// What a write did.
@@ -85,6 +91,10 @@ pub struct SidecarWritten {
     /// The photo's sidecar stamps after the write, for the catalog to
     /// expect next time.
     pub stamps: Vec<SidecarStamp>,
+    /// Stamp of the exact file installed by the rename, not a later stat.
+    pub installed: Option<SidecarStamp>,
+    /// Stamp of the file that was merged, if there was one.
+    pub previous: Option<SidecarStamp>,
 }
 
 /// Why a sidecar was not written. The files on disk are as they were.
@@ -102,6 +112,8 @@ pub enum SidecarWriteError {
     /// The sidecar is read-only, or we may not write it. Lightroom and
     /// Bridge leave such a sidecar alone too.
     NotWritable(String),
+    /// Catalog policy does not allow merging this existing sidecar.
+    External(String),
     Merge(MergeError),
     Io(io::Error),
 }
@@ -115,6 +127,7 @@ impl fmt::Display for SidecarWriteError {
             Self::Conflict { .. } => f.write_str("the sidecar changed since it was last read"),
             Self::NotAFile(name) => write!(f, "{name} is not a plain file"),
             Self::NotWritable(name) => write!(f, "{name} is read-only"),
+            Self::External(name) => write!(f, "{name} was created or changed outside this catalog"),
             Self::Merge(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
         }
@@ -171,13 +184,17 @@ fn has_paired_photo(photo: &Path) -> bool {
         .any(|extension| fs::symlink_metadata(photo.with_extension(extension)).is_ok())
 }
 
+pub(super) fn uses_private_sidecar(photo: &Path) -> bool {
+    kind(photo) == Some(Kind::JpegOrDng) && has_paired_photo(photo)
+}
+
 /// The sidecars `photo` may write, in the reader's order: all of them,
 /// except that a JPEG or DNG paired with another photo of the same name
 /// keeps to its own `NAME.EXT.xmp`, as `NAME.xmp` belongs to that photo.
 fn writing_candidates(photo: &Path) -> Option<Vec<PathBuf>> {
-    let kind = kind(photo)?;
+    kind(photo)?;
     let mut candidates = sidecar_candidates(photo);
-    if kind == Kind::JpegOrDng && has_paired_photo(photo) {
+    if uses_private_sidecar(photo) {
         candidates.drain(..candidates.len().saturating_sub(1));
     }
     Some(candidates)
@@ -200,10 +217,14 @@ fn own_stamps(candidates: &[PathBuf], stamps: &[SidecarStamp]) -> Vec<SidecarSta
 /// the photo is not a RAW file, JPEG or DNG.
 pub fn sidecar_path_for_writing(photo: &Path) -> Option<PathBuf> {
     let candidates = writing_candidates(photo)?;
+    Some(path_for_writing(&candidates))
+}
+
+fn path_for_writing(candidates: &[PathBuf]) -> PathBuf {
     let existing = candidates
         .iter()
         .find(|candidate| fs::symlink_metadata(candidate).is_ok());
-    Some(existing.map_or_else(|| candidates[0].clone(), |path| name_on_disk(path)))
+    existing.map_or_else(|| candidates[0].clone(), |path| name_on_disk(path))
 }
 
 /// `path` with its file name as the folder lists it: on a file system that
@@ -245,8 +266,6 @@ pub fn write_xmp_sidecar(
     write: &SidecarWrite<'_>,
 ) -> Result<SidecarWritten, SidecarWriteError> {
     let candidates = writing_candidates(photo).ok_or(SidecarWriteError::Unsupported)?;
-    let path = sidecar_path_for_writing(photo).ok_or(SidecarWriteError::Unsupported)?;
-    let file_name = file_name(&path);
     let plan = merge::plan(&write.update)?;
     let undated = merge::plan(&SidecarUpdate {
         metadata_date: None,
@@ -256,6 +275,26 @@ pub fn write_xmp_sidecar(
     let all = xmp_sidecar_stamps(photo);
     let current = own_stamps(&candidates, &all);
     check(&write.expected, &candidates, &current, &all)?;
+    let path = path_for_writing(&candidates);
+    let file_name = file_name(&path);
+    let previous = current
+        .iter()
+        .find(|entry| entry.file_name == file_name)
+        .or_else(|| {
+            current
+                .iter()
+                .find(|entry| entry.file_name.eq_ignore_ascii_case(&file_name))
+        })
+        .map(|entry| SidecarStamp {
+            file_name: file_name.clone(),
+            ..entry.clone()
+        });
+    if let SidecarExisting::AppCreated(stamp) = write.existing
+        && fs::symlink_metadata(&path).is_ok()
+        && (stamp.is_none() || stamp != previous.as_ref())
+    {
+        return Err(SidecarWriteError::External(file_name));
+    }
     let existing = read_existing(&path, &file_name)?;
     let unchanged = || -> Result<(), SidecarWriteError> {
         let now = xmp_sidecar_stamps(photo);
@@ -273,17 +312,20 @@ pub fn write_xmp_sidecar(
         created: false,
         backup: None,
         stamps,
+        installed: None,
+        previous: previous.clone(),
     };
     let Some((bytes, permissions)) = existing else {
         if plan.sets_nothing() {
             return Ok(not_written(all));
         }
         let merged = merge::merge(None, &plan)?;
-        replace(&path, &merged, None, &unchanged)?;
+        let installed = replace(&path, &merged, None, &unchanged, true)?;
         return Ok(SidecarWritten {
             written: true,
             created: true,
             stamps: xmp_sidecar_stamps(photo),
+            installed,
             ..not_written(Vec::new())
         });
     };
@@ -295,11 +337,12 @@ pub fn write_xmp_sidecar(
         SidecarBackup::Once => make_backup(&path, &bytes)?,
         SidecarBackup::Skip => None,
     };
-    replace(&path, &merged, Some(permissions), &unchanged)?;
+    let installed = replace(&path, &merged, Some(permissions), &unchanged, true)?;
     Ok(SidecarWritten {
         written: true,
         backup,
         stamps: xmp_sidecar_stamps(photo),
+        installed,
         ..not_written(Vec::new())
     })
 }
@@ -393,7 +436,7 @@ fn make_backup(path: &Path, bytes: &[u8]) -> Result<Option<String>, SidecarWrite
     if fs::symlink_metadata(&backup).is_ok() {
         return Ok(None);
     }
-    replace(&backup, bytes, None, &|| Ok(()))?;
+    replace(&backup, bytes, None, &|| Ok(()), false)?;
     Ok(Some(file_name(&backup)))
 }
 
@@ -418,7 +461,8 @@ fn replace(
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
     before_rename: &dyn Fn() -> Result<(), SidecarWriteError>,
-) -> Result<(), SidecarWriteError> {
+    stamp: bool,
+) -> Result<Option<SidecarStamp>, SidecarWriteError> {
     let temporary = temporary_path(path);
     let result = (|| {
         let mut file = OpenOptions::new()
@@ -430,10 +474,26 @@ fn replace(
             file.set_permissions(permissions)?;
         }
         file.sync_all()?;
+        let installed = if stamp {
+            let metadata = file.metadata()?;
+            let modified_ns = metadata
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|duration| i64::try_from(duration.as_nanos()).ok())
+                .ok_or_else(|| io::Error::other("sidecar modification time is out of range"))?;
+            Some(SidecarStamp {
+                file_name: file_name(path),
+                byte_size: metadata.len(),
+                modified_ns,
+            })
+        } else {
+            None
+        };
         drop(file);
         before_rename()?;
         fs::rename(&temporary, path)?;
-        Ok(())
+        Ok(installed)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -447,7 +507,7 @@ fn replace(
     {
         let _ = File::open(folder).and_then(|folder| folder.sync_all());
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]

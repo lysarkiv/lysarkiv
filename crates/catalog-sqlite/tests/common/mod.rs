@@ -1,12 +1,13 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Turns `library` v17 (versions, #320) back into v16: the five tables
+/// Turns the current library back into v16: the five tables
 /// that hold a look key on the photo again, keeping each photo's first
 /// version's rows, and `versions` and `photos.current_version` go.
 macro_rules! downgrade_v17 {
     () => {
         "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE photo_sidecar_writes;
     DROP TRIGGER photos_first_version;
     CREATE TABLE develop_state_v16 (
         photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,

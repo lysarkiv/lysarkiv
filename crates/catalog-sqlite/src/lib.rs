@@ -66,6 +66,7 @@ mod previews;
 mod relink;
 mod schema;
 mod sidecars;
+pub use sidecars::SidecarSettings;
 mod smart;
 mod versions;
 mod volumes;

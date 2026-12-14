@@ -66,10 +66,11 @@ pub use chromatic::{
 };
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use details::{
-    MergeError, SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExpectation, SidecarField,
-    SidecarUpdate, SidecarWrite, SidecarWriteError, SidecarWritten, XmpProperty, XmpValue,
-    merge_xmp_packet, read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_properties,
-    read_xmp_sidecar, sidecar_path_for_writing, write_xmp_sidecar, xmp_sidecar_stamps,
+    MergeError, SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExisting, SidecarExpectation,
+    SidecarField, SidecarUpdate, SidecarWrite, SidecarWriteError, SidecarWritten, XmpProperty,
+    XmpValue, merge_xmp_packet, read_jpeg_metadata, read_metadata, read_xmp_packet,
+    read_xmp_properties, read_xmp_sidecar, sidecar_path_for_writing, write_xmp_sidecar,
+    xmp_sidecar_stamps,
 };
 pub use developer::{DevelopError, RawDeveloper};
 pub use dynamic_range::{

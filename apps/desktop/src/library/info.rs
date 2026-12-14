@@ -460,6 +460,22 @@ pub fn rows(sections: &[Section]) -> Vec<InfoRow> {
     rows
 }
 
+pub(super) fn show_saved_sidecar(sections: &mut [Section], name: &str) {
+    let Some(file) = sections.iter_mut().find(|section| section.title == FILE) else {
+        return;
+    };
+    for (label, text) in [
+        ("Sidecar", name),
+        ("Sidecar state", "Saved by this catalog"),
+    ] {
+        if let Some((_, value)) = file.rows.iter_mut().find(|(row, _)| *row == label) {
+            *value = text.to_owned();
+        } else {
+            file.rows.push((label, text.to_owned()));
+        }
+    }
+}
+
 /// `ui.inspect`'s `info`: the photo, the sections as shown and the stored
 /// details as recorded (codes and raw units).
 pub fn report(

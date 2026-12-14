@@ -114,6 +114,7 @@
 //!   to key on `version_id`, every row copied unchanged, with row counts
 //!   checked. A trigger gives each new photo row its first version. See
 //!   [`crate::versions::migrate`].
+//! - `library` v18: the last sidecar this app wrote to each photo (#191).
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -128,7 +129,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 17;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 18;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -252,6 +253,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 17,
         apply: crate::versions::migrate,
         rebuilds_tables: true,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 18,
+        apply: crate::sidecars::migrate_writes,
+        rebuilds_tables: false,
     },
 ];
 

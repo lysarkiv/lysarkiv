@@ -913,7 +913,27 @@ impl Library {
                     )?
                     .query_row([result.id.as_str()], |row| row.get(0))
                     .optional()?;
-                let file = details.as_deref().map(PhotoDetails::descriptive);
+                let fallback;
+                let details = match details.as_deref() {
+                    Some(details)
+                        if crate::sidecars::is_catalog_output(
+                            &transaction,
+                            &result.id,
+                            details,
+                        )? =>
+                    {
+                        // Rebuilding a preview or re-extracting the original
+                        // must not turn our own sidecar into the undo baseline.
+                        fallback = PhotoDetails {
+                            sidecar: query_photo_details(&transaction, &result.id)?
+                                .and_then(|previous| previous.sidecar),
+                            ..details.clone()
+                        };
+                        Some(&fallback)
+                    }
+                    details => details,
+                };
+                let file = details.map(PhotoDetails::descriptive);
                 if previous.is_none()
                     && let Some(file) = &file
                 {
@@ -934,14 +954,12 @@ impl Library {
                     &result.id,
                     *extractor_version,
                     metadata,
-                    details.as_deref(),
+                    details,
                 )?;
                 crate::sidecars::record_stamps(
                     &transaction,
                     &result.id,
-                    details
-                        .as_deref()
-                        .map_or(&[], |details| details.sidecar_stamps.as_slice()),
+                    details.map_or(&[], |details| details.sidecar_stamps.as_slice()),
                 )?;
                 record_thumbnail(&transaction, &result.id, thumbnail.as_ref(), now)?;
                 indexed += 1;
@@ -1285,15 +1303,7 @@ impl Library {
     /// when there is none yet (not indexed, or indexed by an extractor
     /// before version 3) or the stored document cannot be decoded.
     pub fn photo_details(&self, id: &PhotoId) -> Result<Option<PhotoDetails>, CatalogError> {
-        let json: Option<Option<String>> = self
-            .connection
-            .query_row(
-                "SELECT details_json FROM photo_metadata WHERE photo_id = ?1",
-                [id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(json.flatten().as_deref().and_then(PhotoDetails::decode))
+        query_photo_details(&self.connection, id)
     }
 
     /// Writes each photo's complete descriptive edits atomically (#191):
@@ -1647,6 +1657,20 @@ fn descriptive_record(
         file.unwrap_or_default(),
         edits.unwrap_or_default(),
     ))
+}
+
+pub(crate) fn query_photo_details(
+    connection: &Connection,
+    id: &PhotoId,
+) -> Result<Option<PhotoDetails>, CatalogError> {
+    let json: Option<Option<String>> = connection
+        .query_row(
+            "SELECT details_json FROM photo_metadata WHERE photo_id = ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(json.flatten().as_deref().and_then(PhotoDetails::decode))
 }
 
 fn upsert_metadata(

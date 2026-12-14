@@ -564,6 +564,7 @@ pub struct KeywordChange {
     added: Vec<(PhotoId, KeywordId)>,
     removed: Vec<(PhotoId, KeywordId)>,
     origins: Vec<(PhotoId, KeywordsOrigin, KeywordsOrigin)>,
+    affected: Vec<PhotoId>,
 }
 
 impl KeywordChange {
@@ -610,7 +611,7 @@ impl KeywordChange {
 
     /// Every photo whose keywords it changed.
     pub fn photos(&self) -> Vec<PhotoId> {
-        let mut photos: HashSet<PhotoId> = HashSet::new();
+        let mut photos: HashSet<PhotoId> = self.affected.iter().cloned().collect();
         for (photo, _) in self.added.iter().chain(&self.removed) {
             photos.insert(photo.clone());
         }
@@ -1459,12 +1460,18 @@ impl Library {
             rows: vec![row],
             pairs: None,
         };
+        let affected = if before == after {
+            Vec::new()
+        } else {
+            photos_of(&transaction, &subtree_ids(&transaction, id)?)?
+        };
         apply_state(&transaction, &[id.0], &after)?;
         transaction.commit()?;
         Ok(KeywordChange {
             scope: vec![id.0],
             before,
             after,
+            affected,
             ..KeywordChange::default()
         })
     }
@@ -1495,6 +1502,7 @@ impl Library {
         }
         let before = read_state(&transaction, &scope, true)?;
         let photos = photos_of(&transaction, &source)?;
+        let affected = photos_of(&transaction, &scope)?;
         merge_into(&transaction, id.0, into.0)?;
         let after = read_state(&transaction, &scope, true)?;
         let origins = set_origins(&transaction, &photos, KeywordsOrigin::Catalog)?;
@@ -1504,6 +1512,7 @@ impl Library {
             before,
             after,
             origins,
+            affected,
             ..KeywordChange::default()
         })
     }

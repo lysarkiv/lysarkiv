@@ -28,6 +28,7 @@ pub mod previews;
 mod registry;
 pub mod relink;
 mod remove;
+mod sidecars;
 mod tone_curve;
 pub(crate) mod versions;
 

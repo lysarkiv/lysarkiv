@@ -43,6 +43,7 @@ fn write<'a>(
         },
         expected,
         backup,
+        existing: SidecarExisting::Merge,
     }
 }
 
@@ -164,7 +165,7 @@ fn which_file_is_written() {
 }
 
 #[test]
-fn a_paired_dng_writes_only_its_own_sidecar_and_keeps_the_read_rule() {
+fn a_paired_dng_prefers_its_own_sidecar_when_available() {
     let dir = scratch("pair");
     // Adobe DNG Converter output beside its RAF; both are in the catalog.
     let raf = photo(&dir, "DSCF0001.RAF");
@@ -268,10 +269,9 @@ fn a_paired_dng_writes_only_its_own_sidecar_and_keeps_the_read_rule() {
         own("DSCF0001.dng.xmp").title.as_deref(),
         Some("The DNG, again")
     );
-    // The reader keeps #351's rule until A2: the DNG still reads `NAME.xmp`.
     assert_eq!(
         title(&dng),
-        Some(("DSCF0001.xmp".into(), Some("The RAF".into())))
+        Some(("DSCF0001.dng.xmp".into(), Some("The DNG, again".into())))
     );
 
     // A change to the DNG's own sidecar is still a conflict.
@@ -320,6 +320,36 @@ fn an_upper_case_sidecar_keeps_its_name() {
         read_xmp_sidecar(&raw).unwrap().descriptive.title,
         values.title
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn app_created_policy_allows_only_the_exact_version_it_created() {
+    let dir = scratch("app-created");
+    let raw = photo(&dir, "photo.pef");
+    let first = descriptive();
+    let changed = Descriptive {
+        title: Some("Catalog changed its title".into()),
+        ..first.clone()
+    };
+    let mut request = write(&first, SidecarExpectation::Any, SidecarBackup::Skip);
+    request.existing = SidecarExisting::AppCreated(None);
+    let created = write_xmp_sidecar(&raw, &request).unwrap();
+    assert!(created.created);
+    let mut request = write(&changed, SidecarExpectation::Any, SidecarBackup::Skip);
+    request.existing = SidecarExisting::AppCreated(created.installed.as_ref());
+    let updated = write_xmp_sidecar(&raw, &request).unwrap();
+    assert!(updated.written);
+    assert_eq!(updated.previous, created.installed);
+
+    let sidecar = dir.join("photo.xmp");
+    fs::write(&sidecar, LIGHTROOM_SIDECAR).unwrap();
+    request.existing = SidecarExisting::AppCreated(updated.installed.as_ref());
+    assert!(matches!(
+        write_xmp_sidecar(&raw, &request),
+        Err(SidecarWriteError::External(_))
+    ));
+    assert_eq!(fs::read_to_string(sidecar).unwrap(), LIGHTROOM_SIDECAR);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -437,12 +467,18 @@ fn a_change_just_before_the_rename_leaves_both_files_whole() {
     let path = dir.join("DSCF0005.xmp");
     fs::write(&path, LIGHTROOM_SIDECAR).unwrap();
     let checked = Cell::new(false);
-    let result = replace(&path, b"<new/>", None, &|| {
-        checked.set(true);
-        Err(SidecarWriteError::Conflict {
-            current: Vec::new(),
-        })
-    });
+    let result = replace(
+        &path,
+        b"<new/>",
+        None,
+        &|| {
+            checked.set(true);
+            Err(SidecarWriteError::Conflict {
+                current: Vec::new(),
+            })
+        },
+        true,
+    );
     assert!(checked.get());
     assert!(matches!(result, Err(SidecarWriteError::Conflict { .. })));
     assert_eq!(fs::read_to_string(&path).unwrap(), LIGHTROOM_SIDECAR);

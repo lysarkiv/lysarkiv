@@ -281,7 +281,6 @@ fn library_v11_adds_move_candidates() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 17);
     assert!(library.move_proposals().expect("proposals").is_empty());
 }
 
