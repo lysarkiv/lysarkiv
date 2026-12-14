@@ -1100,10 +1100,28 @@ impl LibraryController {
     /// The assigned keywords every target has (by name) and those only
     /// some have.
     fn keyword_split(&self, targets: &[PhotoId]) -> (Vec<KeywordId>, Vec<KeywordId>) {
+        // A target outside the source (a draft held through a refresh)
+        // has its keywords read from the catalog.
+        let absent: Vec<PhotoId> = targets
+            .iter()
+            .filter(|id| !self.row_of.contains_key(*id))
+            .cloned()
+            .collect();
+        let stored: Vec<Vec<KeywordId>> = if absent.is_empty() {
+            Vec::new()
+        } else {
+            self.catalog
+                .as_ref()
+                .ok()
+                .and_then(|catalog| catalog.photo_keywords(&absent).ok())
+                .map(|rows| rows.into_iter().map(|(_, _, ids)| ids).collect())
+                .unwrap_or_default()
+        };
         let lists: Vec<&[KeywordId]> = targets
             .iter()
             .filter_map(|id| self.row_of.get(id))
             .map(|&row| self.rows[row].keywords.assigned.as_slice())
+            .chain(stored.iter().map(Vec::as_slice))
             .collect();
         let Some((first, rest)) = lists.split_first() else {
             return (Vec::new(), Vec::new());

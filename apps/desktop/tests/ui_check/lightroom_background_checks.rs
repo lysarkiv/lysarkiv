@@ -295,6 +295,12 @@ impl InfoDraftFixture {
     /// another connection, as the worker does, and hands the outcome to
     /// the Library.
     fn import(&self, collections: bool) {
+        self.import_with(collections, false);
+    }
+
+    /// As [`Self::import`]; with `rate_and_add`, the import also rates the
+    /// photo and adds a new one, so the Library reloads its source.
+    fn import_with(&self, collections: bool, rate_and_add: bool) {
         use catalog_sqlite::{
             ImportDecision, ImportState, LightroomImage, LightroomImport, LightroomPhoto,
             LightroomTree, TreeCollection,
@@ -313,6 +319,28 @@ impl InfoDraftFixture {
                 Vec::new()
             },
         };
+        let mut photos = vec![LightroomPhoto {
+            path: self.source.clone(),
+            image: LightroomImage::default(),
+            collections: if collections { vec![0] } else { Vec::new() },
+            copies: Vec::new(),
+        }];
+        if rate_and_add {
+            let added = self.dir.join("added/added.cr2");
+            std::fs::create_dir_all(added.parent().unwrap()).unwrap();
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/raw/canon-eos-5d-iso400.cr2"),
+                &added,
+            )
+            .unwrap();
+            photos.push(LightroomPhoto {
+                path: std::fs::canonicalize(added).unwrap(),
+                image: LightroomImage::default(),
+                collections: Vec::new(),
+                copies: Vec::new(),
+            });
+        }
         let outcome = catalog_sqlite::Library::open(&self.path)
             .unwrap()
             .import_lightroom(
@@ -323,20 +351,17 @@ impl InfoDraftFixture {
                     ..Default::default()
                 },
                 &tree,
-                &[LightroomPhoto {
-                    path: self.source.clone(),
-                    image: LightroomImage::default(),
-                    collections: if collections { vec![0] } else { Vec::new() },
-                    copies: Vec::new(),
-                }],
+                &photos,
                 |_, current| {
                     let mut edits = current.edits.clone();
                     edits.caption = Some("Imported caption".into());
+                    let mut culling = current.culling;
+                    if rate_and_add {
+                        culling.rating = 3;
+                        culling.reviewed = true;
+                    }
                     ImportDecision {
-                        state: ImportState {
-                            culling: current.culling,
-                            edits,
-                        },
+                        state: ImportState { culling, edits },
                         ..Default::default()
                     }
                 },
@@ -353,26 +378,20 @@ impl InfoDraftFixture {
     fn values(&mut self) -> (Option<String>, Option<String>) {
         use super::*;
         use photo_metadata::EditField;
-        let shown = self
-            .library
-            .borrow()
-            .photo(&self.id)
-            .unwrap()
-            .effective_descriptive()
-            .cloned()
-            .unwrap_or_default();
         let reopened = catalog_sqlite::Library::open(&self.path)
             .unwrap()
             .photo(&self.id)
             .unwrap()
-            .unwrap();
-        assert_eq!(
-            reopened
-                .effective_descriptive()
-                .cloned()
-                .unwrap_or_default(),
-            shown
+            .unwrap()
+            .effective_descriptive()
+            .cloned()
+            .unwrap_or_default();
+        // A photo no longer in the source is checked in the catalog only.
+        let shown = self.library.borrow().photo(&self.id).map_or_else(
+            || reopened.clone(),
+            |photo| photo.effective_descriptive().cloned().unwrap_or_default(),
         );
+        assert_eq!(reopened, shown);
         if self.library.borrow().selected_id() == Some(&self.id) {
             for field in [EditField::Title, EditField::Caption] {
                 let value = self
@@ -451,6 +470,52 @@ fn lightroom_completion_merges_an_info_draft_after_the_import_in_undo_order() {
 #[test]
 fn lightroom_completion_holds_an_info_draft_through_filter_and_collection_refreshes() {
     info_draft_survives_completion(true);
+}
+
+#[test]
+fn lightroom_completion_saves_an_info_draft_for_a_photo_the_refresh_takes_out_of_the_source() {
+    use catalog_sqlite::{CollectionRule, CollectionRules, RuleField, RuleOp};
+    use photo_metadata::EditField;
+    let mut fixture = InfoDraftFixture::start("lightroom-info-smart", false);
+    let (unrated, _) = fixture
+        .library
+        .borrow_mut()
+        .create_smart_collection(
+            "Unrated",
+            None,
+            &CollectionRules::one(CollectionRule::new(RuleField::Rating, RuleOp::Eq, json!(0))),
+        )
+        .unwrap();
+    fixture
+        .library
+        .borrow_mut()
+        .show_source(library::Source::Collection(unrated))
+        .unwrap();
+    assert_eq!(fixture.library.borrow().photos().len(), 1);
+    fixture.library.borrow_mut().select_index(0);
+    assert_eq!(fixture.library.borrow().selected_id(), Some(&fixture.id));
+    fixture
+        .library
+        .borrow_mut()
+        .stage_descriptive(EditField::Title, "My pending title")
+        .unwrap();
+    // The import rates the photo and adds another: the source is read
+    // again, without the photo the title was typed for.
+    fixture.import_with(false, true);
+    assert!(fixture.library.borrow().photo(&fixture.id).is_none());
+    let both = (
+        Some("My pending title".into()),
+        Some("Imported caption".into()),
+    );
+    assert_eq!(fixture.values(), both);
+    assert!(fixture.undo().contains("Title"));
+    assert_eq!(fixture.values(), (None, Some("Imported caption".into())));
+    assert!(fixture.undo().contains("Lightroom"));
+    assert_eq!(fixture.values(), (None, None));
+    fixture.library.borrow_mut().redo().unwrap();
+    fixture.library.borrow_mut().redo().unwrap();
+    assert_eq!(fixture.values(), both);
+    fixture.finish();
 }
 
 #[test]

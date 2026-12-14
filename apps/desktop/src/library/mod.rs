@@ -3058,20 +3058,11 @@ impl LibraryController {
             return Ok(None);
         };
         set_strings(&self.info_suggestions, Vec::new());
+        let targets = self.draft_targets(&pending)?;
         if pending.field == EditField::Keywords {
-            let targets: Vec<PhotoId> = pending
-                .targets
-                .iter()
-                .filter(|id| self.row_of.contains_key(*id))
-                .cloned()
-                .collect();
+            let targets: Vec<PhotoId> = targets.into_iter().map(|target| target.id).collect();
             return self.commit_keyword_field(&targets, &pending.text);
         }
-        let targets: Vec<Target> = pending
-            .targets
-            .iter()
-            .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
-            .collect();
         let changes = describe::edit(&targets, pending.field, &pending.text);
         if changes.is_empty() {
             return Ok(None);
@@ -3088,6 +3079,42 @@ impl LibraryController {
             after,
         }));
         Ok(Some(label))
+    }
+
+    /// The photos a field was typed for, as they are now. A refresh may
+    /// have taken one out of the source (a Lightroom import that changed
+    /// what a smart collection matches): it is read from the catalog, so
+    /// the field still reaches it. Photos no longer in the catalog are
+    /// reported, not dropped silently.
+    fn draft_targets(&mut self, pending: &PendingEdit) -> Result<Vec<Target>, String> {
+        let mut targets = Vec::with_capacity(pending.targets.len());
+        let mut gone = 0;
+        for id in &pending.targets {
+            if let Some(&row) = self.row_of.get(id) {
+                targets.push(Target::of(&self.rows[row]));
+                continue;
+            }
+            let photo = self
+                .catalog
+                .as_ref()
+                .map_err(|error| format!("metadata editing is unavailable: {error}"))?
+                .photo(id)
+                .map_err(|error| format!("could not read photo {id}: {error}"))?;
+            match photo {
+                Some(photo) => targets.push(Target::of(&photo)),
+                None => gone += 1,
+            }
+        }
+        if gone > 0 {
+            let error = format!(
+                "The {} typed was not saved for {gone} {} no longer in the catalog.",
+                pending.field.label().to_lowercase(),
+                if gone == 1 { "photo" } else { "photos" },
+            );
+            eprintln!("photo-workflow warning: {error}");
+            self.notice = Some(error);
+        }
+        Ok(targets)
     }
 
     /// Stores each photo's complete descriptive edits in the catalog and

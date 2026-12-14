@@ -132,7 +132,11 @@ early. The Library first adopts the imported rows and records the
 import's undo step, then applies only the pending field against those
 refreshed rows. For example, a pending title keeps a newly imported
 caption. Undo follows the actual write order: the title first, then the
-import. A submitted field whose save is refused (Return during the write)
+import. The draft's photos are found by ID, and those the refresh took
+out of the source (a smart collection that no longer matches after the
+import) are read from the catalog, so the field still reaches them. A
+photo no longer in the catalog at all is reported instead of dropped
+silently. A submitted field whose save is refused (Return during the write)
 is dropped and reports the error, as any failed save does; it is not
 retried when the import completes.
 
