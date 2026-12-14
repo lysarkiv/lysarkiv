@@ -909,8 +909,14 @@ impl LibraryController {
             app.global::<SurveyState>().set_active(false);
         }
         match &active {
-            Some(active) => self.select_ids(&selection, active),
-            None => self.update_ui(),
+            // Re-selecting an unchanged current photo would reveal it even
+            // when the user had scrolled it out of view before Survey.
+            Some(active)
+                if self.selected_id() != Some(active) || self.selection_ids() != selection =>
+            {
+                self.select_ids(&selection, active);
+            }
+            _ => self.update_ui(),
         }
         // Photos B took out of the shown collection leave the grid now.
         if self.sidebar.source_stale {
