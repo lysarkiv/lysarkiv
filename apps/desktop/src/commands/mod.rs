@@ -29,6 +29,7 @@ mod registry;
 pub mod relink;
 mod remove;
 mod sidecars;
+mod stacks;
 mod tone_curve;
 pub(crate) mod versions;
 
@@ -162,9 +163,14 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
     // B toggles the photos in the target collection (#228); Shift-B moves
     // on afterwards.
     shifted("library", "B", "advance", "library.collection.toggle", ""),
+    // S opens or closes the current photo's stack of versions (#320).
+    key("library", "S", "library.stack.toggle", ""),
     // With a collection as the source: removes the selection from it.
     key("library", "Delete", "library.collection.remove", ""),
     key("library", "Backspace", "library.collection.remove", ""),
+    // An open stack's selected cells: deletes those versions (#320).
+    key("library", "Delete", "library.stack.delete", ""),
+    key("library", "Backspace", "library.stack.delete", ""),
     // Otherwise: Remove Photo… (#316), which asks first.
     key("library", "Delete", "library.photos.remove", ""),
     key("library", "Backspace", "library.photos.remove", ""),

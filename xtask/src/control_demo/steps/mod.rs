@@ -226,6 +226,7 @@ registry! {
         lightroom_reference: ("12 lightroom reference", Full, ["lightroom-reference"]);
         remove_photos: ("remove-photos", Full, ["remove-photos"]);
         versions: ("versions", Full, ["versions"]);
+        stacks: ("stacks", Full, ["stacks"]);
         lightroom_offline: ("lightroom-offline", KeepOpen, ["lightroom-offline"]);
     }
 }

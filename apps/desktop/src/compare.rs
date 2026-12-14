@@ -535,6 +535,7 @@ mod tests {
             .enumerate()
             .map(|(index, developable)| SequenceEntry {
                 id: PhotoId::from_catalog(index.to_string()),
+                version: None,
                 path: PathBuf::from(format!("/photos/{index}.raf")),
                 developable: *developable,
                 offline: false,

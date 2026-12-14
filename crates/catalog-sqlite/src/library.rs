@@ -439,6 +439,8 @@ pub struct LibraryPhoto {
     pub descriptive: Option<Box<DescriptiveRecord>>,
     /// Its keywords in the tree (#228): assigned, implied and searchable.
     pub keywords: PhotoKeywords,
+    /// How many versions it has (#320), at least one.
+    pub version_count: u32,
 }
 
 impl LibraryPhoto {
@@ -588,7 +590,8 @@ pub(crate) const PHOTO_COLUMNS: &str = "
     r.cache_key, r.pipeline_version, r.origin, r.width, r.height, r.byte_size,
     r.source_fingerprint, r.edit_revision, r.store,
     p.keywords_origin,
-    (SELECT group_concat(pk.keyword_id) FROM photo_keywords pk WHERE pk.photo_id = p.id)
+    (SELECT group_concat(pk.keyword_id) FROM photo_keywords pk WHERE pk.photo_id = p.id),
+    (SELECT COUNT(*) FROM versions vc WHERE vc.photo_id = p.id)
     FROM photos p
     JOIN folders f ON f.id = p.folder_id
     JOIN volumes v ON v.id = f.volume_id
@@ -1614,6 +1617,7 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
                 .unwrap_or_default(),
             ..PhotoKeywords::default()
         },
+        version_count: u32::try_from(row.get::<_, i64>(56)?).unwrap_or(1).max(1),
     })
 }
 

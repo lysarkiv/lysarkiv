@@ -50,6 +50,11 @@ export struct LibraryTile {
     // Offline (#227 step 3): "◌" when only the thumbnail is kept, "↻" when
     // settings applied offline are not in its preview yet.
     offline-badge: string,
+    // A stack of versions (#320 step 3): "3" on a closed stack, "2/3" on
+    // an open stack's cells, "" for one version.
+    stack-badge: string,
+    // A cell of an open stack, which is tinted.
+    in-stack: bool,
 }
 
 // The filter bar (#47): which flags and labels are chosen (none chosen
@@ -96,6 +101,10 @@ export global LibraryState {
     in property <string> status-label: "";
     in property <string> empty-label: "";
     in property <[LibraryTile]> tiles;
+    // The current photo has several versions (#320 step 3), and whether
+    // its stack is open: the Photo menu's Open/Close Stack.
+    in property <bool> has-stack: false;
+    in property <bool> stack-open: false;
     in property <length> cell-width: 168px;
     in property <length> cell-height: 190px;
     in property <length> content-height: 0px;
@@ -143,7 +152,8 @@ component Tile inherits Rectangle {
     border-width: root.tile.current ? LibraryMetrics.current-border-width : Metrics.divider-width;
     border-color: root.tile.current ? Palette.accent
         : root.tile.selected ? Palette.muted : Palette.border;
-    background: root.tile.selected ? Palette.hover : Palette.raised;
+    background: root.tile.selected ? Palette.hover
+        : root.tile.in-stack ? Palette.accent.with-alpha(0.12) : Palette.raised;
     // A list item named after the file, with its culling (#104).
     accessible-role: list-item;
     accessible-label: root.tile.name;
@@ -279,6 +289,34 @@ component Tile inherits Rectangle {
         }
         clicked => { root.clicked(root.tile.index, root.press-extend, root.press-toggle); }
         double-clicked => { root.activated(root.tile.index); }
+    }
+
+    // The stack's count (#320 step 3), over the thumbnail's bottom right;
+    // a click opens or closes the stack, as S does.
+    if root.tile.stack-badge != "": Rectangle {
+        x: root.width - LibraryMetrics.tile-inset - self.width - Metrics.space-xs;
+        y: root.width - LibraryMetrics.tile-inset - self.height - Metrics.space-xs;
+        width: max(stack-label.preferred-width + 2 * Metrics.space-xs, self.height);
+        height: LibraryMetrics.offline-chip-height;
+        border-radius: Metrics.radius-sm;
+        background: root.tile.in-stack ? Palette.accent : Palette.badge-scrim;
+        accessible-role: button;
+        accessible-label: root.tile.in-stack ? "Version " + root.tile.stack-badge + ", close stack"
+            : root.tile.stack-badge + " versions, open stack";
+        accessible-id: "grid." + root.tile.index + ".stack_badge";
+        accessible-action-default => { Commands.run("library.stack.toggle_at", "{\"index\":" + root.tile.index + "}"); }
+        stack-label := Text {
+            text: root.tile.stack-badge;
+            color: root.tile.in-stack ? Palette.on-accent : Palette.text;
+            font-size: Metrics.font-sm;
+            font-weight: Metrics.weight-strong;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Commands.run("library.stack.toggle_at", "{\"index\":" + root.tile.index + "}"); }
+        }
     }
 }
 

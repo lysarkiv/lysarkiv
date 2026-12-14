@@ -89,8 +89,13 @@ rate, flag, keyword or add photos.
 | Camera, lens, file name, title, caption | contains, contains all of, does not contain, starts with, ends with, is, is not, is empty, is not empty | text, ignoring case and accents |
 | Format | is, is not | raw, jpg, heic, tif, or an extension (`raf`) |
 | ISO, focal length, aperture, shutter speed | is at least, is at most, is, is between | a number; a shutter speed as `1/250` |
-| Develop settings | is | yes (edited here) or no |
+| Develop settings (per version) | is | yes (edited here) or no; a photo matches when one version does |
+| Version name (per version) | contains, contains all of, does not contain, starts with, ends with, is, is not, is empty, is not empty | text; a photo matches when one version's name does |
+| Has versions | is | yes (more than one version) or no |
 | Lightroom link | from the catalog, from any catalog, none | a `.lrcat` path |
+
+A stack in a smart collection with a per-version rule shows only the
+versions that match ([stacks](develop.md#stacks-in-the-grid)).
 
 "In the last 12 months" counts back from today in your own time zone.
 Photos without a capture date match no date rule. A smart collection that

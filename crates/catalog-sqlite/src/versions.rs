@@ -318,7 +318,7 @@ pub(crate) fn read_version(
         .ok_or_else(|| CatalogError::UnknownVersion(id.clone()))
 }
 
-fn version_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Version> {
+pub(crate) fn version_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Version> {
     Ok(Version {
         id: VersionId(row.get(0)?),
         photo: PhotoId::from_catalog(row.get::<_, String>(1)?),

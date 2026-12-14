@@ -568,6 +568,7 @@ pub(crate) mod tests {
             has_develop_state: false,
             descriptive: None,
             keywords: Default::default(),
+            version_count: 1,
         }
     }
 

@@ -107,6 +107,7 @@ mod sliders_sections_checks;
 mod smart_folder_checks;
 mod snapshot_checks;
 mod spot_checks;
+mod stacks_checks;
 mod status_chip_checks;
 mod support;
 mod survey_checks;

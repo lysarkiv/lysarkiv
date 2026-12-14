@@ -17,12 +17,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use catalog_sqlite::PhotoId;
+use catalog_sqlite::{PhotoId, VersionId};
 
 /// One photo in a [`PhotoSequence`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SequenceEntry {
     pub id: PhotoId,
+    /// The exact version of an open stack's cell (#320 step 3); `None` for
+    /// a photo shown once, as its current version.
+    pub version: Option<VersionId>,
     pub path: PathBuf,
     /// Whether Develop (or the Loupe) can open it: not missing.
     pub developable: bool,
@@ -36,19 +39,26 @@ pub struct SequenceEntry {
 pub struct PhotoSequence {
     entries: Arc<[SequenceEntry]>,
     positions: Arc<HashMap<PhotoId, usize>>,
+    /// The cells of open stacks, by version.
+    versions: Arc<HashMap<VersionId, usize>>,
     generation: u64,
 }
 
 impl PhotoSequence {
     pub fn new(entries: Vec<SequenceEntry>, generation: u64) -> Self {
-        let positions = entries
+        let mut positions = HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            positions.entry(entry.id.clone()).or_insert(index);
+        }
+        let versions = entries
             .iter()
             .enumerate()
-            .map(|(index, entry)| (entry.id.clone(), index))
+            .filter_map(|(index, entry)| Some((entry.version.clone()?, index)))
             .collect();
         Self {
             entries: entries.into(),
             positions: Arc::new(positions),
+            versions: Arc::new(versions),
             generation,
         }
     }
@@ -74,8 +84,17 @@ impl PhotoSequence {
         self.entries.get(index)
     }
 
+    /// The photo's first cell.
     pub fn position(&self, id: &PhotoId) -> Option<usize> {
         self.positions.get(id).copied()
+    }
+
+    /// The cell showing `version` of `id` when its stack is open, else the
+    /// photo's first cell.
+    pub fn position_of(&self, id: &PhotoId, version: Option<&VersionId>) -> Option<usize> {
+        version
+            .and_then(|version| self.versions.get(version).copied())
+            .or_else(|| self.position(id))
     }
 
     /// The photo `delta` places from `from` (negative is backwards), or
@@ -86,18 +105,15 @@ impl PhotoSequence {
     }
 
     /// The nearest developable photo after (`forward`) or before `from`,
-    /// skipping those that cannot open (missing ones).
+    /// skipping those that cannot open (missing ones) and the other cells
+    /// of `from`'s own open stack.
     pub fn next_developable(&self, from: &PhotoId, forward: bool) -> Option<&SequenceEntry> {
         let start = self.position(from)?;
+        let other = |entry: &&SequenceEntry| entry.developable && entry.id != *from;
         if forward {
-            self.entries[start + 1..]
-                .iter()
-                .find(|entry| entry.developable)
+            self.entries[start + 1..].iter().find(other)
         } else {
-            self.entries[..start]
-                .iter()
-                .rev()
-                .find(|entry| entry.developable)
+            self.entries[..start].iter().rev().find(other)
         }
     }
 
@@ -128,6 +144,7 @@ mod tests {
             .enumerate()
             .map(|(index, developable)| SequenceEntry {
                 id: PhotoId::from_catalog(index.to_string()),
+                version: None,
                 path: PathBuf::from(format!("/photos/{index}.raf")),
                 developable: *developable,
                 offline: false,
