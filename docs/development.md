@@ -6,6 +6,10 @@ app, see the [user guide](user-guide.md); for the architecture, see the
 
 ## Build, run and test
 
+For shared-Mac verify scripts, use the repository's
+[health preflight and per-phase watchdog](tech/verify-health.md) before
+tests, corpus checks and the control demo.
+
 You need macOS, a recent stable Rust (edition 2024) and Git.
 
 ```sh

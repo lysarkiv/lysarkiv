@@ -565,6 +565,7 @@ impl Steps {
         let mut open = self.open.borrow_mut();
         let depth = open.len();
         open.push(name.to_owned());
+        eprintln!("step {}: START", open.join("/"));
         Step {
             steps: self,
             depth,
@@ -592,7 +593,7 @@ impl Drop for Step<'_> {
     fn drop(&mut self) {
         let took = self.started.elapsed();
         self.steps.open.borrow_mut().truncate(self.depth);
-        eprintln!("step {}: {:.1} s", self.name, took.as_secs_f64());
+        eprintln!("step {}: END {:.1} s", self.name, took.as_secs_f64());
         self.steps
             .done
             .borrow_mut()
