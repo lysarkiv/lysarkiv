@@ -289,6 +289,19 @@ const _: () = {
 /// written by a newer build. Before changing a catalog that already holds
 /// data, copies it to a timestamped backup next to `path`.
 pub(crate) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), CatalogError> {
+    // Opening an up-to-date catalog for browsing must not take a writer
+    // lock, particularly while a background import is saving.
+    if connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                       WHERE type = 'table' AND name = 'catalog_components')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? && component_version(connection, DEVELOP_COMPONENT)? == DEVELOP_COMPONENT_VERSION
+        && component_version(connection, LIBRARY_COMPONENT)? == LIBRARY_COMPONENT_VERSION
+    {
+        return Ok(());
+    }
+
     // Connections in this process (the indexer and the editor, say) migrate
     // one at a time, so a later one finds nothing pending and neither backs
     // up a catalog that the other has only just created. Other processes are

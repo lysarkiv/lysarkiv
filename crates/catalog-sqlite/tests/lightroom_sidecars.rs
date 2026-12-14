@@ -359,6 +359,16 @@ fn an_edit_during_the_import_write_fails_at_once_and_lands_after_it() {
     assert_eq!(error.to_string(), catalog_sqlite::LONG_WRITE_BUSY);
     // Reading still works.
     assert_eq!(library.photo(&photo).unwrap().unwrap().culling.rating, 2);
+    let mut develop =
+        catalog_sqlite::EditCatalog::open(&workspace.catalog()).expect("open Develop");
+    assert_eq!(
+        develop.photo_for_source(&workspace.photo("a.raf")).unwrap(),
+        photo
+    );
+    let version = develop
+        .current_version(&photo)
+        .expect("read current version");
+    develop.load_version(&version.id).expect("load settings");
     go.send(()).expect("go");
     importer.join().expect("importer").expect("import");
 
