@@ -136,7 +136,10 @@ import. The draft's photos are found by ID, and those the refresh took
 out of the source (a smart collection that no longer matches after the
 import) are read from the catalog, so the field still reaches them. A
 photo no longer in the catalog at all is reported instead of dropped
-silently. A submitted field whose save is refused (Return during the write)
+silently. Only this held draft uses the catalog: an ordinary commit (for
+example a draft left while switching to a source without its photo)
+still covers only the photos the source shows, as before. A submitted
+field whose save is refused (Return during the write)
 is dropped and reports the error, as any failed save does; it is not
 retried when the import completes.
 

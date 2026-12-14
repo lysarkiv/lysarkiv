@@ -519,6 +519,42 @@ fn lightroom_completion_saves_an_info_draft_for_a_photo_the_refresh_takes_out_of
 }
 
 #[test]
+fn switching_source_with_an_info_draft_still_drops_it_without_an_import() {
+    use catalog_sqlite::{CollectionRule, CollectionRules, RuleField, RuleOp};
+    use photo_metadata::EditField;
+    let mut fixture = InfoDraftFixture::start("info-draft-source-switch", false);
+    fixture
+        .library
+        .borrow_mut()
+        .stage_descriptive(EditField::Title, "Typed before switching")
+        .unwrap();
+    // No import runs: the draft's photo is not in the new source, and the
+    // draft is dropped as before, not saved through the catalog.
+    let (rated, _) = fixture
+        .library
+        .borrow_mut()
+        .create_smart_collection(
+            "Rated",
+            None,
+            &CollectionRules::one(CollectionRule::new(
+                RuleField::Rating,
+                RuleOp::Gte,
+                json!(1),
+            )),
+        )
+        .unwrap();
+    fixture
+        .library
+        .borrow_mut()
+        .show_source(library::Source::Collection(rated))
+        .unwrap();
+    assert!(fixture.library.borrow().photo(&fixture.id).is_none());
+    assert_eq!(fixture.values(), (None, None));
+    assert!(!fixture.undo().contains("Title"));
+    fixture.finish();
+}
+
+#[test]
 fn lightroom_completion_does_not_retry_a_refused_info_save() {
     use photo_metadata::EditField;
     let mut fixture = InfoDraftFixture::start("lightroom-info-refused", false);
