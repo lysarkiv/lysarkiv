@@ -1,4 +1,4 @@
-//! Shared, throttled reporting for read-only Lightroom work.
+//! Shared, throttled reporting for Lightroom reads and atomic imports.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -16,6 +16,7 @@ mod fujifilm;
 mod iptc;
 mod jpeg;
 pub(crate) mod nikon;
+mod orientation;
 mod sidecar_write;
 pub(crate) mod tiff;
 mod xmp;
@@ -29,6 +30,7 @@ use photo_metadata::{
 
 use tiff::{Ifd, Tiff};
 
+pub use orientation::{read_file_orientation, read_orientation};
 pub use sidecar_write::{
     SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExisting, SidecarExpectation, SidecarInstall,
     SidecarWrite, SidecarWriteError, SidecarWritten, sidecar_path_for_writing, write_xmp_sidecar,

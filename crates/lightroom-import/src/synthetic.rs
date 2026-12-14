@@ -66,6 +66,19 @@ pub fn create_large(directory: &Path, images: usize) -> rusqlite::Result<Fixture
     Ok(fixture)
 }
 
+/// A large import with per-image develop settings, but one shared original.
+/// Used by the progress checks and demo; no real RAWs or network share.
+pub fn create_import_progress(directory: &Path, images: usize) -> rusqlite::Result<Fixture> {
+    let fixture = create_large(directory, images)?;
+    let connection = Connection::open(&fixture.catalog)?;
+    connection.execute(
+        "INSERT INTO Adobe_imageDevelopSettings (image, hasDevelopAdjustmentsEx, fileWidth, fileHeight, text)
+         SELECT id_local, 1, 6000, 4000, ?1 FROM Adobe_images WHERE id_local >= 8",
+        [HARBOUR_DEVELOP],
+    )?;
+    Ok(fixture)
+}
+
 /// An XMP packet with a `dc:title`.
 fn titled_packet(title: &str) -> String {
     format!(

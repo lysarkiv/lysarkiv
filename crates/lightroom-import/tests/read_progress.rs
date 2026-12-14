@@ -147,3 +147,87 @@ fn catalog_preview_and_develop_reads_respect_cancellation() {
     assert!(plan.develop.is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn import_reports_preparation_and_writes_and_cancel_rolls_back() {
+    use lightroom_import::{DevelopPolicy, ReadProgress};
+    for stop in [
+        None,
+        Some("Reading orientation and develop settings"),
+        Some("Writing photos to the Library"),
+    ] {
+        let dir =
+            std::env::temp_dir().join(format!("pwl364-apply-{}-{stop:?}", std::process::id()));
+        let fixture = synthetic::create(&dir).unwrap();
+        let target = dir.join("library.sqlite3");
+        let mut library = Library::open(&target).unwrap();
+        let plan = Plan::new(Catalog::read(&fixture.catalog).unwrap(), &library).unwrap();
+        let source_before = std::fs::read(&fixture.catalog).unwrap();
+        let target_before = std::fs::read(&target).unwrap();
+        let count_tables = || {
+            let connection = rusqlite::Connection::open(&target).unwrap();
+            [
+                "photos",
+                "versions",
+                "lightroom_imports",
+                "keywords",
+                "collections",
+                "photo_sidecar_pending",
+            ]
+            .map(|table| {
+                connection
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .unwrap()
+            })
+        };
+        let tables_before = count_tables();
+        let cancel = AtomicBool::new(false);
+        let reports = RefCell::new(Vec::new());
+        let report = |update: ReadProgress| {
+            if Some(update.step) == stop {
+                if update.done == 0 {
+                    std::thread::sleep(Duration::from_millis(110));
+                } else {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            reports.borrow_mut().push(update);
+        };
+        let observer = ReadObserver::new(&cancel, &report);
+        let result = plan.apply_with_observed(
+            Policy::FillEmpty,
+            false,
+            Some(DevelopPolicy::Unedited),
+            &mut library,
+            &observer,
+        );
+        observer.finish();
+        assert_eq!(source_before, std::fs::read(&fixture.catalog).unwrap());
+        if stop.is_some() {
+            assert!(
+                matches!(result, Err(catalog_sqlite::CatalogError::Io(ref io)) if io.kind() == std::io::ErrorKind::Interrupted)
+            );
+            assert_eq!(target_before, std::fs::read(&target).unwrap());
+            assert_eq!(tables_before, count_tables());
+        } else {
+            assert_eq!(result.unwrap().outcome.linked.len(), 3);
+            let reports = reports.borrow();
+            assert!(reports.iter().any(|update| update.step
+                == "Reading orientation and develop settings"
+                && update.done == 4
+                && update.total == Some(4)));
+            assert!(
+                reports
+                    .iter()
+                    .any(|update| update.step == "Writing photos to the Library"
+                        && update.done == 3
+                        && update.total == Some(3))
+            );
+        }
+        drop(observer);
+        drop(library);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

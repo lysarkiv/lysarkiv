@@ -265,7 +265,7 @@ export component LightroomDialog inherits Rectangle {
             if (event.text == Key.Tab || event.text == Key.Backtab) {
                 return reject;
             }
-            if (event.text == Key.Escape && !LightroomState.importing) {
+            if (event.text == Key.Escape && (!LightroomState.importing || LightroomState.cancellable)) {
                 LightroomState.close-dialog();
                 return accept;
             }
@@ -337,7 +337,7 @@ export component LightroomDialog inherits Rectangle {
                             accessible-id: "lightroom.progress-count";
                         }
                     }
-                    if LightroomState.cancellable: Rectangle {
+                    Rectangle {
                         height: DialogMetrics.progress-height;
                         border-radius: DialogMetrics.progress-height / 2;
                         background: Palette.border;
@@ -364,7 +364,7 @@ export component LightroomDialog inherits Rectangle {
                         overflow: elide;
                         accessible-id: "lightroom.progress-detail";
                     }
-                    if LightroomState.cancellable: Body {
+                    Body {
                         text: LightroomState.progress-elapsed;
                         color: Palette.muted;
                         accessible-id: "lightroom.progress-elapsed";

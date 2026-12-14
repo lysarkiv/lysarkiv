@@ -1163,10 +1163,9 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
     // Import: one undo step, the dialog closes, the grid shows it.
     run("lightroom.import", Value::Null).expect("import");
     assert!(state.get_importing());
-    assert_eq!(
-        run("lightroom.cancel", Value::Null),
-        Err(commands::CommandError::Disabled("lightroom.cancel".into())),
-        "an import cannot be closed half-way"
+    assert!(
+        state.get_cancellable(),
+        "an import can be cancelled atomically"
     );
     wait(&mut ui);
     assert!(!state.get_dialog_open());

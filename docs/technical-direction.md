@@ -20,6 +20,10 @@ still wait (library schema v18, #191).
 covers Exif, XMP, IPTC and the four export privacy choices (#191), without
 changing the catalog or develop settings schemas.
 
+[Lightroom import progress](tech/lightroom-import-progress.md) covers the
+bounded orientation reads, progress checkpoints and atomic cancellation
+(#364). The dialog remains modal; background exploration is separate work.
+
 <!-- Topic links also keep the former in-page anchors working. -->
 - [Catalog switching (#333)](tech/catalog-switching.md#catalog-switching-333)
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)

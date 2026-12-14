@@ -236,3 +236,55 @@ fn a_backfill_and_its_undo_mark_their_photos_waiting_and_a_dry_run_does_not() {
     let (_, waiting) = waiting_after_reopen(library, &workspace);
     assert_eq!(waiting, vec![photo]);
 }
+
+#[test]
+fn cancelling_at_commit_rolls_back_links_edits_and_pending_sidecars() {
+    let workspace = Workspace::new("cancel-at-commit");
+    let mut library = saving_on(&workspace);
+    let photo = registered(&mut library, &workspace, "a.raf");
+    let path = workspace.photo("a.raf");
+    let before = fs::read(workspace.catalog()).unwrap();
+    let photos = [LightroomPhoto {
+        image: image(1, &path),
+        path,
+        collections: Vec::new(),
+        copies: Vec::new(),
+    }];
+    let mut completed = 0;
+    let result = library.import_lightroom_observed(
+        &import(&workspace),
+        &places(),
+        &photos,
+        |_, current| ImportDecision {
+            state: ImportState {
+                culling: current.culling,
+                edits: DescriptiveEdits {
+                    title: Some("Cancelled".into()),
+                    ..current.edits.clone()
+                },
+            },
+            keywords: Some(vec![KeywordRef::Tree(0)]),
+            develop: None,
+        },
+        |done| {
+            if done == photos.len() {
+                completed += 1;
+                if completed == 3 {
+                    return Err(catalog_sqlite::CatalogError::Io(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "cancel before commit",
+                    )));
+                }
+            }
+            Ok(())
+        },
+    );
+    assert!(
+        matches!(result, Err(catalog_sqlite::CatalogError::Io(ref io)) if io.kind() == std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(completed, 3);
+    assert_eq!(fs::read(workspace.catalog()).unwrap(), before);
+    assert!(library.lightroom_links(&photo).unwrap().is_empty());
+    assert!(library.lightroom_imports().unwrap().is_empty());
+    assert_eq!(library.pending_sidecar_count().unwrap(), 0);
+}

@@ -26,18 +26,18 @@ use crate::metadata::ExifOrientation;
 
 const SIGNATURE: &[u8] = b"HEAPCCDR";
 const JPG_FROM_RAW: u16 = 0x2007;
-const IMAGE_INFO: u16 = 0x1810;
+pub(crate) const IMAGE_INFO: u16 = 0x1810;
 const TIME_STAMP: u16 = 0x180e;
 const SHOT_INFO: u16 = 0x102a;
 const FOCAL_LENGTH: u16 = 0x1029;
 const CAMERA_SETTINGS: u16 = 0x102d;
-const LOCATION_BITS: u16 = 0xc000;
+pub(crate) const LOCATION_BITS: u16 = 0xc000;
 /// Location bits saying the data is the entry's own eight bytes.
-const IN_RECORD: u16 = 0x4000;
-const TYPE_BITS: u16 = 0x3800;
-const HEAP_TYPES: [u16; 2] = [0x2800, 0x3000];
+pub(crate) const IN_RECORD: u16 = 0x4000;
+pub(crate) const TYPE_BITS: u16 = 0x3800;
+pub(crate) const HEAP_TYPES: [u16; 2] = [0x2800, 0x3000];
 /// How deep heaps are followed; Canon's files nest three levels.
-const MAX_DEPTH: usize = 4;
+pub(crate) const MAX_DEPTH: usize = 4;
 const JPEG_START: &[u8] = &[0xff, 0xd8];
 
 /// Whether `file` starts like a CIFF file.
@@ -67,6 +67,10 @@ pub(crate) fn capture_time(file: &[u8]) -> Option<String> {
 pub(crate) fn orientation(file: &[u8]) -> Option<ExifOrientation> {
     let root = Heap::root(file)?;
     let rotation = root.u32_at(root.find(IMAGE_INFO, 0)?, 12)? as i32;
+    rotation_orientation(rotation)
+}
+
+pub(crate) fn rotation_orientation(rotation: i32) -> Option<ExifOrientation> {
     match rotation {
         0 => Some(ExifOrientation::Normal),
         90 => Some(ExifOrientation::Rotate90Cw),
@@ -326,6 +330,12 @@ mod tests {
             (45, None),
         ] {
             assert_eq!(orientation(&image_props(1, rotation)), expected);
+            assert_eq!(
+                crate::read_orientation(&mut std::io::Cursor::new(image_props(1, rotation))),
+                // Inspection reads an unknown rotation as upright.
+                Some(expected.map_or(1, |value| value.exif_value() as u8)),
+                "the bounded reader keeps CIFF orientation"
+            );
         }
         assert_eq!(capture_time(&image_props(0, 0)), None);
         let flat = ciff(&[(0x2005, b"raw data")]);

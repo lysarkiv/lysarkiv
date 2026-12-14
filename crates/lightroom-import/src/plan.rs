@@ -1496,7 +1496,30 @@ impl Plan {
         develop: Option<DevelopPolicy>,
         library: &mut Library,
     ) -> Result<Applied, CatalogError> {
+        self.apply_with_observed(
+            policy,
+            unused_keywords,
+            develop,
+            library,
+            &crate::ReadObserver::new(&std::sync::atomic::AtomicBool::new(false), &|_| {}),
+        )
+    }
+
+    /// [`Self::apply_with`], with progress and cancellation throughout
+    /// preparation and writing. Cancellation rolls back the entire import.
+    pub fn apply_with_observed(
+        &self,
+        policy: Policy,
+        unused_keywords: bool,
+        develop: Option<DevelopPolicy>,
+        library: &mut Library,
+        progress: &crate::ReadObserver<'_>,
+    ) -> Result<Applied, CatalogError> {
+        progress
+            .start("Preparing the import", None)
+            .map_err(read_cancelled)?;
         let report = self.report_with(policy, unused_keywords, develop);
+        progress.check_catalog()?;
         // A catalog whose settings cannot be read brings none; the dry run
         // said so.
         let reader = develop.and_then(|_| DevelopReader::open(&self.catalog.path).ok());
@@ -1520,127 +1543,160 @@ impl Plan {
         // disk that takes far longer than other writers wait for the lock.
         // The photos the dry run saw edited here are skipped under the
         // default policy, and one edited since stays as it is.
-        let mut developed: Vec<Option<DevelopImport>> = match (develop, &reader) {
-            (Some(develop), Some(reader)) => matches
-                .iter()
-                .map(|found| {
-                    let current = found.current.as_ref().map(|(_, state)| state);
-                    if (current.is_some() && found.master_version.is_none())
-                        || !develop.takes(current.is_some_and(|state| state.developed))
-                    {
+        let total = matches
+            .iter()
+            .map(|found| 1 + found.copies.len() as u64)
+            .sum();
+        progress
+            .start(
+                if develop.is_some() {
+                    "Reading orientation and develop settings"
+                } else {
+                    "Preparing photos"
+                },
+                Some(total),
+            )
+            .map_err(read_cancelled)?;
+        let mut orientations = HashMap::new();
+        let mut developed = Vec::with_capacity(matches.len());
+        let mut values = Vec::with_capacity(matches.len());
+        let mut photos = Vec::with_capacity(matches.len());
+        for found in &matches {
+            progress.check_catalog()?;
+            let current = found.current.as_ref().map(|(_, state)| state);
+            let mut orientation = || {
+                current.and_then(|state| state.orientation).or_else(|| {
+                    if found.found != Found::Disk {
                         return None;
                     }
+                    *orientations
+                        .entry(found.path.as_path())
+                        .or_insert_with(|| raw_loader::read_file_orientation(&found.path))
+                })
+            };
+            let master = match (develop, &reader) {
+                (Some(policy), Some(reader))
+                    if !(current.is_some() && found.master_version.is_none())
+                        && policy.takes(current.is_some_and(|state| state.developed)) =>
+                {
                     develop_import(
                         reader,
                         self.catalog.images[found.image].id,
-                        &found.path,
-                        current.and_then(|state| state.orientation),
+                        &mut orientation,
                     )
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let values: Vec<(Values, Values)> = matches
-            .iter()
-            .map(|found| self.merged_values(found, |_, _, _, _| {}))
-            .collect();
-        let photos: Vec<LightroomPhoto> = matches
-            .iter()
-            .map(|found| {
-                let image = &self.catalog.images[found.image];
-                let root = &self.catalog.roots[image.root];
-                LightroomPhoto {
-                    path: found.path.clone(),
-                    image: LightroomImage {
-                        image_id: image.id,
-                        image_uuid: image.uuid.clone(),
-                        lightroom_path: format!("{}{}", root.absolute_path, image.path_from_root),
-                        keywords: image
-                            .keywords
-                            .iter()
-                            .map(|index| {
-                                LinkedPath::new(
-                                    self.catalog.keyword_path(*index),
-                                    self.catalog.keywords.get(*index).map(|keyword| keyword.id),
-                                )
-                            })
-                            .collect(),
-                        collections: image
-                            .collections
-                            .iter()
-                            .map(|index| {
-                                LinkedPath::new(
-                                    self.catalog.collection_path(*index),
-                                    self.catalog
-                                        .sets_and_collections
-                                        .get(*index)
-                                        .map(|collection| collection.id),
-                                )
-                            })
-                            .collect(),
-                        legacy: false,
-                    },
-                    collections: self.image_collections(image, &collection_index),
-                    copies: found
-                        .copies
+                }
+                _ => None,
+            };
+            developed.push(master);
+            progress.advance(None).map_err(read_cancelled)?;
+            values.push(self.merged_values(found, |_, _, _, _| {}));
+            let image = &self.catalog.images[found.image];
+            let root = &self.catalog.roots[image.root];
+            photos.push(LightroomPhoto {
+                path: found.path.clone(),
+                image: LightroomImage {
+                    image_id: image.id,
+                    image_uuid: image.uuid.clone(),
+                    lightroom_path: format!("{}{}", root.absolute_path, image.path_from_root),
+                    keywords: image
+                        .keywords
                         .iter()
-                        .map(|matched| {
-                            let image = &self.catalog.images[matched.image];
-                            let mut copy = copies::source(image);
-                            copy.collections = self.image_collections(image, &collection_index);
-                            if let (Some(policy), Some(reader)) = (develop, &reader)
-                                && policy.takes(matched.developed)
-                            {
-                                copy.overwrite_developed = policy == DevelopPolicy::Overwrite;
-                                copy.develop = develop_import(
-                                    reader,
-                                    image.id,
-                                    &found.path,
-                                    found
-                                        .current
-                                        .as_ref()
-                                        .and_then(|(_, state)| state.orientation),
-                                );
-                            }
-                            copy
+                        .map(|index| {
+                            LinkedPath::new(
+                                self.catalog.keyword_path(*index),
+                                self.catalog.keywords.get(*index).map(|keyword| keyword.id),
+                            )
                         })
                         .collect(),
-                }
-            })
-            .collect();
+                    collections: image
+                        .collections
+                        .iter()
+                        .map(|index| {
+                            LinkedPath::new(
+                                self.catalog.collection_path(*index),
+                                self.catalog
+                                    .sets_and_collections
+                                    .get(*index)
+                                    .map(|collection| collection.id),
+                            )
+                        })
+                        .collect(),
+                    legacy: false,
+                },
+                collections: self.image_collections(image, &collection_index),
+                copies: found
+                    .copies
+                    .iter()
+                    .map(|matched| -> Result<_, CatalogError> {
+                        progress.check_catalog()?;
+                        let image = &self.catalog.images[matched.image];
+                        let mut copy = copies::source(image);
+                        copy.collections = self.image_collections(image, &collection_index);
+                        if let (Some(policy), Some(reader)) = (develop, &reader)
+                            && policy.takes(matched.developed)
+                        {
+                            copy.overwrite_developed = policy == DevelopPolicy::Overwrite;
+                            copy.develop = develop_import(reader, image.id, &mut orientation);
+                        }
+                        progress.advance(None).map_err(read_cancelled)?;
+                        Ok(copy)
+                    })
+                    .collect::<Result<_, _>>()?,
+            });
+        }
+        progress
+            .start("Writing photos to the Library", Some(photos.len() as u64))
+            .map_err(read_cancelled)?;
         let import = LightroomImport {
             policy: policy.id().to_owned(),
             summary_json: report.summary_json(&remaps),
             roots: self.import_roots(),
             ..self.source()
         };
-        let outcome = library.import_lightroom(&import, &tree, &photos, |index, current| {
-            let (master, values) = &values[index];
-            let mut decision = decide_with_keywords(
-                policy,
-                current,
-                values,
-                matching_master_keywords(current, master, values),
-            );
-            if let Some(keywords) = &mut decision.keywords {
-                keywords.retain_mut(|keyword| match keyword {
-                    KeywordRef::Tree(index) => match keyword_index.get(*index).copied().flatten() {
-                        Some(placed) => {
-                            *index = placed;
-                            true
+        let mut written = 0;
+        let outcome = library.import_lightroom_observed(
+            &import,
+            &tree,
+            &photos,
+            |index, current| {
+                let (master, values) = &values[index];
+                let mut decision = decide_with_keywords(
+                    policy,
+                    current,
+                    values,
+                    matching_master_keywords(current, master, values),
+                );
+                if let Some(keywords) = &mut decision.keywords {
+                    keywords.retain_mut(|keyword| match keyword {
+                        KeywordRef::Tree(index) => {
+                            match keyword_index.get(*index).copied().flatten() {
+                                Some(placed) => {
+                                    *index = placed;
+                                    true
+                                }
+                                None => false,
+                            }
                         }
-                        None => false,
-                    },
-                    KeywordRef::Existing(_) => true,
-                });
-            }
-            if let Some(develop) = develop
-                && develop.takes(current.developed)
-            {
-                decision.develop = developed.get_mut(index).and_then(Option::take);
-            }
-            decision
-        })?;
+                        KeywordRef::Existing(_) => true,
+                    });
+                }
+                if let Some(develop) = develop
+                    && develop.takes(current.developed)
+                {
+                    decision.develop = developed.get_mut(index).and_then(Option::take);
+                }
+                decision
+            },
+            |done| {
+                progress.check_catalog()?;
+                while written < done {
+                    progress.advance(None).map_err(read_cancelled)?;
+                    written += 1;
+                }
+                Ok(())
+            },
+        )?;
+        progress.finish();
         Ok(Applied { report, outcome })
     }
 }
@@ -1656,17 +1712,12 @@ fn matching_master_keywords(current: &PhotoState, master: &Values, merged: &Valu
 fn develop_import(
     reader: &DevelopReader,
     image_id: i64,
-    path: &Path,
-    indexed_orientation: Option<u8>,
+    orientation: impl FnOnce() -> Option<u8>,
 ) -> Option<DevelopImport> {
     let develop = reader.get(image_id).ok()??;
-    let exif = indexed_orientation.or_else(|| {
-        // Lightroom's orientation includes the file's: read the file's own
-        // only when it could differ, and when the file is here.
-        (develop.orientation != 1)
-            .then(|| file_orientation(path))
-            .flatten()
-    });
+    // Even Lightroom orientation 1 can be a user turn back from a
+    // sideways original. Only an indexed orientation avoids this read.
+    let exif = orientation();
     let conversion = develop.convert(exif).ok()?;
     let adjustments = conversion
         .preset
@@ -1680,19 +1731,6 @@ fn develop_import(
         adjustments,
         report_json,
     })
-}
-
-/// The EXIF orientation of the original at `path`, when it can be read.
-fn file_orientation(path: &Path) -> Option<u8> {
-    let inspection = raw_loader::RawDecoder
-        .inspect(
-            path,
-            raw_loader::InspectOptions {
-                embedded_preview: false,
-            },
-        )
-        .ok()?;
-    u8::try_from(inspection.capture.orientation.exif_value()).ok()
 }
 
 fn absolute(path: &Path) -> PathBuf {
