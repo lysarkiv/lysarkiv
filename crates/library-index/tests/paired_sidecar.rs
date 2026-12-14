@@ -245,7 +245,7 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
     // sidecar-only path. It still must not adopt the catalog's own title.
     let db = rusqlite::Connection::open(&catalog).unwrap();
     db.execute(
-        "UPDATE photo_metadata SET extractor_version = 0 WHERE photo_id = ?1",
+        "UPDATE photo_metadata SET extractor_version = 1 WHERE photo_id = ?1",
         [dng_id.as_str()],
     )
     .unwrap();
@@ -261,7 +261,7 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
             |row| row.get(0),
         )
         .unwrap();
-    assert!(version > 0, "the DNG must have been reindexed");
+    assert!(version > 1, "the DNG must have been reindexed");
     drop(db);
 
     fs::remove_file(root.join("pair.dng.xmp")).unwrap();
