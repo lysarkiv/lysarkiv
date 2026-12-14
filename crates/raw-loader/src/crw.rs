@@ -33,7 +33,7 @@ const FOCAL_LENGTH: u16 = 0x1029;
 const CAMERA_SETTINGS: u16 = 0x102d;
 pub(crate) const LOCATION_BITS: u16 = 0xc000;
 /// Location bits saying the data is the entry's own eight bytes.
-const IN_RECORD: u16 = 0x4000;
+pub(crate) const IN_RECORD: u16 = 0x4000;
 pub(crate) const TYPE_BITS: u16 = 0x3800;
 pub(crate) const HEAP_TYPES: [u16; 2] = [0x2800, 0x3000];
 /// How deep heaps are followed; Canon's files nest three levels.
@@ -332,7 +332,8 @@ mod tests {
             assert_eq!(orientation(&image_props(1, rotation)), expected);
             assert_eq!(
                 crate::read_orientation(&mut std::io::Cursor::new(image_props(1, rotation))),
-                expected.map(|value| value.exif_value() as u8),
+                // Inspection reads an unknown rotation as upright.
+                Some(expected.map_or(1, |value| value.exif_value() as u8)),
                 "the bounded reader keeps CIFF orientation"
             );
         }

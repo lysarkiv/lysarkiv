@@ -36,10 +36,12 @@ the whole RAW over SMB. The import now uses a seek-based reader with a
   memory, then use the existing maker/decoder metadata readers. This is
   not a whole-file inspect.
 
-Counts, offsets, nesting and total reads are bounded. Missing, malformed,
-unsupported or out-of-budget metadata is absent; the existing conversion
-then assumes Lightroom's orientation, as it does for offline originals.
-A valid TIFF without an orientation tag is upright, like normal inspection.
+Counts, offsets, nesting and total reads are bounded. Values follow normal
+inspection: once a header parses, a missing tag, another field type, or a
+value outside 1–8 (including an unknown CRW rotation) is upright, and a
+SHORT array uses its first value. Only a header that cannot be read or
+parsed, or would go over the budget, is absent; the existing conversion then
+assumes Lightroom's orientation, as it does for offline originals.
 Some uncommon containers can keep metadata outside the prefix, so the
 fallback cannot promise orientation for every file.
 

@@ -7,6 +7,7 @@ use std::path::Path;
 use super::limits::{MAX_IFD_ENTRIES, MAX_JPEG_SEGMENTS};
 use super::tiff::{SHORT, Tiff};
 use super::{RAF_JPEG_POINTER, RAF_MAGIC};
+use crate::metadata::ExifOrientation;
 
 const ORIENTATION: u16 = 0x0112;
 const MAX_READ: usize = 128 * 1024;
@@ -14,8 +15,10 @@ const MAX_READ: usize = 128 * 1024;
 /// Reads only orientation metadata, with a 128 KiB total read budget.
 /// TIFF-based originals, JPEG, RAF, CRW and CR3 use direct metadata seeks.
 /// Other containers use a bounded prefix with the existing metadata readers.
-/// Missing, malformed or oversized metadata is absent. No file is mapped,
-/// pixels decoded or sidecars read.
+/// Like inspection, a parsed header with a missing, unknown or invalid
+/// orientation is upright (1). Only an unreadable or unparseable header,
+/// or one beyond the budget, is absent. No file is mapped, pixels decoded
+/// or sidecars read.
 pub fn read_file_orientation(path: &Path) -> Option<u8> {
     read_orientation(&mut std::fs::File::open(path).ok()?)
 }
@@ -25,13 +28,17 @@ pub fn read_orientation(reader: &mut (impl Read + Seek)) -> Option<u8> {
     let mut input = Input {
         reader,
         remaining: MAX_READ,
+        failed: false,
     };
     let header = input.bytes(0, 16)?;
     if crate::crw::is_ciff(&header) {
         let little = header.starts_with(b"II");
         let base = u64::from(Tiff::with_order(&header, little).u32_at(2)?);
         let end = input.reader.seek(SeekFrom::End(0)).ok()?;
-        return input.ciff(base, end, little, 0);
+        return match input.ciff(base, end, little, 0)? {
+            Some(value) => Some(value),
+            None => (!input.failed).then_some(1),
+        };
     }
     if header.starts_with(RAF_MAGIC) {
         let pointer = input.bytes(RAF_JPEG_POINTER as u64, 8)?;
@@ -54,28 +61,27 @@ pub fn read_orientation(reader: &mut (impl Read + Seek)) -> Option<u8> {
     input.prefix()
 }
 
-fn orientation(ifd: super::tiff::Ifd<'_>) -> Option<u8> {
-    // Like inspection: a valid TIFF with no orientation tag is upright.
-    // An invalid tag must stay absent, rather than becoming an upright one.
-    if !ifd.contains(ORIENTATION) {
-        return Some(1);
-    }
-    let entry = ifd.entry(ORIENTATION)?;
-    if entry.field_type != SHORT || entry.count != 1 {
-        return None;
-    }
-    u8::try_from(entry.uint16()?)
-        .ok()
-        .filter(|v| (1..=8).contains(v))
+/// A TIFF orientation value as inspection reads it: anything outside
+/// 1..=8 is upright.
+fn exif(value: u16) -> u8 {
+    ExifOrientation::from_exif(value).exif_value() as u8
 }
 
 struct Input<'a, R> {
     reader: &'a mut R,
     remaining: usize,
+    /// A read failed or ran over the budget: absent, never upright.
+    failed: bool,
 }
 
 impl<R: Read + Seek> Input<'_, R> {
     fn bytes(&mut self, offset: u64, length: usize) -> Option<Vec<u8>> {
+        let bytes = self.read(offset, length);
+        self.failed |= bytes.is_none();
+        bytes
+    }
+
+    fn read(&mut self, offset: u64, length: usize) -> Option<Vec<u8>> {
         self.remaining = self.remaining.checked_sub(length)?;
         self.reader.seek(SeekFrom::Start(offset)).ok()?;
         let mut bytes = vec![0; length];
@@ -92,24 +98,26 @@ impl<R: Read + Seek> Input<'_, R> {
             .ok()?;
         self.remaining = 0;
         if let Some(value) = crate::maker::Maker::of_file(&bytes).orientation(&bytes) {
-            return u8::try_from(value.exif_value()).ok();
+            return Some(value.exif_value() as u8);
         }
         crate::inspect::contain_panic(Path::new("orientation header"), || {
             let source =
                 rawler::rawsource::RawSource::new_from_shared_vec(std::sync::Arc::new(bytes));
             let decoder = rawler::get_decoder(&source).ok()?;
-            let value = decoder
+            let metadata = decoder
                 .raw_metadata(&source, &rawler::decoders::RawDecodeParams::default())
-                .ok()?
-                .exif
-                .orientation?;
-            u8::try_from(value).ok().filter(|v| (1..=8).contains(v))
+                .ok()?;
+            // Parsed: a missing or unknown value is upright, as in inspection.
+            Some(exif(metadata.exif.orientation.unwrap_or(1)))
         })
         .ok()
         .flatten()
     }
 
-    fn ciff(&mut self, base: u64, end: u64, little: bool, depth: usize) -> Option<u8> {
+    /// The first `ImageInfo` rotation in this heap or the heaps it holds,
+    /// depth first, as the CRW reader finds it. The outer `None` is an
+    /// unreadable heap table; entries outside their heap are skipped.
+    fn ciff(&mut self, base: u64, end: u64, little: bool, depth: usize) -> Option<Option<u8>> {
         use crate::crw::{HEAP_TYPES, IMAGE_INFO, LOCATION_BITS, MAX_DEPTH, TYPE_BITS};
         if depth > MAX_DEPTH || end.checked_sub(base)? < 4 {
             return None;
@@ -129,34 +137,40 @@ impl<R: Read + Seek> Input<'_, R> {
         for index in 0..count {
             let entry = index * 10;
             let tag = table.u16_at(entry)?;
-            // ImageInfo needs 16 bytes, so it cannot be an inline record.
-            if tag & LOCATION_BITS != 0 {
-                continue;
-            }
             let kind = tag & !LOCATION_BITS;
             if kind != IMAGE_INFO && !HEAP_TYPES.contains(&(kind & TYPE_BITS)) {
                 continue;
             }
+            match tag & LOCATION_BITS {
+                0 => {}
+                // An in-record ImageInfo is too short for a rotation.
+                crate::crw::IN_RECORD if kind == IMAGE_INFO => return Some(Some(1)),
+                _ => continue,
+            }
             let size = u64::from(table.u32_at(entry + 2)?);
             let start = base.checked_add(u64::from(table.u32_at(entry + 6)?))?;
-            let stop = start.checked_add(size)?;
-            if stop > end {
-                return None;
-            }
+            let Some(stop) = start.checked_add(size).filter(|stop| *stop <= end) else {
+                continue;
+            };
             if kind == IMAGE_INFO {
                 if size < 16 {
-                    return None;
+                    return Some(Some(1));
                 }
                 let bytes = self.bytes(start.checked_add(12)?, 4)?;
                 let rotation = Tiff::with_order(&bytes, little).u32_at(0)? as i32;
-                return crate::crw::rotation_orientation(rotation)
-                    .map(|value| value.exif_value() as u8);
+                return Some(Some(
+                    crate::crw::rotation_orientation(rotation)
+                        .map_or(1, |value| value.exif_value() as u8),
+                ));
             }
-            if let Some(value) = self.ciff(start, stop, little, depth + 1) {
-                return Some(value);
+            if let Some(Some(value)) = self.ciff(start, stop, little, depth + 1) {
+                return Some(Some(value));
+            }
+            if self.failed {
+                return None;
             }
         }
-        None
+        Some(None)
     }
 
     fn tiff(&mut self, mut header: Vec<u8>, base: u64, end: u64) -> Option<u8> {
@@ -175,21 +189,38 @@ impl<R: Read + Seek> Input<'_, R> {
         let count = self.bytes(at, 2)?;
         let little = header.starts_with(b"II");
         let count = Tiff::with_order(&count, little).u16_at(0)?;
-        if count == 0 || usize::from(count) > MAX_IFD_ENTRIES {
+        if usize::from(count) > MAX_IFD_ENTRIES {
             return None;
         }
         let length = usize::from(count) * 12;
         if at.checked_add(2 + length as u64)? > end {
             return None;
         }
-        let mut table = Vec::with_capacity(2 + length);
-        table.extend(if little {
-            count.to_le_bytes()
+        let table = self.bytes(at.checked_add(2)?, length)?;
+        let table = Tiff::with_order(&table, little);
+        // As inspection reads it: no tag, another type or no value is
+        // upright; a SHORT's first value counts.
+        let Some(entry) = (0..usize::from(count))
+            .map(|index| index * 12)
+            .find(|&entry| table.u16_at(entry) == Some(ORIENTATION))
+        else {
+            return Some(1);
+        };
+        let values = table.u32_at(entry + 4)?;
+        if table.u16_at(entry + 2)? != SHORT || values == 0 {
+            return Some(1);
+        }
+        let value = if values <= 2 {
+            table.u16_at(entry + 8)?
         } else {
-            count.to_be_bytes()
-        });
-        table.extend(self.bytes(at.checked_add(2)?, length)?);
-        orientation(Tiff::with_order(&table, little).ifd(0)?)
+            let at = base.checked_add(u64::from(table.u32_at(entry + 8)?))?;
+            if at.checked_add(2)? > end {
+                return None;
+            }
+            let bytes = self.bytes(at, 2)?;
+            Tiff::with_order(&bytes, little).u16_at(0)?
+        };
+        Some(exif(value))
     }
 
     fn jpeg(&mut self, start: u64, end: u64) -> Option<u8> {
@@ -422,15 +453,11 @@ mod tests {
         }
         let mut oversized = valid.clone();
         oversized[8..10].copy_from_slice(&1025_u16.to_le_bytes());
-        let mut bad_type = valid;
-        bad_type[12..14].copy_from_slice(&4_u16.to_le_bytes());
-        for bytes in [
-            oversized,
-            bad_type,
-            tiff(true, 0),
-            tiff(false, 9),
-            vec![0xff; 1 << 20],
-        ] {
+        // A SHORT array outside the IFD that points past the file.
+        let mut far = valid.clone();
+        far[14..18].copy_from_slice(&3_u32.to_le_bytes());
+        far[18..22].copy_from_slice(&0xffff_0000_u32.to_le_bytes());
+        for bytes in [oversized, far, vec![0xff; 1 << 20]] {
             let mut reader = Counted {
                 inner: Cursor::new(bytes),
                 bytes: 0,
@@ -438,6 +465,31 @@ mod tests {
             assert_eq!(read_orientation(&mut reader), None);
             assert!(reader.bytes <= MAX_READ);
         }
+    }
+
+    #[test]
+    fn orientation_values_inspection_ignores_read_as_upright() {
+        // Inspection reads these as upright (#365 review); absent would
+        // instead keep Lightroom's orientation and drop the user's turn.
+        let mut long = tiff(true, 6);
+        long[12..14].copy_from_slice(&4_u16.to_le_bytes());
+        let mut no_values = tiff(true, 6);
+        no_values[14..18].copy_from_slice(&0_u32.to_le_bytes());
+        let mut empty_ifd = tiff(true, 6);
+        empty_ifd[8..10].copy_from_slice(&0_u16.to_le_bytes());
+        for bytes in [tiff(true, 0), tiff(false, 9), long, no_values, empty_ifd] {
+            assert_eq!(read_orientation(&mut Cursor::new(bytes)), Some(1));
+        }
+        // A SHORT array: its first value counts, inline or at its offset.
+        let mut pair = tiff(true, 6);
+        pair[14..18].copy_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(read_orientation(&mut Cursor::new(pair)), Some(6));
+        let mut array = tiff(false, 1);
+        let at = array.len() as u32;
+        array.extend([0, 8, 0, 1, 0, 1]);
+        array[14..18].copy_from_slice(&3_u32.to_be_bytes());
+        array[18..22].copy_from_slice(&at.to_be_bytes());
+        assert_eq!(read_orientation(&mut Cursor::new(array)), Some(8));
     }
 
     #[test]

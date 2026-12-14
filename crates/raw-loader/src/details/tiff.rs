@@ -140,21 +140,12 @@ pub(crate) struct Entry<'a> {
 }
 
 impl<'a> Ifd<'a> {
-    fn entry_at(&self, tag: u16) -> Option<usize> {
-        let local = Tiff::with_order(self.entries, self.tiff.little_endian);
-        (0..self.entries.len() / 12)
-            .map(|index| index * 12)
-            .find(|&at| local.u16_at(at) == Some(tag))
-    }
-
-    pub(crate) fn contains(&self, tag: u16) -> bool {
-        self.entry_at(tag).is_some()
-    }
-
     /// The first entry for `tag`, with its value resolved.
     pub(crate) fn entry(&self, tag: u16) -> Option<Entry<'a>> {
         let local = Tiff::with_order(self.entries, self.tiff.little_endian);
-        let at = self.entry_at(tag)?;
+        let at = (0..self.entries.len() / 12)
+            .map(|index| index * 12)
+            .find(|&at| local.u16_at(at) == Some(tag))?;
         let field_type = local.u16_at(at + 2)?;
         let count = usize::try_from(local.u32_at(at + 4)?).ok()?;
         let size = type_size(field_type)?.checked_mul(count)?;

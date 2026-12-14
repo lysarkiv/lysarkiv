@@ -101,21 +101,28 @@ fn scanned_plan(fixture: &synthetic::Fixture, library: &Library) -> Plan {
     plan
 }
 
-#[test]
-fn upright_lightroom_orientation_can_be_a_user_turn_back_from_a_sideways_original() {
-    let workspace = Workspace::new("turn-back");
+/// The quarter turns imported for an original with Exif `orientation`
+/// that Lightroom shows with orientation `code`.
+fn imported_turns(name: &str, orientation: u16, code: &str) -> u8 {
+    let workspace = Workspace::new(name);
     let fixture = synthetic::create(&workspace.0).unwrap();
     let path = fixture.root.join("2024/harbour.raf");
     fs::write(
         &path,
-        raw_loader::samples::rotated_film_scan_nef("Nikon", "Scan", 4, 3, 6),
+        raw_loader::samples::rotated_film_scan_nef("Nikon", "Scan", 4, 3, orientation),
     )
     .unwrap();
+    // The bounded reader maps values as inspection, which it replaced, does.
+    assert_eq!(
+        raw_loader::read_file_orientation(&path).map(u16::from),
+        Some(raw_loader::ExifOrientation::from_exif(orientation).exif_value()),
+        "Exif orientation {orientation}"
+    );
     rusqlite::Connection::open(&fixture.catalog)
         .unwrap()
         .execute(
-            "UPDATE Adobe_images SET orientation = 'AB' WHERE id_local = 1",
-            [],
+            "UPDATE Adobe_images SET orientation = ?1 WHERE id_local = 1",
+            [code],
         )
         .unwrap();
     let mut library = Library::open(&workspace.catalog()).unwrap();
@@ -134,7 +141,22 @@ fn upright_lightroom_orientation_can_be_a_user_turn_back_from_a_sideways_origina
         .iter()
         .find(|id| library.photo(id).unwrap().unwrap().path == path)
         .unwrap();
-    assert_eq!(adjustments(&workspace, photo).geometry.quarter_turns, 3);
+    adjustments(&workspace, photo).geometry.quarter_turns
+}
+
+#[test]
+fn upright_lightroom_orientation_can_be_a_user_turn_back_from_a_sideways_original() {
+    assert_eq!(imported_turns("turn-back", 6, "AB"), 3);
+}
+
+#[test]
+fn an_invalid_exif_orientation_imports_lightroom_turns_from_upright() {
+    // Inspection reads Exif orientation 0 as upright; the import must turn
+    // the photo as it would an upright original, not drop Lightroom's turn.
+    let upright = imported_turns("upright", 1, "BC");
+    assert_ne!(upright, 0);
+    assert_eq!(imported_turns("invalid", 0, "BC"), upright);
+    assert_eq!(imported_turns("unknown", 9, "BC"), upright);
 }
 
 fn section(plan: &Plan, policy: DevelopPolicy) -> DevelopSection {
