@@ -51,6 +51,20 @@ fn check_catalog_is_read_only_and_refuses_newer_and_unrelated_databases() {
     let path = workspace.catalog();
     drop(EditCatalog::open(&path).unwrap());
     catalog_sqlite::check_catalog(&path).unwrap();
+    // The current library schema keys develop state by version (v17).
+    let library = workspace.0.join("library.sqlite3");
+    drop(catalog_sqlite::Library::open(&library).unwrap());
+    catalog_sqlite::check_catalog(&library).unwrap();
+    // Catalog-like tables without either key are still refused.
+    let lookalike = workspace.0.join("lookalike.sqlite3");
+    Connection::open(&lookalike)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE photos (id TEXT, source_path TEXT);
+             CREATE TABLE develop_state (settings_json TEXT);",
+        )
+        .unwrap();
+    assert!(catalog_sqlite::check_catalog(&lookalike).is_err());
     let connection = Connection::open(&path).unwrap();
     connection.execute_batch("PRAGMA journal_mode=DELETE; UPDATE catalog_components SET version=999 WHERE component='library';").unwrap();
     drop(connection);

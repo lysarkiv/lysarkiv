@@ -23,7 +23,14 @@ pub fn check_catalog(path: &Path) -> Result<(), CatalogError> {
     }
     // These columns also identify the original develop-only catalogs.
     connection.prepare("SELECT id, source_path FROM photos LIMIT 0")?;
-    connection.prepare("SELECT photo_id, settings_json FROM develop_state LIMIT 0")?;
+    connection.prepare("SELECT settings_json FROM develop_state LIMIT 0")?;
+    // Keyed by photo before library v17, by version since.
+    if connection
+        .prepare("SELECT photo_id FROM develop_state LIMIT 0")
+        .is_err()
+    {
+        connection.prepare("SELECT version_id FROM develop_state LIMIT 0")?;
+    }
     if table("catalog_components")? {
         for (component, supported) in [
             ("develop", DEVELOP_COMPONENT_VERSION),
