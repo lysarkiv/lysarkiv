@@ -465,7 +465,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 .borrow()
                 .collection_or_target(params.integer("collection"))?;
             let photos = b_photos(app, library, editor);
-            let added = if in_grid(app) {
+            let added = if in_grid_view(app) {
                 library
                     .borrow_mut()
                     .add_selection_to_collection(id, &photos)
@@ -511,7 +511,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 Some(id) => {
                     let id = library.borrow().collection_or_target(Some(id))?;
                     let photos = b_photos(app, library, editor);
-                    if in_grid(app) {
+                    if in_grid_view(app) {
                         library
                             .borrow_mut()
                             .remove_selection_from_collection(id, &photos)
@@ -589,7 +589,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         context.when(always),
         context.run(|app, library, editor, _| {
             let photos = b_photos(app, library, editor);
-            if in_grid(app) {
+            if in_grid_view(app) {
                 library.borrow_mut().open_grid_picker(photos)
             } else {
                 library.borrow_mut().open_picker(photos)
@@ -808,7 +808,7 @@ pub fn install(
             ("target", Some(id)) => controller.borrow_mut().set_target(id),
             ("add", Some(id)) => {
                 let photos = photos();
-                if in_grid(&app) {
+                if in_grid_view(&app) {
                     controller
                         .borrow_mut()
                         .add_selection_to_collection(id, &photos)

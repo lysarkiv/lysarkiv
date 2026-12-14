@@ -330,6 +330,49 @@ fn stacks_collect_exact_versions_delete_mixed_and_advance_past() {
         json!(photos.iter().map(PhotoId::as_str).collect::<Vec<_>>())
     );
     run("library.photos.remove", json!({"answer": "cancel"}));
+
+    // In Survey, Add and named Remove use the active photo, not the grid's
+    // selected cells.
+    Library::open(&catalog_path)
+        .expect("catalog")
+        .remove_versions_from_collection(collection, std::slice::from_ref(&ids[0]))
+        .expect("remove");
+    assert_eq!(members(), only(&ids[1]));
+    let other = catalog.versions(&photos[1]).expect("versions")[0]
+        .id
+        .clone();
+    run("library.select", json!({"index": 0}));
+    run("library.select", json!({"index": 2, "toggle": true}));
+    run("library.survey", json!({}));
+    assert!(library.borrow().surveying());
+    assert!(
+        (0..2).any(|index| {
+            run("survey.activate", json!({"index": index}));
+            library.borrow().survey_active() == Some(photos[1].clone())
+        }),
+        "other photo in the survey"
+    );
+    run(
+        "library.collection.add",
+        json!({"collection": collection.value()}),
+    );
+    assert!(members().contains(&other));
+    assert_eq!(members().len(), 2);
+    run(
+        "library.collection.remove",
+        json!({"collection": collection.value()}),
+    );
+    assert!(!members().contains(&other));
+    assert_eq!(members(), only(&ids[1]));
+    run("library.collection.pick", json!({}));
+    app.global::<CollectionState>().invoke_picker_choose(0);
+    assert_eq!(members().len(), 2);
+    run("library.undo", json!({}));
+    assert_eq!(members(), only(&ids[1]));
+    app.global::<CollectionState>()
+        .invoke_row_action(row as i32, "add".into());
+    assert_eq!(members().len(), 2);
+    run("survey.end", json!({}));
     drop((editor, library, ui, app, catalog));
     std::fs::remove_dir_all(&workspace).expect("cleanup");
 }
