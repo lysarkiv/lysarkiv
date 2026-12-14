@@ -6907,6 +6907,7 @@ dependencies = [
  "develop-settings",
  "image",
  "image-domain",
+ "libc",
  "lightroom-import",
  "png",
  "pulldown-cmark",

@@ -9,6 +9,7 @@ mod format_drift;
 mod help;
 mod icon;
 mod raw_corpus;
+mod verify_health;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,11 @@ const HELP: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
+  verify-health preflight
+  verify-health run PHASE --seconds N -- COMMAND [ARG...]
+      Check this checkout for leftover app/demo processes and the Mac's
+      disks and kernel I/O errors, or run one phase with a watchdog.
+      See docs/tech/verify-health.md for scope, budgets and exit codes.
   bench [--strict] [--baseline REV|FILE] [--save-baseline] [--no-record]
         [--repeats N] [--threshold PCT] [--input RAW]...
       Benchmark each stage on the public fixtures (#29): the UI tick of a
@@ -141,7 +147,11 @@ fn style_lab(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Erro
 }
 
 fn main() {
-    if let Err(error) = run(std::env::args().skip(1).collect()) {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|arg| arg == "verify-health") {
+        std::process::exit(verify_health::main(&arguments[1..]));
+    }
+    if let Err(error) = run(arguments) {
         eprintln!("xtask error: {error}");
         std::process::exit(1);
     }
