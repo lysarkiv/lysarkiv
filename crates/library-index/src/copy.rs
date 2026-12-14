@@ -1694,6 +1694,7 @@ mod tests {
         let facts = NamingFacts {
             capture_time: Some("2026-12-12T09:30:00".to_owned()),
             camera: Some("X-T5".to_owned()),
+            version: None,
         };
         let root = Path::new("/Volumes/EOS_DIGITAL");
         let source = root.join("DCIM/100CANON/IMG_0001.CR3");

@@ -106,6 +106,14 @@
 //!   `import`. Schema only.
 //! - `library` v16: sidecar read stamps and a persisted first-index
 //!   file-culling import choice (#191). Existing photos do not adopt culling.
+//! - `library` v17: versions of a photo (#320). `versions` holds each
+//!   photo's named looks and `photos.current_version` the one shown; each
+//!   photo gets one version, `Original`, with the photo's own id. The five
+//!   tables that hold a look (`develop_state`, `develop_history`,
+//!   `preview_cache`, `collection_photos`, `lightroom_develop`) are rebuilt
+//!   to key on `version_id`, every row copied unchanged, with row counts
+//!   checked. A trigger gives each new photo row its first version. See
+//!   [`crate::versions::migrate`].
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -120,7 +128,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 16;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 17;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -238,6 +246,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 16,
         apply: crate::sidecars::migrate,
         rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 17,
+        apply: crate::versions::migrate,
+        rebuilds_tables: true,
     },
 ];
 

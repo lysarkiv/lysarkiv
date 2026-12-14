@@ -34,6 +34,11 @@
 //! - Photo imports (#305): each File ▸ Import Photos… run and the photos
 //!   it catalogued, for CATALOG's Previous Import ([`Library::begin_import`],
 //!   [`Library::last_import`]).
+//! - Versions (#320): a photo's named looks, one of them current
+//!   ([`Library::versions`], [`Library::create_version`]). Develop
+//!   settings, history, previews, collection places and Lightroom develop
+//!   reports belong to a version ([`VersionId`]); calls that take a
+//!   [`PhotoId`] for those act on the photo's current version.
 //!
 //! Both are handles onto the same file and the same stable [`PhotoId`]s, so
 //! edits attach to the photo a library scan found. Any number of handles may
@@ -61,6 +66,7 @@ mod relink;
 mod schema;
 mod sidecars;
 mod smart;
+mod versions;
 mod volumes;
 
 use std::fmt;
@@ -118,6 +124,7 @@ pub use smart::{
     AVAILABILITY_VALUES, CollectionRule, CollectionRules, DateUnit, FLAG_VALUES, LABEL_VALUES,
     RULES_VERSION, RuleEntry, RuleField, RuleMatch, RuleOp, fold, is_date,
 };
+pub use versions::{DeletedVersion, NewVersion, ORIGINAL_VERSION_NAME, Version, VersionId};
 pub use volumes::{
     ProbeSample, SYSTEM_MOUNT, SYSTEM_VOLUME_NAME, VOLUMES_DIR, Volume, VolumeCounts, VolumeId,
     VolumeIdentity, VolumeKind, VolumeState, share_host_and_name,
@@ -199,6 +206,7 @@ pub enum CatalogError {
     Io(std::io::Error),
     NonUtf8Path(PathBuf),
     UnknownPhoto(PhotoId),
+    UnknownVersion(VersionId),
     UnknownScan(ScanId),
     UnknownRoot(RootId),
     UnknownVolume(VolumeId),
@@ -221,6 +229,10 @@ pub enum CatalogError {
     InvalidKeyword(&'static str),
     /// Smart collection rules that cannot be saved, said for the user.
     InvalidRules(String),
+    /// Another version of the photo already has this name.
+    VersionNameTaken(String),
+    /// A version change the catalog does not allow, said for the user.
+    InvalidVersion(&'static str),
 }
 
 impl fmt::Display for CatalogError {
@@ -233,6 +245,9 @@ impl fmt::Display for CatalogError {
                 write!(formatter, "path is not valid UTF-8: {}", path.display())
             }
             Self::UnknownPhoto(photo) => write!(formatter, "photo {photo} is not in the catalog"),
+            Self::UnknownVersion(version) => {
+                write!(formatter, "version {version} is not in the catalog")
+            }
             Self::UnknownScan(scan) => write!(formatter, "scan {} is not in the catalog", scan.0),
             Self::UnknownRoot(root) => {
                 write!(formatter, "folder {} is not in the catalog", root.value())
@@ -271,6 +286,13 @@ impl fmt::Display for CatalogError {
                 )
             }
             Self::InvalidKeyword(reason) => formatter.write_str(reason),
+            Self::VersionNameTaken(name) => {
+                write!(
+                    formatter,
+                    "this photo already has a version named \"{name}\""
+                )
+            }
+            Self::InvalidVersion(reason) => formatter.write_str(reason),
         }
     }
 }

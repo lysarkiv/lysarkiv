@@ -12,7 +12,10 @@
 //!   or an unknown `{token}`;
 //! - token values are sanitised: `/`, `\`, `:` and control characters
 //!   become `_`, leading dots go, and an empty value reads `unknown`, so no
-//!   value can add a segment or climb out of the folder;
+//!   value can add a segment or climb out of the folder. `{version}` is the
+//!   exception (#320): it prints nothing for a photo's Original version,
+//!   and a `-` written directly before it goes too, so
+//!   `{original}-{version}` gives `DSCF1234.jpg` and `DSCF1234-B&W.jpg`;
 //! - each segment is cut to [`MAX_SEGMENT_BYTES`], and the batch refuses a
 //!   whole path over [`MAX_PATH_BYTES`].
 
@@ -23,8 +26,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The `{original}` token: the source file's name without its extension.
 pub const ORIGINAL_TOKEN: &str = "{original}";
 
+/// The name of a photo's first version, for which `{version}` prints
+/// nothing (the catalog's `ORIGINAL_VERSION_NAME`).
+pub const ORIGINAL_VERSION: &str = "Original";
+
 /// Every token, as written in a template.
-pub const TOKENS: [&str; 12] = [
+pub const TOKENS: [&str; 13] = [
     "{original}",
     "{date}",
     "{YYYY}",
@@ -37,6 +44,7 @@ pub const TOKENS: [&str; 12] = [
     "{folder}",
     "{camera}",
     "{profile}",
+    "{version}",
 ];
 
 /// The longest file or folder name, in bytes (APFS, HFS+, ext4, NTFS).
@@ -71,6 +79,7 @@ enum Token {
     Folder,
     Camera,
     Profile,
+    Version,
 }
 
 impl Token {
@@ -88,6 +97,7 @@ impl Token {
             "folder" => Self::Folder,
             "camera" => Self::Camera,
             "profile" => Self::Profile,
+            "version" => Self::Version,
             _ => return None,
         })
     }
@@ -232,6 +242,12 @@ impl FilenameTemplate {
                 .unwrap_or_default(),
             camera: facts.camera.clone().unwrap_or_default(),
             profile: profile.to_owned(),
+            version: facts
+                .version
+                .as_deref()
+                .filter(|name| name.trim() != ORIGINAL_VERSION)
+                .map(sanitise)
+                .unwrap_or_default(),
             time,
         };
         let last = self.segments.len() - 1;
@@ -240,7 +256,7 @@ impl FilenameTemplate {
             .iter()
             .enumerate()
             .map(|(index, parts)| {
-                let expanded: String = parts.iter().map(|part| values.expand(part)).collect();
+                let expanded = values.expand_segment(parts);
                 let name = finish_segment(&expanded);
                 if index == last {
                     let stem = truncate(&name, MAX_SEGMENT_BYTES - extension.len() - NUMBER_ROOM);
@@ -366,10 +382,29 @@ struct Values {
     folder: String,
     camera: String,
     profile: String,
+    /// Already sanitised; empty for the Original version or none.
+    version: String,
     time: Option<CaptureTime>,
 }
 
 impl Values {
+    /// A segment's text. When `{version}` prints nothing, a `-` directly
+    /// before it goes too.
+    fn expand_segment(&self, parts: &[Part]) -> String {
+        let mut expanded = String::new();
+        for (index, part) in parts.iter().enumerate() {
+            let value = self.expand(part);
+            let drops_dash = matches!(part, Part::Literal(_))
+                && self.version.is_empty()
+                && parts.get(index + 1) == Some(&Part::Token(Token::Version));
+            match value.strip_suffix('-') {
+                Some(kept) if drops_dash => expanded.push_str(kept),
+                _ => expanded.push_str(&value),
+            }
+        }
+        expanded
+    }
+
     fn expand(&self, part: &Part) -> String {
         let token = match part {
             Part::Literal(text) => return text.clone(),
@@ -394,6 +429,7 @@ impl Values {
             Token::Camera => text(&self.camera),
             // Empty without a profile, as the issue's `{profile}` reads.
             Token::Profile => sanitise(&self.profile),
+            Token::Version => self.version.clone(),
             Token::Date => time(|t| format!("{:04}{:02}{:02}", t.year, t.month, t.day)),
             Token::Year => time(|t| format!("{:04}", t.year)),
             Token::ShortYear => time(|t| format!("{:02}", t.year % 100)),
@@ -455,6 +491,9 @@ pub struct NamingFacts {
     pub capture_time: Option<String>,
     /// The camera model, as Info shows it ("X-Pro2").
     pub camera: Option<String>,
+    /// The name of the photo version exported (#320). `None`, or
+    /// [`ORIGINAL_VERSION`], prints nothing for `{version}`.
+    pub version: Option<String>,
 }
 
 impl NamingFacts {
@@ -468,6 +507,7 @@ impl NamingFacts {
                 Self {
                     capture_time: capture.capture_time,
                     camera: Some(capture.model).filter(|model| !model.trim().is_empty()),
+                    version: None,
                 }
             })
             .unwrap_or_default()
@@ -705,7 +745,7 @@ impl fmt::Display for TemplateError {
     }
 }
 
-/// "{original}, {date}, … or {profile}".
+/// "{original}, {date}, … or {version}".
 fn token_list() -> String {
     let (last, rest) = TOKENS.split_last().expect("tokens");
     format!("{} or {last}", rest.join(", "))
@@ -770,6 +810,7 @@ mod tests {
         NamingFacts {
             capture_time: Some(capture_time.to_owned()),
             camera: Some("X-Pro2".to_owned()),
+            version: None,
         }
     }
 
@@ -836,6 +877,45 @@ mod tests {
     }
 
     #[test]
+    fn version_prints_nothing_for_the_original_with_its_dash() {
+        let named = |version: Option<&str>| NamingFacts {
+            version: version.map(str::to_owned),
+            ..facts("2026-12-03T14:05:09")
+        };
+        let original = named(Some(ORIGINAL_VERSION));
+        let mono = named(Some("B&W"));
+        assert_eq!(expand("{original}-{version}", &original), "DSCF1234.jpg");
+        assert_eq!(expand("{original}-{version}", &named(None)), "DSCF1234.jpg");
+        assert_eq!(expand("{original}-{version}", &mono), "DSCF1234-B&W.jpg");
+        // Only a `-` directly before it goes.
+        assert_eq!(
+            expand("{original}_{version}-x", &original),
+            "DSCF1234_-x.jpg"
+        );
+        assert_eq!(expand("{original}--{version}", &original), "DSCF1234-.jpg");
+        assert_eq!(
+            expand("{version}/{original}-{version}", &mono),
+            "B&W/DSCF1234-B&W.jpg"
+        );
+        // A segment of nothing but it reads `unknown`; a name cannot add a
+        // segment.
+        assert_eq!(
+            expand("{version}/{original}", &original),
+            "unknown/DSCF1234.jpg"
+        );
+        let path = FilenameTemplate::new("{original}-{version}")
+            .expect("valid")
+            .relative_path(Path::new(SOURCE), &named(Some("../a/b")), "");
+        assert!(path.stays_inside());
+        assert_eq!(path.to_string(), "DSCF1234-_a_b.jpg");
+        assert!(
+            !FilenameTemplate::new("{version}")
+                .expect("valid")
+                .uses_capture_facts()
+        );
+    }
+
+    #[test]
     fn midnight_is_the_day_it_starts() {
         assert_eq!(
             expand("{date}-{hh}{mm}{ss}", &facts("2026-12-03T00:00:00")),
@@ -882,6 +962,7 @@ mod tests {
             let facts = NamingFacts {
                 capture_time: capture_time.map(str::to_owned),
                 camera: None,
+                version: None,
             };
             assert_eq!(
                 template.relative_path(&source, &facts, "").to_string(),
@@ -929,6 +1010,7 @@ mod tests {
                 &NamingFacts {
                     capture_time: None,
                     camera: Some(camera.to_owned()),
+                    version: None,
                 },
                 "",
             );
@@ -1019,7 +1101,7 @@ mod tests {
         let message = TemplateError::UnknownToken("datum".to_owned()).to_string();
         assert!(
             message.starts_with("{datum} is not a token; use {original}, {date},")
-                && message.ends_with("{camera} or {profile}"),
+                && message.ends_with("{profile} or {version}"),
             "{message}"
         );
         // Literal text stays allowed, dots inside names included.

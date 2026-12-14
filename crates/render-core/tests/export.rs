@@ -850,6 +850,7 @@ fn templates_make_subfolders_and_number_within_them() {
         naming: Some(NamingFacts {
             capture_time: Some(capture_time.to_owned()),
             camera: Some("K10D".to_owned()),
+            version: None,
         }),
     };
     let templated = |policy: OverwritePolicy| ExportBatch {

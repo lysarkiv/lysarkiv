@@ -863,6 +863,7 @@ mod tests {
                     &NamingFacts {
                         capture_time: Some("2026-12-12T09:30:00".to_owned()),
                         camera: None,
+                        version: None,
                     }
                 )
                 .display()

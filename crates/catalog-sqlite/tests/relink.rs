@@ -281,7 +281,7 @@ fn library_v11_adds_move_candidates() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 16);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 17);
     assert!(library.move_proposals().expect("proposals").is_empty());
 }
 
@@ -930,6 +930,8 @@ fn a_library_v13_catalog_migrates_through_v14_to_v15() {
     assert_eq!(ids.len(), 1);
     drop(library);
     let raw = Connection::open(workspace.catalog()).expect("raw");
+    raw.execute_batch(common::DOWNGRADE_TO_V16)
+        .expect("downgrade to v16");
     raw.execute_batch(
         "DROP TABLE photo_sidecars;
          ALTER TABLE photos DROP COLUMN import_file_culling;

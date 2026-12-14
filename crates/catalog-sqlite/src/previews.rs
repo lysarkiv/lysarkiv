@@ -16,6 +16,10 @@
 //!   with its [`Storage`], when it was last shown (for the budget's
 //!   least-recently-shown eviction) and whether a developed one is stale.
 //!
+//! Previews belong to a version (#320); the calls here that take a photo
+//! act on its current version, except that forgetting or moving a file by
+//! its cache key finds it on any of the photo's versions.
+//!
 //! This module reads and writes only the catalog; making, moving and
 //! evicting the files is `library-index`'s background pass.
 
@@ -25,6 +29,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{OptionalExtension, params};
 
 use crate::library::{CacheEntry, Flag, PreviewKind, PreviewOrigin, Storage, query_photo};
+use crate::versions::{CURRENT, VERSIONS};
 use crate::volumes::{VolumeId, derive_path, photo_at};
 use crate::{CatalogError, CollectionId, Library, LibraryPhoto, PhotoId, unix_time_ms};
 
@@ -549,7 +554,8 @@ impl Library {
                  SELECT id FROM collections WHERE offline = 1
                  UNION SELECT c.id FROM collections c JOIN marked m ON c.parent_id = m.id
              )
-             SELECT DISTINCT cp.photo_id FROM collection_photos cp
+             SELECT DISTINCT v.photo_id FROM collection_photos cp
+             JOIN versions v ON v.id = cp.version_id
              JOIN marked m ON m.id = cp.collection_id",
         )?;
         let ids = statement
@@ -619,10 +625,11 @@ impl Library {
         let mut statement = self.connection.prepare_cached(
             "SELECT p.id, p.source_path, p.fingerprint, p.byte_size, p.index_state, p.flag,
                     p.rating, m.capture_time, f.relative_path,
-                    EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id),
+                    EXISTS (SELECT 1 FROM develop_state d WHERE d.version_id = p.current_version),
                     EXISTS (SELECT 1 FROM collection_photos cp
                             JOIN collections c ON c.id = cp.collection_id
-                            WHERE cp.photo_id = p.id AND c.kind = 'collection'),
+                            JOIN versions cv ON cv.id = cp.version_id
+                            WHERE cv.photo_id = p.id AND c.kind = 'collection'),
                     r.cache_key, r.pipeline_version, r.origin, r.width, r.height, r.byte_size,
                     r.source_fingerprint, r.edit_revision, r.store, r.created_unix_ms,
                     r.last_shown_unix_ms, r.stale,
@@ -631,8 +638,8 @@ impl Library {
              FROM photos p
              JOIN folders f ON f.id = p.folder_id
              LEFT JOIN photo_metadata m ON m.photo_id = p.id
-             LEFT JOIN preview_cache r ON r.photo_id = p.id AND r.kind = 'preview'
-             LEFT JOIN preview_cache t ON t.photo_id = p.id AND t.kind = 'thumbnail'
+             LEFT JOIN preview_cache r ON r.version_id = p.current_version AND r.kind = 'preview'
+             LEFT JOIN preview_cache t ON t.version_id = p.current_version AND t.kind = 'thumbnail'
              WHERE f.volume_id = ?1 AND (?2 IS NULL OR p.id = ?2)",
         )?;
         let mut rows = statement.query(params![volume.0, photo.map(PhotoId::as_str)])?;
@@ -705,8 +712,10 @@ impl Library {
         crate::library::upsert_cache_entry(&transaction, photo, entry, now)?;
         if shown {
             transaction.execute(
-                "UPDATE preview_cache SET last_shown_unix_ms = ?2
-                 WHERE photo_id = ?1 AND kind = 'preview'",
+                &format!(
+                    "UPDATE preview_cache SET last_shown_unix_ms = ?2
+                     WHERE version_id = {CURRENT} AND kind = 'preview'"
+                ),
                 params![photo.as_str(), now],
             )?;
         }
@@ -717,10 +726,11 @@ impl Library {
     /// A photo's preview record.
     pub fn stored_preview(&self, photo: &PhotoId) -> Result<Option<StoredPreview>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT cache_key, pipeline_version, origin, width, height, byte_size,
-                    source_fingerprint, edit_revision, store, created_unix_ms,
-                    last_shown_unix_ms, stale
-             FROM preview_cache WHERE photo_id = ?1 AND kind = 'preview'",
+            "SELECT r.cache_key, r.pipeline_version, r.origin, r.width, r.height, r.byte_size,
+                    r.source_fingerprint, r.edit_revision, r.store, r.created_unix_ms,
+                    r.last_shown_unix_ms, r.stale
+             FROM preview_cache r JOIN photos p ON p.current_version = r.version_id
+             WHERE p.id = ?1 AND r.kind = 'preview'",
         )?;
         let mut rows = statement.query([photo.as_str()])?;
         let Some(row) = rows.next()? else {
@@ -745,10 +755,10 @@ impl Library {
     ) -> Result<(), CatalogError> {
         let transaction = self.connection.transaction()?;
         {
-            let mut statement = transaction.prepare_cached(
+            let mut statement = transaction.prepare_cached(&format!(
                 "UPDATE preview_cache SET last_shown_unix_ms = ?2
-                 WHERE photo_id = ?1 AND kind = 'preview'",
-            )?;
+                 WHERE version_id = {CURRENT} AND kind = 'preview'"
+            ))?;
             for photo in photos {
                 statement.execute(params![photo.as_str(), when])?;
             }
@@ -761,9 +771,10 @@ impl Library {
     pub fn set_previews_stale(&mut self, photos: &[(PhotoId, bool)]) -> Result<(), CatalogError> {
         let transaction = self.connection.transaction()?;
         {
-            let mut statement = transaction.prepare_cached(
-                "UPDATE preview_cache SET stale = ?2 WHERE photo_id = ?1 AND kind = 'preview'",
-            )?;
+            let mut statement = transaction.prepare_cached(&format!(
+                "UPDATE preview_cache SET stale = ?2
+                 WHERE version_id = {CURRENT} AND kind = 'preview'"
+            ))?;
             for (photo, stale) in photos {
                 statement.execute(params![photo.as_str(), i64::from(*stale)])?;
             }
@@ -781,9 +792,10 @@ impl Library {
         let transaction = self.connection.transaction()?;
         let mut removed = 0;
         {
-            let mut statement = transaction.prepare_cached(
-                "DELETE FROM preview_cache WHERE photo_id = ?1 AND kind = 'preview' AND cache_key = ?2",
-            )?;
+            let mut statement = transaction.prepare_cached(&format!(
+                "DELETE FROM preview_cache
+                 WHERE version_id IN {VERSIONS} AND kind = 'preview' AND cache_key = ?2"
+            ))?;
             for (photo, key) in previews {
                 removed += statement.execute(params![photo.as_str(), key])?;
             }
@@ -797,13 +809,13 @@ impl Library {
         &self,
         scope: &PreviewScope,
     ) -> Result<Vec<(PhotoId, CacheEntry)>, CatalogError> {
-        let columns = "r.photo_id, r.cache_key, r.pipeline_version, r.origin, r.width, r.height,
+        let columns = "v.photo_id, r.cache_key, r.pipeline_version, r.origin, r.width, r.height,
                        r.byte_size, r.source_fingerprint, r.edit_revision, r.store";
         let (sql, values): (String, Vec<Box<dyn rusqlite::ToSql>>) = match scope {
             PreviewScope::Volume(volume) => (
                 format!(
-                    "SELECT {columns} FROM preview_cache r
-                     JOIN photos p ON p.id = r.photo_id JOIN folders f ON f.id = p.folder_id
+                    "SELECT {columns} FROM preview_cache r JOIN versions v ON v.id = r.version_id
+                     JOIN photos p ON p.id = v.photo_id JOIN folders f ON f.id = p.folder_id
                      WHERE r.kind = 'preview' AND f.volume_id = ?1"
                 ),
                 vec![Box::new(volume.0)],
@@ -812,8 +824,8 @@ impl Library {
                 let relative = relative.trim_matches('/').to_owned();
                 (
                     format!(
-                        "SELECT {columns} FROM preview_cache r
-                         JOIN photos p ON p.id = r.photo_id JOIN folders f ON f.id = p.folder_id
+                        "SELECT {columns} FROM preview_cache r JOIN versions v ON v.id = r.version_id
+                         JOIN photos p ON p.id = v.photo_id JOIN folders f ON f.id = p.folder_id
                          WHERE r.kind = 'preview' AND f.volume_id = ?1
                            AND (?2 = '' OR f.relative_path = ?2
                                 OR substr(f.relative_path, 1, length(?2) + 1) = ?2 || '/')"
@@ -827,7 +839,8 @@ impl Library {
                          SELECT ?1 UNION SELECT c.id FROM collections c JOIN below b ON c.parent_id = b.id
                      )
                      SELECT DISTINCT {columns} FROM preview_cache r
-                     JOIN collection_photos cp ON cp.photo_id = r.photo_id
+                     JOIN versions v ON v.id = r.version_id
+                     JOIN collection_photos cp ON cp.version_id = r.version_id
                      JOIN below b ON b.id = cp.collection_id
                      WHERE r.kind = 'preview'"
                 ),
@@ -849,8 +862,8 @@ impl Library {
     pub fn preview_usage(&self) -> Result<HashMap<VolumeId, PreviewUsage>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT f.volume_id, c.kind, c.store, COUNT(*), SUM(c.byte_size), SUM(c.stale)
-             FROM preview_cache c
-             JOIN photos p ON p.id = c.photo_id JOIN folders f ON f.id = p.folder_id
+             FROM preview_cache c JOIN versions v ON v.id = c.version_id
+             JOIN photos p ON p.id = v.photo_id JOIN folders f ON f.id = p.folder_id
              WHERE c.kind IN ('preview', 'thumbnail')
              GROUP BY f.volume_id, c.kind, c.store",
         )?;
@@ -883,9 +896,10 @@ impl Library {
     /// Every photo with an offline preview, and whether it is stale: what
     /// the Library's tiles, chips and availability filter show.
     pub fn preview_flags(&self) -> Result<HashMap<PhotoId, bool>, CatalogError> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT photo_id, stale FROM preview_cache WHERE kind = 'preview'")?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT p.id, r.stale FROM preview_cache r
+                 JOIN photos p ON p.current_version = r.version_id WHERE r.kind = 'preview'",
+        )?;
         let mut rows = statement.query([])?;
         let mut flags = HashMap::new();
         while let Some(row) = rows.next()? {
@@ -903,10 +917,10 @@ impl Library {
         limit: usize,
     ) -> Result<Vec<(PhotoId, CacheEntry)>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT c.photo_id, c.cache_key, c.pipeline_version, c.origin, c.width, c.height,
+            "SELECT v.photo_id, c.cache_key, c.pipeline_version, c.origin, c.width, c.height,
                     c.byte_size, c.source_fingerprint, c.edit_revision, c.store
-             FROM preview_cache c
-             JOIN photos p ON p.id = c.photo_id JOIN folders f ON f.id = p.folder_id
+             FROM preview_cache c JOIN versions v ON v.id = c.version_id
+             JOIN photos p ON p.id = v.photo_id JOIN folders f ON f.id = p.folder_id
              WHERE c.kind = 'thumbnail' AND f.volume_id = ?1 AND c.store != ?2
              LIMIT ?3",
         )?;
@@ -932,10 +946,10 @@ impl Library {
     ) -> Result<(), CatalogError> {
         let transaction = self.connection.transaction()?;
         {
-            let mut statement = transaction.prepare_cached(
+            let mut statement = transaction.prepare_cached(&format!(
                 "UPDATE preview_cache SET store = ?3
-                 WHERE photo_id = ?1 AND kind = 'thumbnail' AND cache_key = ?2",
-            )?;
+                 WHERE version_id IN {VERSIONS} AND kind = 'thumbnail' AND cache_key = ?2"
+            ))?;
             for (photo, key) in moved {
                 statement.execute(params![photo.as_str(), key, storage.as_str()])?;
             }

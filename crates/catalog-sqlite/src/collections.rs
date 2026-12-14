@@ -1,7 +1,12 @@
 //! Collections (#228, step 1): a tree of collection sets and collections,
 //! with the one Quick Collection at the top, and the photos each
-//! collection holds. Membership is catalog data keyed by photo id, so it
-//! never touches a file and survives relinks and offline volumes.
+//! collection holds. Membership is catalog data, so it never touches a
+//! file and survives relinks and offline volumes.
+//!
+//! A collection holds versions of photos (#320). The calls here work on
+//! photos: a photo is a member when any of its versions is, adding a photo
+//! adds its current version (which stays even if another version becomes
+//! current later), and removing a photo removes each of its versions.
 //!
 //! Every change returns what undo needs to put it back: the photos whose
 //! membership changed, or the rows and memberships of a deleted subtree.
@@ -13,7 +18,8 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 
 use crate::library::{Library, LibraryPhoto, PhotoFilter};
-use crate::{CatalogError, PhotoId, unix_time_ms};
+use crate::versions::current_version;
+use crate::{CatalogError, PhotoId, VersionId, unix_time_ms};
 
 /// The Quick Collection's name, which cannot be changed.
 pub const QUICK_COLLECTION_NAME: &str = "Quick Collection";
@@ -85,11 +91,12 @@ pub struct Collection {
     pub photos: u64,
 }
 
-/// A photo's membership, with when it was added: what undoing a removal
-/// writes back.
+/// A photo's membership through one of its versions, with when it was
+/// added: what undoing a removal writes back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Membership {
     pub photo: PhotoId,
+    pub version: VersionId,
     pub added_unix_ms: i64,
 }
 
@@ -221,7 +228,8 @@ impl Library {
         let mut counts: HashMap<i64, u64> = HashMap::new();
         {
             let mut statement = self.connection.prepare_cached(
-                "SELECT collection_id, COUNT(*) FROM collection_photos GROUP BY collection_id",
+                "SELECT cp.collection_id, COUNT(DISTINCT v.photo_id) FROM collection_photos cp
+                 JOIN versions v ON v.id = cp.version_id GROUP BY cp.collection_id",
             )?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
@@ -233,8 +241,9 @@ impl Library {
                      UNION ALL SELECT t.ancestor, c.id
                          FROM tree t JOIN collections c ON c.parent_id = t.id
                  )
-                 SELECT t.ancestor, COUNT(DISTINCT cp.photo_id)
+                 SELECT t.ancestor, COUNT(DISTINCT v.photo_id)
                  FROM tree t JOIN collection_photos cp ON cp.collection_id = t.id
+                 JOIN versions v ON v.id = cp.version_id
                  GROUP BY t.ancestor",
             )?;
             let mut rows = statement.query([])?;
@@ -468,13 +477,13 @@ impl Library {
                     .map_err(|error| name_conflict(error, &row.name))?;
             }
             let mut member = transaction.prepare(
-                "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_unix_ms)
-                 SELECT ?1, id, ?3 FROM photos WHERE id = ?2",
+                "INSERT OR IGNORE INTO collection_photos (collection_id, version_id, added_unix_ms)
+                 SELECT ?1, id, ?3 FROM versions WHERE id = ?2",
             )?;
             for (collection, membership) in &deleted.members {
                 member.execute(params![
                     collection,
-                    membership.photo.as_str(),
+                    membership.version.as_str(),
                     membership.added_unix_ms
                 ])?;
             }
@@ -483,21 +492,32 @@ impl Library {
         Ok(())
     }
 
-    /// Adds `photos` to a collection; returns those that were not members
-    /// before, in the given order.
+    /// Adds `photos` (their current versions) to a collection; returns
+    /// those that were not members before, in the given order. A photo that
+    /// has any version in the collection already is left as it is.
     pub fn add_to_collection(
         &mut self,
         id: CollectionId,
         photos: &[PhotoId],
     ) -> Result<Vec<PhotoId>, CatalogError> {
         let now = unix_time_ms();
-        let memberships: Vec<Membership> = photos
-            .iter()
-            .map(|photo| Membership {
-                photo: photo.clone(),
-                added_unix_ms: now,
-            })
-            .collect();
+        let mut memberships = Vec::new();
+        {
+            let mut member = self.connection.prepare_cached(
+                "SELECT 1 FROM collection_photos cp JOIN versions v ON v.id = cp.version_id
+                 WHERE cp.collection_id = ?1 AND v.photo_id = ?2",
+            )?;
+            for photo in photos {
+                if member.exists(params![id.0, photo.as_str()])? {
+                    continue;
+                }
+                memberships.push(Membership {
+                    photo: photo.clone(),
+                    version: current_version(&self.connection, photo)?,
+                    added_unix_ms: now,
+                });
+            }
+        }
         Ok(self
             .insert_members(id, &memberships)?
             .into_iter()
@@ -530,21 +550,29 @@ impl Library {
         let mut added = Vec::new();
         {
             let mut exists = transaction.prepare_cached("SELECT 1 FROM photos WHERE id = ?1")?;
+            let mut version_of = transaction
+                .prepare_cached("SELECT 1 FROM versions WHERE id = ?1 AND photo_id = ?2")?;
             let mut insert = transaction.prepare_cached(
-                "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_unix_ms)
+                "INSERT OR IGNORE INTO collection_photos (collection_id, version_id, added_unix_ms)
                  VALUES (?1, ?2, ?3)",
             )?;
             let mut seen = HashSet::new();
             for membership in memberships {
-                if !seen.insert(&membership.photo) {
+                if !seen.insert(&membership.version) {
                     continue;
                 }
                 if !exists.exists([membership.photo.as_str()])? {
                     return Err(CatalogError::UnknownPhoto(membership.photo.clone()));
                 }
+                if !version_of.exists(params![
+                    membership.version.as_str(),
+                    membership.photo.as_str()
+                ])? {
+                    return Err(CatalogError::UnknownVersion(membership.version.clone()));
+                }
                 if insert.execute(params![
                     id.0,
-                    membership.photo.as_str(),
+                    membership.version.as_str(),
                     membership.added_unix_ms
                 ])? > 0
                 {
@@ -559,8 +587,9 @@ impl Library {
         Ok(added)
     }
 
-    /// Removes `photos` from a collection (the photos themselves are
-    /// untouched); returns the memberships that existed, for undo.
+    /// Removes `photos` (each of their versions) from a collection (the
+    /// photos themselves are untouched); returns the memberships that
+    /// existed, for undo.
     pub fn remove_from_collection(
         &mut self,
         id: CollectionId,
@@ -571,16 +600,22 @@ impl Library {
         let mut removed = Vec::new();
         {
             let mut delete = transaction.prepare_cached(
-                "DELETE FROM collection_photos WHERE collection_id = ?1 AND photo_id = ?2
-                 RETURNING added_unix_ms",
+                "DELETE FROM collection_photos
+                 WHERE collection_id = ?1
+                   AND version_id IN (SELECT id FROM versions WHERE photo_id = ?2)
+                 RETURNING version_id, added_unix_ms",
             )?;
             for photo in photos {
-                let added: Option<i64> = delete
-                    .query_row(params![id.0, photo.as_str()], |row| row.get(0))
-                    .optional()?;
-                if let Some(added_unix_ms) = added {
+                let mut gone: Vec<(String, i64)> = delete
+                    .query_map(params![id.0, photo.as_str()], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                gone.sort();
+                for (version, added_unix_ms) in gone {
                     removed.push(Membership {
                         photo: photo.clone(),
+                        version: VersionId::from_catalog(version),
                         added_unix_ms,
                     });
                 }
@@ -609,9 +644,10 @@ impl Library {
     /// The ids of a collection's own members: for the ● badge of the target
     /// collection.
     pub fn collection_members(&self, id: CollectionId) -> Result<HashSet<PhotoId>, CatalogError> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT photo_id FROM collection_photos WHERE collection_id = ?1")?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT v.photo_id FROM collection_photos cp
+                 JOIN versions v ON v.id = cp.version_id WHERE cp.collection_id = ?1",
+        )?;
         let members = statement
             .query_map([id.0], |row| row.get::<_, String>(0))?
             .map(|id| id.map(PhotoId::from_catalog))
@@ -619,11 +655,12 @@ impl Library {
         Ok(members)
     }
 
-    /// The collections `photo` is a member of, by id.
+    /// The collections any version of `photo` is a member of, by id.
     pub fn photo_collections(&self, photo: &PhotoId) -> Result<Vec<CollectionId>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT collection_id FROM collection_photos WHERE photo_id = ?1
-             ORDER BY collection_id",
+            "SELECT DISTINCT cp.collection_id FROM collection_photos cp
+             JOIN versions v ON v.id = cp.version_id WHERE v.photo_id = ?1
+             ORDER BY cp.collection_id",
         )?;
         let ids = statement
             .query_map([photo.as_str()], |row| row.get(0))?
@@ -751,8 +788,9 @@ fn read_subtree(
     };
     let members = {
         let mut statement = connection.prepare(&format!(
-            "SELECT collection_id, photo_id, added_unix_ms FROM collection_photos
-                 WHERE collection_id IN ({}) ORDER BY collection_id, photo_id",
+            "SELECT cp.collection_id, v.photo_id, cp.version_id, cp.added_unix_ms
+                 FROM collection_photos cp JOIN versions v ON v.id = cp.version_id
+                 WHERE cp.collection_id IN ({}) ORDER BY cp.collection_id, cp.version_id",
             subtree_sql(1)
         ))?;
         statement
@@ -761,7 +799,8 @@ fn read_subtree(
                     row.get(0)?,
                     Membership {
                         photo: PhotoId::from_catalog(row.get::<_, String>(1)?),
-                        added_unix_ms: row.get(2)?,
+                        version: VersionId::from_catalog(row.get::<_, String>(2)?),
+                        added_unix_ms: row.get(3)?,
                     },
                 ))
             })?

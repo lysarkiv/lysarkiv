@@ -69,7 +69,7 @@ export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 **Names and paths (#298).** `render_core::export::naming` owns the file
 name: `FilenameTemplate::new` parses a template once (tokens `{original}`,
 `{date}`, `{YYYY}`, `{YY}`, `{MM}`, `{DD}`, `{hh}`, `{mm}`, `{ss}`,
-`{folder}`, `{camera}`, `{profile}`; case-sensitive) and refuses anything
+`{folder}`, `{camera}`, `{profile}`, `{version}`; case-sensitive) and refuses anything
 that could leave the destination: `..` or `.` parts, a leading `/`, empty
 or hidden parts, `\`, `:`, control characters, unknown tokens, unbalanced
 braces and parts over 255 bytes. `relative_path(source, &NamingFacts,

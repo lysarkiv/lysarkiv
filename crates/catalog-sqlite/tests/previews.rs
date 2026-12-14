@@ -630,7 +630,7 @@ fn a_library_v9_catalog_gains_offline_previews() {
         library.library_component_version().unwrap(),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 16);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 17);
     let settings = settings_of(&library, volume);
     assert_eq!(settings.policy, PreviewPolicy::Selected);
     assert_eq!(settings.rules, PreviewRules::default());

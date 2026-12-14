@@ -148,7 +148,8 @@ impl Library {
              JOIN lightroom_links l ON l.photo_id = p.id
              WHERE p.index_state = 'pending' AND v.state != 'online'
                AND NOT EXISTS (
-                   SELECT 1 FROM preview_cache c WHERE c.photo_id = p.id AND c.kind = 'thumbnail'
+                   SELECT 1 FROM preview_cache c
+                   WHERE c.version_id = p.current_version AND c.kind = 'thumbnail'
                )
                AND l.import_id = (
                    SELECT MAX(m.import_id) FROM lightroom_links m WHERE m.photo_id = p.id
@@ -188,7 +189,8 @@ impl Library {
             let has_one = transaction
                 .prepare_cached(
                     "SELECT EXISTS (
-                         SELECT 1 FROM preview_cache WHERE photo_id = ?1 AND kind = 'thumbnail'
+                         SELECT 1 FROM preview_cache c JOIN photos p ON p.current_version = c.version_id
+                         WHERE p.id = ?1 AND c.kind = 'thumbnail'
                      ) OR NOT EXISTS (SELECT 1 FROM photos WHERE id = ?1)",
                 )?
                 .query_row([photo.as_str()], |row| row.get::<_, bool>(0))?;
