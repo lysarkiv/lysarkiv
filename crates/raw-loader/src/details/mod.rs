@@ -150,7 +150,9 @@ pub fn read_xmp_properties(packet: &[u8]) -> Option<Vec<XmpProperty>> {
 
 /// An existing `.xmp` sidecar of `photo`, read-only: `NAME.xmp` (as
 /// Lightroom and Capture One write it), else `NAME.EXT.xmp` (darktable).
-/// A missing, unreadable, oversized or malformed sidecar is `None`.
+/// A JPEG or DNG paired with another photo of the same name only reads
+/// `NAME.EXT.xmp`, as `NAME.xmp` belongs to the other photo. A missing,
+/// unreadable, oversized or malformed sidecar is `None`.
 pub fn read_xmp_sidecar(photo: &Path) -> Option<Sidecar> {
     sidecar_candidates(photo).into_iter().find_map(|path| {
         let metadata = std::fs::metadata(&path).ok()?;
@@ -203,6 +205,11 @@ fn sidecar_candidates(photo: &Path) -> Vec<PathBuf> {
         candidates.push(photo.with_file_name(name));
     }
     candidates.dedup();
+    if let Some((own, shared)) = candidates.split_last()
+        && sidecar_write::keeps_to_its_own_sidecar(photo, shared)
+    {
+        return vec![own.clone()];
+    }
     candidates
 }
 

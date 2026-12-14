@@ -54,9 +54,11 @@ else another app put in the sidecar are kept as they are.
 - **Which file:** the sidecar the reader reads first (`NAME.xmp`,
   `NAME.XMP`, `NAME.EXT.xmp`), keeping its name as it is on disk, else a
   new `NAME.xmp`. A JPEG or DNG that shares its name with another photo in
-  the folder (a RAW+JPEG pair) only uses `NAME.EXT.xmp`, so it never writes
-  into the RAW's sidecar. The reader still reads `NAME.xmp` first for such
-  a JPEG; A2 decides whether to change that.
+  the folder (a RAW+JPEG or RAW+DNG pair) only uses `NAME.EXT.xmp`, so it
+  never writes into the other photo's sidecar. The reader and the sidecar
+  stamps follow the same rule (one shared list of candidates), so each
+  photo of the pair reads back its own sidecar, and writing one is no
+  conflict for the other.
 - **Changed since we read it** (decision 4): with
   `SidecarExpectation::Unchanged(stamps)` the write is refused as a
   `Conflict` when the photo's sidecar stamps (#351's size and nanosecond
@@ -72,6 +74,9 @@ else another app put in the sidecar are kept as they are.
   file's permissions, and is renamed over the sidecar; the folder is then
   flushed. Any failure leaves the old sidecar whole and removes the
   temporary file. A link or folder with the sidecar's name is refused.
+- **Read-only sidecars:** the rename only needs a writable folder, so a
+  sidecar that is read-only, owned by someone else or locked is refused
+  as `NotWritable` and left alone, as Lightroom and Bridge do.
 - No sidecar is made when there is nothing to write, and none is rewritten
   when the merge changes nothing (a new `xmp:MetadataDate` alone does not
   count).
@@ -84,6 +89,7 @@ else another app put in the sidecar are kept as they are.
 - A time-bounded fuzz test mutates those sidecars and the values
   (`PWL_XMP_FUZZ_SECONDS`, default 1 s; `PWL_XMP_FUZZ_SEED` replays a
   case).
-- File tests cover the file choice, conflicts, the backup, permissions, a
-  read-only folder, links and folders, and concurrent writers with a
+- File tests cover the file choice, a RAW+DNG pair (stamps, reading back
+  and conflicts), conflicts, the backup, permissions, a read-only sidecar
+  and a read-only folder, links and folders, and concurrent writers with a
   reader that must always see a whole sidecar.

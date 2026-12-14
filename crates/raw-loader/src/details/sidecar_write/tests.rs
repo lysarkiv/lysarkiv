@@ -164,6 +164,108 @@ fn which_file_is_written() {
 }
 
 #[test]
+fn a_paired_photo_reads_stamps_and_writes_only_its_own_sidecar() {
+    let dir = scratch("pair");
+    // Adobe DNG Converter output beside its RAF; both are in the catalog.
+    let raf = photo(&dir, "DSCF0001.RAF");
+    let dng = photo(&dir, "DSCF0001.dng");
+    fs::write(dir.join("DSCF0001.xmp"), LIGHTROOM_SIDECAR).unwrap();
+    // Case-folded: where names ignore case, `NAME.XMP` is there too.
+    let file_names = |stamps: &[SidecarStamp]| -> Vec<String> {
+        let mut names: Vec<String> = stamps
+            .iter()
+            .map(|stamp| stamp.file_name.to_ascii_lowercase())
+            .collect();
+        names.dedup();
+        names
+    };
+    assert_eq!(file_names(&xmp_sidecar_stamps(&dng)), Vec::<String>::new());
+    assert_eq!(read_xmp_sidecar(&dng), None);
+
+    let values = descriptive();
+    let raf_stamps = xmp_sidecar_stamps(&raf);
+    let raf_written = write_xmp_sidecar(
+        &raf,
+        &write(
+            &values,
+            SidecarExpectation::Unchanged(raf_stamps),
+            SidecarBackup::Skip,
+        ),
+    )
+    .unwrap();
+    let dng_values = Descriptive {
+        title: Some("The DNG".into()),
+        ..values.clone()
+    };
+    let dng_written = write_xmp_sidecar(
+        &dng,
+        &write(
+            &dng_values,
+            SidecarExpectation::Unchanged(Vec::new()),
+            SidecarBackup::Skip,
+        ),
+    )
+    .unwrap();
+    assert_eq!(dng_written.file_name, "DSCF0001.dng.xmp");
+    assert_eq!(file_names(&dng_written.stamps), ["dscf0001.dng.xmp"]);
+    assert_eq!(file_names(&raf_written.stamps), ["dscf0001.xmp"]);
+
+    // Changing the RAF's sidecar is no conflict for the DNG, and back.
+    let raf_values = Descriptive {
+        title: Some("The RAF".into()),
+        ..values.clone()
+    };
+    let raf_written = write_xmp_sidecar(
+        &raf,
+        &write(
+            &raf_values,
+            SidecarExpectation::Unchanged(raf_written.stamps),
+            SidecarBackup::Skip,
+        ),
+    )
+    .unwrap();
+    assert!(raf_written.written);
+    let dng_values = Descriptive {
+        title: Some("The DNG, again".into()),
+        ..values.clone()
+    };
+    let dng_written = write_xmp_sidecar(
+        &dng,
+        &write(
+            &dng_values,
+            SidecarExpectation::Unchanged(dng_written.stamps),
+            SidecarBackup::Skip,
+        ),
+    )
+    .unwrap();
+    assert!(dng_written.written);
+    assert_eq!(xmp_sidecar_stamps(&raf), raf_written.stamps);
+    assert_eq!(xmp_sidecar_stamps(&dng), dng_written.stamps);
+
+    // Each photo reads back its own sidecar.
+    let title = |photo: &Path| read_xmp_sidecar(photo).map(|s| (s.file_name, s.descriptive.title));
+    assert_eq!(
+        title(&raf),
+        Some(("DSCF0001.xmp".into(), Some("The RAF".into())))
+    );
+    assert_eq!(
+        title(&dng),
+        Some(("DSCF0001.dng.xmp".into(), Some("The DNG, again".into())))
+    );
+    // A DNG on its own still reads, stamps and writes `NAME.xmp`.
+    fs::remove_file(&raf).unwrap();
+    assert_eq!(
+        title(&dng).map(|(name, _)| name),
+        Some("DSCF0001.xmp".into())
+    );
+    assert_eq!(
+        file_names(&xmp_sidecar_stamps(&dng)),
+        ["dscf0001.xmp", "dscf0001.dng.xmp"]
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_upper_case_sidecar_keeps_its_name() {
     let dir = scratch("case");
     let raw = photo(&dir, "IMG_0001.CR2");
@@ -430,6 +532,30 @@ fn permissions_are_kept_and_a_read_only_folder_fails_cleanly() {
         assert_eq!(fs::read(&sidecar).unwrap(), before);
         assert_eq!(names(&dir), ["DSCF0008.RAF", "DSCF0008.xmp"]);
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_sidecar_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("read-only");
+    let raw = photo(&dir, "DSCF0009.RAF");
+    let sidecar = dir.join("DSCF0009.xmp");
+    fs::write(&sidecar, LIGHTROOM_SIDECAR).unwrap();
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o444)).unwrap();
+    let values = descriptive();
+    let result = write_xmp_sidecar(
+        &raw,
+        &write(&values, SidecarExpectation::Any, SidecarBackup::Once),
+    );
+    assert!(
+        matches!(&result, Err(SidecarWriteError::NotWritable(name)) if name == "DSCF0009.xmp"),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), LIGHTROOM_SIDECAR);
+    assert_eq!(names(&dir), ["DSCF0009.RAF", "DSCF0009.xmp"]);
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o644)).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 

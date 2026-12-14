@@ -8,8 +8,10 @@
 //!   ([`super::read_xmp_sidecar`]'s order: `NAME.xmp`, `NAME.XMP`,
 //!   `NAME.EXT.xmp`), keeping its name as it is on disk; else a new
 //!   `NAME.xmp`. A JPEG or DNG that shares its name with another photo in
-//!   the folder (a RAW+JPEG pair) only ever uses `NAME.EXT.xmp`, so it never
-//!   writes into the RAW's sidecar.
+//!   the folder (a RAW+JPEG or RAW+DNG pair) only ever uses `NAME.EXT.xmp`,
+//!   so it never writes into the other photo's sidecar. The reader and
+//!   [`xmp_sidecar_stamps`] follow the same rule, so the pair's two
+//!   sidecars are read back and checked for changes separately.
 //! - **Merging:** [`super::merge_xmp_packet`] keeps every property we don't
 //!   own (decision 5). A sidecar it cannot read is left alone.
 //! - **Changed since we read it** (decision 4): with
@@ -93,6 +95,9 @@ pub enum SidecarWriteError {
     /// The sidecar's name is taken by a link, a folder or something else
     /// that is not a plain file.
     NotAFile(String),
+    /// The sidecar is read-only, or we may not write it. Lightroom and
+    /// Bridge leave such a sidecar alone too.
+    NotWritable(String),
     Merge(MergeError),
     Io(io::Error),
 }
@@ -105,6 +110,7 @@ impl fmt::Display for SidecarWriteError {
             }
             Self::Conflict { .. } => f.write_str("the sidecar changed since it was last read"),
             Self::NotAFile(name) => write!(f, "{name} is not a plain file"),
+            Self::NotWritable(name) => write!(f, "{name} is read-only"),
             Self::Merge(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
         }
@@ -161,20 +167,35 @@ fn has_paired_photo(photo: &Path) -> bool {
         .any(|extension| fs::symlink_metadata(photo.with_extension(extension)).is_ok())
 }
 
+/// Whether `photo` is a JPEG or DNG paired with another photo of the same
+/// name, so the `NAME.xmp` sidecars in `shared` belong to that photo and
+/// `photo` keeps to its own `NAME.EXT.xmp`. The folder is only searched for
+/// a pair when one of `shared` exists.
+pub(super) fn keeps_to_its_own_sidecar(photo: &Path, shared: &[PathBuf]) -> bool {
+    kind(photo) == Some(Kind::JpegOrDng)
+        && shared
+            .iter()
+            .any(|candidate| fs::symlink_metadata(candidate).is_ok())
+        && has_paired_photo(photo)
+}
+
 /// The sidecar [`write_xmp_sidecar`] would write for `photo`; `None` when
 /// the photo is not a RAW file, JPEG or DNG.
 pub fn sidecar_path_for_writing(photo: &Path) -> Option<PathBuf> {
     let kind = kind(photo)?;
     let candidates = sidecar_candidates(photo);
-    let own = candidates.last()?.clone();
-    let paired = kind == Kind::JpegOrDng && has_paired_photo(photo);
-    let usable = |candidate: &&PathBuf| !paired || **candidate == own;
-    let existing = candidates
+    if let Some(existing) = candidates
         .iter()
-        .filter(usable)
         .find(|candidate| fs::symlink_metadata(candidate).is_ok())
-        .map(|candidate| name_on_disk(candidate));
-    Some(existing.unwrap_or(if paired { own } else { candidates[0].clone() }))
+    {
+        return Some(name_on_disk(existing));
+    }
+    let paired = kind == Kind::JpegOrDng && has_paired_photo(photo);
+    if paired {
+        candidates.last().cloned()
+    } else {
+        candidates.first().cloned()
+    }
 }
 
 /// `path` with its file name as the folder lists it: on a file system that
@@ -316,6 +337,20 @@ fn read_existing(
     };
     if !metadata.file_type().is_file() {
         return Err(SidecarWriteError::NotAFile(file_name.to_owned()));
+    }
+    // The rename only needs a writable folder, so a read-only sidecar
+    // would be replaced without this check. Opening it for writing (without
+    // truncating) also catches one owned by someone else, or locked.
+    let not_writable = || SidecarWriteError::NotWritable(file_name.to_owned());
+    if metadata.permissions().readonly() {
+        return Err(not_writable());
+    }
+    match OpenOptions::new().write(true).open(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Err(not_writable());
+        }
+        Err(error) => return Err(error.into()),
     }
     if metadata.len() > MAX_XMP as u64 {
         return Err(MergeError::Unreadable.into());

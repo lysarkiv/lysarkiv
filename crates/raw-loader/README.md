@@ -298,8 +298,10 @@ descriptive properties it owns (`SidecarField`) from every top-level
 byte, refuses a packet the reader cannot read, and checks the result
 through the reader before returning it. `write_xmp_sidecar(photo, ...)`
 picks the sidecar file, checks that it has not changed since the catalog
-read it, can keep a one-time `.pwl-backup`, and replaces it atomically
-(temporary file in the same folder, fsync, rename). See
+read it, refuses a read-only one, can keep a one-time `.pwl-backup`, and
+replaces it atomically (temporary file in the same folder, fsync, rename).
+A JPEG or DNG paired with another photo of the same name reads and writes
+only its own `<name>.<ext>.xmp`. See
 `docs/tech/xmp-sidecar-writing.md`.
 
 ## Frame geometry and in-camera aspect
