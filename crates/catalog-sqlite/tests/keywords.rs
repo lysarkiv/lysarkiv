@@ -938,3 +938,56 @@ fn the_keyword_tree_at_scale() {
     library.all_photos(&PhotoFilter::default()).expect("all");
     report("All Photos with no descriptive metadata either", started);
 }
+
+#[test]
+fn edits_mark_their_sidecars_waiting_in_the_same_transaction_only_when_saving_is_on() {
+    let workspace = Workspace::new("sidecar-pending");
+    let (mut library, ids) = catalog_with_photos(&workspace, 3);
+    let titled = DescriptiveEdits {
+        title: Some("Harbour".into()),
+        ..DescriptiveEdits::default()
+    };
+    // Off (the default): edits mark nothing.
+    library
+        .set_descriptive_edits(&[(ids[0].clone(), titled.clone())])
+        .expect("edit");
+    library
+        .assign_keywords(&ids[1..2], &[path("Places > Harbour")], &[])
+        .expect("assign");
+    assert!(library.pending_sidecars().expect("pending").is_empty());
+
+    library
+        .set_sidecar_settings(catalog_sqlite::SidecarSettings {
+            auto_write: true,
+            ..catalog_sqlite::SidecarSettings::default()
+        })
+        .expect("settings");
+    library
+        .set_descriptive_edits(&[(ids[0].clone(), DescriptiveEdits::default())])
+        .expect("edit");
+    let harbour = find(&library.keyword_tree().expect("tree"), "Places > Harbour");
+    let change = library
+        .edit_keyword(
+            harbour,
+            &KeywordEdit {
+                name: Some("Quay".into()),
+                ..KeywordEdit::default()
+            },
+        )
+        .expect("rename");
+    library.undo_keywords(&change).expect("undo");
+    // The marks were committed with the edits: dropping the library before
+    // any save is queued, as a crash would, keeps them.
+    drop(library);
+    let library = Library::open(&workspace.catalog()).expect("reopen");
+    let mut waiting: Vec<_> = library
+        .pending_sidecars()
+        .expect("pending")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    waiting.sort();
+    let mut expected = vec![ids[0].clone(), ids[1].clone()];
+    expected.sort();
+    assert_eq!(waiting, expected);
+}

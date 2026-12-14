@@ -34,7 +34,9 @@ catalog**). The original is never written.
 - The write is recorded just before the rename (`write_xmp_sidecar_with`
   gives the new file's stamp to a hook, which calls
   `Library::begin_sidecar_write`), so a rescan that sees the new file
-  before the save finishes still treats it as ours. If the rename fails,
+  before the save finishes still treats it as ours. Recording can wait for
+  a rescan to finish, so the sidecar is checked for outside changes after
+  the hook, just before the rename. If that check or the rename fails,
   `cancel_sidecar_write` restores the previous record.
 - A rescan also treats a sidecar as the catalog's output when another
   photo in the same folder recorded that exact stamp. This is the RAW of
@@ -43,7 +45,10 @@ catalog**). The original is never written.
   become the DNG's file metadata. A later change from outside the app has
   a new stamp and reaches both photos.
 - v18 also keeps `photo_sidecar_pending`: each photo whose save was
-  queued, with a generation that goes up on every new request. A save
+  queued, with a generation that goes up on every new request. With
+  automatic saving on, a metadata or keyword edit marks its photos in the
+  same transaction that stores the edit, so a crash before the save is
+  queued cannot lose it. A save
   clears it only if the generation is still the one it read before
   reading the photo, so a newer edit is not lost. Conflicts and failures
   (offline volume, read-only file or folder) leave it set, and so does
@@ -115,7 +120,8 @@ else another app put in the sidecar are kept as they are.
   `SidecarExpectation::Unchanged(stamps)` the write is refused as a
   `Conflict` when the photo's sidecar stamps (#351's size and nanosecond
   mtime per candidate) differ. They are checked before reading, after
-  reading and just before the rename, so a change during the write is
+  reading and last, after the install hook and just before the rename, so
+  a change during the write, or while the hook waits on the catalog, is
   caught too. `SidecarWritten::stamps` are the stamps after the write, for
   the catalog to expect next time. `Any` skips the first check only.
 - **Backup** (decision 5): `SidecarBackup::Once` copies an existing sidecar
@@ -143,8 +149,12 @@ else another app put in the sidecar are kept as they are.
   case).
 - File tests cover the file choice, a RAW+DNG pair (stamps as stored,
   writes and conflicts), conflicts, the backup, permissions, a read-only
-  sidecar and a read-only folder, links and folders, and concurrent writers
-  with a reader that must always see a whole sidecar.
+  sidecar and a read-only folder, links and folders, another app saving
+  while the install hook waits, and concurrent writers with a reader that
+  must always see a whole sidecar.
+- `catalog-sqlite` `tests/keywords.rs` checks that edits mark their
+  sidecars waiting only when automatic saving is on, and that the marks
+  survive closing the catalog before any save is queued.
 - `library-index` `tests/paired_sidecar.rs` runs a real RAF+DNG pair through
   the catalog: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
   its title, keywords and stamps; both photos then write with the stored

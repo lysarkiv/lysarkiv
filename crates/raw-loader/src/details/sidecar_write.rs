@@ -287,9 +287,11 @@ pub fn write_xmp_sidecar(
 }
 
 /// [`write_xmp_sidecar`], calling `before_install` once the new sidecar is
-/// flushed and checked, just before the rename. An error from it cancels
-/// the write. When the rename itself then fails, the caller must undo
-/// whatever `before_install` recorded.
+/// flushed, just before the rename. The sidecar is checked for outside
+/// changes after the hook, which may wait on the catalog, so nothing saved
+/// in the meantime is overwritten. An error from the hook cancels the
+/// write. When the final check or the rename then fails, the caller must
+/// undo whatever `before_install` recorded.
 pub fn write_xmp_sidecar_with(
     photo: &Path,
     write: &SidecarWrite<'_>,
@@ -355,8 +357,8 @@ pub fn write_xmp_sidecar_with(
             &merged,
             None,
             &mut |stamp| {
-                unchanged()?;
-                install(before_install, stamp, true, None)
+                install(before_install, stamp, true, None)?;
+                unchanged()
             },
             true,
         )?;
@@ -381,8 +383,8 @@ pub fn write_xmp_sidecar_with(
         &merged,
         Some(permissions),
         &mut |stamp| {
-            unchanged()?;
-            install(before_install, stamp, false, previous.as_ref())
+            install(before_install, stamp, false, previous.as_ref())?;
+            unchanged()
         },
         true,
     )?;

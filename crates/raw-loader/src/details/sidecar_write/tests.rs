@@ -531,6 +531,33 @@ fn the_install_hook_runs_with_the_final_stamp_before_the_rename() {
 }
 
 #[test]
+fn a_save_by_another_app_while_the_hook_waits_is_not_overwritten() {
+    let dir = scratch("hook-wait");
+    let raw = photo(&dir, "DSCF0007.RAF");
+    let sidecar = dir.join("DSCF0007.xmp");
+    fs::write(&sidecar, LIGHTROOM_SIDECAR).unwrap();
+    let expected = SidecarExpectation::Unchanged(xmp_sidecar_stamps(&raw));
+    let theirs = LIGHTROOM_SIDECAR.replace("</x:xmpmeta>", "<!-- saved meanwhile --></x:xmpmeta>");
+    let values = descriptive();
+    let mut hooked = false;
+    // The hook stands in for waiting on a busy catalog; another app saves
+    // the sidecar during that wait.
+    let result = write_xmp_sidecar_with(
+        &raw,
+        &write(&values, expected, SidecarBackup::Skip),
+        &mut |_| {
+            hooked = true;
+            fs::write(&sidecar, &theirs).map_err(|error| error.to_string())
+        },
+    );
+    assert!(hooked);
+    assert!(matches!(result, Err(SidecarWriteError::Conflict { .. })));
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), theirs);
+    assert_eq!(names(&dir), ["DSCF0007.RAF", "DSCF0007.xmp"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn unreadable_or_odd_sidecars_are_left_alone() {
     let dir = scratch("odd");
     let values = descriptive();

@@ -1341,6 +1341,7 @@ impl Library {
                 }
             }
         }
+        crate::sidecars::mark_edited(&transaction, edits.iter().map(|(id, _)| id))?;
         transaction.commit()?;
         Ok(())
     }

@@ -133,6 +133,41 @@ pub(crate) fn record_stamps(
     Ok(())
 }
 
+fn mark_pending<'a>(
+    connection: &Connection,
+    ids: impl IntoIterator<Item = &'a PhotoId>,
+) -> Result<(), CatalogError> {
+    let mut mark = connection.prepare_cached(
+        "INSERT INTO photo_sidecar_pending(photo_id, generation)
+         SELECT id, 1 FROM photos WHERE id = ?1
+         ON CONFLICT(photo_id) DO UPDATE SET generation = generation + 1",
+    )?;
+    for id in ids {
+        mark.execute([id.as_str()])?;
+    }
+    Ok(())
+}
+
+/// When automatic saving is on, marks `ids` as waiting for a sidecar save
+/// in the same transaction as the edit that changed them, so a crash
+/// before the save is queued cannot lose it.
+pub(crate) fn mark_edited<'a>(
+    connection: &Connection,
+    ids: impl IntoIterator<Item = &'a PhotoId>,
+) -> Result<(), CatalogError> {
+    let auto_write = connection
+        .query_row(
+            "SELECT value FROM library_settings WHERE key = ?1",
+            [AUTO_WRITE],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if auto_write.as_deref() == Some("true") {
+        mark_pending(connection, ids)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn is_catalog_output(
     connection: &Connection,
     id: &PhotoId,
@@ -375,16 +410,7 @@ impl Library {
     /// [`Self::settle_sidecar_pending`] clears the same generation.
     pub fn mark_sidecars_pending(&mut self, ids: &[PhotoId]) -> Result<(), CatalogError> {
         let transaction = self.connection.transaction()?;
-        {
-            let mut mark = transaction.prepare_cached(
-                "INSERT INTO photo_sidecar_pending(photo_id, generation)
-                 SELECT id, 1 FROM photos WHERE id = ?1
-                 ON CONFLICT(photo_id) DO UPDATE SET generation = generation + 1",
-            )?;
-            for id in ids {
-                mark.execute([id.as_str()])?;
-            }
-        }
+        mark_pending(&transaction, ids)?;
         transaction.commit()?;
         Ok(())
     }
