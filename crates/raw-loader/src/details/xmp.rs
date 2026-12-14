@@ -17,6 +17,8 @@ const LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 const XMP_BASIC: &str = "http://ns.adobe.com/xap/1.0/";
 const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 
+pub(crate) mod merge;
+
 pub(crate) fn gps(packet: &[u8]) -> Option<GpsPosition> {
     let properties = properties(packet)?;
     let text = |name| {
@@ -115,6 +117,27 @@ struct Element {
     name: Name,
     attributes: Vec<(Name, String)>,
     children: Vec<Node>,
+    /// Where the element was in the parsed text, for the sidecar writer
+    /// ([`merge`]), which edits a packet in place.
+    at: Spans,
+}
+
+/// Byte ranges of an element in the parsed text.
+#[derive(Debug, Default)]
+struct Spans {
+    /// The tag name as written, with its prefix.
+    raw: String,
+    /// The namespace declarations the start tag made: `(prefix, uri)`.
+    declared: Vec<(String, String)>,
+    /// From `<` to the end of the end tag (or of `/>`).
+    whole: std::ops::Range<usize>,
+    /// Each attribute's range, parallel to `attributes`, from the
+    /// whitespace before its name to its closing quote.
+    attributes: Vec<std::ops::Range<usize>>,
+    /// Just past the start tag's last attribute (or its name).
+    attributes_end: usize,
+    /// Between the start and end tags; `None` for an empty element.
+    content: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Debug)]
@@ -162,6 +185,7 @@ fn parse(text: &str) -> Option<Element> {
     let mut root = None;
     let mut elements = 0_usize;
     let mut rest = text;
+    let offset = |rest: &str| text.len() - rest.len();
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix("<?") {
             rest = &after[after.find("?>")? + 2..];
@@ -180,10 +204,14 @@ fn parse(text: &str) -> Option<Element> {
             return None;
         } else if let Some(after) = rest.strip_prefix("</") {
             let end = after.find('>')?;
-            let open = stack.pop()?;
+            let mut open = stack.pop()?;
             if after[..end].trim_end() != open.raw {
                 return None;
             }
+            if let Some(content) = &mut open.element.at.content {
+                content.end = offset(rest);
+            }
+            open.element.at.whole.end = offset(&after[end + 1..]);
             attach(&mut stack, &mut root, open.element)?;
             rest = &after[end + 1..];
         } else if let Some(after) = rest.strip_prefix('<') {
@@ -191,7 +219,11 @@ fn parse(text: &str) -> Option<Element> {
             if elements > MAX_ELEMENTS || stack.len() >= MAX_DEPTH || root.is_some() {
                 return None;
             }
-            let (open, empty, after) = start_tag(after, &stack)?;
+            let (mut open, empty, after) = start_tag(after, offset(after), &stack)?;
+            open.element.at.whole = offset(rest)..offset(after);
+            if !empty {
+                open.element.at.content = Some(offset(after)..offset(after));
+            }
             if empty {
                 attach(&mut stack, &mut root, open.element)?;
             } else {
@@ -224,9 +256,10 @@ fn is_name_end(c: char) -> bool {
     c.is_whitespace() || matches!(c, '/' | '>' | '=')
 }
 
-/// Parses a start tag after its `<`: the element, whether it was empty
-/// (`/>`), and the text after it.
-fn start_tag<'t>(text: &'t str, stack: &[Open]) -> Option<(Open, bool, &'t str)> {
+/// Parses a start tag after its `<`, which starts at `base` in the parsed
+/// text: the element, whether it was empty (`/>`), and the text after it.
+fn start_tag<'t>(text: &'t str, base: usize, stack: &[Open]) -> Option<(Open, bool, &'t str)> {
+    let at = |rest: &str| base + text.len() - rest.len();
     let end = text.find(is_name_end).unwrap_or(text.len());
     let raw = &text[..end];
     if raw.is_empty() {
@@ -234,7 +267,10 @@ fn start_tag<'t>(text: &'t str, stack: &[Open]) -> Option<(Open, bool, &'t str)>
     }
     let mut rest = &text[end..];
     let mut raw_attributes = Vec::new();
+    let mut attribute_spans = Vec::new();
+    let mut attributes_end = at(rest);
     let empty = loop {
+        let before = at(rest);
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("/>") {
             rest = after;
@@ -259,6 +295,8 @@ fn start_tag<'t>(text: &'t str, stack: &[Open]) -> Option<(Open, bool, &'t str)>
         }
         raw_attributes.push((name, unescape(value)?));
         rest = &rest[close + 1..];
+        attributes_end = at(rest);
+        attribute_spans.push(before..attributes_end);
     };
     let declared: Vec<(String, String)> = raw_attributes
         .iter()
@@ -304,16 +342,25 @@ fn start_tag<'t>(text: &'t str, stack: &[Open]) -> Option<(Open, bool, &'t str)>
         })
     };
     let mut attributes = Vec::new();
-    for (name, value) in raw_attributes {
+    let mut spans = Vec::new();
+    for ((name, value), span) in raw_attributes.into_iter().zip(attribute_spans) {
         if name == "xmlns" || name.starts_with("xmlns:") {
             continue;
         }
         attributes.push((qualified(name, false)?, value));
+        spans.push(span);
     }
     let element = Element {
         name: qualified(raw, true)?,
         attributes,
         children: Vec::new(),
+        at: Spans {
+            raw: raw.to_owned(),
+            declared: declared.clone(),
+            attributes: spans,
+            attributes_end,
+            ..Spans::default()
+        },
     };
     Some((
         Open {

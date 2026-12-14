@@ -8,6 +8,9 @@ and first-index ratings and labels (library schema v16).
 Process 18 adds [Fujifilm exposure-bias compensation](tech/fujifilm-exposure-bias.md)
 without changing settings schema 25 or earlier process rendering.
 
+[XMP sidecar writing](tech/xmp-sidecar-writing.md) covers the merging,
+atomic sidecar writer (#191, A1); the app does not call it yet.
+
 <!-- Topic links also keep the former in-page anchors working. -->
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)
 - <a name="architectural-goals"></a>[Architectural goals](tech/architectural-goals.md#architectural-goals)
