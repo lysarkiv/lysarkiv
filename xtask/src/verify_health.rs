@@ -361,10 +361,8 @@ fn process_check(root: &Path, deadline: Instant) -> Result<String> {
         } else {
             let scoped = scoped_pids(&paths.output, root);
             let inspected = scoped_pids(&paths.output, Path::new("/"));
-            for process in candidates
-                .iter()
-                .filter(|process| !stuck.contains(&process.pid))
-            {
+            // A stuck process in this checkout is reported under both labels.
+            for process in &candidates {
                 if scoped.contains(&process.pid) {
                     leftovers.push(format!("this checkout: {}", process.line));
                 } else if !inspected.contains(&process.pid) {

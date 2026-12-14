@@ -39,7 +39,8 @@ checkout fails the check as kernel-stuck if it is in state `U` on two
 shared disk problem. `U` on a single sample is routine during short disk
 reads and page faults, and `E` alone only means exiting, so neither counts.
 The second sample is taken only when the first shows `U`. The checkout
-scoping always runs, and both kinds of finding are reported together.
+scoping always runs, and both kinds of finding are reported together. A
+stuck process in this checkout is listed under both labels.
 Healthy processes in other worktrees are ignored.
 The scope and ignored count are printed. Preflight never kills a
 leftover or another lane's processes.
