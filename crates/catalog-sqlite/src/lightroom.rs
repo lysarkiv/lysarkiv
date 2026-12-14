@@ -26,7 +26,7 @@ use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub(crate) use copies::CopyChanges;
-pub use copies::LightroomCopy;
+pub use copies::{LightroomCopy, lightroom_copy_name_matches};
 use copies::{import_copies, master_version, redo_copies, undo_copies};
 
 use crate::edits::{GroupMember, load_document, member_document, save_document};

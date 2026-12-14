@@ -98,13 +98,13 @@ pub use library::{
     PreviewKind, PreviewOrigin, Registered, RootId, ScanId, ScanOutcome, ScanSummary, SourceFile,
     Storage,
 };
-pub use lightroom::LightroomCopy;
 pub use lightroom::{
     BackfillCatalog, BackfillPhoto, DEVELOP_IMPORT_LABEL, DevelopDeltaE, DevelopImport,
     DevelopReport, ImportChange, ImportDecision, ImportId, ImportOutcome, ImportState,
     LightroomImage, LightroomImport, LightroomImportRecord, LightroomLink, LightroomPhoto,
     LinkedPath, PhotoState,
 };
+pub use lightroom::{LightroomCopy, lightroom_copy_name_matches};
 pub use lightroom_roots::{ImportRoot, LightroomThumbnailWork};
 pub use lightroom_tree::{
     AssignedKeyword, KeywordFlags, KeywordRef, LightroomTree, TreeChange, TreeCollection,

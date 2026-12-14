@@ -39,7 +39,7 @@ impl CopyReport {
             .unwrap_or("Copy 1");
         let mut differences = Vec::new();
         if let Some(kept) = version_name
-            && kept != name
+            && !catalog_sqlite::lightroom_copy_name_matches(image.copy_name.as_deref(), kept)
         {
             differences.push(format!("Name in Lightroom: {name}; kept here: {kept}"));
         }

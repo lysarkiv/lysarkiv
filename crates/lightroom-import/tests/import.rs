@@ -972,6 +972,55 @@ fn reimport_preserves_a_copy_renamed_here_and_reports_its_lightroom_name() {
     }
 }
 
+/// The import may have numbered or normalised a copy's name; an unchanged
+/// Lightroom name is not reported as a difference.
+#[test]
+fn reimport_accepts_the_name_the_import_gave_a_copy() {
+    let workspace = Workspace::new("numbered copy name");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = workspace.library();
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    plan.apply(Policy::FillEmpty, false, &mut library)
+        .expect("first import");
+    let harbour = photo_id(&library, &fixture, "2024/harbour.raf");
+    let copy = library.versions(&harbour).expect("versions")[1].id.clone();
+    // As if a version here already had the name at the first import.
+    library
+        .rename_version(&copy, "Copy 1 (2)")
+        .expect("numbered");
+    let name_lines = |library: &Library| -> Vec<String> {
+        let plan =
+            Plan::new(Catalog::read(&fixture.catalog).expect("read"), library).expect("plan");
+        plan.report(Policy::FillEmpty, false).copies[0]
+            .differences
+            .iter()
+            .filter(|line| line.starts_with("Name in Lightroom"))
+            .cloned()
+            .collect()
+    };
+    assert!(name_lines(&library).is_empty());
+    // Lightroom's decomposed "Café" is stored composed (NFC).
+    let connection = rusqlite::Connection::open(&fixture.catalog).expect("Lightroom");
+    connection
+        .execute(
+            "UPDATE Adobe_images SET copyName = ?1 WHERE id_local = 6",
+            ["Cafe\u{301}"],
+        )
+        .expect("Lightroom copy name");
+    drop(connection);
+    library
+        .rename_version(&copy, "Caf\u{e9}")
+        .expect("composed");
+    assert!(name_lines(&library).is_empty());
+    library
+        .rename_version(&copy, "Caf\u{e9} (1)")
+        .expect("not ours");
+    assert_eq!(
+        name_lines(&library),
+        ["Name in Lightroom: Cafe\u{301}; kept here: Caf\u{e9} (1)"]
+    );
+}
+
 /// Stores links in the first imports' form, as an import before #228
 /// step 4 left them, with flat keywords.
 fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_path: &Path) {

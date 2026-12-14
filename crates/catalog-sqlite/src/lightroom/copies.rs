@@ -91,22 +91,45 @@ impl CopyChanges {
     }
 }
 
-fn copy_name(copy: &LightroomCopy, id: &VersionId, versions: &[Version]) -> String {
-    let name = copy
-        .name
-        .as_deref()
+/// Lightroom's copy name as the import stores it, before any " (n)".
+fn base_name(lightroom: Option<&str>) -> String {
+    let name = lightroom
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or("Copy 1");
-    let name = ComposingNormalizerBorrowed::new_nfc().normalize(name);
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name)
+        .into_owned()
+}
+
+fn candidate(name: &str, n: u64) -> String {
+    let suffix = if n == 1 {
+        String::new()
+    } else {
+        format!(" ({n})")
+    };
+    let end = name.floor_char_boundary(MAX_NAME_BYTES.saturating_sub(suffix.len()));
+    format!("{}{suffix}", name[..end].trim_end())
+}
+
+/// Whether `stored` is a name the import could have given a copy named
+/// `lightroom` in Lightroom: normalised, shortened and perhaps numbered.
+pub fn lightroom_copy_name_matches(lightroom: Option<&str>, stored: &str) -> bool {
+    let name = base_name(lightroom);
+    if stored == candidate(&name, 1) {
+        return true;
+    }
+    stored
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .and_then(|(_, n)| n.parse::<u64>().ok())
+        .is_some_and(|n| n >= 2 && stored == candidate(&name, n))
+}
+
+fn copy_name(copy: &LightroomCopy, id: &VersionId, versions: &[Version]) -> String {
+    let name = base_name(copy.name.as_deref());
     for n in 1.. {
-        let suffix = if n == 1 {
-            String::new()
-        } else {
-            format!(" ({n})")
-        };
-        let end = name.floor_char_boundary(MAX_NAME_BYTES.saturating_sub(suffix.len()));
-        let candidate = format!("{}{suffix}", name[..end].trim_end());
+        let candidate = candidate(&name, n);
         let key = name_key(&candidate);
         if !versions
             .iter()
