@@ -291,6 +291,19 @@ checked against black-box exiftool dumps; see the technology register.
 `cargo run --release -p raw-loader --example metadata_dump -- FILE...`
 prints what is read as JSON lines, for cross-checking.
 
+The same reader backs the sidecar writer (#191, A1; nothing in the app
+calls it yet). `merge_xmp_packet` edits a packet in place: it removes the
+descriptive properties it owns (`SidecarField`) from every top-level
+`rdf:Description`, writes them again into the first one, keeps every other
+byte, refuses a packet the reader cannot read, and checks the result
+through the reader before returning it. `write_xmp_sidecar(photo, ...)`
+picks the sidecar file, checks that it has not changed since the catalog
+read it, refuses a read-only one, can keep a one-time `.pwl-backup`, and
+replaces it atomically (temporary file in the same folder, fsync, rename).
+A JPEG or DNG paired with another photo of the same name writes only its
+own `<name>.<ext>.xmp`; the reader keeps its old order for now. See
+`docs/tech/xmp-sidecar-writing.md`.
+
 ## Frame geometry and in-camera aspect
 
 The developed frame is the camera's recorded image area. For Bayer files it is

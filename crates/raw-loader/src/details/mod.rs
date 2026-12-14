@@ -16,6 +16,7 @@ mod fujifilm;
 mod iptc;
 mod jpeg;
 pub(crate) mod nikon;
+mod sidecar_write;
 pub(crate) mod tiff;
 mod xmp;
 
@@ -28,6 +29,11 @@ use photo_metadata::{
 
 use tiff::{Ifd, Tiff};
 
+pub use sidecar_write::{
+    SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExpectation, SidecarWrite, SidecarWriteError,
+    SidecarWritten, sidecar_path_for_writing, write_xmp_sidecar,
+};
+pub use xmp::merge::{MergeError, SidecarField, SidecarUpdate, merge_xmp_packet};
 pub use xmp::{XmpProperty, XmpValue};
 
 pub(crate) mod limits {
