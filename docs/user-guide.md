@@ -29,6 +29,7 @@ their menus and keys, as JSON.
   - [Keeping file metadata fresh](guide/file-metadata.md)
   - <a name="info-overlay"></a>[Info overlay](guide/info-panel.md#info-overlay)
   - <a name="editing-metadata"></a>[Editing metadata](guide/info-panel.md#editing-metadata)
+  - [Saving metadata to sidecars](guide/info-panel.md#saving-metadata-to-sidecars)
 - <a name="importing-a-lightroom-catalog"></a>[Importing a Lightroom catalog](guide/lightroom.md#importing-a-lightroom-catalog)
   - [Lightroom virtual copies](guide/lightroom.md#lightroom-virtual-copies)
   - <a name="keywords-and-collections-from-lightroom"></a>[Keywords and collections from Lightroom](guide/keywords-and-collections-from-lightroom.md#keywords-and-collections-from-lightroom)

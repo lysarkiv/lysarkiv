@@ -435,6 +435,7 @@ impl Controller {
         let window = self.window.as_ref().expect("created");
         self.preferences.apply_window(window);
         crate::catalogs::sync_settings(window);
+        crate::library::sidecars::show_settings(app, window);
         info_overlay::publish_preview(app);
         window
             .global::<Appearance>()

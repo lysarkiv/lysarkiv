@@ -93,6 +93,7 @@ pub(in crate::control) fn add(
         // File ▸ Import Photos…'s sheet, the running import and
         // Previous Import (#305).
         report["import"] = library.inspect_import();
+        report["sidecars"] = library.inspect_sidecars();
         // Delete Rejected Photos… and Remove Photo…'s dialog (#316).
         report["remove_photos"] = library.inspect_removal();
         report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());

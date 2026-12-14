@@ -1,10 +1,62 @@
-# XMP sidecar writing (#191, A1)
+# XMP sidecar writing (#191)
 
-`raw-loader` can now write descriptive metadata into `.xmp` sidecars beside
-photos. Nothing in the app calls it yet: the per-catalog switch (off by
-default), the conflict and backup settings, the reworked `SidecarWriter`
-hook and Library ▸ Metadata ▸ Save to Sidecars come with A2. There is no
-schema change.
+`raw-loader` merges descriptive metadata into `.xmp` sidecars beside photos.
+The desktop writes on demand (**Library ▸ Metadata ▸ Save to Sidecars**) or
+after a metadata edit when the current catalog opts in (**Settings ▸ This
+catalog**). The original is never written.
+
+## What triggers a save
+
+- Automatic saving is off by default. It runs after descriptive edits,
+  keyword assignments or tree changes, imports of catalog metadata, and
+  their undo and redo. All affected photo IDs are read from the catalog,
+  not just the current grid. Keyword lists and paths use the export view
+  of the keyword tree. The desktop does not write culling or GPS.
+- Explicit Save to Sidecars applies to the whole catalog even when the
+  switch is off. `library.sidecars.save` can also target the selection.
+  Requests are processed in order off the UI thread, one photo at a time.
+  Missing, offline, changed originals and write errors are reported
+  without undoing catalog edits.
+- The policy is stored in `library_settings`. A sidecar changed since it
+  was last read or saved is skipped by default. The user can retry with
+  catalog values for the reported conflicts, or prefer catalog values on
+  future saves. Both paths reread the changed file before applying catalog
+  edits and recheck the stamps, so file values without catalog overrides
+  are not rolled back.
+  Merging other apps' sidecars is on by default and keeps a one-time
+  backup. The app can instead merge only sidecars this catalog created
+  and that still match its last write.
+- Library schema v18 records the catalog's last installed sidecar stamp
+  for each photo and whether this catalog created the file. The stamps
+  the indexer expects are updated without adopting the app's output as
+  new file metadata, so Undo can return to the values before the edit.
+  Neither the settings schema nor the render process version changes.
+- The write is recorded just before the rename (`write_xmp_sidecar_with`
+  gives the new file's stamp to a hook, which calls
+  `Library::begin_sidecar_write`), so a rescan that sees the new file
+  before the save finishes still treats it as ours. Recording can wait for
+  a rescan to finish, so the sidecar is checked for outside changes after
+  the hook, just before the rename. If that check or the rename fails,
+  `cancel_sidecar_write` restores the previous record.
+- A rescan also treats a sidecar as the catalog's output when another
+  photo in the same folder recorded that exact stamp. This is the RAW of
+  a RAW+DNG or RAW+JPEG pair: its `NAME.xmp` is the shared file the DNG
+  reads while it has no `NAME.dng.xmp`, so the RAW's catalog values do not
+  become the DNG's file metadata. A later change from outside the app has
+  a new stamp and reaches both photos.
+- v18 also keeps `photo_sidecar_pending`: each photo whose save was
+  queued, with a generation that goes up on every new request. With
+  automatic saving on, a metadata or keyword edit, a Lightroom import or
+  backfill, and their undo and redo mark their photos in the same
+  transaction that stores the change, so a crash before the save is
+  queued cannot lose it. A save
+  clears it only if the generation is still the one it read before
+  reading the photo, so a newer edit is not lost. Conflicts and failures
+  (offline volume, read-only file or folder) leave it set, and so does
+  quitting or switching catalogs with saves still queued. With automatic
+  saving on, the waiting photos are saved again at launch, when a volume
+  comes back and when the switch is turned on. Save to Sidecars includes
+  them too. Settings and the status bar show how many are still waiting.
 
 ## What we own
 
@@ -58,20 +110,19 @@ else another app put in the sidecar are kept as they are.
   never writes into the other photo's sidecar. Its conflict check only
   counts that file's stamp, so writing the RAW's `NAME.xmp` is no
   conflict for the DNG.
-- **The reader doesn't change yet.** `read_xmp_sidecar` and
-  `xmp_sidecar_stamps` keep #351's order, so a paired DNG still reads
-  `NAME.xmp`. Changing that here would make every rescan of a catalog
-  that stored `[NAME.xmp]` stamps for such a DNG see a change and replace
-  the sidecar title, caption and keywords the user sees with the DNG's
-  embedded ones. A2 decides how to move them over (for example, only
-  when the DNG's own sidecar appears). Paired JPEGs aren't catalog
-  photos (the library indexes RAW files only, `discover::is_supported`),
-  so this only affects DNGs today.
+- **Reading paired files:** a paired JPEG or DNG prefers its own
+  `NAME.EXT.xmp` once that file is readable; until then the shared
+  `NAME.xmp` still supplies the same metadata as before. Both names are
+  stamped, so creation and removal are detected on scan. The v18 migration
+  invalidates old DNG-specific stamps so a DNG that already has a private
+  sidecar checks it on its next scan. The catalog only indexes RAW (which
+  includes DNG), so JPEG support is in the writer, not the Library.
 - **Changed since we read it** (decision 4): with
   `SidecarExpectation::Unchanged(stamps)` the write is refused as a
   `Conflict` when the photo's sidecar stamps (#351's size and nanosecond
   mtime per candidate) differ. They are checked before reading, after
-  reading and just before the rename, so a change during the write is
+  reading and last, after the install hook and just before the rename, so
+  a change during the write, or while the hook waits on the catalog, is
   caught too. `SidecarWritten::stamps` are the stamps after the write, for
   the catalog to expect next time. `Any` skips the first check only.
 - **Backup** (decision 5): `SidecarBackup::Once` copies an existing sidecar
@@ -99,10 +150,26 @@ else another app put in the sidecar are kept as they are.
   case).
 - File tests cover the file choice, a RAW+DNG pair (stamps as stored,
   writes and conflicts), conflicts, the backup, permissions, a read-only
-  sidecar and a read-only folder, links and folders, and concurrent writers
-  with a reader that must always see a whole sidecar.
+  sidecar and a read-only folder, links and folders, another app saving
+  while the install hook waits, and concurrent writers with a reader that
+  must always see a whole sidecar.
+- `catalog-sqlite` `tests/keywords.rs` checks that edits mark their
+  sidecars waiting only when automatic saving is on, and that the marks
+  survive closing the catalog before any save is queued.
+  `tests/lightroom_sidecars.rs` does the same for a Lightroom import, a
+  backfill and their undo and redo; a backfill's dry run marks nothing.
 - `library-index` `tests/paired_sidecar.rs` runs a real RAF+DNG pair through
   the catalog: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
   its title, keywords and stamps; both photos then write with the stored
-  stamps without a false conflict; and the next rescan still shows a sidecar
-  title.
+  stamps without a false conflict; the next rescan reads the correct title
+  for each photo. A second test saves the RAF into the shared `NAME.xmp`
+  while the DNG has no sidecar of its own and rescans both before and after
+  the save is confirmed: neither photo adopts the RAF's values, and a later
+  outside edit still reaches both. A third checks that a cancelled write
+  restores the previous record.
+- The desktop UI check exercises opt-in, explicit saves, keyword renames
+  across folders, conflict resolution and undo. Another makes a save fail
+  in a read-only folder, stops the library, starts it again and checks the
+  waiting sidecar is saved. `cargo xtask control-demo
+  --only sidecar-writing` uses a copy of the committed PEF fixture and
+  checks the default, the Settings switch, a real save and conflict.

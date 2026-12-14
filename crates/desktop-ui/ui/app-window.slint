@@ -11,6 +11,8 @@ import { PreferencesState, SettingsWindow } from "preferences.slint";
 import { CatalogInfo, CatalogRecent, CatalogState } from "catalogs.slint";
 export { CatalogRecent, CatalogState, CatalogFailure } from "catalogs.slint";
 export { PreferencesState, SettingsWindow }
+import { CatalogSidecarState } from "sidecar-settings.slint";
+export { CatalogSidecarState }
 export { Accent } from "theme.slint";
 import { Palette as StdPalette } from "std-widgets.slint";
 import { AvailabilityStatus } from "primitives.slint";
@@ -505,6 +507,14 @@ export component AppWindow inherits Window {
         // Sources and collections (#228; #227 adds folders and volumes).
         Menu {
             title: "Library";
+            Menu {
+                title: "Metadata";
+                MenuItem {
+                    title: "Save to Sidecars";
+                    enabled: Commands.is-enabled("library.sidecars.save");
+                    activated => { Commands.run("library.sidecars.save", ""); }
+                }
+            }
             MenuItem {
                 title: "Show Library Sidebar  (Tab)";
                 enabled: Commands.is-enabled("library.sidebar");

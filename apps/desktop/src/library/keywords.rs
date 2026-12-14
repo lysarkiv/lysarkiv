@@ -330,6 +330,13 @@ impl LibraryController {
         self.reread_photo_keywords(change.photos(), change.tree_changed());
     }
 
+    pub(super) fn refresh_sidecar_keywords(&mut self, ids: &[PhotoId]) {
+        for id in ids {
+            self.keywords.written.remove(id);
+        }
+        self.load_keywords(true);
+    }
+
     /// After something else wrote `photos`' keywords by name (a Lightroom
     /// import, or its undo).
     pub(super) fn reread_keywords(&mut self, photos: Vec<PhotoId>) {

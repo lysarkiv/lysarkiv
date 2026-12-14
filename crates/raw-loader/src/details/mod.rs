@@ -30,8 +30,9 @@ use photo_metadata::{
 use tiff::{Ifd, Tiff};
 
 pub use sidecar_write::{
-    SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExpectation, SidecarWrite, SidecarWriteError,
-    SidecarWritten, sidecar_path_for_writing, write_xmp_sidecar,
+    SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExisting, SidecarExpectation, SidecarInstall,
+    SidecarWrite, SidecarWriteError, SidecarWritten, sidecar_path_for_writing, write_xmp_sidecar,
+    write_xmp_sidecar_with,
 };
 pub use xmp::merge::{MergeError, SidecarField, SidecarUpdate, merge_xmp_packet};
 pub use xmp::{XmpProperty, XmpValue};
@@ -150,9 +151,17 @@ pub fn read_xmp_properties(packet: &[u8]) -> Option<Vec<XmpProperty>> {
 
 /// An existing `.xmp` sidecar of `photo`, read-only: `NAME.xmp` (as
 /// Lightroom and Capture One write it), else `NAME.EXT.xmp` (darktable).
+/// A paired JPEG or DNG prefers its own readable `NAME.EXT.xmp`, but
+/// keeps reading the shared sidecar until its own is available.
 /// A missing, unreadable, oversized or malformed sidecar is `None`.
 pub fn read_xmp_sidecar(photo: &Path) -> Option<Sidecar> {
-    sidecar_candidates(photo).into_iter().find_map(|path| {
+    let mut candidates = sidecar_candidates(photo);
+    if candidates.last().is_some_and(|path| path.is_file())
+        && sidecar_write::uses_private_sidecar(photo)
+    {
+        candidates.rotate_right(1);
+    }
+    candidates.into_iter().find_map(|path| {
         let metadata = std::fs::metadata(&path).ok()?;
         if !metadata.is_file() || metadata.len() > limits::MAX_XMP as u64 {
             return None;

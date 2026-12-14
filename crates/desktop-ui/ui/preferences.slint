@@ -3,6 +3,8 @@ import { Field } from "field.slint";
 import { CatalogLaunch } from "catalogs.slint";
 import { Accent, Appearance, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
 import { OverlaySize, OverlayStyle } from "info-overlay.slint";
+import { PanelScrollView } from "primitives.slint";
+import { SidecarSettings } from "sidecar-settings.slint";
 
 export global PreferencesState {
     in-out property <bool> launch-import: false;
@@ -191,7 +193,7 @@ component InfoSet inherits VerticalLayout {
 export component SettingsWindow inherits Window {
     title: "Settings";
     preferred-width: 720px;
-    preferred-height: 720px;
+    preferred-height: 860px;
     min-width: 720px;
     min-height: 720px;
     background: Palette.background;
@@ -224,257 +226,261 @@ export component SettingsWindow inherits Window {
             }
             reject
         }
-        VerticalLayout {
-            padding: 20px;
-            spacing: 16px;
-            HorizontalLayout {
+        PanelScrollView {
+            viewport-height: content.preferred-height;
+            content := VerticalLayout {
+                padding: 20px;
                 spacing: 16px;
-                Section {
-                    horizontal-stretch: 1;
-                    title: "Appearance";
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button {
-                            text: "Graphite";
-                            accessible-id: "settings.graphite";
-                            focusable: true;
-                            compact: false;
-                            checkable: true;
-                            checked: Appearance.theme == Theme.graphite;
-                            clicked => { root.run("appearance.theme", "{\"name\":\"graphite\"}"); }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Section {
+                        horizontal-stretch: 1;
+                        title: "Appearance";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Graphite";
+                                accessible-id: "settings.graphite";
+                                focusable: true;
+                                compact: false;
+                                checkable: true;
+                                checked: Appearance.theme == Theme.graphite;
+                                clicked => { root.run("appearance.theme", "{\"name\":\"graphite\"}"); }
+                            }
+                            Button {
+                                text: "Warm";
+                                accessible-id: "settings.warm";
+                                focusable: true;
+                                compact: false;
+                                checkable: true;
+                                checked: Appearance.theme == Theme.warm;
+                                clicked => { root.run("appearance.theme", "{\"name\":\"warm\"}"); }
+                            }
+                        }
+                        // The accent (#94): the theme's own, six swatches or
+                        // a custom colour.
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Accent";
+                                color: Palette.text;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: Appearance.accent == Accent.theme ? (Appearance.theme == Theme.warm ? "Theme: Warm's amber" : "Theme: Graphite's blue")
+                                    : Appearance.accent == Accent.blue ? "Blue"
+                                    : Appearance.accent == Accent.amber ? "Amber"
+                                    : Appearance.accent == Accent.lime ? "Lime"
+                                    : Appearance.accent == Accent.aqua ? "Aqua"
+                                    : Appearance.accent == Accent.lavender ? "Lavender"
+                                    : Appearance.accent == Accent.pink ? "Pink"
+                                    : "Custom " + PreferencesState.custom-accent;
+                                color: Palette.muted;
+                                font-size: Metrics.font-sm;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                                accessible-id: "settings.accent";
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            AccentSwatch {
+                                accent: Accent.theme;
+                                colour: Palette.accent-blue;
+                                second-colour: Palette.accent-amber;
+                                name: "Theme";
+                                accessible-id: "settings.accent.theme";
+                                choose => { root.run("appearance.accent", "{\"name\":\"theme\"}"); }
+                            }
+                            AccentSwatch {
+                                accent: Accent.blue;
+                                colour: Palette.accent-blue;
+                                name: "Blue";
+                                accessible-id: "settings.accent.blue";
+                                choose => { root.run("appearance.accent", "{\"name\":\"blue\"}"); }
+                            }
+                            AccentSwatch {
+                                accent: Accent.amber;
+                                colour: Palette.accent-amber;
+                                name: "Amber";
+                                accessible-id: "settings.accent.amber";
+                                choose => { root.run("appearance.accent", "{\"name\":\"amber\"}"); }
+                            }
+                            AccentSwatch {
+                                accent: Accent.lime;
+                                colour: Palette.accent-lime;
+                                name: "Lime";
+                                accessible-id: "settings.accent.lime";
+                                choose => { root.run("appearance.accent", "{\"name\":\"lime\"}"); }
+                            }
+                            AccentSwatch {
+                                accent: Accent.aqua;
+                                colour: Palette.accent-aqua;
+                                name: "Aqua";
+                                accessible-id: "settings.accent.aqua";
+                                choose => { root.run("appearance.accent", "{\"name\":\"aqua\"}"); }
+                            }
+                            AccentSwatch {
+                                accent: Accent.lavender;
+                                colour: Palette.accent-lavender;
+                                name: "Lavender";
+                                accessible-id: "settings.accent.lavender";
+                                choose => { root.run("appearance.accent", "{\"name\":\"lavender\"}"); }
+                            }
+                            AccentSwatch {
+                                accent: Accent.pink;
+                                colour: Palette.accent-pink;
+                                name: "Pink";
+                                accessible-id: "settings.accent.pink";
+                                choose => { root.run("appearance.accent", "{\"name\":\"pink\"}"); }
+                            }
+                            if Appearance.accent == Accent.custom: AccentSwatch {
+                                accent: Accent.custom;
+                                colour: Appearance.custom-accent;
+                                name: "Custom " + PreferencesState.custom-accent;
+                                accessible-id: "settings.accent.custom";
+                            }
+                        }
+                        AccentField {
+                            value: PreferencesState.custom-accent;
+                            accessible-label: "Custom accent colour";
+                            accessible-id: "settings.accent.custom-field";
+                            commit(text) => { root.accent-committed(text); }
+                        }
+                        if PreferencesState.accent-problem != "": Text {
+                            text: PreferencesState.accent-problem;
+                            color: Palette.danger;
+                            font-size: Metrics.font-sm;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-id: "settings.accent.problem";
                         }
                         Button {
-                            text: "Warm";
-                            accessible-id: "settings.warm";
+                            text: "Larger Text";
+                            accessible-id: "settings.larger-text";
                             focusable: true;
                             compact: false;
                             checkable: true;
-                            checked: Appearance.theme == Theme.warm;
-                            clicked => { root.run("appearance.theme", "{\"name\":\"warm\"}"); }
+                            checked: Appearance.larger-text;
+                            clicked => { root.run("appearance.larger_text", ""); }
                         }
                     }
-                    // The accent (#94): the theme's own, six swatches or
-                    // a custom colour.
+                    Section {
+                        horizontal-stretch: 1;
+                        title: "At Launch";
+                        CatalogLaunch {
+                            run(id, params) => { root.run(id, params); }
+                        }
+                        Button {
+                            text: "Reopen where I left off";
+                            accessible-id: "settings.reopen";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: !PreferencesState.launch-import;
+                            clicked => { root.run("app.at_launch", "{\"open\":\"reopen\"}"); }
+                        }
+                        Button {
+                            text: "Show the import screen";
+                            accessible-id: "settings.import";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: PreferencesState.launch-import;
+                            clicked => { root.run("app.at_launch", "{\"open\":\"import\"}"); }
+                        }
+                    }
+                }
+                // What I shows over the Loupe's and Develop's photo (#317).
+                Section {
+                    title: "Info Overlay";
+                    HorizontalLayout {
+                        spacing: 16px;
+                        InfoSet {
+                            info: 1;
+                            lines: PreferencesState.info1;
+                            commit(line, text) => { root.template-committed(1, line, text); }
+                        }
+                        InfoSet {
+                            info: 2;
+                            lines: PreferencesState.info2;
+                            commit(line, text) => { root.template-committed(2, line, text); }
+                        }
+                    }
+                    Text {
+                        text: "Tokens: {filename} {folder} {date} {time} {camera} {lens} {focal} {aperture} {shutter} {iso} {exposure} {dimensions} {rating} {flag} {label} {keywords} {title} {caption} {copyright} {film_sim} {process}. A missing value drops out with its separator; an empty line leaves no gap."
+                            + (PreferencesState.preview-photo == "" ? " Previews show a sample photo." : " Previews show " + PreferencesState.preview-photo + ".");
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: "Show briefly when changing photos";
+                            accessible-id: "settings.overlay.briefly";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: PreferencesState.overlay-briefly;
+                            clicked => { root.run("info_overlay.briefly", "{\"enabled\":true}"); }
+                        }
+                        Button {
+                            text: "Always show";
+                            accessible-id: "settings.overlay.always";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: !PreferencesState.overlay-briefly;
+                            clicked => { root.run("info_overlay.briefly", "{\"enabled\":false}"); }
+                        }
+                        // The overlay's size (#344).
                         Text {
-                            text: "Accent";
+                            text: "Size";
                             color: Palette.text;
                             vertical-alignment: center;
                         }
-                        Text {
-                            text: Appearance.accent == Accent.theme ? (Appearance.theme == Theme.warm ? "Theme: Warm's amber" : "Theme: Graphite's blue")
-                                : Appearance.accent == Accent.blue ? "Blue"
-                                : Appearance.accent == Accent.amber ? "Amber"
-                                : Appearance.accent == Accent.lime ? "Lime"
-                                : Appearance.accent == Accent.aqua ? "Aqua"
-                                : Appearance.accent == Accent.lavender ? "Lavender"
-                                : Appearance.accent == Accent.pink ? "Pink"
-                                : "Custom " + PreferencesState.custom-accent;
-                            color: Palette.muted;
-                            font-size: Metrics.font-sm;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                            accessible-role: text;
-                            accessible-id: "settings.accent";
+                        Button {
+                            text: "Small";
+                            accessible-label: "Overlay Size: Small";
+                            accessible-id: "settings.overlay.size.small";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: PreferencesState.overlay-size == OverlaySize.small;
+                            clicked => { root.run("info_overlay.size", "{\"size\":\"small\"}"); }
                         }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        AccentSwatch {
-                            accent: Accent.theme;
-                            colour: Palette.accent-blue;
-                            second-colour: Palette.accent-amber;
-                            name: "Theme";
-                            accessible-id: "settings.accent.theme";
-                            choose => { root.run("appearance.accent", "{\"name\":\"theme\"}"); }
+                        Button {
+                            text: "Medium";
+                            accessible-label: "Overlay Size: Medium";
+                            accessible-id: "settings.overlay.size.medium";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: PreferencesState.overlay-size == OverlaySize.medium;
+                            clicked => { root.run("info_overlay.size", "{\"size\":\"medium\"}"); }
                         }
-                        AccentSwatch {
-                            accent: Accent.blue;
-                            colour: Palette.accent-blue;
-                            name: "Blue";
-                            accessible-id: "settings.accent.blue";
-                            choose => { root.run("appearance.accent", "{\"name\":\"blue\"}"); }
+                        Button {
+                            text: "Large";
+                            accessible-label: "Overlay Size: Large";
+                            accessible-id: "settings.overlay.size.large";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: PreferencesState.overlay-size == OverlaySize.large;
+                            clicked => { root.run("info_overlay.size", "{\"size\":\"large\"}"); }
                         }
-                        AccentSwatch {
-                            accent: Accent.amber;
-                            colour: Palette.accent-amber;
-                            name: "Amber";
-                            accessible-id: "settings.accent.amber";
-                            choose => { root.run("appearance.accent", "{\"name\":\"amber\"}"); }
-                        }
-                        AccentSwatch {
-                            accent: Accent.lime;
-                            colour: Palette.accent-lime;
-                            name: "Lime";
-                            accessible-id: "settings.accent.lime";
-                            choose => { root.run("appearance.accent", "{\"name\":\"lime\"}"); }
-                        }
-                        AccentSwatch {
-                            accent: Accent.aqua;
-                            colour: Palette.accent-aqua;
-                            name: "Aqua";
-                            accessible-id: "settings.accent.aqua";
-                            choose => { root.run("appearance.accent", "{\"name\":\"aqua\"}"); }
-                        }
-                        AccentSwatch {
-                            accent: Accent.lavender;
-                            colour: Palette.accent-lavender;
-                            name: "Lavender";
-                            accessible-id: "settings.accent.lavender";
-                            choose => { root.run("appearance.accent", "{\"name\":\"lavender\"}"); }
-                        }
-                        AccentSwatch {
-                            accent: Accent.pink;
-                            colour: Palette.accent-pink;
-                            name: "Pink";
-                            accessible-id: "settings.accent.pink";
-                            choose => { root.run("appearance.accent", "{\"name\":\"pink\"}"); }
-                        }
-                        if Appearance.accent == Accent.custom: AccentSwatch {
-                            accent: Accent.custom;
-                            colour: Appearance.custom-accent;
-                            name: "Custom " + PreferencesState.custom-accent;
-                            accessible-id: "settings.accent.custom";
-                        }
-                    }
-                    AccentField {
-                        value: PreferencesState.custom-accent;
-                        accessible-label: "Custom accent colour";
-                        accessible-id: "settings.accent.custom-field";
-                        commit(text) => { root.accent-committed(text); }
-                    }
-                    if PreferencesState.accent-problem != "": Text {
-                        text: PreferencesState.accent-problem;
-                        color: Palette.danger;
-                        font-size: Metrics.font-sm;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                        accessible-id: "settings.accent.problem";
-                    }
-                    Button {
-                        text: "Larger Text";
-                        accessible-id: "settings.larger-text";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: Appearance.larger-text;
-                        clicked => { root.run("appearance.larger_text", ""); }
                     }
                 }
                 Section {
-                    horizontal-stretch: 1;
-                    title: "At Launch";
-                    CatalogLaunch {
+                    title: "This catalog";
+                    SidecarSettings {
                         run(id, params) => { root.run(id, params); }
                     }
-                    Button {
-                        text: "Reopen where I left off";
-                        accessible-id: "settings.reopen";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: !PreferencesState.launch-import;
-                        clicked => { root.run("app.at_launch", "{\"open\":\"reopen\"}"); }
-                    }
-                    Button {
-                        text: "Show the import screen";
-                        accessible-id: "settings.import";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: PreferencesState.launch-import;
-                        clicked => { root.run("app.at_launch", "{\"open\":\"import\"}"); }
-                    }
                 }
-            }
-            // What I shows over the Loupe's and Develop's photo (#317).
-            Section {
-                title: "Info Overlay";
-                HorizontalLayout {
-                    spacing: 16px;
-                    InfoSet {
-                        info: 1;
-                        lines: PreferencesState.info1;
-                        commit(line, text) => { root.template-committed(1, line, text); }
-                    }
-                    InfoSet {
-                        info: 2;
-                        lines: PreferencesState.info2;
-                        commit(line, text) => { root.template-committed(2, line, text); }
-                    }
-                }
-                Text {
-                    text: "Tokens: {filename} {folder} {date} {time} {camera} {lens} {focal} {aperture} {shutter} {iso} {exposure} {dimensions} {rating} {flag} {label} {keywords} {title} {caption} {copyright} {film_sim} {process}. A missing value drops out with its separator; an empty line leaves no gap."
-                        + (PreferencesState.preview-photo == "" ? " Previews show a sample photo." : " Previews show " + PreferencesState.preview-photo + ".");
-                    color: Palette.muted;
-                    font-size: Metrics.font-sm;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Button {
-                        text: "Show briefly when changing photos";
-                        accessible-id: "settings.overlay.briefly";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: PreferencesState.overlay-briefly;
-                        clicked => { root.run("info_overlay.briefly", "{\"enabled\":true}"); }
-                    }
-                    Button {
-                        text: "Always show";
-                        accessible-id: "settings.overlay.always";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: !PreferencesState.overlay-briefly;
-                        clicked => { root.run("info_overlay.briefly", "{\"enabled\":false}"); }
-                    }
-                    // The overlay's size (#344).
-                    Text {
-                        text: "Size";
-                        color: Palette.text;
-                        vertical-alignment: center;
-                    }
-                    Button {
-                        text: "Small";
-                        accessible-label: "Overlay Size: Small";
-                        accessible-id: "settings.overlay.size.small";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: PreferencesState.overlay-size == OverlaySize.small;
-                        clicked => { root.run("info_overlay.size", "{\"size\":\"small\"}"); }
-                    }
-                    Button {
-                        text: "Medium";
-                        accessible-label: "Overlay Size: Medium";
-                        accessible-id: "settings.overlay.size.medium";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: PreferencesState.overlay-size == OverlaySize.medium;
-                        clicked => { root.run("info_overlay.size", "{\"size\":\"medium\"}"); }
-                    }
-                    Button {
-                        text: "Large";
-                        accessible-label: "Overlay Size: Large";
-                        accessible-id: "settings.overlay.size.large";
-                        focusable: true;
-                        compact: false;
-                        checkable: true;
-                        checked: PreferencesState.overlay-size == OverlaySize.large;
-                        clicked => { root.run("info_overlay.size", "{\"size\":\"large\"}"); }
-                    }
-                }
-            }
-            Text {
-                text: "Changes apply immediately to all catalogs.";
-                color: Palette.muted;
-                font-size: Metrics.font-sm;
             }
         }
     }

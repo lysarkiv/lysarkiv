@@ -221,6 +221,7 @@ registry! {
         relaunched: ("09 relaunched", Full, ["relaunch"]);
         dynamic_range: ("10 dynamic range", Full, []);
         exposure_bias: ("18 exposure bias", Full, ["exposure-bias"]);
+        sidecar_writing: ("sidecar writing", Full, ["sidecar-writing"]);
         lightroom_reference: ("12 lightroom reference", Full, ["lightroom-reference"]);
         remove_photos: ("remove-photos", Full, ["remove-photos"]);
         versions: ("versions", Full, ["versions"]);

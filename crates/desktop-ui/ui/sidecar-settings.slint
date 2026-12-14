@@ -1,0 +1,82 @@
+import { Button } from "button.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export global CatalogSidecarState {
+    in property <bool> available;
+    in property <bool> auto-write;
+    in property <bool> merge-changed;
+    in property <bool> merge-existing: true;
+    in property <bool> busy;
+    in property <bool> has-conflicts;
+    in property <string> status;
+}
+
+export component SidecarSettings inherits VerticalLayout {
+    callback run(string, string);
+    spacing: 8px;
+    Text {
+        text: "Save metadata to .xmp files next to your photos. Originals are never changed.";
+        color: Palette.muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: "Save sidecars automatically";
+            accessible-id: "settings.sidecars.auto";
+            enabled: CatalogSidecarState.available;
+            focusable: true;
+            compact: false;
+            checkable: true;
+            checked: CatalogSidecarState.auto-write;
+            clicked => { root.run("library.sidecars.settings", self.checked ? "{\"auto_write\":false}" : "{\"auto_write\":true}"); }
+        }
+        Button {
+            text: "Merge changed sidecars";
+            accessible-id: "settings.sidecars.changed";
+            enabled: CatalogSidecarState.available;
+            focusable: true;
+            compact: false;
+            checkable: true;
+            checked: CatalogSidecarState.merge-changed;
+            clicked => { root.run("library.sidecars.settings", self.checked ? "{\"merge_changed\":false}" : "{\"merge_changed\":true}"); }
+        }
+        Button {
+            text: "Merge other apps' sidecars";
+            accessible-id: "settings.sidecars.existing";
+            enabled: CatalogSidecarState.available;
+            focusable: true;
+            compact: false;
+            checkable: true;
+            checked: CatalogSidecarState.merge-existing;
+            clicked => { root.run("library.sidecars.settings", self.checked ? "{\"merge_existing\":false}" : "{\"merge_existing\":true}"); }
+        }
+    }
+    if CatalogSidecarState.status != "": HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: CatalogSidecarState.status;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-id: "settings.sidecars.status";
+        }
+        if CatalogSidecarState.has-conflicts: Button {
+            text: "Merge Catalog Values";
+            accessible-id: "settings.sidecars.resolve";
+            enabled: CatalogSidecarState.available && !CatalogSidecarState.busy;
+            focusable: true;
+            compact: false;
+            clicked => { root.run("library.sidecars.merge_conflicts", ""); }
+        }
+    }
+    Text {
+        text: "Changed sidecars are skipped unless you allow merging. When merging another app’s sidecar, we keep its other fields and make a backup once.";
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+    }
+}

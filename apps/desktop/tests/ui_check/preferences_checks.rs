@@ -4,7 +4,7 @@ use crate::preferences;
 use i_slint_core::window::WindowInner;
 use serde_json::json;
 
-fn click_setting(id: &str) {
+pub(super) fn click_setting(id: &str) {
     preferences::with_window(|window| {
         window.window().take_snapshot().expect("render Settings");
         let at = widgets::find(window, id).expect("setting").point(0.5, 0.5);

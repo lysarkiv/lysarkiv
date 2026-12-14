@@ -43,6 +43,7 @@ fn write<'a>(
         },
         expected,
         backup,
+        existing: SidecarExisting::Merge,
     }
 }
 
@@ -164,7 +165,7 @@ fn which_file_is_written() {
 }
 
 #[test]
-fn a_paired_dng_writes_only_its_own_sidecar_and_keeps_the_read_rule() {
+fn a_paired_dng_prefers_its_own_sidecar_when_available() {
     let dir = scratch("pair");
     // Adobe DNG Converter output beside its RAF; both are in the catalog.
     let raf = photo(&dir, "DSCF0001.RAF");
@@ -268,10 +269,9 @@ fn a_paired_dng_writes_only_its_own_sidecar_and_keeps_the_read_rule() {
         own("DSCF0001.dng.xmp").title.as_deref(),
         Some("The DNG, again")
     );
-    // The reader keeps #351's rule until A2: the DNG still reads `NAME.xmp`.
     assert_eq!(
         title(&dng),
-        Some(("DSCF0001.xmp".into(), Some("The RAF".into())))
+        Some(("DSCF0001.dng.xmp".into(), Some("The DNG, again".into())))
     );
 
     // A change to the DNG's own sidecar is still a conflict.
@@ -320,6 +320,36 @@ fn an_upper_case_sidecar_keeps_its_name() {
         read_xmp_sidecar(&raw).unwrap().descriptive.title,
         values.title
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn app_created_policy_allows_only_the_exact_version_it_created() {
+    let dir = scratch("app-created");
+    let raw = photo(&dir, "photo.pef");
+    let first = descriptive();
+    let changed = Descriptive {
+        title: Some("Catalog changed its title".into()),
+        ..first.clone()
+    };
+    let mut request = write(&first, SidecarExpectation::Any, SidecarBackup::Skip);
+    request.existing = SidecarExisting::AppCreated(None);
+    let created = write_xmp_sidecar(&raw, &request).unwrap();
+    assert!(created.created);
+    let mut request = write(&changed, SidecarExpectation::Any, SidecarBackup::Skip);
+    request.existing = SidecarExisting::AppCreated(created.installed.as_ref());
+    let updated = write_xmp_sidecar(&raw, &request).unwrap();
+    assert!(updated.written);
+    assert_eq!(updated.previous, created.installed);
+
+    let sidecar = dir.join("photo.xmp");
+    fs::write(&sidecar, LIGHTROOM_SIDECAR).unwrap();
+    request.existing = SidecarExisting::AppCreated(updated.installed.as_ref());
+    assert!(matches!(
+        write_xmp_sidecar(&raw, &request),
+        Err(SidecarWriteError::External(_))
+    ));
+    assert_eq!(fs::read_to_string(sidecar).unwrap(), LIGHTROOM_SIDECAR);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -437,16 +467,93 @@ fn a_change_just_before_the_rename_leaves_both_files_whole() {
     let path = dir.join("DSCF0005.xmp");
     fs::write(&path, LIGHTROOM_SIDECAR).unwrap();
     let checked = Cell::new(false);
-    let result = replace(&path, b"<new/>", None, &|| {
-        checked.set(true);
-        Err(SidecarWriteError::Conflict {
-            current: Vec::new(),
-        })
-    });
+    let result = replace(
+        &path,
+        b"<new/>",
+        None,
+        &mut |_| {
+            checked.set(true);
+            Err(SidecarWriteError::Conflict {
+                current: Vec::new(),
+            })
+        },
+        true,
+    );
     assert!(checked.get());
     assert!(matches!(result, Err(SidecarWriteError::Conflict { .. })));
     assert_eq!(fs::read_to_string(&path).unwrap(), LIGHTROOM_SIDECAR);
     assert_eq!(names(&dir), ["DSCF0005.xmp"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_install_hook_runs_with_the_final_stamp_before_the_rename() {
+    let dir = scratch("hook");
+    let raw = photo(&dir, "DSCF0006.RAF");
+    let sidecar = dir.join("DSCF0006.xmp");
+    let values = descriptive();
+    let mut seen = None;
+    let written = write_xmp_sidecar_with(
+        &raw,
+        &write(&values, SidecarExpectation::Any, SidecarBackup::Skip),
+        &mut |install| {
+            assert!(!sidecar.exists(), "the hook runs before the rename");
+            assert!(install.created && install.previous.is_none());
+            seen = Some(install.installed.clone());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, written.installed);
+    assert!(written.stamps.contains(seen.as_ref().unwrap()));
+
+    let before = fs::read(&sidecar).unwrap();
+    let previous = written.installed.clone();
+    let other = Descriptive {
+        title: Some("Refused".into()),
+        ..Descriptive::default()
+    };
+    let refused = write_xmp_sidecar_with(
+        &raw,
+        &write(&other, SidecarExpectation::Any, SidecarBackup::Skip),
+        &mut |install| {
+            assert!(!install.created);
+            assert_eq!(install.previous, previous.as_ref());
+            Err("catalog is busy".into())
+        },
+    );
+    assert!(
+        matches!(refused, Err(SidecarWriteError::Hook(message)) if message == "catalog is busy")
+    );
+    assert_eq!(fs::read(&sidecar).unwrap(), before);
+    assert_eq!(names(&dir), ["DSCF0006.RAF", "DSCF0006.xmp"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_save_by_another_app_while_the_hook_waits_is_not_overwritten() {
+    let dir = scratch("hook-wait");
+    let raw = photo(&dir, "DSCF0007.RAF");
+    let sidecar = dir.join("DSCF0007.xmp");
+    fs::write(&sidecar, LIGHTROOM_SIDECAR).unwrap();
+    let expected = SidecarExpectation::Unchanged(xmp_sidecar_stamps(&raw));
+    let theirs = LIGHTROOM_SIDECAR.replace("</x:xmpmeta>", "<!-- saved meanwhile --></x:xmpmeta>");
+    let values = descriptive();
+    let mut hooked = false;
+    // The hook stands in for waiting on a busy catalog; another app saves
+    // the sidecar during that wait.
+    let result = write_xmp_sidecar_with(
+        &raw,
+        &write(&values, expected, SidecarBackup::Skip),
+        &mut |_| {
+            hooked = true;
+            fs::write(&sidecar, &theirs).map_err(|error| error.to_string())
+        },
+    );
+    assert!(hooked);
+    assert!(matches!(result, Err(SidecarWriteError::Conflict { .. })));
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), theirs);
+    assert_eq!(names(&dir), ["DSCF0007.RAF", "DSCF0007.xmp"]);
     fs::remove_dir_all(dir).unwrap();
 }
 

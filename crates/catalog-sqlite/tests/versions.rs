@@ -254,7 +254,6 @@ fn a_v16_catalog_migrates_keeping_every_row_and_id() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 17);
     let backups = catalog_backups(&workspace.catalog()).expect("backups");
     assert!(
         backups

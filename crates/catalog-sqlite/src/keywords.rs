@@ -20,6 +20,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use crate::collections::{compare_names, name_key};
 use crate::library::{Library, LibraryPhoto, PhotoFilter};
+use crate::sidecars::mark_edited;
 use crate::{CatalogError, PhotoId, unix_time_ms};
 
 /// How a path is written when typed (`>`), shown (`›`) and exported or
@@ -564,6 +565,7 @@ pub struct KeywordChange {
     added: Vec<(PhotoId, KeywordId)>,
     removed: Vec<(PhotoId, KeywordId)>,
     origins: Vec<(PhotoId, KeywordsOrigin, KeywordsOrigin)>,
+    affected: Vec<PhotoId>,
 }
 
 impl KeywordChange {
@@ -610,7 +612,7 @@ impl KeywordChange {
 
     /// Every photo whose keywords it changed.
     pub fn photos(&self) -> Vec<PhotoId> {
-        let mut photos: HashSet<PhotoId> = HashSet::new();
+        let mut photos: HashSet<PhotoId> = self.affected.iter().cloned().collect();
         for (photo, _) in self.added.iter().chain(&self.removed) {
             photos.insert(photo.clone());
         }
@@ -1401,18 +1403,17 @@ impl Library {
             KeywordsOrigin::Catalog,
         )?;
         let after = read_state(&transaction, &created, false)?;
+        let change = KeywordChange {
+            scope: created,
+            after,
+            added,
+            removed,
+            origins,
+            ..KeywordChange::default()
+        };
+        mark_edited(&transaction, &change.photos())?;
         transaction.commit()?;
-        Ok((
-            KeywordChange {
-                scope: created,
-                after,
-                added,
-                removed,
-                origins,
-                ..KeywordChange::default()
-            },
-            add_ids.into_iter().map(KeywordId).collect(),
-        ))
+        Ok((change, add_ids.into_iter().map(KeywordId).collect()))
     }
 
     /// Renames, moves or edits one keyword. A keyword cannot move into
@@ -1459,14 +1460,22 @@ impl Library {
             rows: vec![row],
             pairs: None,
         };
+        let affected = if before == after {
+            Vec::new()
+        } else {
+            photos_of(&transaction, &subtree_ids(&transaction, id)?)?
+        };
         apply_state(&transaction, &[id.0], &after)?;
-        transaction.commit()?;
-        Ok(KeywordChange {
+        let change = KeywordChange {
             scope: vec![id.0],
             before,
             after,
+            affected,
             ..KeywordChange::default()
-        })
+        };
+        mark_edited(&transaction, &change.photos())?;
+        transaction.commit()?;
+        Ok(change)
     }
 
     /// Moves the photos of `id` to `into` and deletes `id`; its children
@@ -1495,17 +1504,21 @@ impl Library {
         }
         let before = read_state(&transaction, &scope, true)?;
         let photos = photos_of(&transaction, &source)?;
+        let affected = photos_of(&transaction, &scope)?;
         merge_into(&transaction, id.0, into.0)?;
         let after = read_state(&transaction, &scope, true)?;
         let origins = set_origins(&transaction, &photos, KeywordsOrigin::Catalog)?;
-        transaction.commit()?;
-        Ok(KeywordChange {
+        let change = KeywordChange {
             scope,
             before,
             after,
             origins,
+            affected,
             ..KeywordChange::default()
-        })
+        };
+        mark_edited(&transaction, &change.photos())?;
+        transaction.commit()?;
+        Ok(change)
     }
 
     /// Deletes a keyword and every keyword below it, removing them from
@@ -1522,14 +1535,16 @@ impl Library {
         };
         apply_state(&transaction, &scope, &after)?;
         let origins = set_origins(&transaction, &photos, KeywordsOrigin::Catalog)?;
-        transaction.commit()?;
-        Ok(KeywordChange {
+        let change = KeywordChange {
             scope,
             before,
             after,
             origins,
             ..KeywordChange::default()
-        })
+        };
+        mark_edited(&transaction, &change.photos())?;
+        transaction.commit()?;
+        Ok(change)
     }
 
     /// Deletes every keyword that neither it nor any keyword below it has
@@ -1578,6 +1593,7 @@ impl Library {
                 .iter()
                 .map(|(photo, before, _)| (photo.clone(), *before)),
         )?;
+        mark_edited(&transaction, &change.photos())?;
         transaction.commit()?;
         Ok(())
     }
@@ -1601,6 +1617,7 @@ impl Library {
                 .iter()
                 .map(|(photo, _, after)| (photo.clone(), *after)),
         )?;
+        mark_edited(&transaction, &change.photos())?;
         transaction.commit()?;
         Ok(())
     }

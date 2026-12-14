@@ -65,7 +65,7 @@ Commands:
       renderer instead (1-8 pages, T theme, S saves a snapshot).
   control-demo [--no-build] [--debug] [--keep-open] [--folder PATH]
         [--only offline|relink|lightroom-offline|presets-help|nef|tiers|export-profiles
-               |relaunch]
+               |sidecar-writing|relaunch]
       Launch the desktop app, built with the demo profile (optimised, with
       debug assertions and overflow checks, into target/demo; --debug uses
       the unoptimised debug build in target/debug), with its control
