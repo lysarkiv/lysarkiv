@@ -44,6 +44,7 @@ const CFA_SECTION_POINTER: usize = 0x64;
 const JPEG_POINTER: usize = 0x54;
 /// `RawImageAspectRatio`: the in-camera image aspect setting.
 const ASPECT_RATIO_TAG: u16 = 0x0115;
+const RAW_EXPOSURE_BIAS_TAG: u16 = 0x9650;
 /// The FujiIFD pointer in the CFA section's first IFD.
 const FUJI_IFD_TAG: u16 = 0xf000;
 const DISTORTION_TAG: u16 = 0xf00b;
@@ -79,6 +80,40 @@ pub(crate) fn aspect_ratio(file: &[u8]) -> Option<AspectRatio> {
         return None;
     }
     AspectRatio::new(be_u16(value, 2)?, be_u16(value, 0)?)
+}
+
+/// RAF directory `RawExposureBias`: a big-endian signed 16-bit rational,
+/// not a TIFF maker-note entry. Includes DR and high-ISO underexposure.
+pub(crate) fn raw_exposure_bias(file: &[u8]) -> Option<f32> {
+    let value = directory_value(file, RAW_EXPOSURE_BIAS_TAG)?;
+    if value.len() != 4 {
+        return None;
+    }
+    let numerator = be_u16(value, 0)? as i16;
+    let denominator = be_u16(value, 2)? as i16;
+    if denominator == 0 {
+        return None;
+    }
+    let ev = f32::from(numerator) / f32::from(denominator);
+    (ev.abs() <= 8.0).then_some(ev)
+}
+
+/// Rewrites an existing RAF bias record in a synthetic fixture copy.
+/// Returns `None` without changing the file for missing or invalid values.
+pub fn set_raw_exposure_bias(file: &mut [u8], ev: f32) -> Option<()> {
+    if !ev.is_finite() || ev.abs() > 8.0 {
+        return None;
+    }
+    let at = {
+        let value = directory_value(file, RAW_EXPOSURE_BIAS_TAG)?;
+        if value.len() != 4 {
+            return None;
+        }
+        value.as_ptr() as usize - file.as_ptr() as usize
+    };
+    file[at..at + 2].copy_from_slice(&((ev * 100.0).round() as i16).to_be_bytes());
+    file[at + 2..at + 4].copy_from_slice(&100_i16.to_be_bytes());
+    Some(())
 }
 
 /// The lens-correction profiles in a RAF file's FujiIFD; empty for other
@@ -122,6 +157,19 @@ pub fn set_development_dynamic_range(file: &mut [u8], percent: u16) -> Option<()
             at(DEVELOPMENT_DYNAMIC_RANGE_TAG)?,
         )
     };
+    // Keep the combined exposure record consistent with the rewritten DR.
+    let new_stops = match percent {
+        100 => Some(0_u8),
+        200 => Some(1),
+        400 => Some(2),
+        _ => None,
+    };
+    if let Some(bias) = raw_exposure_bias(file)
+        && let Some(old_stops) = as_shot_dynamic_range(file).and_then(|dr| dr.baseline_stops())
+        && let Some(new_stops) = new_stops
+    {
+        set_raw_exposure_bias(file, bias + f32::from(old_stops) - f32::from(new_stops))?;
+    }
     // The maker notes' IFD is little-endian.
     file[setting..setting + 2].copy_from_slice(&1_u16.to_le_bytes());
     file[development..development + 2].copy_from_slice(&percent.to_le_bytes());
@@ -487,6 +535,28 @@ mod tests {
         (9000, 100),
         (-8, 1),
     ];
+
+    #[test]
+    fn reads_raw_exposure_bias_as_a_signed_directory_rational() {
+        for (bytes, expected) in [
+            ([0xff, 0xb8, 0, 100], Some(-0.72)),
+            ([0xfe, 0x78, 0, 100], Some(-3.92)),
+            ([0, 28, 0, 100], Some(0.28)),
+            ([0, 0, 0, 100], Some(0.0)),
+            ([0, 1, 0, 0], None),
+            ([0x7f, 0xff, 0, 1], None),
+        ] {
+            let file = raf(&[(RAW_EXPOSURE_BIAS_TAG, &bytes)]);
+            assert_eq!(raw_exposure_bias(&file), expected);
+            assert_eq!(raw_exposure_bias(&file[..file.len() - 1]), None);
+        }
+        assert_eq!(raw_exposure_bias(&raf(&[])), None);
+        assert_eq!(raw_exposure_bias(b"not RAF"), None);
+        assert_eq!(
+            raw_exposure_bias(&raf(&[(RAW_EXPOSURE_BIAS_TAG, &[0, 1])])),
+            None
+        );
+    }
 
     #[test]
     fn reads_vignetting_and_distortion_profiles_in_either_byte_order() {

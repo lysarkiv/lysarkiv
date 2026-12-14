@@ -89,7 +89,7 @@ pub use options::DevelopOptions;
 /// The RAW formats the app accepts, and the support tiers (#275).
 pub use photo_metadata::formats;
 pub use photo_metadata::formats::{RAW_FORMATS, RawFormat, SupportTier};
-pub use raf::set_development_dynamic_range;
+pub use raf::{set_development_dynamic_range, set_raw_exposure_bias};
 pub use region::{
     BAYER_DEMOSAIC_MARGIN, CfaLayout, MosaicSource, PixelRect, XTRANS_DEMOSAIC_MARGIN,
 };

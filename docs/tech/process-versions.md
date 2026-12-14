@@ -50,6 +50,11 @@ Processes so far:
 | 16 | CRW ISO (`raw_loader::MakerNoteIso::Fallback`, #288): a Canon CRW, whose EXIF rawler cannot read, is denoised by the ISO its CIFF `ShotInfo` records (the one Info shows) rather than as base ISO, so chroma noise reduction, process 11's automatic edge mask, Texture's noise gate and a user-set sharpening Masking follow its ISO as for every other camera. On 10D CRWs flat-area chroma noise falls 22 % at ISO 200 and 32–62 % at ISO 800–1600. A CRW at ISO 100 and every other file render process 15's bytes exactly. See [CRW ISO](crw-iso-process.md#crw-iso-process-16-288) |
 | 17 | Noise reduction (`ProcessVersion::has_noise_reduction_controls`, #321): Detail ▸ Noise Reduction's six controls render. Luminance is a 7×7 joint bilateral pre-pass of the spatial stage, in units of the ISO noise model (`image_domain::LuminanceNoiseReduction`); Colour, Colour Detail and Smoothness reshape process 6's chroma noise reduction. `TILE_HALO` is 28. At the defaults (Luminance 0, Colour 25, Colour Detail 50, Smoothness 50) every factor is exactly 1, so process 17 renders process 16's bytes; processes 6–16 ignore the controls. See [Noise reduction](noise-reduction.md#noise-reduction-process-17-321) |
 
+Process **18** replaces Fujifilm DR-only compensation with the file's combined
+exposure bias on calibrated bodies, brightening high ISO; it never darkens.
+Other bodies fall back to DR, and processes 1-17 are unchanged. See
+[Fujifilm exposure bias](fujifilm-exposure-bias.md).
+
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
 their neutral value is an exact no-op. White balance (#59) and the tone and
