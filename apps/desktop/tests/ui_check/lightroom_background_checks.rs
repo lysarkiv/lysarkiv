@@ -16,6 +16,354 @@ use crate::control::widgets;
 use crate::test_support::when_released;
 use crate::{LightroomState, install_library, library};
 
+struct HeldWrite {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HeldWrite {
+    fn start(path: &Path) -> Self {
+        let path = path.to_owned();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut catalog = catalog_sqlite::Library::open(&path).unwrap();
+            let mut checkpoints = 0;
+            catalog
+                .import_lightroom_observed(
+                    &catalog_sqlite::LightroomImport {
+                        catalog_path: path.with_extension("lrcat"),
+                        policy: "fill-empty".into(),
+                        summary_json: "{}".into(),
+                        ..Default::default()
+                    },
+                    &catalog_sqlite::LightroomTree::default(),
+                    &[],
+                    |_, _| unreachable!(),
+                    |_| {
+                        checkpoints += 1;
+                        if checkpoints == 2 {
+                            entered.send(()).unwrap();
+                            released.recv_timeout(Duration::from_secs(30)).unwrap();
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        catalog_sqlite::fail_fast_during_long_writes();
+        Self {
+            release: Some(release),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for HeldWrite {
+    fn drop(&mut self) {
+        let _ = self.release.take().unwrap().send(());
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+fn tool_cancellation_during_write(mask: bool) {
+    use super::*;
+    let name = if mask { "mask" } else { "spot" };
+    let (mut ui, dir, _) = crop_view_harness(&format!("lightroom-cancel-{name}"));
+    ui.key(if mask { 'm' } else { 'q' });
+    ui.render();
+    let canvas = widgets::find(&ui.app, &format!("{name}.canvas")).unwrap();
+    let from = canvas.point(0.5, 0.3);
+    if mask {
+        ui.key('l');
+        let to = canvas.point(0.5, 0.7);
+        ui.press(from.x, from.y);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(to.x, to.y),
+        });
+        ui.release(to.x, to.y);
+    } else {
+        ui.click(from.x, from.y);
+    }
+    let accepted = ui.editor.edits.borrow().document().clone();
+    assert_eq!(accepted.history().len(), 1);
+    let gate = ui.editor.commands.catalog_writing();
+    let held = HeldWrite::start(&dir.join("catalog.sqlite3"));
+    for paused in [true, false] {
+        // False exercises the lock-race path: Undo is refused by SQLite
+        // after passing the UI gate, without advancing history.
+        gate.store(paused, std::sync::atomic::Ordering::Release);
+        let started = Instant::now();
+        ui.press_key(Key::Escape);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+        assert!(if mask {
+            ui.app.global::<MaskState>().get_active()
+        } else {
+            ui.app.global::<SpotState>().get_active()
+        });
+        assert!(
+            ui.editor
+                .edits
+                .borrow()
+                .warning()
+                .unwrap()
+                .contains("not applied")
+        );
+    }
+    drop(held);
+    ui.press_key(Key::Escape);
+    assert!(!if mask {
+        ui.app.global::<MaskState>().get_active()
+    } else {
+        ui.app.global::<SpotState>().get_active()
+    });
+    assert_eq!(ui.editor.edits.borrow().document().history().cursor(), 0);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lightroom_write_pause_refuses_mask_cancellation_without_spinning_or_closing() {
+    tool_cancellation_during_write(true);
+}
+
+#[test]
+fn lightroom_write_pause_refuses_spot_cancellation_without_spinning_or_closing() {
+    tool_cancellation_during_write(false);
+}
+
+#[test]
+fn lightroom_write_pause_discards_crop_drags_before_done_navigation_and_busy_save() {
+    use super::*;
+    let (mut ui, dir, origin) = crop_view_harness("lightroom-crop-pause");
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: dir.join("catalog.sqlite3"),
+            cache_dir: dir.join("cache"),
+        },
+    );
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let source = dir.join("photo.raf");
+    let other = dir.join("other.raf");
+    std::fs::write(&other, b"raw").unwrap();
+    let accepted = ui.editor.edits.borrow().document().clone();
+    let gate = ui.editor.commands.catalog_writing();
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    for navigate in [false, true] {
+        ui.key('r');
+        ui.editor.publish_crop();
+        let corner = (origin.0 + crop.get_x0(), origin.1 + crop.get_y0());
+        ui.press(corner.0, corner.1);
+        // This preview starts in preparation, but is not yet committed.
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(corner.0 + 40.0, corner.1 + 40.0),
+        });
+        assert_ne!(ui.editor.edits.borrow().document(), &accepted);
+        gate.store(true, std::sync::atomic::Ordering::Release);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(corner.0 + 80.0, corner.1 + 80.0),
+        });
+        ui.release(corner.0 + 80.0, corner.1 + 80.0);
+        assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+        assert!(!crop.get_changed());
+        // Simulate a metadata-only import finishing, without reloading
+        // Develop. Neither Done nor navigation may resurrect the drag.
+        gate.store(false, std::sync::atomic::Ordering::Release);
+        if navigate {
+            ui.open(&other);
+            ui.open(&source);
+        } else {
+            crop.invoke_done();
+        }
+        assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    }
+    // A worker can take SQLite's lock after the gate check. A refused
+    // commit must also discard the session and its guides.
+    ui.key('r');
+    assert!(crop.get_active());
+    crop.invoke_straighten_changed(7.0);
+    assert_ne!(ui.editor.edits.borrow().document(), &accepted);
+    let held = HeldWrite::start(&dir.join("catalog.sqlite3"));
+    crop.invoke_done();
+    assert!(!crop.get_active());
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    drop(held);
+    ui.open(&other);
+    ui.open(&source);
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    // With no further pointer input, the write-phase wake must also
+    // discard the session before completion can reopen editing.
+    ui.key('r');
+    crop.invoke_straighten_changed(4.0);
+    assert!(crop.get_changed());
+    gate.store(true, std::sync::atomic::Ordering::Release);
+    app.global::<LightroomState>().invoke_wake();
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    assert!(!crop.get_changed());
+    gate.store(false, std::sync::atomic::Ordering::Release);
+    crop.invoke_done();
+    ui.open(&other);
+    ui.open(&source);
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(installed);
+    drop(library);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lightroom_completion_merges_an_info_draft_after_the_import_in_undo_order() {
+    use super::*;
+    use catalog_sqlite::{
+        ImportDecision, ImportState, LightroomImage, LightroomImport, LightroomPhoto,
+    };
+    use photo_metadata::EditField;
+    let dir = std::env::temp_dir().join(format!("pwl-lightroom-info-draft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("photos")).unwrap();
+    let source = dir.join("photos/photo.pef");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef"),
+        &source,
+    )
+    .unwrap();
+    let source = std::fs::canonicalize(source).unwrap();
+    let path = dir.join("catalog.sqlite3");
+    let mut ui = Harness::start(&path);
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: path.clone(),
+            cache_dir: dir.join("cache"),
+        },
+    );
+    library
+        .borrow_mut()
+        .open_folder(source.parent().unwrap())
+        .unwrap();
+    browse::show_grid(&ui.app, &library);
+    wait_for(&mut ui, &library, "indexed photo", |_, library| {
+        library.is_idle() && library.photos().len() == 1
+    });
+    library.borrow_mut().select_index(0);
+    let id = library.borrow().selected_id().unwrap().clone();
+    library
+        .borrow_mut()
+        .stage_descriptive(EditField::Title, "My pending title")
+        .unwrap();
+    let outcome = catalog_sqlite::Library::open(&path)
+        .unwrap()
+        .import_lightroom(
+            &LightroomImport {
+                catalog_path: dir.join("source.lrcat"),
+                policy: "fill-empty".into(),
+                summary_json: "{}".into(),
+                ..Default::default()
+            },
+            &catalog_sqlite::LightroomTree::default(),
+            &[LightroomPhoto {
+                path: source,
+                image: LightroomImage::default(),
+                collections: Vec::new(),
+                copies: Vec::new(),
+            }],
+            |_, current| {
+                let mut edits = current.edits.clone();
+                edits.caption = Some("Imported caption".into());
+                ImportDecision {
+                    state: ImportState {
+                        culling: current.culling,
+                        edits,
+                    },
+                    ..Default::default()
+                }
+            },
+        )
+        .unwrap();
+    library.borrow_mut().lightroom_imported(&outcome).unwrap();
+    let values = || {
+        let shown = library
+            .borrow()
+            .photo(&id)
+            .unwrap()
+            .effective_descriptive()
+            .unwrap()
+            .clone();
+        let reopened = catalog_sqlite::Library::open(&path)
+            .unwrap()
+            .photo(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reopened
+                .effective_descriptive()
+                .cloned()
+                .unwrap_or_default(),
+            shown
+        );
+        for field in [EditField::Title, EditField::Caption] {
+            let value = ui
+                .app
+                .global::<InfoState>()
+                .get_fields()
+                .iter()
+                .find(|item| item.id == field.id())
+                .unwrap()
+                .value
+                .to_string();
+            assert_eq!(value, field.text(&shown));
+        }
+        (shown.title, shown.caption)
+    };
+    assert_eq!(
+        values(),
+        (
+            Some("My pending title".into()),
+            Some("Imported caption".into())
+        )
+    );
+    assert!(
+        library
+            .borrow_mut()
+            .undo()
+            .unwrap()
+            .unwrap()
+            .label
+            .contains("Title")
+    );
+    assert_eq!(values(), (None, Some("Imported caption".into())));
+    assert!(
+        library
+            .borrow_mut()
+            .undo()
+            .unwrap()
+            .unwrap()
+            .label
+            .contains("Lightroom")
+    );
+    assert_eq!(values(), (None, None));
+    library.borrow_mut().redo().unwrap();
+    assert_eq!(values(), (None, Some("Imported caption".into())));
+    library.borrow_mut().redo().unwrap();
+    assert_eq!(
+        values(),
+        (
+            Some("My pending title".into()),
+            Some("Imported caption".into())
+        )
+    );
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn click(ui: &mut Harness, id: &str) {
     ui.render();
     let point = widgets::find(&ui.app, id)

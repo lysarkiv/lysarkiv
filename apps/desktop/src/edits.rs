@@ -764,6 +764,14 @@ impl EditController {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    pub(crate) fn refuse_if_paused(&mut self) -> Option<Change> {
+        self.edits_paused().then(|| self.refuse_import_edit())
+    }
+
+    pub(crate) fn take_write_refused(&mut self) -> bool {
+        std::mem::take(&mut self.write_refused)
+    }
+
     fn refuse_import_edit(&mut self) -> Change {
         self.cancel_preview();
         self.write_refused = true;

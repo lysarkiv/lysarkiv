@@ -351,6 +351,9 @@ impl Editor {
     /// Cancel takes it back); otherwise it is one "Reset Geometry" step.
     /// Returns whether anything changed.
     pub(crate) fn reset_geometry(&self) -> bool {
+        if self.refuse_paused_edit() {
+            return false;
+        }
         if self.cropping() {
             let had_guides = !self.guides.borrow().guides().is_empty();
             self.end_ruler();
@@ -443,6 +446,11 @@ impl Editor {
     /// Closes the crop tool, recording its changes, with its guides (#136),
     /// as one "Crop" step. Returns whether it was open.
     pub(crate) fn finish_crop_tool(&self) -> bool {
+        if self.cropping() && self.refuse_paused_edit() {
+            self.crop.borrow_mut().take();
+            self.close_crop();
+            return true;
+        }
         let Some(mut session) = self.crop.borrow_mut().take() else {
             return false;
         };
@@ -499,6 +507,9 @@ impl Editor {
 
     /// Runs `change` on the open tool and previews the result.
     pub(crate) fn edit_crop(&self, change: impl FnOnce(&mut CropSession) -> bool) {
+        if self.refuse_paused_edit() {
+            return;
+        }
         let geometry = {
             let mut crop = self.crop.borrow_mut();
             let Some(session) = crop.as_mut() else {
@@ -514,6 +525,31 @@ impl Editor {
         };
         let preview = self.edits.borrow_mut().preview_geometry(geometry);
         self.apply(preview);
+        self.fit_crop_view(true);
+        self.publish_crop();
+    }
+
+    pub(crate) fn restore_crop_after_refusal(&self) {
+        if !self.cropping() {
+            return;
+        }
+        let Some((stored, exif, default_crop)) = self.develop.crop_source() else {
+            self.cancel_crop();
+            return;
+        };
+        let edits = self.edits.borrow();
+        let mut tool = CropTool::with_lens(
+            stored,
+            exif,
+            edits.geometry(),
+            default_crop,
+            self.develop.lens(),
+        );
+        tool.recognise(self.crop_presets.borrow().saved());
+        *self.crop.borrow_mut() = Some(CropSession::new(tool));
+        self.end_ruler();
+        self.guides.borrow_mut().restore(edits.guides());
+        drop(edits);
         self.fit_crop_view(true);
         self.publish_crop();
     }
@@ -696,6 +732,9 @@ impl Editor {
     }
 
     fn crop_pointer_down(&self, screen: (f64, f64)) {
+        if self.refuse_paused_edit() {
+            return;
+        }
         let Some(view) = self.develop.view_state() else {
             return;
         };
@@ -737,6 +776,9 @@ impl Editor {
     }
 
     fn crop_pointer_up(&self) {
+        if self.refuse_paused_edit() {
+            return;
+        }
         if let Some(session) = self.crop.borrow_mut().as_mut() {
             session.pointer_up();
         }

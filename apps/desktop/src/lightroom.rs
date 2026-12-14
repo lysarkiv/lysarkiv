@@ -2263,6 +2263,13 @@ pub fn install(
     let editor = Rc::downgrade(editor);
     let weak = app.as_weak();
     state.on_wake(move || {
+        if let Some(editor) = editor.upgrade()
+            && editor.cropping()
+        {
+            // Even a metadata-only import must discard an in-flight crop
+            // before drain reopens editing after the write.
+            editor.refuse_paused_edit();
+        }
         let finished = lightroom.borrow_mut().drain();
         let developed = finish(&lightroom, &catalog_library, finished);
         if let Some(editor) = editor.upgrade()

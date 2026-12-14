@@ -578,6 +578,9 @@ impl Editor {
         if !self.masking() {
             return;
         }
+        if self.refuse_paused_edit() {
+            return;
+        }
         self.settle_masks();
         let opened_at = self
             .masks
@@ -588,9 +591,12 @@ impl Editor {
         {
             let mut edits = self.edits.borrow_mut();
             while edits.undo_seq() > opened_at {
-                match edits.undo() {
-                    Change::None => break,
-                    undone => change = undone,
+                let before = edits.undo_seq();
+                change = edits.undo();
+                if edits.undo_seq() >= before {
+                    drop(edits);
+                    self.apply(Ok(change));
+                    return;
                 }
             }
         }

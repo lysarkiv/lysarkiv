@@ -117,6 +117,21 @@ Thus no accepted-looking, unsaved step is left behind when navigating
 away. Changes saved before the import takes the lock are visible to the
 import's conflict policy. No edit queue or automatic retry is added.
 
+Cancelling Masks or Spots while saving is refused before their undo
+loops, leaving the tool open. Each loop also stops if Undo does not
+advance history, including a save refused after passing the gate.
+Crop input checks the gate before changing the tool session. A refusal
+resets its geometry and guides to the saved document; the write-phase
+wake does this even without further input, before completion reopens
+editing. Done or navigation cannot later save the rejected crop.
+
+An uncommitted Info field is kept as a field-level draft. On completion,
+the Library first adopts the imported rows and records the import's undo
+step, then applies only the pending field against those refreshed rows.
+For example, a pending title keeps a newly imported caption. Undo follows
+the actual write order: the title first, then the import. A failed draft
+save keeps the draft for another attempt and reports the error.
+
 The worker also sets a per-window atomic flag at the start of the write
 phase. The registry disables catalog-edit commands until the result is
 drained, including command introspection and native menu enabled states.

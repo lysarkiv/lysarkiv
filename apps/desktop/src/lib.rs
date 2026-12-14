@@ -873,6 +873,15 @@ impl Editor {
         self.apply(change);
     }
 
+    pub(crate) fn refuse_paused_edit(&self) -> bool {
+        let change = self.edits.borrow_mut().refuse_if_paused();
+        if let Some(change) = change {
+            self.apply(Ok(change));
+            return true;
+        }
+        false
+    }
+
     pub fn apply(&self, change: Result<Change, develop_settings::SettingsError>) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -885,6 +894,9 @@ impl Editor {
                 return;
             }
         };
+        if self.edits.borrow_mut().take_write_refused() {
+            self.restore_crop_after_refusal();
+        }
         self.sync_ui(&app);
         self.publish_spots();
         self.publish_masks();

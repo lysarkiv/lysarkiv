@@ -553,6 +553,9 @@ impl Editor {
         if !self.spotting() {
             return;
         }
+        if self.refuse_paused_edit() {
+            return;
+        }
         self.settle_spots();
         let opened_at = self
             .spots
@@ -564,9 +567,12 @@ impl Editor {
             let mut edits = self.edits.borrow_mut();
             // Steps are numbered in order: undo every one made since.
             while edits.undo_seq() > opened_at {
-                match edits.undo() {
-                    Change::None => break,
-                    undone => change = undone,
+                let before = edits.undo_seq();
+                change = edits.undo();
+                if edits.undo_seq() >= before {
+                    drop(edits);
+                    self.apply(Ok(change));
+                    return;
                 }
             }
         }
