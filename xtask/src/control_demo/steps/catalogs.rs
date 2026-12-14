@@ -3,6 +3,18 @@ use super::*;
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let original = demo.dir.join("catalog.sqlite3").canonicalize()?;
     let trip = demo.dir.join("Trip 2026.sqlite3");
+    // A switch restarts the app in a fresh window; later steps expect this size.
+    let before = demo
+        .client
+        .as_mut()
+        .expect("connected")
+        .call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
+    let window = &before["inspect"]["window"];
+    let scale = number(&window["scale_factor"]).unwrap_or(1.0);
+    let size = json!({
+        "width": (number(&window["width"]).unwrap_or(0.0) / scale).round(),
+        "height": (number(&window["height"]).unwrap_or(0.0) / scale).round(),
+    });
     check(
         !trip.exists(),
         "the demo's new catalog does not already exist",
@@ -55,6 +67,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "the demo's own catalog is restored for later steps",
     )?;
     client.execute("catalog.info.close", json!({}))?;
+    client.call("window.resize", size)?;
     Ok(())
 }
 
