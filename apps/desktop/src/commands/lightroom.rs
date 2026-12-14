@@ -284,8 +284,8 @@ pub fn register(registry: &Registry, app: &AppWindow) {
         CommandSpec::new(
             "lightroom.cancel",
             "Close Lightroom Import",
-            "Closes the dialog, cancelling a read. A running import keeps going in the \
-             background, with its progress and Cancel Import in the Library's status bar \
+            "Continues a running import in the background, or closes the dialog and cancels a read. \
+             Progress and Cancel Import stay in the Library's status bar \
              (`lightroom.stop`, `lightroom.show`). The backfill's write cannot be left.",
         ),
         when(app, |app| {

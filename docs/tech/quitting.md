@@ -67,8 +67,15 @@ Leaving a thread is safe because of what it can be doing:
   `offline_quit.rs` closes the gate as the first files move and checks
   that every row names a folder holding its file.
 
-A Lightroom import under way is still waited for: the user started it and
-it records its result in one go.
+A Lightroom import runs as one transaction. App-menu Quit, Cmd-Q, window
+close and catalog switches first ask **Cancel import?**. Confirming
+cancels the import and waits for its rollback, rather than letting it
+finish and commit. Ordinary Dock Quit and OS logout do not ask; see the
+[native-quit follow-up](lightroom-import-progress.md#quit-and-catalog-switches).
+On quit, an unfinished import is abandoned and rolled back, with nothing
+partly committed and no resume on the next launch. Normal shutdown
+cancels its worker and waits for rollback. Force Quit and SIGKILL leave
+the open transaction for SQLite to roll back when the catalog next opens.
 
 The loaders' `Drop` no longer joins either (the developed-thumbnail
 renderer, Survey's loader, the thumbnail loader): dropping one with a

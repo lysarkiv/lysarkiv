@@ -33,6 +33,55 @@ fn imports(catalog: &Path) -> usize {
 }
 
 #[test]
+fn lightroom_write_pause_refuses_direct_develop_callbacks_and_keeps_browsing() {
+    let dir = std::env::temp_dir().join(format!("pwl-background-edit-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+    let other = dir.join("other.pef");
+    std::fs::write(&other, b"raw").unwrap();
+    let mut ui = Harness::new(&dir.join("catalog.sqlite3"), &source);
+    let exposure = develop_settings::ControlId::EXPOSURE.as_str();
+    ui.app.invoke_control_changed(exposure.into(), 0.5);
+    ui.app.invoke_control_released(exposure.into());
+    let accepted = ui.editor.edits.borrow().document().clone();
+    assert!(ui.editor.commands.is_enabled("develop.set"));
+    ui.app.invoke_control_changed(exposure.into(), 1.0);
+    let gate = ui.editor.commands.catalog_writing();
+    gate.store(true, std::sync::atomic::Ordering::Release);
+    ui.app.global::<LightroomState>().set_edits_paused(true);
+    assert!(!ui.editor.commands.is_enabled("develop.set"));
+    assert!(!ui.editor.commands.is_enabled("edit.undo"));
+    assert!(ui.editor.commands.is_enabled("view.zoom"));
+    ui.app.invoke_control_released(exposure.into());
+    ui.app.invoke_control_changed(exposure.into(), 2.0);
+    ui.app.invoke_control_released(exposure.into());
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    assert!(
+        ui.editor
+            .edits
+            .borrow()
+            .warning()
+            .unwrap()
+            .contains("not applied")
+    );
+    ui.open(&other);
+    ui.open(&source);
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    // The replacement controller has the same gate.
+    ui.app.invoke_control_changed(exposure.into(), 3.0);
+    ui.app.invoke_control_released(exposure.into());
+    assert_eq!(ui.editor.edits.borrow().document(), &accepted);
+    gate.store(false, std::sync::atomic::Ordering::Release);
+    ui.app.global::<LightroomState>().set_edits_paused(false);
+    assert!(ui.editor.commands.is_enabled("develop.set"));
+    ui.render();
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
     let dir: PathBuf = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
@@ -61,7 +110,15 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
         assert!(state.get_has_report(), "{}", state.get_problem());
         lightroom.borrow_mut().start_import();
         assert!(state.get_importing() && state.get_dialog_open());
-        // Close leaves it running, in the status bar.
+        ui.render();
+        assert_eq!(
+            widgets::find(&ui.app, "lightroom.close")
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Continue in background")
+        );
+        // Continue in background leaves it running, in the status bar.
         click(ui, "lightroom.close");
         assert!(!state.get_dialog_open() && state.get_importing());
         assert!(state.get_background() && state.get_status_visible());
@@ -70,12 +127,19 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
     // Quit: Keep Importing stays; Cancel Import and Quit rolls back first.
     start(&mut ui);
     assert!(
-        state.get_status_label().starts_with("Importing from "),
+        state.get_status_label().starts_with("Importing from ") || state.get_edits_paused(),
         "{}",
         state.get_status_label()
     );
     ui.render();
     assert!(widgets::find(&app, "lightroom.status").is_ok());
+    assert_eq!(
+        widgets::find(&app, "lightroom.status.show")
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("Show Lightroom import progress")
+    );
     assert!(widgets::find(&app, "lightroom.status.progress").is_ok());
     assert!(widgets::find(&app, "lightroom.progress").is_err());
     assert!(!commands.is_enabled("lightroom.open"), "one at a time");
@@ -114,7 +178,31 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
     state.invoke_wake();
     assert_eq!(imports(&catalog), 0);
     commands.execute("lightroom.dismiss", &json!({})).unwrap();
+    assert!(commands.is_enabled("library.folder.add"));
     start(&mut ui);
+    let writing = commands.catalog_writing();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !writing.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "the import starts writing");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!commands.is_enabled("library.folder.add"));
+    assert!(commands.is_enabled("lightroom.show"));
+    assert!(commands.is_enabled("lightroom.stop"));
+    state.invoke_wake();
+    assert!(state.get_edits_paused());
+    assert!(
+        state
+            .get_status_label()
+            .starts_with(catalog_sqlite::LONG_WRITE_BUSY)
+    );
+    assert!(!state.get_progress_count().is_empty());
+    click(&mut ui, "lightroom.status.show");
+    assert!(state.get_dialog_open() && state.get_edits_paused());
+    assert!(widgets::find(&app, "lightroom.edits-paused").is_ok());
+    click(&mut ui, "lightroom.close");
+    assert!(state.get_background());
+    commands.execute("app.quit", &json!({})).unwrap();
     let started = Instant::now();
     while lightroom.borrow().import_running() {
         assert!(started.elapsed() < Duration::from_secs(120), "import ends");
@@ -123,7 +211,19 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
     }
     assert!(!state.get_status_visible() && !state.get_importing());
     assert!(!state.get_dialog_open(), "a finished import stays closed");
+    assert!(!state.get_quit_requested());
+    assert_eq!(
+        state.get_confirm(),
+        "quit",
+        "completion still waits for the user's choice"
+    );
+    commands
+        .execute("lightroom.confirm", &json!({ "answer": "keep" }))
+        .unwrap();
+    assert!(!state.get_quit_requested());
     assert_eq!(imports(&catalog), 1);
+    assert!(!state.get_edits_paused());
+    assert!(commands.is_enabled("library.folder.add"));
 
     // Switching catalogs asks too, and switches once rolled back.
     start(&mut ui);

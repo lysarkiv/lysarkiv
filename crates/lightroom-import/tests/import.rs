@@ -65,6 +65,35 @@ fn field(report: &lightroom_import::Report, field: Field) -> (u64, u64, u64) {
 }
 
 #[test]
+#[ignore = "manual timing of a 142k-image synthetic import"]
+fn measure_142k_write_phase() {
+    let workspace = Workspace::new("142k-write");
+    let fixture = synthetic::create_large(&workspace.0.join("source"), 142_416).unwrap();
+    let mut library = workspace.library();
+    let plan = Plan::new(Catalog::read(&fixture.catalog).unwrap(), &library).unwrap();
+    let started = std::cell::Cell::new(None);
+    let report = |update: lightroom_import::ReadProgress| {
+        if update.step == "Writing photos to the Library" && started.get().is_none() {
+            started.set(Some(std::time::Instant::now()));
+        }
+    };
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let observer = lightroom_import::ReadObserver::new(&cancelled, &report);
+    let applied = plan
+        .apply_with_observed(Policy::default(), false, None, &mut library, &observer)
+        .unwrap();
+    let elapsed = started.get().expect("write phase").elapsed();
+    println!(
+        "142416 synthetic images: write through commit {:.3}s; {} links, {} created photos \
+         (shared originals; not an SMB or unique-original benchmark)",
+        elapsed.as_secs_f64(),
+        applied.outcome.linked.len(),
+        applied.outcome.created.len(),
+    );
+    assert_eq!(library.lightroom_imports().unwrap().len(), 1);
+}
+
+#[test]
 fn reading_never_touches_the_catalog_or_its_lock_file() {
     let workspace = Workspace::new("readonly");
     let fixture = synthetic::create(&workspace.0).expect("fixture");

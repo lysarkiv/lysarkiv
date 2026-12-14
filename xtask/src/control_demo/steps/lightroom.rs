@@ -256,7 +256,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// #364: Close leaves the import running, with its progress and Cancel
+/// #364: Continue in background leaves the import running, with progress and Cancel
 /// Import in the Library's status bar; quitting asks Cancel import? first.
 /// Large enough that the import is still running for the screenshots.
 fn background(client: &mut Client, dir: &Path, photos: &Value) -> Result<(), Box<dyn Error>> {
@@ -275,9 +275,10 @@ fn background(client: &mut Client, dir: &Path, photos: &Value) -> Result<(), Box
     loop {
         let state = client.call("ui.inspect", json!({}))?;
         let state = &state["lightroom"];
-        if state["progress"]["done"]
-            .as_f64()
-            .is_some_and(|done| done > 0.0)
+        if state["progress"]["edits_paused"] == true
+            && state["progress"]["done"]
+                .as_f64()
+                .is_some_and(|done| done > 0.0)
         {
             break;
         }
@@ -297,10 +298,21 @@ fn background(client: &mut Client, dir: &Path, photos: &Value) -> Result<(), Box
             && state["background"]["status_visible"] == true
             && state["background"]["status"]
                 .as_str()
-                .is_some_and(|status| status.starts_with("Importing from "))
+                .is_some_and(|status| status.starts_with("Saving edits is paused"))
             && state["progress"]["cancellable"] == true,
         "the status bar shows the import's progress and Cancel Import",
     )?;
+    client.execute("lightroom.show", json!({}))?;
+    let reopened = client.call(
+        "ui.screenshot",
+        json!({ "name": "01-lightroom-import-reopened.png", "settle": false }),
+    )?;
+    check(
+        reopened["inspect"]["lightroom"]["dialog_open"] == true
+            && reopened["inspect"]["lightroom"]["progress"]["edits_paused"] == true,
+        "Show progress reopens the same import and explains the saving pause",
+    )?;
+    client.execute("lightroom.cancel", json!({}))?;
     // Asks first, and Keep Importing leaves it running. The import is still
     // running here, so app.quit cannot quit the demo.
     client.execute("app.quit", json!({}))?;

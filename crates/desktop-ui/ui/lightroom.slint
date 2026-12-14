@@ -67,6 +67,10 @@ export global LightroomState {
     in property <string> progress-elapsed;
     in property <bool> cancellable;
     in property <bool> importing: false;
+    in property <bool> edits-paused: false;
+    out property <string> edit-pause-reason: edits-paused
+        ? "Saving edits is paused while the Lightroom import saves (" + progress-count + ")"
+        : "";
     // An import runs with its dialog closed: the status bar shows it.
     in property <bool> background: false;
     // The status bar shows: a background import, or what ended one.
@@ -396,6 +400,10 @@ export component LightroomDialog inherits Rectangle {
                         overflow: elide;
                         accessible-id: "lightroom.progress-detail";
                     }
+                    if LightroomState.edits-paused: Body {
+                        text: LightroomState.edit-pause-reason;
+                        accessible-id: "lightroom.edits-paused";
+                    }
                     Body {
                         text: LightroomState.progress-elapsed;
                         color: Palette.muted;
@@ -644,7 +652,7 @@ export component LightroomDialog inherits Rectangle {
                 }
 
                 if LightroomState.importing && !LightroomState.backfill: Text {
-                    text: "Close keeps the import running while you work; its progress and Cancel show at the bottom of the window. The photos appear when it finishes.";
+                    text: "Continue in background to browse your photos. Progress and Cancel stay at the bottom of the window; Show progress reopens this dialog. Imported photos appear when it finishes.";
                     color: Palette.muted;
                     font-size: Metrics.font-sm;
                     wrap: word-wrap;
@@ -668,10 +676,10 @@ export component LightroomDialog inherits Rectangle {
                     Button {
                         focusable: true;
                         compact: false;
-                        text: "Close";
+                        text: "Continue in background";
                         key: "Esc";
                         kind: ButtonKind.primary;
-                        accessible-label: "Close and Keep Importing";
+                        accessible-label: "Continue in background";
                         accessible-id: "lightroom.close";
                         clicked => { LightroomState.close-dialog(); }
                     }
@@ -767,8 +775,8 @@ export component LightroomStatus inherits Rectangle {
             }
         }
         if LightroomState.background: Button {
-            text: "Show";
-            accessible-label: "Show Lightroom Import";
+            text: "Show progress";
+            accessible-label: "Show Lightroom import progress";
             accessible-id: "lightroom.status.show";
             clicked => { Commands.run("lightroom.show", ""); }
         }

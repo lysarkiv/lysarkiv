@@ -129,6 +129,7 @@ pub struct LightroomController {
     cancelled: Vec<JoinHandle<Done>>,
     poll: slint::Timer,
     wake_pending: Arc<AtomicBool>,
+    catalog_writing: Arc<AtomicBool>,
 }
 
 impl LightroomController {
@@ -158,6 +159,7 @@ impl LightroomController {
             cancelled: Vec::new(),
             poll: slint::Timer::default(),
             wake_pending: Arc::new(AtomicBool::new(false)),
+            catalog_writing: Arc::default(),
         }
     }
 
@@ -631,13 +633,16 @@ impl LightroomController {
             return;
         };
         let state = app.global::<LightroomState>();
+        state.set_edits_paused(self.catalog_writing.load(Ordering::Acquire));
         let background = self.import_running() && !state.get_dialog_open();
         state.set_background(background);
         if background {
             let source = self.source.as_deref().map(file_name).unwrap_or_default();
-            state.set_status_label(
-                format!("Importing from {source}: {}", state.get_busy_label()).into(),
-            );
+            state.set_status_label(if state.get_edits_paused() {
+                state.get_edit_pause_reason()
+            } else {
+                format!("Importing from {source}: {}", state.get_busy_label()).into()
+            });
         }
         state.set_status_visible(background || !state.get_status_problem().is_empty());
     }
@@ -661,10 +666,14 @@ impl LightroomController {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_progress = Arc::clone(&progress);
         let worker_cancel = Arc::clone(&cancel);
+        let writing = Arc::clone(&self.catalog_writing);
         let thread = std::thread::Builder::new()
             .name("lightroom-import".to_owned())
             .spawn(move || {
-                let report = |update| {
+                let report = |update: ReadProgress| {
+                    if importing && update.step == "Writing photos to the Library" {
+                        writing.store(true, Ordering::Release);
+                    }
                     *worker_progress.lock().expect("Lightroom progress lock") = Some(update);
                     notify();
                 };
@@ -715,11 +724,13 @@ impl LightroomController {
 
     fn fail(&mut self, problem: String) {
         self.poll.stop();
+        self.catalog_writing.store(false, Ordering::Release);
         if let Some(app) = self.app.upgrade() {
             let state = app.global::<LightroomState>();
             state.set_busy(false);
             state.set_importing(false);
             state.set_cancellable(false);
+            state.set_edits_paused(false);
             state.set_problem(problem.into());
         }
     }
@@ -772,6 +783,7 @@ impl LightroomController {
             return None;
         }
         let running = self.running.take()?;
+        self.catalog_writing.store(false, Ordering::Release);
         self.poll.stop();
         let done = match running.thread.join() {
             Ok(done) => done,
@@ -784,6 +796,7 @@ impl LightroomController {
             let state = app.global::<LightroomState>();
             state.set_busy(false);
             state.set_importing(false);
+            state.set_edits_paused(false);
             state.set_cancellable(false);
         }
         match done {
@@ -893,6 +906,7 @@ impl LightroomController {
             }
         }
         self.cancelled.clear();
+        self.catalog_writing.store(false, Ordering::Release);
     }
 
     /// An import the Library recorded (or could not): closes the dialog
@@ -2117,6 +2131,7 @@ pub fn install(
     let registry = &editor.commands;
     let target = library.borrow().catalog_path().map(Path::to_path_buf);
     let controller = Rc::new(RefCell::new(LightroomController::new(app, target)));
+    controller.borrow_mut().catalog_writing = registry.catalog_writing();
     let state = app.global::<LightroomState>();
     crate::commands::lightroom::register(registry, app);
 

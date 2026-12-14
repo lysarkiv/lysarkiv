@@ -156,8 +156,7 @@ pub fn fail_fast_during_long_writes() {
 }
 
 /// What a write refused because of a long write says.
-pub const LONG_WRITE_BUSY: &str =
-    "the catalog is saving a Lightroom import; try again when it has finished";
+pub const LONG_WRITE_BUSY: &str = "Saving edits is paused while the Lightroom import saves";
 
 /// Whether a long write is open in this process.
 pub fn long_write_open() -> bool {
@@ -375,6 +374,13 @@ impl std::error::Error for CatalogError {
             Self::Io(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl CatalogError {
+    pub fn is_write_busy(&self) -> bool {
+        matches!(self, Self::Sqlite(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(error.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
     }
 }
 

@@ -16,6 +16,8 @@ pub(in crate::control) fn add(inspected: &mut Value, host: &Host, app: &AppWindo
         "detail": state.get_progress_detail().as_str(),
         "elapsed": state.get_progress_elapsed().as_str(),
         "cancellable": state.get_cancellable(),
+        "edits_paused": state.get_edits_paused(),
+        "edit_pause_reason": state.get_edit_pause_reason().as_str(),
     });
     // #364: an import running with its dialog closed, the status bar and
     // Cancel import? ("quit" or "switch").

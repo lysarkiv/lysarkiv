@@ -651,6 +651,8 @@ pub struct EditController {
     store: Option<(EditCatalog, catalog_sqlite::Version)>,
     document: EditDocument,
     warning: Option<String>,
+    catalog_writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    write_refused: bool,
     photo_white_balance: Option<PhotoWhiteBalance>,
     /// The live preview is a preset under the pointer or the keys, or its
     /// Amount being dragged (#188): never committed by another control, so
@@ -668,6 +670,8 @@ impl EditController {
                 store: Some((catalog, version)),
                 document,
                 warning: None,
+                catalog_writing: Default::default(),
+                write_refused: false,
                 photo_white_balance: None,
                 preset_preview: false,
             },
@@ -675,6 +679,8 @@ impl EditController {
                 store: None,
                 document: EditDocument::default(),
                 warning: Some(format!("edits will not be saved: {error}")),
+                catalog_writing: Default::default(),
+                write_refused: false,
                 photo_white_balance: None,
                 preset_preview: false,
             },
@@ -687,6 +693,8 @@ impl EditController {
             store: None,
             document: EditDocument::default(),
             warning: Some(reason.into()),
+            catalog_writing: Default::default(),
+            write_refused: false,
             photo_white_balance: None,
             preset_preview: false,
         }
@@ -717,6 +725,8 @@ impl EditController {
                 store: Some((catalog, version)),
                 document,
                 warning: None,
+                catalog_writing: Default::default(),
+                write_refused: false,
                 photo_white_balance: None,
                 preset_preview: false,
             },
@@ -743,6 +753,25 @@ impl EditController {
 
     pub fn document(&self) -> &EditDocument {
         &self.document
+    }
+
+    pub fn set_catalog_writing(&mut self, writing: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.catalog_writing = writing;
+    }
+
+    fn edits_paused(&self) -> bool {
+        self.catalog_writing
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn refuse_import_edit(&mut self) -> Change {
+        self.cancel_preview();
+        self.write_refused = true;
+        self.warning = Some(format!(
+            "{}; this change was not applied",
+            catalog_sqlite::LONG_WRITE_BUSY
+        ));
+        Change::Preview
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1237,6 +1266,9 @@ impl EditController {
         &mut self,
         curve: ToneCurveAdjustments,
     ) -> Result<Change, SettingsError> {
+        if self.edits_paused() {
+            return Ok(self.refuse_import_edit());
+        }
         let before = self.tone_curve().clone();
         let dropped = self.drop_preset_preview();
         self.document.preview_tone_curve(curve)?;
@@ -1272,6 +1304,9 @@ impl EditController {
 
     /// Live, unrecorded input from a control that is still being dragged.
     pub fn preview(&mut self, id: &str, value: f32) -> Result<Change, SettingsError> {
+        if self.edits_paused() {
+            return Ok(self.refuse_import_edit());
+        }
         let spec = lookup(id)?;
         let before = self.document.live().clone();
         self.drop_preset_preview();
@@ -1298,6 +1333,9 @@ impl EditController {
     /// Mixer's target adjustment tool (#249) moving the bands under the
     /// pointer together. [`Self::commit`] records it as one step.
     pub fn preview_controls(&mut self, values: &[(&str, f32)]) -> Result<Change, SettingsError> {
+        if self.edits_paused() {
+            return Ok(self.refuse_import_edit());
+        }
         let before = self.document.live().clone();
         self.drop_preset_preview();
         for (id, value) in values {
@@ -1334,6 +1372,9 @@ impl EditController {
 
     /// Live, unrecorded framing from the crop tool.
     pub fn preview_geometry(&mut self, geometry: Geometry) -> Result<Change, SettingsError> {
+        if self.edits_paused() {
+            return Ok(self.refuse_import_edit());
+        }
         let before = self.geometry();
         let dropped = self.drop_preset_preview();
         let stored = self.document.preview_geometry(geometry)?;
@@ -1351,6 +1392,9 @@ impl EditController {
 
     /// Live, unrecorded spots from the spot tool.
     pub fn preview_spots(&mut self, spots: &[image_domain::Spot]) -> Result<Change, SettingsError> {
+        if self.edits_paused() {
+            return Ok(self.refuse_import_edit());
+        }
         let before = self.spots().to_vec();
         let dropped = self.drop_preset_preview();
         self.document.preview_spots(spots)?;
@@ -1369,6 +1413,9 @@ impl EditController {
     /// Live, unrecorded masks from the Masks tool (a drag or a slider),
     /// committed by [`Self::commit`].
     pub fn preview_masks(&mut self, masks: &[develop_settings::Mask]) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
         let before = self.masks().to_vec();
         let dropped = self.drop_preset_preview();
         self.document.preview_masks(masks);
@@ -1417,6 +1464,10 @@ impl EditController {
     /// The crop tool's guides, unrecorded until the next commit. They do
     /// not render, so nothing needs to.
     pub fn preview_guides(&mut self, guides: PerspectiveGuides) {
+        if self.edits_paused() {
+            self.refuse_import_edit();
+            return;
+        }
         self.drop_preset_preview();
         self.document.preview_guides(guides);
     }
@@ -1474,13 +1525,23 @@ impl EditController {
                 .as_ref()
                 .is_some_and(|application| application.step().is_some())
         });
-        (change, application)
+        (
+            change,
+            if self.write_refused {
+                None
+            } else {
+                application
+            },
+        )
     }
 
     /// Shows `preset` applied in full as the live preview, recording
     /// nothing (#188): a preset under the pointer or the keys. Any other
     /// edit drops it; [`Self::end_preset_preview`] ends it.
     pub fn preview_preset(&mut self, preset: &Preset) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
         let before = self.document.live().clone();
         let adjustments = preset.apply_to(&self.document.committed().adjustments);
         self.document.preview_adjustments(adjustments);
@@ -1499,6 +1560,9 @@ impl EditController {
         application: &PresetApplication,
         amount: f32,
     ) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
         let resolve = self.white_balance_resolver();
         let before = self.document.live().clone();
         if !application.preview_amount(&mut self.document, amount, &resolve) {
@@ -1545,12 +1609,16 @@ impl EditController {
         application: &mut PresetApplication,
         amount: f32,
     ) -> Result<Change, NotLatest> {
+        let before = application.clone();
         let resolve = self.white_balance_resolver();
         let mut result = Ok(false);
         let change = self.record(|document| {
             result = application.set_amount(document, amount, &resolve);
             result == Ok(true)
         });
+        if self.write_refused {
+            *application = before;
+        }
         result.map(|_| change)
     }
 
@@ -1609,6 +1677,13 @@ impl EditController {
     }
 
     fn record(&mut self, action: impl FnOnce(&mut EditDocument) -> bool) -> Change {
+        self.write_refused = false;
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
+        // The worker can take the write lock between the gate check and
+        // save. A refused save must not leave a committed-looking edit.
+        let before = self.document.clone();
         let had_preview = self.document.has_uncommitted_preview();
         self.drop_preset_preview();
         if !action(&mut self.document) {
@@ -1620,7 +1695,15 @@ impl EditController {
         }
         if let Some((catalog, version)) = self.store.as_mut() {
             match catalog.save_version(&version.id, &self.document) {
-                Ok(()) => self.warning = None,
+                Ok(()) => {
+                    self.warning = None;
+                }
+                Err(error) if error.is_write_busy() => {
+                    self.document = before;
+                    let change = self.refuse_import_edit();
+                    self.warning = Some(format!("This change was not applied: {error}"));
+                    return change;
+                }
                 Err(error) => {
                     self.warning = Some(format!("edit not saved: {error}"));
                 }
@@ -2269,6 +2352,110 @@ mod tests {
 
     fn exposure(controller: &EditController) -> f32 {
         controller.document().live().adjustments.light.exposure_ev
+    }
+
+    #[test]
+    fn direct_develop_edits_during_import_are_noops_and_keep_accepted_edits() {
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        controller.set_catalog_writing(std::sync::Arc::clone(&gate));
+        controller.preview(EXPOSURE, 0.5).unwrap();
+        controller.release(EXPOSURE).unwrap();
+        let accepted = controller.document().clone();
+        // A drag begins before the worker takes the lock, but has not
+        // been accepted (released and saved) yet.
+        controller.preview(EXPOSURE, 1.0).unwrap();
+        let path = workspace.0.join("nested/catalog.sqlite3");
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut library = catalog_sqlite::Library::open(&path).unwrap();
+            let mut checkpoints = 0;
+            library
+                .import_lightroom_observed(
+                    &catalog_sqlite::LightroomImport {
+                        catalog_path: path.with_extension("lrcat"),
+                        policy: "fill-empty".into(),
+                        summary_json: "{}".into(),
+                        ..Default::default()
+                    },
+                    &catalog_sqlite::LightroomTree::default(),
+                    &[],
+                    |_, _| unreachable!(),
+                    |_| {
+                        checkpoints += 1;
+                        if checkpoints == 2 {
+                            entered.send(()).unwrap();
+                            released
+                                .recv_timeout(std::time::Duration::from_secs(30))
+                                .unwrap();
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        });
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        gate.store(true, Ordering::Release);
+        catalog_sqlite::fail_fast_during_long_writes();
+        // Opening an existing photo in Develop must still load its settings.
+        assert!(workspace.open().is_persistent());
+        let started = std::time::Instant::now();
+        controller.release(EXPOSURE).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(
+            controller.document(),
+            &accepted,
+            "crossing drag is not accepted"
+        );
+        controller.preview(EXPOSURE, 2.0).unwrap();
+        controller.rotate(true);
+        assert_eq!(controller.document(), &accepted, "direct edits are no-ops");
+        assert!(
+            controller
+                .warning()
+                .unwrap()
+                .contains(catalog_sqlite::LONG_WRITE_BUSY)
+        );
+        drop(controller);
+        let mut controller = workspace.open();
+        assert_eq!(
+            controller.document(),
+            &accepted,
+            "navigation/reopen loses no accepted edit"
+        );
+        // Simulate the race where a direct callback passed its gate check
+        // just before the worker acquired the lock: SQLite still refuses
+        // the save and the controller must restore its document/history.
+        controller.preview(EXPOSURE, 3.0).unwrap();
+        controller.release(EXPOSURE).unwrap();
+        assert_eq!(
+            controller.document(),
+            &accepted,
+            "busy save rolls back in memory"
+        );
+        assert!(
+            controller
+                .warning()
+                .unwrap()
+                .contains(catalog_sqlite::LONG_WRITE_BUSY)
+        );
+        release.send(()).unwrap();
+        thread.join().unwrap();
+        assert_eq!(workspace.open().document(), &accepted);
+        controller.preview(EXPOSURE, 2.0).unwrap();
+        controller.release(EXPOSURE).unwrap();
+        assert!(controller.warning().is_none());
+        let saved = workspace.open();
+        assert_eq!(exposure(&saved), 2.0);
+        assert_eq!(
+            saved.document().history().len(),
+            2,
+            "only accepted edits persisted"
+        );
     }
 
     #[test]

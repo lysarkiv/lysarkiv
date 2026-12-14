@@ -43,6 +43,44 @@ pub use registry::{
 
 use crate::{AppWindow, Commands, CropState, MaskState, SpotState};
 
+/// Catalog mutations pause during the import's single write transaction.
+/// Navigation, view controls and cancellation stay available.
+fn writes_catalog(id: &str) -> bool {
+    if id.ends_with(".cancel") || id.ends_with("_cancel") {
+        return false;
+    }
+    id.starts_with("develop.")
+        || id.starts_with("crop.")
+        || id.starts_with("cull.") && id != "cull.auto_advance"
+        || id.starts_with("library.keyword.") && id != "library.keyword.filter"
+        || id.starts_with("library.collection.")
+            && !matches!(id, "library.collection.target" | "library.collection.pick")
+        || id.starts_with("library.versions.")
+            && !matches!(id, "library.versions.open" | "library.versions.compare")
+        || matches!(
+            id,
+            "edit.undo"
+                | "edit.redo"
+                | "library.undo"
+                | "library.redo"
+                | "info.edit"
+                | "info.set"
+                | "compare.pick"
+                | "settings.paste"
+                | "settings.sync"
+                | "library.stack.delete"
+                | "library.photos.remove"
+                | "library.folder.add"
+                | "library.folder.sync"
+                | "library.folder.remove"
+                | "library.volume.rename"
+                | "library.volume.identify"
+                | "library.relink.confirm"
+                | "library.import.start"
+                | "library.sidecars.merge_conflicts"
+        )
+}
+
 const fn key(
     scope: &'static str,
     key: &'static str,
@@ -590,6 +628,7 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
         // A dependency of every menu `enabled` binding.
         if let Some(app) = ui.upgrade() {
             app.global::<Commands>().get_revision();
+            app.global::<crate::LightroomState>().get_edits_paused();
         }
         handler.is_enabled(&id)
     });
@@ -598,6 +637,55 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_write_pauses_mutations_but_not_browsing_or_cancellation() {
+        let registry = Registry::new(&[]);
+        let edits = [
+            "cull.rate",
+            "info.set",
+            "develop.set",
+            "library.keyword.assign",
+            "library.collection.add",
+            "settings.paste",
+            "library.undo",
+            "crop.rotate",
+        ];
+        let navigation = [
+            "view.develop",
+            "library.move",
+            "lightroom.show",
+            "lightroom.stop",
+            "crop.cancel",
+            "app.quit",
+        ];
+        for id in edits.into_iter().chain(navigation) {
+            registry.register(CommandSpec::new(id, id, ""), || true, |_, _| Ok(()));
+            assert!(registry.is_enabled(id));
+        }
+        registry
+            .catalog_writing()
+            .store(true, std::sync::atomic::Ordering::Release);
+        for id in edits {
+            assert!(!registry.is_enabled(id), "{id}");
+            assert!(matches!(
+                registry.execute(id, &serde_json::Value::Null),
+                Err(CommandError::Disabled(_))
+            ));
+        }
+        for id in navigation {
+            assert!(
+                registry.execute(id, &serde_json::Value::Null).is_ok(),
+                "{id}"
+            );
+        }
+        registry
+            .catalog_writing()
+            .store(false, std::sync::atomic::Ordering::Release);
+        for id in edits {
+            assert!(registry.is_enabled(id));
+        }
+    }
 
     #[test]
     fn keymap_scopes_and_keys_are_known() {
