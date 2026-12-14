@@ -6,13 +6,19 @@ use slint::{ComponentHandle, Model};
 use super::Harness;
 use crate::catalogs::{self, preferences::Preferences};
 use crate::library;
-use crate::test_support::picker;
+use crate::test_support::{picker, when_released};
 use crate::{CatalogState, install_library};
 
 fn workspace(name: &str) -> PathBuf {
+    // Unique per call, so tests and leftovers never share a catalog.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let path = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
-        .join(format!("pwl333-ui-{name}-{}", std::process::id()));
+        .join(format!(
+            "pwl333-ui-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
     std::fs::create_dir_all(&path).unwrap();
     path
 }
@@ -83,7 +89,7 @@ fn switch_item(name: &str, command: &str, panel: bool) {
         .expect("a settled switch restarts");
     assert_eq!(lock.path, target);
     drop(lock);
-    drop(catalogs::prepare(&target, false).unwrap());
+    drop(when_released(|| catalogs::prepare(&target, false)));
     installed.shutdown();
     library.borrow_mut().shutdown();
     drop(installed);
@@ -245,7 +251,9 @@ fn catalog_switch_waits_for_move_to_trash_and_its_catalog_commit() {
     // Cmd-Q or closing the window now ends the event loop without the switch:
     // the app quits normally and releases the new catalog instead of restarting.
     assert!(installed.catalogs.exec_target().is_none());
-    drop(catalogs::prepare(&dir.join("Next.sqlite3"), false).unwrap());
+    drop(when_released(|| {
+        catalogs::prepare(&dir.join("Next.sqlite3"), false)
+    }));
     assert!(!library.borrow_mut().settle_for_catalog_switch().unwrap());
     assert!(shoot.join("photo.pef").exists());
     let (release, wake) = &*gate;

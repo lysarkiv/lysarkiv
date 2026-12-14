@@ -174,19 +174,19 @@ export component AppWindow inherits Window {
             // Catalog lifecycle items stay together, apart from photo import/export.
             MenuItem {
                 title: "New Catalog…";
-                enabled: !CatalogState.switching;
+                enabled: Commands.is-enabled("catalog.new");
                 activated => { Commands.run("catalog.new", ""); }
             }
             MenuItem {
                 title: "Open Catalog…";
-                enabled: !CatalogState.switching;
+                enabled: Commands.is-enabled("catalog.open");
                 activated => { Commands.run("catalog.open", ""); }
             }
             Menu {
                 title: "Open Recent";
                 for catalog in CatalogState.recent: MenuItem {
                     title: catalog.label;
-                    enabled: catalog.available && !CatalogState.switching;
+                    enabled: catalog.available && Commands.is-enabled("catalog.recent");
                     activated => { Commands.run("catalog.recent", catalog.params); }
                 }
                 MenuItem {

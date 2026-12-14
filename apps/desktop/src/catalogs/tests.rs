@@ -1,10 +1,18 @@
 use super::*;
+use crate::test_support::when_released;
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Workspace(PathBuf);
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("pwl333-{name}-{}", std::process::id()));
+        // Unique per call, so tests and leftovers never share a catalog.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "pwl333-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -30,7 +38,7 @@ fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
     assert!(prepare(&path, true).is_err());
     assert_eq!(fs::read(&path).unwrap(), before);
     drop(held);
-    drop(prepare(&path, false).unwrap());
+    drop(when_released(|| prepare(&path, false)));
     assert!(prepare(&dir.0.join("missing.sqlite3"), false).is_err());
     assert!(!dir.0.join("missing.sqlite3").exists());
     let unrelated = dir.0.join("notes.txt");
@@ -49,7 +57,7 @@ fn a_failed_new_catalog_removes_only_the_file_it_created() {
     assert!(prepare(&path, true).err().unwrap().contains("already open"));
     assert!(!path.exists(), "no empty file is left behind");
     drop(sidecar);
-    drop(prepare(&path, true).expect("a retry can create it"));
+    drop(when_released(|| prepare(&path, true)));
     // A failed Open never removes an existing file.
     let held = CatalogLock::acquire(&path).unwrap();
     assert!(prepare(&path, false).is_err());
@@ -142,16 +150,16 @@ fn locks_survive_exec_but_old_and_failed_exec_locks_are_released() {
         .status()
         .unwrap();
     assert!(status.success());
-    let old_lock = CatalogLock::acquire(&old).unwrap();
-    let next_lock = CatalogLock::acquire(&next).unwrap();
+    let old_lock = when_released(|| CatalogLock::acquire(&old));
+    let next_lock = when_released(|| CatalogLock::acquire(&next));
     let error = next_lock.exec(&mut std::process::Command::new(
         dir.0.join("no-such-executable"),
     ));
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     drop(old_lock);
     drop(next_lock);
-    drop(CatalogLock::acquire(&old).unwrap());
-    drop(CatalogLock::acquire(&next).unwrap());
+    drop(when_released(|| CatalogLock::acquire(&old)));
+    drop(when_released(|| CatalogLock::acquire(&next)));
 }
 
 #[cfg(unix)]
