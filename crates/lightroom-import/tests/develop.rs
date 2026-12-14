@@ -409,6 +409,11 @@ fn reimport_updates_the_copy_without_overwriting_it_with_the_master() {
     let mut library = Library::open(&workspace.catalog()).expect("reopen");
     let plan = scanned_plan(&fixture, &library);
     assert_eq!(section(&plan, DevelopPolicy::Unedited).will_import, 0);
+    assert!(
+        plan.report(Policy::TakeLightroom, false).copies[0]
+            .differences
+            .contains(&"Name in Lightroom: Square; kept here: Copy 1".to_owned())
+    );
     let applied = plan
         .apply_with(
             Policy::TakeLightroom,
@@ -424,7 +429,7 @@ fn reimport_updates_the_copy_without_overwriting_it_with_the_master() {
     assert_eq!(original_after.id, original.id);
     assert_eq!(copy_after.id, copy.id);
     assert!(copy_after.current);
-    assert_eq!(copy_after.name, "Square");
+    assert_eq!(copy_after.name, "Copy 1");
     assert_eq!(
         edits
             .load_version(&original.id)

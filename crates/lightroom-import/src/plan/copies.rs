@@ -29,6 +29,7 @@ impl CopyReport {
         image: &Image,
         master: &Values,
         copy: &Values,
+        version_name: Option<&str>,
     ) -> Self {
         let name = image
             .copy_name
@@ -37,6 +38,11 @@ impl CopyReport {
             .filter(|name| !name.is_empty())
             .unwrap_or("Copy 1");
         let mut differences = Vec::new();
+        if let Some(kept) = version_name
+            && kept != name
+        {
+            differences.push(format!("Name in Lightroom: {name}; kept here: {kept}"));
+        }
         let unset = |field| match field {
             Field::Flag => "unflagged",
             Field::Rating => "no stars",

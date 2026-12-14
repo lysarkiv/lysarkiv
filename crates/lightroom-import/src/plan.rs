@@ -406,6 +406,7 @@ pub struct Match {
 struct MatchedCopy {
     image: usize,
     version: Option<VersionId>,
+    name: Option<String>,
     developed: bool,
 }
 
@@ -1083,9 +1084,14 @@ impl Plan {
                             Some(version) => library.lightroom_version_developed(version)?,
                             None => false,
                         };
+                        let name = match &version {
+                            Some(version) => library.version(version)?.map(|version| version.name),
+                            None => None,
+                        };
                         copies.push(MatchedCopy {
                             image: index,
                             version,
+                            name,
                             developed,
                         });
                     }
@@ -1120,14 +1126,14 @@ impl Plan {
     fn merged_values(
         &self,
         found: &Match,
-        mut report: impl FnMut(&Image, &Values, &Values),
+        mut report: impl FnMut(&Image, &Values, &Values, Option<&str>),
     ) -> (Values, Values) {
         let master = Values::of(&self.catalog.images[found.image], &self.keyword_paths);
         let mut merged = master.clone();
         for copy in &found.copies {
             let image = &self.catalog.images[copy.image];
             let values = Values::of(image, &self.keyword_paths);
-            report(image, &master, &values);
+            report(image, &master, &values, copy.name.as_deref());
             copies::merge_keywords(&mut merged, values);
         }
         (master, merged)
@@ -1228,7 +1234,7 @@ impl Plan {
                     .or_insert((color_label(&image.label), 0));
                 entry.1 += 1;
             }
-            let (master, values) = self.merged_values(found, |copy, master, values| {
+            let (master, values) = self.merged_values(found, |copy, master, values, name| {
                 let root = &self.catalog.roots[image.root];
                 copy_reports.push(CopyReport::new(
                     format!("{}{}", root.absolute_path, image.path_from_root),
@@ -1236,6 +1242,7 @@ impl Plan {
                     copy,
                     master,
                     values,
+                    name,
                 ));
             });
             hierarchical += u64::from(values.keywords.iter().any(|(_, path)| path.len() > 1));
@@ -1535,7 +1542,7 @@ impl Plan {
         };
         let values: Vec<(Values, Values)> = matches
             .iter()
-            .map(|found| self.merged_values(found, |_, _, _| {}))
+            .map(|found| self.merged_values(found, |_, _, _, _| {}))
             .collect();
         let photos: Vec<LightroomPhoto> = matches
             .iter()

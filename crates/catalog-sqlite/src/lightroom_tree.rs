@@ -659,10 +659,21 @@ pub(crate) fn add_memberships(
     change: &mut TreeChange,
 ) -> Result<(), CatalogError> {
     let version = current_version(connection, photo)?;
+    add_master_memberships(connection, photo, &version, collections, placed, change)
+}
+
+pub(crate) fn add_master_memberships(
+    connection: &Connection,
+    photo: &PhotoId,
+    version: &VersionId,
+    collections: &[usize],
+    placed: &PlacedTree,
+    change: &mut TreeChange,
+) -> Result<(), CatalogError> {
     insert_memberships(
         connection,
         photo,
-        &version,
+        version,
         collections,
         placed,
         change,
@@ -705,7 +716,8 @@ fn insert_memberships(
          WHERE c.id = ?1 AND c.kind IN ('collection', 'quick')
            AND (NOT ?4 OR NOT EXISTS (
                SELECT 1 FROM collection_photos m JOIN versions v ON v.id = m.version_id
-               WHERE m.collection_id = c.id AND v.photo_id = ?5))",
+               WHERE m.collection_id = c.id AND v.photo_id = ?5
+                 AND v.id NOT GLOB 'lightroom-copy:*'))",
     )?;
     for index in collections {
         let id = *placed

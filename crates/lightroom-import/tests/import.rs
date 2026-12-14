@@ -836,6 +836,142 @@ fn reimporting_finds_its_keywords_and_collections_again() {
     );
 }
 
+#[test]
+fn reimport_keeps_a_master_represented_by_another_local_version() {
+    let workspace = Workspace::new("master collection replacement");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = workspace.library();
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    plan.apply(Policy::FillEmpty, false, &mut library)
+        .expect("first import");
+    let harbour = photo_id(&library, &fixture, "2024/harbour.raf");
+    let versions = library.versions(&harbour).expect("versions");
+    let [original, copy] = versions.as_slice() else {
+        panic!("{versions:?}")
+    };
+    let local = library
+        .create_version(&original.id, Some("B&W"))
+        .expect("local version")
+        .version;
+    let collection = library
+        .collections()
+        .expect("collections")
+        .into_iter()
+        .find(|collection| collection.name == "Copenhagen")
+        .expect("collection")
+        .id;
+    for (keep_local, keep_copy, added) in [(true, true, 0), (true, false, 1), (false, true, 1)] {
+        library
+            .remove_from_collection(collection, std::slice::from_ref(&harbour))
+            .expect("remove original memberships");
+        let members: Vec<_> = [(keep_local, &local.id), (keep_copy, &copy.id)]
+            .into_iter()
+            .filter(|(keep, _)| *keep)
+            .map(|(_, version)| catalog_sqlite::Membership {
+                photo: harbour.clone(),
+                version: version.clone(),
+                added_unix_ms: 0,
+            })
+            .collect();
+        library
+            .restore_memberships(collection, &members)
+            .expect("replacement memberships");
+
+        let plan =
+            Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+        assert_eq!(
+            plan.report(Policy::FillEmpty, false)
+                .tree
+                .placement
+                .memberships_added,
+            added,
+            "preview with local={keep_local}, copy={keep_copy}"
+        );
+        let applied = plan
+            .apply(Policy::FillEmpty, false, &mut library)
+            .expect("reimport");
+        assert_eq!(applied.outcome.tree.counts().memberships_added, added);
+
+        let connection =
+            rusqlite::Connection::open(workspace.0.join("pwl.sqlite3")).expect("catalog");
+        let mut query = connection
+            .prepare(
+                "SELECT m.version_id FROM collection_photos m
+                 JOIN versions v ON v.id = m.version_id
+                 WHERE m.collection_id = ?1 AND v.photo_id = ?2 ORDER BY m.version_id",
+            )
+            .expect("members");
+        let actual: Vec<String> = query
+            .query_map(
+                rusqlite::params![collection.value(), harbour.as_str()],
+                |row| row.get(0),
+            )
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("ids");
+        let mut expected = vec![
+            if keep_local { &local.id } else { &original.id }.as_str(),
+            copy.id.as_str(),
+        ];
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn reimport_preserves_a_copy_renamed_here_and_reports_its_lightroom_name() {
+    let workspace = Workspace::new("local copy name");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = workspace.library();
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    plan.apply(Policy::FillEmpty, false, &mut library)
+        .expect("first import");
+    let harbour = photo_id(&library, &fixture, "2024/harbour.raf");
+    let copy = library.versions(&harbour).expect("versions")[1].id.clone();
+    library.rename_version(&copy, "B&W").expect("rename here");
+    for name in ["Copy 1", "Square"] {
+        let connection = rusqlite::Connection::open(&fixture.catalog).expect("Lightroom");
+        connection
+            .execute(
+                "UPDATE Adobe_images SET copyName = ?1 WHERE id_local = 6",
+                [name],
+            )
+            .expect("Lightroom copy name");
+        drop(connection);
+        let plan =
+            Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+        let report = plan.report(Policy::FillEmpty, false);
+        assert!(
+            report.copies[0]
+                .differences
+                .contains(&format!("Name in Lightroom: {name}; kept here: B&W"))
+        );
+        let applied = plan
+            .apply(Policy::FillEmpty, false, &mut library)
+            .expect("reimport");
+        assert_eq!(library.versions(&harbour).expect("versions").len(), 2);
+        assert_eq!(
+            library.version(&copy).expect("copy").expect("present").name,
+            "B&W"
+        );
+        for undo in [true, false] {
+            library
+                .restore_lightroom_import(
+                    applied.outcome.import,
+                    undo,
+                    &[],
+                    &applied.outcome.tree,
+                    &applied.outcome.develop,
+                )
+                .expect("restore reimport");
+            assert_eq!(
+                library.version(&copy).expect("copy").expect("present").name,
+                "B&W"
+            );
+        }
+    }
+}
+
 /// Stores links in the first imports' form, as an import before #228
 /// step 4 left them, with flat keywords.
 fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_path: &Path) {

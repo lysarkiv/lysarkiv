@@ -73,5 +73,9 @@ combined Lightroom keywords, also subject to that policy. Choose
 **Show Copy Differences** in the dry run to see what differed.
 
 Importing the same catalog again updates the same versions by their
-Lightroom identity, even if a copy was renamed. Use **Also photos edited
-here** to replace develop settings that were already imported.
+Lightroom identity. Existing version names are kept, including names
+you changed here. If Lightroom's copy name differs, **Show Copy Differences**
+lists it beside the name kept here. A master already represented by a
+local version in a collection isn't added again; imported copies keep
+their own places. Use **Also photos edited here** to replace develop
+settings that were already imported.

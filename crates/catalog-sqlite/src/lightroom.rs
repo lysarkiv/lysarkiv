@@ -34,7 +34,7 @@ use crate::library::{upsert_cache_entry, utf8};
 use crate::lightroom_roots::{ImportRoot, PlacedRoot, parent_of, pinned_location, place_roots};
 use crate::lightroom_tree::{
     AssignedKeyword, KeywordRef, LightroomTree, TreeChange, TreeCounts, TreeUndone,
-    add_memberships, add_version_memberships, assigned_keywords, delete_flat_copies, items_of,
+    add_master_memberships, add_memberships, assigned_keywords, delete_flat_copies, items_of,
     place_tree, redo_tree, rewrite_link, set_photo_keywords, undo_tree,
 };
 use crate::schema::{file_name_text, format_of, parent_text};
@@ -367,7 +367,7 @@ impl Library {
                 {
                     outcome.develop.push(member);
                 }
-                add_version_memberships(
+                add_master_memberships(
                     &transaction,
                     &id,
                     &version,
@@ -562,7 +562,8 @@ impl Library {
         Ok(counts)
     }
 
-    /// Counts memberships by exact version, including copies not created yet.
+    /// Counts copies by exact version and masters by photo, ignoring copy
+    /// memberships when checking whether a master is already represented.
     pub fn preview_lightroom_versions(
         &self,
         catalog_path: &Path,
@@ -576,7 +577,14 @@ impl Library {
         let placed = place_tree(&transaction, utf8(catalog_path)?, tree, &mut change)?;
         let mut counts = change.counts();
         let mut exists = transaction.prepare_cached(
-            "SELECT 1 FROM collection_photos WHERE version_id = ?1 AND collection_id = ?2",
+            "SELECT 1 FROM collection_photos m
+             JOIN versions v ON v.id = m.version_id
+             JOIN versions target ON target.id = ?1
+             WHERE m.collection_id = ?2
+               AND (v.id = target.id OR (
+                   target.id NOT GLOB 'lightroom-copy:*'
+                   AND v.id NOT GLOB 'lightroom-copy:*'
+                   AND v.photo_id = target.photo_id))",
         )?;
         for (version, collections) in versions {
             check()?;

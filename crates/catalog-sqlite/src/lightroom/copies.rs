@@ -79,19 +79,15 @@ impl Library {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CopyChanges {
     created: Vec<(Version, Option<DevelopImport>)>,
-    renamed: Vec<(Version, String)>,
 }
 
 impl CopyChanges {
     pub(crate) fn is_empty(&self) -> bool {
-        self.created.is_empty() && self.renamed.is_empty()
+        self.created.is_empty()
     }
 
     pub(crate) fn photos(&self) -> impl Iterator<Item = &PhotoId> {
-        self.created
-            .iter()
-            .map(|(version, _)| &version.photo)
-            .chain(self.renamed.iter().map(|(version, _)| &version.photo))
+        self.created.iter().map(|(version, _)| &version.photo)
     }
 }
 
@@ -138,18 +134,6 @@ fn insert_version(connection: &Connection, version: &Version) -> Result<(), Cata
     Ok(())
 }
 
-fn rename(
-    connection: &Connection,
-    id: &VersionId,
-    before: &str,
-    after: &str,
-) -> Result<(), CatalogError> {
-    connection
-        .prepare_cached("UPDATE versions SET name = ?3 WHERE id = ?1 AND name = ?2")?
-        .execute(params![id.as_str(), before, after])?;
-    Ok(())
-}
-
 pub(super) fn import_copies(
     transaction: &Transaction<'_>,
     source: &LightroomImport,
@@ -162,28 +146,17 @@ pub(super) fn import_copies(
     let mut versions = photo_versions(transaction, photo)?;
     for copy in copies {
         let id = copy.version_id(photo, source)?;
-        let name = copy_name(copy, &id, &versions);
         let develop = match &copy.develop {
             Some(develop) if copy.overwrite_developed || !developed(transaction, &id)? => {
                 Some(develop)
             }
             _ => None,
         };
-        if let Some(version) = versions.iter_mut().find(|version| version.id == id) {
-            if version.name != name {
-                rename(transaction, &id, &version.name, &name)?;
-                outcome
-                    .tree
-                    .copies
-                    .renamed
-                    .push((version.clone(), name.clone()));
-                version.name = name;
-            }
-        } else {
+        if !versions.iter().any(|version| version.id == id) {
             let version = Version {
                 id: id.clone(),
                 photo: photo.clone(),
-                name,
+                name: copy_name(copy, &id, &versions),
                 position: versions
                     .last()
                     .map_or(0, |last| last.position.saturating_add(1)),
@@ -220,9 +193,6 @@ pub(super) fn undo_copies(
     connection: &Connection,
     changes: &CopyChanges,
 ) -> Result<(), CatalogError> {
-    for (version, after) in changes.renamed.iter().rev() {
-        rename(connection, &version.id, after, &version.name)?;
-    }
     let mut delete = connection.prepare_cached(
         "DELETE FROM versions WHERE id = ?1 AND name = ?2
          AND NOT EXISTS (SELECT 1 FROM photos WHERE current_version = ?1)
@@ -264,9 +234,6 @@ pub(super) fn redo_copies(
                 now,
             )?;
         }
-    }
-    for (version, after) in &changes.renamed {
-        rename(transaction, &version.id, &version.name, after)?;
     }
     Ok(())
 }

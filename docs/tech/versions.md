@@ -88,7 +88,10 @@ changing the current version. Its version id is derived from the local
 photo id, the Lightroom catalog's identity (canonical path if absent)
 and the copy's global image id (local image id if absent). This makes
 re-import independent of the copy name, with no new schema. The name
-defaults to "Copy 1" and gains a suffix if already taken. Develop
+defaults to "Copy 1" and gains a suffix if already taken. Re-import keeps
+existing version names; the report lists a differing Lightroom name.
+Master collection memberships are deduplicated against local versions
+of the photo, excluding imported copies from that check. Develop
 settings and reports go to that exact version, and collection memberships
 use its version id even when the master belongs to the same collection.
 Undo and redo use those ids too, including when a different version has
