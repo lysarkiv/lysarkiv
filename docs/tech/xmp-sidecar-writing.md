@@ -97,7 +97,12 @@ else another app put in the sidecar are kept as they are.
 - A time-bounded fuzz test mutates those sidecars and the values
   (`PWL_XMP_FUZZ_SECONDS`, default 1 s; `PWL_XMP_FUZZ_SEED` replays a
   case).
-- File tests cover the file choice, a RAW+DNG pair (a rescan with stored
-  `[NAME.xmp]` stamps, writes and conflicts), conflicts, the backup, permissions, a read-only sidecar
-  and a read-only folder, links and folders, and concurrent writers with a
-  reader that must always see a whole sidecar.
+- File tests cover the file choice, a RAW+DNG pair (stamps as stored,
+  writes and conflicts), conflicts, the backup, permissions, a read-only
+  sidecar and a read-only folder, links and folders, and concurrent writers
+  with a reader that must always see a whole sidecar.
+- `library-index` `tests/paired_sidecar.rs` runs a real RAF+DNG pair through
+  the catalog: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
+  its title, keywords and stamps; both photos then write with the stored
+  stamps without a false conflict; and the next rescan still shows a sidecar
+  title.
