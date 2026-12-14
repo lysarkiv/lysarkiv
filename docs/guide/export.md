@@ -64,6 +64,7 @@ see
 | `{folder}` | The name of the original's folder |
 | `{camera}` | The camera model (`X-Pro2`) |
 | `{profile}` | The export profile's name (empty without one) |
+| `{version}` | The photo version's name; nothing for the Original, and a `-` just before it goes too, so `{original}-{version}` gives `DSCF1234` or `DSCF1234-B&W` |
 
 The capture time is the camera's own clock as the catalog read it from
 EXIF, with no time-zone conversion. A photo without one uses its file's

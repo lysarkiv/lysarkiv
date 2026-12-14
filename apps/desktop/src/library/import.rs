@@ -213,6 +213,7 @@ impl Entry {
         self.read.then(|| NamingFacts {
             capture_time: self.capture_text.clone(),
             camera: self.camera.clone(),
+            version: None,
         })
     }
 }

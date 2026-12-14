@@ -1,4 +1,5 @@
-//! Per-photo develop settings and their bounded undo history.
+//! Per-version develop settings and their bounded undo history (#320). The
+//! calls that take a [`PhotoId`] act on the photo's current version.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,8 +11,9 @@ use develop_settings::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::schema::{DEVELOP_COMPONENT, component_version, file_name_text, format_of, parent_text};
+use crate::versions::current_version;
 use crate::volumes::{folder_row, locate_or_create, photo_at};
-use crate::{CatalogError, PhotoId, open_connection, unix_time_ms};
+use crate::{CatalogError, PhotoId, VersionId, open_connection, unix_time_ms};
 
 /// A SQLite catalog of develop settings and history.
 pub struct EditCatalog {
@@ -89,22 +91,42 @@ impl EditCatalog {
             .map(PathBuf::from))
     }
 
-    /// Loads a photo's committed settings and history. A photo that has never
-    /// been edited loads neutral settings under the latest process.
+    /// Loads the committed settings and history of a photo's current
+    /// version. One that has never been edited loads neutral settings under
+    /// the latest process.
     pub fn load(&self, photo: &PhotoId) -> Result<EditDocument, CatalogError> {
-        load_document(&self.connection, photo, self.history_capacity)
+        let version = current_version(&self.connection, photo)?;
+        load_document(&self.connection, &version, self.history_capacity)
     }
 
-    /// The committed settings of those of `photos` that have been edited,
-    /// without their history: what the Library needs to frame thumbnails
-    /// (#87). Unknown and never-edited photos are absent.
+    /// [`Self::load`] for one version.
+    pub fn load_version(&self, version: &VersionId) -> Result<EditDocument, CatalogError> {
+        load_document(&self.connection, version, self.history_capacity)
+    }
+
+    /// [`Self::save`] for one version.
+    pub fn save_version(
+        &mut self,
+        version: &VersionId,
+        document: &EditDocument,
+    ) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        save_document(&transaction, version, document, unix_time_ms())?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The committed settings of those of `photos` whose current version
+    /// has been edited, without their history: what the Library needs to
+    /// frame thumbnails (#87). Unknown and never-edited photos are absent.
     pub fn committed_settings(
         &self,
         photos: &[PhotoId],
     ) -> Result<HashMap<PhotoId, DevelopSettings>, CatalogError> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT settings_json FROM develop_state WHERE photo_id = ?1")?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT d.settings_json FROM photos p
+             JOIN develop_state d ON d.version_id = p.current_version WHERE p.id = ?1",
+        )?;
         let mut settings = HashMap::new();
         for photo in photos {
             let json: Option<String> = statement
@@ -117,8 +139,9 @@ impl EditCatalog {
         Ok(settings)
     }
 
-    /// Persists a photo's committed settings and history in one transaction.
-    /// Uncommitted live previews are never written.
+    /// Persists the committed settings and history of a photo's current
+    /// version in one transaction. Uncommitted live previews are never
+    /// written.
     pub fn save(&mut self, photo: &PhotoId, document: &EditDocument) -> Result<(), CatalogError> {
         self.save_batch(&[(photo, document)])
     }
@@ -132,7 +155,8 @@ impl EditCatalog {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
         for (photo, document) in documents {
-            save_document(&transaction, photo, document, now)?;
+            let version = current_version(&transaction, photo)?;
+            save_document(&transaction, &version, document, now)?;
         }
         transaction.commit()?;
         Ok(())
@@ -160,7 +184,8 @@ impl EditCatalog {
             if !seen.insert(photo) {
                 continue;
             }
-            let mut document = load_document(&transaction, photo, capacity)?;
+            let version = current_version(&transaction, photo)?;
+            let mut document = load_document(&transaction, &version, capacity)?;
             if !edit(&mut document) {
                 continue;
             }
@@ -168,7 +193,7 @@ impl EditCatalog {
                 .history()
                 .undo_seq()
                 .ok_or(CatalogError::Corrupt("an applied step has no history"))?;
-            save_document(&transaction, photo, &document, now)?;
+            save_document(&transaction, &version, &document, now)?;
             members.push(GroupMember {
                 photo: photo.clone(),
                 seq,
@@ -201,9 +226,10 @@ impl EditCatalog {
         let now = unix_time_ms();
         let mut changed = Vec::new();
         for member in members {
-            let mut document = load_document(&transaction, &member.photo, capacity)?;
+            let version = current_version(&transaction, &member.photo)?;
+            let mut document = load_document(&transaction, &version, capacity)?;
             if step(&mut document, member.seq) {
-                save_document(&transaction, &member.photo, &document, now)?;
+                save_document(&transaction, &version, &document, now)?;
                 changed.push(member.photo.clone());
             }
         }
@@ -218,7 +244,9 @@ impl EditCatalog {
 }
 
 /// One photo's part of a multi-photo step: the photo and the sequence
-/// number of the step in its history.
+/// number of the step in its current version's history. A group step is
+/// undone on the version that is current then; a version whose history
+/// lacks the step is left alone.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GroupMember {
     pub photo: PhotoId,
@@ -227,24 +255,24 @@ pub struct GroupMember {
 
 pub(crate) fn load_document(
     connection: &Connection,
-    photo: &PhotoId,
+    version: &VersionId,
     capacity: usize,
 ) -> Result<EditDocument, CatalogError> {
     let known: Option<i64> = connection
         .query_row(
-            "SELECT 1 FROM photos WHERE id = ?1",
-            [photo.as_str()],
+            "SELECT 1 FROM versions WHERE id = ?1",
+            [version.as_str()],
             |row| row.get(0),
         )
         .optional()?;
     if known.is_none() {
-        return Err(CatalogError::UnknownPhoto(photo.clone()));
+        return Err(CatalogError::UnknownVersion(version.clone()));
     }
     let state = connection
         .query_row(
             "SELECT settings_json, history_cursor, history_next_seq
-             FROM develop_state WHERE photo_id = ?1",
-            [photo.as_str()],
+             FROM develop_state WHERE version_id = ?1",
+            [version.as_str()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -262,9 +290,9 @@ pub(crate) fn load_document(
     };
     let mut statement = connection.prepare(
         "SELECT seq, label, before_json, after_json
-         FROM develop_history WHERE photo_id = ?1 ORDER BY seq",
+         FROM develop_history WHERE version_id = ?1 ORDER BY seq",
     )?;
-    let rows = statement.query_map([photo.as_str()], |row| {
+    let rows = statement.query_map([version.as_str()], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -296,7 +324,7 @@ pub(crate) fn load_document(
 
 pub(crate) fn save_document(
     transaction: &Transaction<'_>,
-    photo: &PhotoId,
+    version: &VersionId,
     document: &EditDocument,
     now: i64,
 ) -> Result<(), CatalogError> {
@@ -304,11 +332,11 @@ pub(crate) fn save_document(
     let history = document.history();
     let changed = transaction.execute(
         "INSERT INTO develop_state (
-             photo_id, settings_json, schema_version, process_version,
+             version_id, settings_json, schema_version, process_version,
              history_cursor, history_next_seq, updated_unix_ms
          )
-         SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM photos WHERE id = ?1
-         ON CONFLICT(photo_id) DO UPDATE SET
+         SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM versions WHERE id = ?1
+         ON CONFLICT(version_id) DO UPDATE SET
              settings_json = excluded.settings_json,
              schema_version = excluded.schema_version,
              process_version = excluded.process_version,
@@ -316,7 +344,7 @@ pub(crate) fn save_document(
              history_next_seq = excluded.history_next_seq,
              updated_unix_ms = excluded.updated_unix_ms",
         params![
-            photo.as_str(),
+            version.as_str(),
             settings.encode(),
             SETTINGS_SCHEMA_VERSION,
             settings.process_version.number(),
@@ -326,14 +354,14 @@ pub(crate) fn save_document(
         ],
     )?;
     if changed != 1 {
-        return Err(CatalogError::UnknownPhoto(photo.clone()));
+        return Err(CatalogError::UnknownVersion(version.clone()));
     }
 
     let stored: HashSet<i64> = {
         let mut statement =
-            transaction.prepare("SELECT seq FROM develop_history WHERE photo_id = ?1")?;
+            transaction.prepare("SELECT seq FROM develop_history WHERE version_id = ?1")?;
         statement
-            .query_map([photo.as_str()], |row| row.get(0))?
+            .query_map([version.as_str()], |row| row.get(0))?
             .collect::<Result<_, _>>()?
     };
     let mut retained = HashSet::with_capacity(history.len());
@@ -345,10 +373,10 @@ pub(crate) fn save_document(
         if !stored.contains(&seq) {
             transaction.execute(
                 "INSERT INTO develop_history (
-                     photo_id, seq, label, before_json, after_json, created_unix_ms
+                     version_id, seq, label, before_json, after_json, created_unix_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
-                    photo.as_str(),
+                    version.as_str(),
                     seq,
                     entry.label,
                     entry.before.encode(),
@@ -360,8 +388,8 @@ pub(crate) fn save_document(
     }
     for seq in stored.difference(&retained) {
         transaction.execute(
-            "DELETE FROM develop_history WHERE photo_id = ?1 AND seq = ?2",
-            params![photo.as_str(), seq],
+            "DELETE FROM develop_history WHERE version_id = ?1 AND seq = ?2",
+            params![version.as_str(), seq],
         )?;
     }
     Ok(())

@@ -32,6 +32,7 @@ use crate::lightroom_tree::{
     rewrite_link, set_photo_keywords, undo_tree,
 };
 use crate::schema::{file_name_text, format_of, parent_text};
+use crate::versions::{CURRENT, current_version};
 use crate::volumes::{Located, VolumeId, folder_row, locate_or_create, photo_at};
 use crate::{
     CacheEntry, CatalogError, ColorLabel, Culling, Flag, Library, PhotoId, PreviewKind,
@@ -407,15 +408,15 @@ impl Library {
             write_state(&transaction, id, state, now)?;
         }
         for member in develop {
-            let mut document =
-                load_document(&transaction, &member.photo, DEFAULT_HISTORY_CAPACITY)?;
+            let version = current_version(&transaction, &member.photo)?;
+            let mut document = load_document(&transaction, &version, DEFAULT_HISTORY_CAPACITY)?;
             let stepped = if undone {
                 document.undo_step(member.seq)
             } else {
                 document.redo_step(member.seq)
             };
             if stepped {
-                save_document(&transaction, &member.photo, &document, now)?;
+                save_document(&transaction, &version, &document, now)?;
             }
         }
         let kept = if undone {
@@ -635,9 +636,10 @@ impl Library {
     /// The entry says what the cached file holds; the file may be gone.
     pub fn reference(&self, photo: &PhotoId) -> Result<Option<CacheEntry>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT cache_key, pipeline_version, origin, width, height, byte_size,
-                    source_fingerprint, edit_revision
-             FROM preview_cache WHERE photo_id = ?1 AND kind = 'reference'",
+            "SELECT c.cache_key, c.pipeline_version, c.origin, c.width, c.height, c.byte_size,
+                    c.source_fingerprint, c.edit_revision
+             FROM preview_cache c JOIN photos p ON p.current_version = c.version_id
+             WHERE p.id = ?1 AND c.kind = 'reference'",
         )?;
         let row = statement
             .query_row([photo.as_str()], |row| {
@@ -698,7 +700,8 @@ impl Library {
             .prepare_cached(
                 "SELECT d.import_id, i.catalog_path, i.imported_unix_ms, d.report_json, d.delta_e
                  FROM lightroom_develop d JOIN lightroom_imports i ON i.id = d.import_id
-                 WHERE d.photo_id = ?1 AND i.undone_unix_ms IS NULL
+                 JOIN photos p ON p.current_version = d.version_id
+                 WHERE p.id = ?1 AND i.undone_unix_ms IS NULL
                  ORDER BY d.import_id DESC LIMIT 1",
             )?
             .query_row([photo.as_str()], |row| {
@@ -717,7 +720,8 @@ impl Library {
     /// The photos an import brought develop settings to, by photo id.
     pub fn lightroom_develop_photos(&self, import: ImportId) -> Result<Vec<PhotoId>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT photo_id FROM lightroom_develop WHERE import_id = ?1 ORDER BY photo_id",
+            "SELECT DISTINCT v.photo_id FROM lightroom_develop d
+             JOIN versions v ON v.id = d.version_id WHERE d.import_id = ?1 ORDER BY v.photo_id",
         )?;
         let photos = statement
             .query_map([import.0], |row| row.get::<_, String>(0))?
@@ -734,15 +738,16 @@ impl Library {
     /// would measure the edit, not the import.
     pub fn lightroom_develop_unmeasured(&self) -> Result<Vec<PhotoId>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT d.photo_id, d.history_seq
+            "SELECT p.id, d.history_seq
              FROM lightroom_develop d JOIN lightroom_imports i ON i.id = d.import_id
+             JOIN photos p ON p.current_version = d.version_id
              WHERE i.undone_unix_ms IS NULL AND d.delta_e IS NULL
                AND d.import_id = (
                    SELECT MAX(l.import_id)
                    FROM lightroom_develop l JOIN lightroom_imports n ON n.id = l.import_id
-                   WHERE l.photo_id = d.photo_id AND n.undone_unix_ms IS NULL
+                   WHERE l.version_id = d.version_id AND n.undone_unix_ms IS NULL
                )
-             ORDER BY d.photo_id",
+             ORDER BY p.id",
         )?;
         let rows = statement
             .query_map([], |row| {
@@ -811,7 +816,10 @@ impl Library {
             return Ok(false);
         }
         transaction.execute(
-            "UPDATE lightroom_develop SET delta_e = ?3 WHERE photo_id = ?1 AND import_id = ?2",
+            &format!(
+                "UPDATE lightroom_develop SET delta_e = ?3
+                 WHERE version_id = {CURRENT} AND import_id = ?2"
+            ),
             params![photo.as_str(), import.0, delta_e],
         )?;
         transaction.commit()?;
@@ -874,22 +882,23 @@ pub(crate) fn state_of(
 /// `lightroom_develop.history_seq` of a photo with no develop history.
 const NO_STEP: i64 = -1;
 
-/// The sequence number of a photo's current develop history step, the one
-/// undo would revert; [`NO_STEP`] before any.
+/// The sequence number of the current develop history step of a photo's
+/// current version, the one undo would revert; [`NO_STEP`] before any.
 fn develop_head(connection: &Connection, photo: &PhotoId) -> Result<i64, CatalogError> {
+    let version = current_version(connection, photo)?;
     let cursor: Option<i64> = connection
-        .prepare_cached("SELECT history_cursor FROM develop_state WHERE photo_id = ?1")?
-        .query_row([photo.as_str()], |row| row.get(0))
+        .prepare_cached("SELECT history_cursor FROM develop_state WHERE version_id = ?1")?
+        .query_row([version.as_str()], |row| row.get(0))
         .optional()?;
     let Some(cursor) = cursor.filter(|cursor| *cursor > 0) else {
         return Ok(NO_STEP);
     };
     let seq: Option<i64> = connection
         .prepare_cached(
-            "SELECT seq FROM develop_history WHERE photo_id = ?1
+            "SELECT seq FROM develop_history WHERE version_id = ?1
              ORDER BY seq LIMIT 1 OFFSET ?2",
         )?
-        .query_row(params![photo.as_str(), cursor - 1], |row| row.get(0))
+        .query_row(params![version.as_str(), cursor - 1], |row| row.get(0))
         .optional()?;
     seq.ok_or(CatalogError::Corrupt("history cursor"))
 }
@@ -901,9 +910,10 @@ fn develop_is_current(
     import: ImportId,
 ) -> Result<bool, CatalogError> {
     let seq: Option<i64> = connection
-        .prepare_cached(
-            "SELECT history_seq FROM lightroom_develop WHERE photo_id = ?1 AND import_id = ?2",
-        )?
+        .prepare_cached(&format!(
+            "SELECT history_seq FROM lightroom_develop
+             WHERE version_id = {CURRENT} AND import_id = ?2"
+        ))?
         .query_row(params![photo.as_str(), import.0], |row| row.get(0))
         .optional()?;
     match seq {
@@ -912,10 +922,13 @@ fn develop_is_current(
     }
 }
 
-/// Whether a photo's committed develop settings are not the neutral ones.
+/// Whether the committed develop settings of a photo's current version
+/// are not the neutral ones.
 fn developed(connection: &Connection, photo: &PhotoId) -> Result<bool, CatalogError> {
     let json: Option<String> = connection
-        .prepare_cached("SELECT settings_json FROM develop_state WHERE photo_id = ?1")?
+        .prepare_cached(&format!(
+            "SELECT settings_json FROM develop_state WHERE version_id = {CURRENT}"
+        ))?
         .query_row([photo.as_str()], |row| row.get(0))
         .optional()?;
     let Some(json) = json else {
@@ -934,13 +947,14 @@ fn import_develop(
     develop: DevelopImport,
     now: i64,
 ) -> Result<Option<GroupMember>, CatalogError> {
-    let mut document = load_document(transaction, photo, DEFAULT_HISTORY_CAPACITY)?;
+    let version = current_version(transaction, photo)?;
+    let mut document = load_document(transaction, &version, DEFAULT_HISTORY_CAPACITY)?;
     let seq = if document.apply_adjustments(develop.adjustments, DEVELOP_IMPORT_LABEL) {
         let seq = document
             .history()
             .undo_seq()
             .ok_or(CatalogError::Corrupt("an applied step has no history"))?;
-        save_document(transaction, photo, &document, now)?;
+        save_document(transaction, &version, &document, now)?;
         Some(seq)
     } else {
         None
@@ -953,13 +967,13 @@ fn import_develop(
         None => NO_STEP,
     };
     transaction.execute(
-        "INSERT INTO lightroom_develop (photo_id, import_id, history_seq, report_json)
+        "INSERT INTO lightroom_develop (version_id, import_id, history_seq, report_json)
          VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(photo_id, import_id) DO UPDATE SET
+         ON CONFLICT(version_id, import_id) DO UPDATE SET
              history_seq = excluded.history_seq,
              report_json = excluded.report_json,
              delta_e = NULL",
-        params![photo.as_str(), import.0, head, develop.report_json],
+        params![version.as_str(), import.0, head, develop.report_json],
     )?;
     Ok(seq.map(|seq| GroupMember {
         photo: photo.clone(),

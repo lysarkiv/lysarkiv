@@ -36,13 +36,18 @@ use crate::{CatalogError, FileIdentity, PhotoId, unix_time_ms};
 
 /// SQL saying whether photo `alias` carries work of its own: culling ever
 /// recorded, develop settings, descriptive edits, collections, catalog
-/// keywords or a Lightroom link. A row without work can be merged away.
+/// keywords, a Lightroom link, or versions other than its untouched
+/// Original (#320). A row without work can be merged away.
 fn has_work_sql(alias: &str) -> String {
     format!(
         "({alias}.culled_unix_ms IS NOT NULL OR {alias}.keywords_origin = 'catalog'
-          OR EXISTS (SELECT 1 FROM develop_state wd WHERE wd.photo_id = {alias}.id)
+          OR EXISTS (SELECT 1 FROM versions wv
+                     WHERE wv.photo_id = {alias}.id
+                       AND (wv.id != {alias}.id OR wv.name != 'Original'
+                            OR EXISTS (SELECT 1 FROM develop_state wd WHERE wd.version_id = wv.id)
+                            OR EXISTS (SELECT 1 FROM collection_photos wc
+                                       WHERE wc.version_id = wv.id)))
           OR EXISTS (SELECT 1 FROM photo_descriptive_edits we WHERE we.photo_id = {alias}.id)
-          OR EXISTS (SELECT 1 FROM collection_photos wc WHERE wc.photo_id = {alias}.id)
           OR EXISTS (SELECT 1 FROM lightroom_links wl WHERE wl.photo_id = {alias}.id))"
     )
 }
@@ -117,9 +122,17 @@ pub(crate) struct Snapshot {
 struct TableRows {
     table: String,
     columns: Vec<String>,
-    /// The columns holding photo ids.
-    keys: Vec<usize>,
+    /// The columns holding photo or version ids.
+    keys: Vec<(usize, Key)>,
     rows: Vec<Vec<Value>>,
+}
+
+/// What a key column holds: a photo id, or the id of one of a photo's
+/// versions (#320), whose rows go with the photo.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Key {
+    Photo,
+    Version,
 }
 
 impl Snapshot {
@@ -127,13 +140,28 @@ impl Snapshot {
         self.tables.extend(other.tables);
     }
 
-    /// Keeps only the rows keyed by one of `ids`.
+    /// Keeps only the rows keyed by one of `ids` or by one of their
+    /// versions.
     fn retain(&mut self, ids: &HashSet<PhotoId>) {
+        let mut versions: HashSet<String> = HashSet::new();
+        for rows in self.tables.iter().filter(|rows| rows.table == "versions") {
+            let column = |name: &str| rows.columns.iter().position(|column| column == name);
+            if let (Some(id), Some(photo)) = (column("id"), column("photo_id")) {
+                for row in &rows.rows {
+                    if let (Value::Text(id), Value::Text(photo)) = (&row[id], &row[photo])
+                        && ids.contains(&PhotoId(photo.clone()))
+                    {
+                        versions.insert(id.clone());
+                    }
+                }
+            }
+        }
         for rows in &mut self.tables {
             let keys = rows.keys.clone();
             rows.rows.retain(|row| {
-                keys.iter().any(|&key| match &row[key] {
-                    Value::Text(id) => ids.contains(&PhotoId(id.clone())),
+                keys.iter().any(|&(key, kind)| match (&row[key], kind) {
+                    (Value::Text(id), Key::Photo) => ids.contains(&PhotoId(id.clone())),
+                    (Value::Text(id), Key::Version) => versions.contains(id),
                     _ => false,
                 })
             });
@@ -287,10 +315,14 @@ impl RemovedPhotos {
     }
 }
 
-/// The tables holding photo ids, found through the schema's foreign keys
-/// (directly on `photos(id)` or on a column that is itself a photo id),
-/// parents first, `photos` itself first of all.
-fn photo_tables(connection: &Connection) -> Result<Vec<(String, Vec<String>)>, CatalogError> {
+/// A table and its columns holding photo or version ids.
+type KeyedTable = (String, Vec<(String, Key)>);
+
+/// The tables holding photo or version ids, found through the schema's
+/// foreign keys (directly on `photos(id)` or `versions(id)`, or on a column
+/// that is itself such an id), parents first: `photos` first of all, then
+/// `versions`.
+fn photo_tables(connection: &Connection) -> Result<Vec<KeyedTable>, CatalogError> {
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
@@ -324,7 +356,11 @@ fn photo_tables(connection: &Connection) -> Result<Vec<(String, Vec<String>)>, C
             )
             .optional()?)
     };
-    let mut keyed: Vec<(String, String)> = vec![("photos".to_owned(), "id".to_owned())];
+    let mut keyed: Vec<(String, String, Key)> =
+        vec![("photos".to_owned(), "id".to_owned(), Key::Photo)];
+    if tables.iter().any(|table| table == "versions") {
+        keyed.push(("versions".to_owned(), "id".to_owned(), Key::Version));
+    }
     loop {
         let mut added = false;
         for (child, from, parent, to) in &keys {
@@ -335,14 +371,16 @@ fn photo_tables(connection: &Connection) -> Result<Vec<(String, Vec<String>)>, C
                     None => continue,
                 },
             };
-            if keyed
+            let kind = keyed
                 .iter()
-                .any(|(table, column)| table == parent && *column == to)
+                .find(|(table, column, _)| table == parent && *column == to)
+                .map(|(_, _, kind)| *kind);
+            if let Some(kind) = kind
                 && !keyed
                     .iter()
-                    .any(|(table, column)| table == child && column == from)
+                    .any(|(table, column, _)| table == child && column == from)
             {
-                keyed.push((child.clone(), from.clone()));
+                keyed.push((child.clone(), from.clone(), kind));
                 added = true;
             }
         }
@@ -350,11 +388,11 @@ fn photo_tables(connection: &Connection) -> Result<Vec<(String, Vec<String>)>, C
             break;
         }
     }
-    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
-    for (table, column) in keyed {
+    let mut grouped: Vec<KeyedTable> = Vec::new();
+    for (table, column, kind) in keyed {
         match grouped.iter_mut().find(|(name, _)| *name == table) {
-            Some((_, columns)) => columns.push(column),
-            None => grouped.push((table, vec![column])),
+            Some((_, columns)) => columns.push((column, kind)),
+            None => grouped.push((table, vec![(column, kind)])),
         }
     }
     Ok(grouped)
@@ -378,7 +416,7 @@ fn read_rows(
     connection: &Connection,
     table: &str,
     condition: &str,
-    keys: &[String],
+    keys: &[(String, Key)],
 ) -> Result<TableRows, CatalogError> {
     let mut statement =
         connection.prepare(&format!("SELECT * FROM \"{table}\" WHERE {condition}"))?;
@@ -390,7 +428,12 @@ fn read_rows(
     let width = columns.len();
     let keys = keys
         .iter()
-        .filter_map(|key| columns.iter().position(|column| column == key))
+        .filter_map(|(key, kind)| {
+            columns
+                .iter()
+                .position(|column| column == key)
+                .map(|position| (position, *kind))
+        })
         .collect();
     let rows = statement
         .query_map([], |row| {
@@ -417,7 +460,13 @@ fn snapshot_photos(connection: &Connection, ids: &[PhotoId]) -> Result<Snapshot,
     for (table, columns) in photo_tables(connection)? {
         let condition = columns
             .iter()
-            .map(|column| format!("\"{column}\" IN (SELECT id FROM temp.relink_ids)"))
+            .map(|(column, kind)| match kind {
+                Key::Photo => format!("\"{column}\" IN (SELECT id FROM temp.relink_ids)"),
+                Key::Version => format!(
+                    "\"{column}\" IN (SELECT id FROM versions
+                                     WHERE photo_id IN (SELECT id FROM temp.relink_ids))"
+                ),
+            })
             .collect::<Vec<_>>()
             .join(" OR ");
         let rows = read_rows(connection, &table, &condition, &columns)?;
@@ -1228,8 +1277,9 @@ impl Library {
                  AND (flag != 0 OR rating != 0 OR color_label != 0)",
             )?,
             developed: count(
-                "SELECT COUNT(*) FROM develop_state
-                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+                "SELECT COUNT(DISTINCT v.photo_id) FROM develop_state d
+                 JOIN versions v ON v.id = d.version_id
+                 WHERE v.photo_id IN (SELECT id FROM temp.relink_ids)",
             )?,
             edited: count(
                 "SELECT COUNT(*) FROM photo_descriptive_edits
@@ -1244,8 +1294,9 @@ impl Library {
                    AND EXISTS (SELECT 1 FROM photo_keywords k WHERE k.photo_id = p.id)",
             )?,
             collections: count(
-                "SELECT COUNT(DISTINCT collection_id) FROM collection_photos
-                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+                "SELECT COUNT(DISTINCT cp.collection_id) FROM collection_photos cp
+                 JOIN versions v ON v.id = cp.version_id
+                 WHERE v.photo_id IN (SELECT id FROM temp.relink_ids)",
             )?,
         })
     }

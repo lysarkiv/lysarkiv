@@ -808,7 +808,8 @@ impl<'a> Compiler<'a> {
                 }
             }
             RuleField::Develop => {
-                let exists = "EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id)";
+                let exists =
+                    "EXISTS (SELECT 1 FROM develop_state d WHERE d.version_id = p.current_version)";
                 negate(exists.to_owned(), !value.as_bool().unwrap_or(true))
             }
             RuleField::Keyword => self.keyword(rule)?,
@@ -1015,7 +1016,8 @@ impl<'a> Compiler<'a> {
         let kind = CollectionKind::parse(&kind).ok_or(CatalogError::Corrupt("collections.kind"))?;
         match kind {
             CollectionKind::Collection | CollectionKind::Quick => Ok(format!(
-                "p.id IN (SELECT photo_id FROM collection_photos WHERE collection_id = {id})"
+                "p.id IN (SELECT v.photo_id FROM collection_photos cp
+                          JOIN versions v ON v.id = cp.version_id WHERE cp.collection_id = {id})"
             )),
             CollectionKind::Smart => {
                 if self.visiting.contains(&id) {
@@ -1040,7 +1042,8 @@ impl<'a> Compiler<'a> {
                     .query_map([id], |row| row.get(0))?
                     .collect::<Result<_, _>>()?;
                 let mut parts = vec![format!(
-                    "p.id IN (SELECT photo_id FROM collection_photos WHERE collection_id IN (
+                    "p.id IN (SELECT v.photo_id FROM collection_photos cp
+                              JOIN versions v ON v.id = cp.version_id WHERE cp.collection_id IN (
                          WITH RECURSIVE subtree(id) AS (
                              SELECT {id}
                              UNION ALL SELECT c.id FROM collections c

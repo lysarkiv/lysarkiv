@@ -13,6 +13,7 @@ fn v15_migration_preserves_photos_and_does_not_adopt_old_file_culling() {
         .clone();
     drop(library);
     let raw = Connection::open(workspace.catalog()).unwrap();
+    raw.execute_batch(common::DOWNGRADE_TO_V16).unwrap();
     raw.execute_batch(
         "DROP TABLE photo_sidecars;
          ALTER TABLE photos DROP COLUMN import_file_culling;
@@ -46,7 +47,7 @@ fn v15_migration_preserves_photos_and_does_not_adopt_old_file_culling() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, LIBRARY_COMPONENT_VERSION);
     assert!(
         catalog_backups(&workspace.catalog())
             .unwrap()

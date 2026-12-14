@@ -582,7 +582,7 @@ pub(crate) const PHOTO_COLUMNS: &str = "
     m.focal_length_mm, m.orientation, m.width, m.height,
     c.cache_key, c.pipeline_version, c.origin, c.width, c.height, c.byte_size,
     c.source_fingerprint, c.edit_revision,
-    EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id),
+    EXISTS (SELECT 1 FROM develop_state d WHERE d.version_id = p.current_version),
     m.aspect_width, m.aspect_height, m.descriptive_json, e.edits_json,
     f.volume_id, p.availability, c.store,
     r.cache_key, r.pipeline_version, r.origin, r.width, r.height, r.byte_size,
@@ -594,8 +594,8 @@ pub(crate) const PHOTO_COLUMNS: &str = "
     JOIN volumes v ON v.id = f.volume_id
     LEFT JOIN photo_metadata m ON m.photo_id = p.id
     LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
-    LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'
-    LEFT JOIN preview_cache r ON r.photo_id = p.id AND r.kind = 'preview'";
+    LEFT JOIN preview_cache c ON c.version_id = p.current_version AND c.kind = 'thumbnail'
+    LEFT JOIN preview_cache r ON r.version_id = p.current_version AND r.kind = 'preview'";
 
 impl Library {
     /// Opens or creates a catalog and migrates every component.
@@ -1709,7 +1709,7 @@ fn upsert_metadata(
     Ok(())
 }
 
-/// Records `photo`'s thumbnail, or that it has none.
+/// Records the thumbnail of `photo`'s current version, or that it has none.
 fn record_thumbnail(
     transaction: &Transaction<'_>,
     photo: &PhotoId,
@@ -1720,7 +1720,8 @@ fn record_thumbnail(
         Some(entry) => upsert_cache_entry(transaction, photo, entry, now),
         None => {
             transaction.execute(
-                "DELETE FROM preview_cache WHERE photo_id = ?1 AND kind = 'thumbnail'",
+                "DELETE FROM preview_cache WHERE kind = 'thumbnail'
+                     AND version_id = (SELECT current_version FROM photos WHERE id = ?1)",
                 [photo.as_str()],
             )?;
             Ok(())
@@ -1728,9 +1729,20 @@ fn record_thumbnail(
     }
 }
 
+/// Records a cache entry of `id`'s current version.
 pub(crate) fn upsert_cache_entry(
     transaction: &Transaction<'_>,
     id: &PhotoId,
+    entry: &CacheEntry,
+    now: i64,
+) -> Result<(), CatalogError> {
+    let version = crate::versions::current_version(transaction, id)?;
+    upsert_version_cache_entry(transaction, &version, entry, now)
+}
+
+pub(crate) fn upsert_version_cache_entry(
+    transaction: &Transaction<'_>,
+    id: &crate::VersionId,
     entry: &CacheEntry,
     now: i64,
 ) -> Result<(), CatalogError> {
@@ -1739,10 +1751,10 @@ pub(crate) fn upsert_cache_entry(
     }
     transaction.execute(
         "INSERT INTO preview_cache (
-             photo_id, kind, cache_key, pipeline_version, origin, encoding, width, height,
+             version_id, kind, cache_key, pipeline_version, origin, encoding, width, height,
              byte_size, source_fingerprint, edit_revision, created_unix_ms, store, stale
          ) VALUES (?1, ?2, ?3, ?4, ?5, 'jpeg', ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0)
-         ON CONFLICT(photo_id, kind) DO UPDATE SET
+         ON CONFLICT(version_id, kind) DO UPDATE SET
              store = excluded.store,
              stale = 0,
              cache_key = excluded.cache_key,

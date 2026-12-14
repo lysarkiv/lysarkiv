@@ -1339,6 +1339,7 @@ fn naming_facts(photo: &catalog_sqlite::LibraryPhoto) -> Option<NamingFacts> {
     photo.metadata.as_ref().map(|metadata| NamingFacts {
         capture_time: metadata.capture_time.clone(),
         camera: metadata.model.clone(),
+        version: None,
     })
 }
 

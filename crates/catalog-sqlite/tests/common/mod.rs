@@ -1,10 +1,112 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v12 (photo imports, #305), v13 (import
-/// exclusions) and v14 (Lightroom develop reports, #319) added.
-macro_rules! downgrade_v12 {
+/// Turns `library` v17 (versions, #320) back into v16: the five tables
+/// that hold a look key on the photo again, keeping each photo's first
+/// version's rows, and `versions` and `photos.current_version` go.
+macro_rules! downgrade_v17 {
     () => {
         "
+    PRAGMA foreign_keys = OFF;
+    DROP TRIGGER photos_first_version;
+    CREATE TABLE develop_state_v16 (
+        photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+        settings_json TEXT NOT NULL,
+        schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+        process_version INTEGER NOT NULL CHECK (process_version >= 1),
+        history_cursor INTEGER NOT NULL CHECK (history_cursor >= 0),
+        history_next_seq INTEGER NOT NULL CHECK (history_next_seq >= 1),
+        updated_unix_ms INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    INSERT INTO develop_state_v16
+        SELECT * FROM develop_state WHERE version_id IN (SELECT id FROM photos);
+    CREATE TABLE develop_history_v16 (
+        photo_id TEXT NOT NULL
+            REFERENCES develop_state(photo_id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL CHECK (seq >= 1),
+        label TEXT NOT NULL,
+        before_json TEXT NOT NULL,
+        after_json TEXT NOT NULL,
+        created_unix_ms INTEGER NOT NULL,
+        PRIMARY KEY (photo_id, seq)
+    ) WITHOUT ROWID;
+    INSERT INTO develop_history_v16
+        SELECT * FROM develop_history WHERE version_id IN (SELECT id FROM photos);
+    CREATE TABLE preview_cache_v16 (
+        photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('thumbnail', 'preview', 'reference')),
+        cache_key TEXT NOT NULL,
+        pipeline_version INTEGER NOT NULL CHECK (pipeline_version >= 1),
+        origin TEXT NOT NULL CHECK (origin IN ('embedded', 'developed', 'lightroom')),
+        encoding TEXT NOT NULL CHECK (encoding IN ('jpeg')),
+        width INTEGER NOT NULL CHECK (width > 0),
+        height INTEGER NOT NULL CHECK (height > 0),
+        byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+        source_fingerprint TEXT NOT NULL,
+        edit_revision TEXT,
+        created_unix_ms INTEGER NOT NULL,
+        store TEXT NOT NULL DEFAULT 'cache' CHECK (store IN ('cache', 'durable')),
+        last_shown_unix_ms INTEGER,
+        stale INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
+        PRIMARY KEY (photo_id, kind)
+    ) WITHOUT ROWID;
+    INSERT INTO preview_cache_v16
+        SELECT * FROM preview_cache WHERE version_id IN (SELECT id FROM photos);
+    CREATE TABLE collection_photos_v16 (
+        collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+        photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        added_unix_ms INTEGER NOT NULL,
+        position INTEGER,
+        PRIMARY KEY (collection_id, photo_id)
+    ) WITHOUT ROWID;
+    INSERT INTO collection_photos_v16 (collection_id, photo_id, added_unix_ms, position)
+        SELECT collection_id, version_id, added_unix_ms, position FROM collection_photos
+        WHERE version_id IN (SELECT id FROM photos);
+    CREATE TABLE lightroom_develop_v16 (
+        photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        import_id INTEGER NOT NULL REFERENCES lightroom_imports(id),
+        history_seq INTEGER NOT NULL,
+        report_json TEXT NOT NULL,
+        delta_e REAL,
+        PRIMARY KEY (photo_id, import_id)
+    ) WITHOUT ROWID;
+    INSERT INTO lightroom_develop_v16
+        SELECT * FROM lightroom_develop WHERE version_id IN (SELECT id FROM photos);
+    DROP TABLE develop_history;
+    DROP TABLE develop_state;
+    DROP TABLE preview_cache;
+    DROP TABLE collection_photos;
+    DROP TABLE lightroom_develop;
+    DROP TABLE versions;
+    ALTER TABLE develop_state_v16 RENAME TO develop_state;
+    ALTER TABLE develop_history_v16 RENAME TO develop_history;
+    ALTER TABLE preview_cache_v16 RENAME TO preview_cache;
+    ALTER TABLE collection_photos_v16 RENAME TO collection_photos;
+    ALTER TABLE lightroom_develop_v16 RENAME TO lightroom_develop;
+    CREATE INDEX develop_state_process ON develop_state(process_version);
+    CREATE INDEX preview_cache_eviction ON preview_cache(store, kind, last_shown_unix_ms);
+    CREATE INDEX collection_photos_photo ON collection_photos(photo_id);
+    CREATE INDEX lightroom_develop_import ON lightroom_develop(import_id);
+    ALTER TABLE photos DROP COLUMN current_version;
+"
+    };
+}
+
+/// Turns a current catalog's library tables back into their v16 shape
+/// (before versions, #320).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V16: &str = concat!(
+    downgrade_v17!(),
+    "UPDATE catalog_components SET version = 16 WHERE component = 'library';"
+);
+
+/// Drops what `library` v12 (photo imports, #305), v13 (import
+/// exclusions) and v14 (Lightroom develop reports, #319) added, and the
+/// later versions.
+macro_rules! downgrade_v12 {
+    () => {
+        concat!(
+            downgrade_v17!(),
+            "
     PRAGMA foreign_keys = OFF;
     DROP TABLE photo_sidecars;
     ALTER TABLE photos DROP COLUMN import_file_culling;
@@ -13,6 +115,7 @@ macro_rules! downgrade_v12 {
     DROP TABLE import_photos;
     DROP TABLE imports;
 "
+        )
     };
 }
 

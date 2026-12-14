@@ -653,8 +653,11 @@ pub(crate) fn add_memberships(
 ) -> Result<(), CatalogError> {
     let now = unix_time_ms();
     let mut insert = connection.prepare_cached(
-        "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_unix_ms)
-         SELECT id, ?2, ?3 FROM collections WHERE id = ?1 AND kind IN ('collection', 'quick')",
+        "INSERT OR IGNORE INTO collection_photos (collection_id, version_id, added_unix_ms)
+         SELECT c.id, p.current_version, ?3 FROM collections c JOIN photos p ON p.id = ?2
+         WHERE c.id = ?1 AND c.kind IN ('collection', 'quick')
+           AND NOT EXISTS (SELECT 1 FROM collection_photos m JOIN versions v ON v.id = m.version_id
+                           WHERE m.collection_id = c.id AND v.photo_id = p.id)",
     )?;
     for index in collections {
         let id = *placed
@@ -769,7 +772,8 @@ pub(crate) fn undo_tree(
 ) -> Result<TreeUndone, CatalogError> {
     {
         let mut delete = connection.prepare_cached(
-            "DELETE FROM collection_photos WHERE collection_id = ?1 AND photo_id = ?2",
+            "DELETE FROM collection_photos WHERE collection_id = ?1
+                 AND version_id IN (SELECT id FROM versions WHERE photo_id = ?2)",
         )?;
         for (collection, photo, _) in &change.memberships_added {
             delete.execute(params![collection, photo.as_str()])?;
@@ -921,9 +925,12 @@ pub(crate) fn redo_tree(connection: &Connection, change: &TreeChange) -> Result<
     )?;
     {
         let mut insert = connection.prepare_cached(
-            "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_unix_ms)
-             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM photos WHERE id = ?2)
-                 AND EXISTS (SELECT 1 FROM collections WHERE id = ?1)",
+            "INSERT OR IGNORE INTO collection_photos (collection_id, version_id, added_unix_ms)
+             SELECT ?1, p.current_version, ?3 FROM photos p
+             WHERE p.id = ?2 AND EXISTS (SELECT 1 FROM collections WHERE id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM collection_photos m
+                                 JOIN versions v ON v.id = m.version_id
+                                 WHERE m.collection_id = ?1 AND v.photo_id = ?2)",
         )?;
         for (collection, photo, added) in &change.memberships_added {
             insert.execute(params![collection, photo.as_str(), added])?;
