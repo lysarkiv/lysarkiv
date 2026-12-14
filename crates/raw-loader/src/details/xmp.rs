@@ -492,14 +492,17 @@ enum Value {
 }
 
 #[derive(Default)]
-struct Properties(Vec<(Name, Value)>);
+struct Properties {
+    values: Vec<(Name, Value)>,
+    creator_contact: Option<Box<photo_metadata::CreatorContact>>,
+}
 
 /// Every property of every `rdf:Description` in the tree.
 fn collect(element: &Element, properties: &mut Properties) {
     if element.name.is(RDF, "Description") {
         for (name, value) in &element.attributes {
             if name.namespace != RDF && name.namespace != XML && !name.namespace.is_empty() {
-                properties.0.push((
+                properties.values.push((
                     Name {
                         namespace: name.namespace.clone(),
                         local: name.local.clone(),
@@ -509,8 +512,12 @@ fn collect(element: &Element, properties: &mut Properties) {
             }
         }
         for child in element.elements() {
-            if let Some(value) = value(child) {
-                properties.0.push((
+            if child.name.is(IPTC_CORE, "CreatorContactInfo") {
+                if properties.creator_contact.is_none() {
+                    properties.creator_contact = creator_contact(child);
+                }
+            } else if let Some(value) = value(child) {
+                properties.values.push((
                     Name {
                         namespace: child.name.namespace.clone(),
                         local: child.name.local.clone(),
@@ -523,6 +530,43 @@ fn collect(element: &Element, properties: &mut Properties) {
     for child in element.elements() {
         collect(child, properties);
     }
+}
+
+fn creator_contact(property: &Element) -> Option<Box<photo_metadata::CreatorContact>> {
+    let resource = property
+        .elements()
+        .find(|child| child.name.is(RDF, "Description"))
+        .unwrap_or(property);
+    let text = |local| {
+        resource
+            .attribute(IPTC_CORE, local)
+            .and_then(super::clean)
+            .or_else(|| {
+                let element = resource
+                    .elements()
+                    .find(|child| child.name.is(IPTC_CORE, local))?;
+                if let Some(uri) = element.attribute(RDF, "resource") {
+                    return super::clean(uri);
+                }
+                element
+                    .elements()
+                    .next()
+                    .is_none()
+                    .then(|| element.text())
+                    .and_then(|text| super::clean(&text))
+            })
+    };
+    let contact = photo_metadata::CreatorContact {
+        address: text("CiAdrExtadr"),
+        city: text("CiAdrCity"),
+        region: text("CiAdrRegion"),
+        postal_code: text("CiAdrPcode"),
+        country: text("CiAdrCtry"),
+        email: text("CiEmailWork"),
+        phone: text("CiTelWork"),
+        website: text("CiUrlWork"),
+    };
+    (!contact.is_empty()).then(|| Box::new(contact))
 }
 
 /// A property element's simple, array or alternative value; structures and
@@ -562,7 +606,7 @@ fn value(property: &Element) -> Option<Value> {
 
 impl Properties {
     fn get(&self, namespace: &str, local: &str) -> Option<&Value> {
-        self.0
+        self.values
             .iter()
             .find(|(name, _)| name.is(namespace, local))
             .map(|(_, value)| value)
@@ -589,7 +633,7 @@ impl Properties {
         }
     }
 
-    fn descriptive(&self) -> Descriptive {
+    fn descriptive(mut self) -> Descriptive {
         let mut descriptive = Descriptive {
             title: self.text(DC, "title"),
             headline: self.text(PHOTOSHOP, "Headline"),
@@ -598,6 +642,7 @@ impl Properties {
             hierarchical_keywords: self.list(LIGHTROOM, "hierarchicalSubject"),
             creators: self.list(DC, "creator"),
             copyright: self.text(DC, "rights"),
+            creator_contact: self.creator_contact.take(),
             rating: self
                 .text(XMP_BASIC, "Rating")
                 .and_then(|rating| rating.parse::<f64>().ok())
@@ -687,6 +732,43 @@ pub(crate) mod tests {
  </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>"#;
+
+    #[test]
+    fn reads_only_bounded_creator_contact_fields() {
+        let packet = |email: &str| {
+            format!(
+                r#"
+            <rdf:RDF xmlns:rdf="{RDF}" xmlns:c="{IPTC_CORE}">
+                <rdf:Description>
+                    <c:CiTelWork>Not a creator contact</c:CiTelWork>
+                    <c:CreatorContactInfo>
+                        <rdf:Description c:CiEmailWork="{email}" c:CiAdrCity="Odense">
+                            <c:CiUrlWork rdf:resource="https://example.invalid/"/>
+                        </rdf:Description>
+                    </c:CreatorContactInfo>
+                </rdf:Description>
+            </rdf:RDF>"#
+            )
+        };
+        let parsed = |email| {
+            read(packet(email).as_bytes())
+                .unwrap()
+                .creator_contact
+                .unwrap()
+        };
+        let valid = parsed("photos@example.invalid");
+        assert_eq!(valid.email.as_deref(), Some("photos@example.invalid"));
+        assert_eq!(valid.city.as_deref(), Some("Odense"));
+        assert_eq!(valid.website.as_deref(), Some("https://example.invalid/"));
+        assert!(valid.phone.is_none());
+        assert!(
+            parsed(&"x".repeat(super::super::limits::MAX_TEXT + 1))
+                .email
+                .is_none()
+        );
+        let malformed = packet("test").replace("</c:CreatorContactInfo>", "</c:Unknown>");
+        assert!(read(malformed.as_bytes()).is_none());
+    }
 
     #[test]
     fn reads_descriptive_fields_from_attributes_and_elements() {

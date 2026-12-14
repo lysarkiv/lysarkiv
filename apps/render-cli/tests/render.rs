@@ -334,6 +334,74 @@ fn cli_export_writes_the_render_as_a_jpeg() {
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
 
+#[test]
+fn cli_export_metadata_modes_and_legacy_flags() {
+    let Some(fixture) = fixture(PEF) else { return };
+    let root = std::env::temp_dir().join(format!("pwl-export-metadata-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("scratch folder");
+    let source = root.join("source.pef");
+    std::fs::copy(fixture, &source).expect("copy fixture");
+    std::fs::write(
+        source.with_extension("xmp"),
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:e="http://ns.adobe.com/exif/1.0/"
+            xmlns:p="http://ns.adobe.com/photoshop/1.0/" xmlns:x="http://ns.adobe.com/xap/1.0/"
+            e:GPSLatitude="55,30N" e:GPSLongitude="12,15W" p:City="Odense" x:Rating="3"/>
+        </rdf:RDF>"#,
+    )
+    .expect("sidecar");
+    for (name, flags, has_location, has_capture) in [
+        ("all", vec!["--metadata", "all"], true, true),
+        ("strip", vec!["--strip-gps"], false, true),
+        (
+            "restricted",
+            vec!["--metadata", "copyright-and-contact-only"],
+            false,
+            false,
+        ),
+        ("none", vec!["--strip-gps", "--no-metadata"], false, false),
+    ] {
+        let out = root.join(name);
+        let result = Command::new(env!("CARGO_BIN_EXE_pwl"))
+            .arg("export")
+            .arg(&source)
+            .args(flags)
+            .args(["--size", "64", "-d"])
+            .arg(&out)
+            .output()
+            .expect("pwl runs");
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let details =
+            raw_loader::read_jpeg_metadata(&std::fs::read(out.join("source.jpg")).unwrap());
+        assert_eq!(details.gps().is_some(), has_location, "{name}");
+        assert_eq!(
+            details.embedded.location.city.is_some(),
+            has_location,
+            "{name}"
+        );
+        assert_eq!(
+            details.capture.date_time_original.is_some(),
+            has_capture,
+            "{name}"
+        );
+        assert_eq!(details.embedded.rating, has_capture.then_some(3), "{name}");
+    }
+    let rejected = Command::new(env!("CARGO_BIN_EXE_pwl"))
+        .arg("export")
+        .arg(&source)
+        .args(["--metadata", "typo", "-d"])
+        .arg(root.join("typo"))
+        .output()
+        .expect("pwl runs");
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(!root.join("typo").exists());
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
 /// `pwl export --output-sharpen` (#300): Standard adds edge contrast to
 /// the resized photo, a Custom amount of 0 writes the unsharpened file, and
 /// bad flags are usage errors.

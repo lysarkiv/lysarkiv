@@ -24,6 +24,9 @@ pub struct ExportJob {
     /// `None` embeds the file's own (an `.xmp` sidecar over the embedded
     /// fields).
     pub descriptive: Option<Descriptive>,
+    /// Catalog rating and label, when set or cleared independently of the
+    /// file's descriptive metadata.
+    pub culling: Option<ExportCulling>,
     /// The keywords to embed for each Keywords choice, from the catalog's
     /// keyword tree (#228). `None` embeds `descriptive`'s (or the file's)
     /// keywords as they are.
@@ -34,6 +37,13 @@ pub struct ExportJob {
     pub naming: Option<NamingFacts>,
     /// The look's name, even when its camera and capture time aren't indexed.
     pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportCulling {
+    /// XMP rating: -1 is rejected, 0 is unrated.
+    pub rating: i32,
+    pub label: Option<String>,
 }
 
 impl ExportJob {
@@ -208,6 +218,7 @@ pub fn run_batch(
                 &job.source,
                 job.edits,
                 job.descriptive.as_ref(),
+                job.culling.as_ref(),
                 job.keywords.as_ref(),
                 &batch.options,
                 &destination,

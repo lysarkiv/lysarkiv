@@ -69,6 +69,7 @@ mod dropdown_checks;
 mod effects_checks;
 mod event_queue;
 mod export_checks;
+mod export_metadata_checks;
 mod fake_mounts;
 mod flag_toggle_checks;
 mod folder_checks;

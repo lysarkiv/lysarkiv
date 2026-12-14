@@ -205,6 +205,7 @@ registry! {
         settings_accent: ("settings_accent", Develop, ["settings", "appearance"]);
         export: ("04 export", None, []);
         export_profiles: ("export-profiles", None, ["export-profiles"]);
+        export_metadata: ("export metadata", None, ["export-metadata"]);
         nef: ("nef", None, ["nef", "export-profiles"]);
         tiers: ("tiers", None, ["tiers"]);
         noise_reduction: ("noise_reduction", None, ["noise-reduction"]);

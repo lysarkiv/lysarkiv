@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use develop_settings::DevelopSettings;
 use image::ImageDecoder;
 use image::codecs::jpeg::JpegDecoder;
-use photo_metadata::{Descriptive, ExportKeywords, KeywordExport, Location};
+use photo_metadata::{CreatorContact, Descriptive, ExportKeywords, KeywordExport, Location};
 use raw_loader::read_jpeg_metadata;
 use render_core::export::{
-    ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
-    NamingFacts, OutputSharpening, OverwritePolicy, Placed, SharpenLevel, TEMP_PREFIX, encode_jpeg,
-    export_jpeg, run_batch, sharpen_rgb8, srgb_icc_profile,
+    ExportBatch, ExportCulling, ExportJob, ExportOptions, ExportOutcome, ExportSize,
+    FilenameTemplate, MetadataMode, NamingFacts, OutputSharpening, OverwritePolicy, Placed,
+    SharpenLevel, TEMP_PREFIX, encode_jpeg, export_jpeg, run_batch, sharpen_rgb8, srgb_icc_profile,
 };
 use render_core::{EditParameters, RenderControl, RenderRequest, Rendered, render};
 
@@ -24,7 +24,7 @@ const PEF: &str = "pentax-k10d-iso100.pef";
 const EDGE: u32 = 160;
 
 #[test]
-fn xmp_sidecar_gps_reaches_export_and_remove_location_removes_it() {
+fn jpeg_metadata_privacy_modes_round_trip() {
     let Some(fixture) = fixture(PEF) else { return };
     let folder = scratch("xmp-gps");
     let source = folder.join("source.pef");
@@ -33,29 +33,91 @@ fn xmp_sidecar_gps_reaches_export_and_remove_location_removes_it() {
         source.with_extension("xmp"),
         r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
         <rdf:Description xmlns:e="http://ns.adobe.com/exif/1.0/"
+            xmlns:p="http://ns.adobe.com/photoshop/1.0/"
+            xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:x="http://ns.adobe.com/xap/1.0/"
+            xmlns:i="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
             e:GPSLatitude="55,30N" e:GPSLongitude="12,15W" e:GPSAltitude="7/2"
-            e:GPSAltitudeRef="1"/></rdf:RDF>"#,
+            e:GPSAltitudeRef="1" p:City="Odense" x:Rating="3" x:Label="R&amp;D">
+            <d:creator><rdf:Seq><rdf:li>Ida</rdf:li></rdf:Seq></d:creator>
+            <d:title><rdf:Alt><rdf:li xml:lang="x-default">New title</rdf:li></rdf:Alt></d:title>
+            <d:subject><rdf:Bag><rdf:li>Spring</rdf:li></rdf:Bag></d:subject>
+            <d:rights><rdf:Alt><rdf:li xml:lang="x-default">Copyright Ida</rdf:li></rdf:Alt></d:rights>
+            <i:CreatorContactInfo rdf:parseType="Resource">
+                <i:CiAdrCity>Publisher city</i:CiAdrCity>
+                <i:CiEmailWork>photos@example.invalid</i:CiEmailWork>
+            </i:CreatorContactInfo>
+        </rdf:Description></rdf:RDF>"#,
     )
     .unwrap();
-    for strip_gps in [false, true] {
-        let output = folder.join(if strip_gps {
-            "private.jpg"
-        } else {
-            "location.jpg"
-        });
+    for metadata in [
+        MetadataMode::All,
+        MetadataMode::AllExceptLocation,
+        MetadataMode::CopyrightAndContactOnly,
+        MetadataMode::None,
+    ] {
+        let output = folder.join(format!("{}.jpg", metadata.as_str()));
         let options = ExportOptions {
-            strip_gps,
+            metadata,
             ..options(ExportSize::LongEdge(EDGE))
         };
         export_ok(&source, edits(0.0), &options, &output);
-        let read = read_jpeg_metadata(&std::fs::read(output).unwrap());
-        if strip_gps {
-            assert!(read.gps().is_none());
-        } else {
+        let bytes = std::fs::read(output).unwrap();
+        let read = read_jpeg_metadata(&bytes);
+        let mut decoder = JpegDecoder::new(Cursor::new(&bytes)).unwrap();
+        assert_eq!(decoder.icc_profile().unwrap().unwrap(), srgb_icc_profile());
+        if metadata == MetadataMode::All {
             let gps = read.gps().unwrap();
             assert_eq!(gps.latitude, 55.5);
             assert_eq!(gps.longitude, -12.25);
             assert_eq!(gps.altitude_m, Some(-3.5));
+            assert_eq!(read.embedded.location.city.as_deref(), Some("Odense"));
+            assert_eq!(
+                read.embedded
+                    .creator_contact
+                    .as_ref()
+                    .unwrap()
+                    .city
+                    .as_deref(),
+                Some("Publisher city")
+            );
+        } else {
+            assert!(read.gps().is_none());
+            assert!(read.embedded.location.is_empty());
+        }
+        assert!(read.camera.serial_number.is_none());
+        assert!(read.camera.lens_serial_number.is_none());
+        if matches!(
+            metadata,
+            MetadataMode::All | MetadataMode::AllExceptLocation
+        ) {
+            assert!(decoder.exif_metadata().unwrap().is_some());
+            assert!(read.capture.date_time_original.is_some());
+            assert_eq!(read.embedded.rating, Some(3));
+            assert_eq!(read.embedded.label.as_deref(), Some("R&D"));
+            assert_eq!(read.embedded.title.as_deref(), Some("New title"));
+            assert_eq!(read.embedded.keywords, ["Spring"]);
+            let contact = read.embedded.creator_contact.as_ref().expect("contact");
+            assert_eq!(contact.email.as_deref(), Some("photos@example.invalid"));
+            if metadata == MetadataMode::AllExceptLocation {
+                assert!(contact.city.is_none());
+            }
+        } else {
+            assert!(decoder.exif_metadata().unwrap().is_none());
+            let expected = if metadata == MetadataMode::CopyrightAndContactOnly {
+                Descriptive {
+                    creators: vec!["Ida".into()],
+                    copyright: Some("Copyright Ida".into()),
+                    creator_contact: Some(Box::new(CreatorContact {
+                        city: Some("Publisher city".into()),
+                        email: Some("photos@example.invalid".into()),
+                        ..CreatorContact::default()
+                    })),
+                    ..Descriptive::default()
+                }
+            } else {
+                Descriptive::default()
+            };
+            assert_eq!(read.embedded, expected);
         }
     }
     std::fs::remove_dir_all(folder).unwrap();
@@ -243,7 +305,7 @@ fn a_jpeg_has_exact_dimensions_the_srgb_profile_and_basic_exif() {
         &source,
         edits(0.0),
         &ExportOptions {
-            metadata: false,
+            metadata: MetadataMode::None,
             ..options(ExportSize::LongEdge(EDGE))
         },
         &folder.join("bare.jpg"),
@@ -289,6 +351,10 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
         source: source.clone(),
         edits: edits(0.0),
         descriptive,
+        culling: Some(ExportCulling {
+            rating: 5,
+            label: Some("Blue".into()),
+        }),
         keywords: None,
         naming: None,
         version: None,
@@ -327,6 +393,8 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
     assert_eq!(from_catalog.creators, catalog.creators);
     assert_eq!(from_catalog.copyright, catalog.copyright);
     assert_eq!(from_catalog.location, catalog.location);
+    assert_eq!(from_catalog.rating, Some(5));
+    assert_eq!(from_catalog.label.as_deref(), Some("Blue"));
     let exif = decode(&written[0]).exif.expect("EXIF");
     let text = String::from_utf8_lossy(&exif);
     assert!(text.contains("Two apples & a pear"), "ImageDescription");
@@ -338,7 +406,7 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
     let bare = run(
         vec![job(Some(catalog))],
         ExportOptions {
-            metadata: false,
+            metadata: MetadataMode::None,
             ..options(ExportSize::LongEdge(64))
         },
         "off",
@@ -413,6 +481,7 @@ fn keyword_choices_are_embedded_and_read_back() {
         source: source.clone(),
         edits: edits(0.0),
         descriptive,
+        culling: None,
         keywords,
         naming: None,
         version: None,
@@ -554,7 +623,7 @@ fn output_sharpening_off_is_the_plain_export_and_screen_sharpens_the_render() {
     let Some(source) = fixture(PEF) else { return };
     let edits = edits(0.0);
     let options = ExportOptions {
-        metadata: false,
+        metadata: MetadataMode::None,
         ..options(ExportSize::LongEdge(400))
     };
     assert_eq!(options.sharpening, OutputSharpening::OFF, "off by default");
@@ -712,6 +781,7 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
                 source: source.to_path_buf(),
                 edits: edits(0.0),
                 descriptive: None,
+                culling: None,
                 keywords: None,
                 naming: None,
                 version: None,
@@ -850,6 +920,7 @@ fn templates_make_subfolders_and_number_within_them() {
         source: source.clone(),
         edits: edits(0.0),
         descriptive: None,
+        culling: None,
         keywords: None,
         naming: Some(NamingFacts {
             capture_time: Some(capture_time.to_owned()),
@@ -930,6 +1001,7 @@ fn names_differing_only_in_case_never_lose_a_photo() {
                     source: source.clone(),
                     edits: edits(0.0),
                     descriptive: None,
+                    culling: None,
                     keywords: None,
                     naming: None,
                     version: None,

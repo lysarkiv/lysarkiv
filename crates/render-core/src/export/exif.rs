@@ -1,9 +1,9 @@
-//! A minimal EXIF block for exports: camera, lens, capture time, exposure,
+//! The EXIF block for exports: camera, lens, capture time, exposure,
 //! the descriptive basics and, unless stripped, the GPS position.
 //!
 //! The block is a little-endian TIFF structure (TIFF 6.0 / EXIF 2.32) with
 //! IFD0, an EXIF sub-IFD and an optional GPS sub-IFD. Maker notes and
-//! thumbnails are never written. `Orientation` is always 1 because exports
+//! thumbnails and camera/lens serial numbers are never written. `Orientation` is always 1 because exports
 //! are rendered upright. EXIF 2.32's text tags are ASCII, so a caption,
 //! creator or copyright with other characters is left to the XMP and IPTC
 //! segments ([`super::descriptive`]) rather than written lossily.
@@ -17,6 +17,25 @@ const SHORT: u16 = 3;
 const LONG: u16 = 4;
 const RATIONAL: u16 = 5;
 const UNDEFINED: u16 = 7;
+const SRATIONAL: u16 = 10;
+
+const TAG_X_RESOLUTION: u16 = 0x011a;
+const TAG_Y_RESOLUTION: u16 = 0x011b;
+const TAG_RESOLUTION_UNIT: u16 = 0x0128;
+const TAG_YCBCR_POSITIONING: u16 = 0x0213;
+const TAG_EXPOSURE_PROGRAM: u16 = 0x8822;
+const TAG_COMPONENTS_CONFIGURATION: u16 = 0x9101;
+const TAG_EXPOSURE_BIAS: u16 = 0x9204;
+const TAG_METERING_MODE: u16 = 0x9207;
+const TAG_LIGHT_SOURCE: u16 = 0x9208;
+const TAG_FLASH: u16 = 0x9209;
+const TAG_SUBSEC_TIME_ORIGINAL: u16 = 0x9291;
+const TAG_FLASHPIX_VERSION: u16 = 0xa000;
+const TAG_EXPOSURE_MODE: u16 = 0xa402;
+const TAG_WHITE_BALANCE: u16 = 0xa403;
+const TAG_FOCAL_LENGTH_35MM: u16 = 0xa405;
+const TAG_LENS_SPECIFICATION: u16 = 0xa432;
+const TAG_LENS_MAKE: u16 = 0xa433;
 
 pub(crate) const TAG_MAKE: u16 = 0x010f;
 pub(crate) const TAG_MODEL: u16 = 0x0110;
@@ -65,7 +84,7 @@ struct Entry {
 impl Entry {
     fn ascii(tag: u16, text: &str) -> Option<Self> {
         let text = text.trim();
-        if text.is_empty() || !text.is_ascii() {
+        if text.is_empty() || text.len() > 4096 || !text.is_ascii() || text.contains('\0') {
             return None;
         }
         let mut data = text.as_bytes().to_vec();
@@ -121,6 +140,27 @@ impl Entry {
             count: values.len() as u32,
             data: values.to_vec(),
         }
+    }
+
+    fn undefined(tag: u16, data: [u8; 4]) -> Self {
+        Self {
+            tag,
+            kind: UNDEFINED,
+            count: 4,
+            data: data.to_vec(),
+        }
+    }
+
+    fn exposure_bias(ev: f64) -> Option<Self> {
+        let numerator = (ev * 1_000_000.0).round();
+        (f64::from(i32::MIN)..=f64::from(i32::MAX))
+            .contains(&numerator)
+            .then(|| Self {
+                tag: TAG_EXPOSURE_BIAS,
+                kind: SRATIONAL,
+                count: 1,
+                data: [(numerator as i32).to_le_bytes(), 1_000_000i32.to_le_bytes()].concat(),
+            })
     }
 
     /// Tenths, e.g. f/2.8 as 28/10.
@@ -183,6 +223,33 @@ fn is_exif_time(text: &str) -> bool {
         })
 }
 
+fn is_exif_offset(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    matches!(bytes, [b'+' | b'-', h1, h2, b':', m1, m2]
+        if [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit) && *m1 <= b'5')
+}
+
+fn lens_specification(spec: photo_metadata::LensSpecification) -> Option<Entry> {
+    let rational = |value: f64| {
+        let scaled = (value * 1000.0).round();
+        (1.0..=f64::from(u32::MAX))
+            .contains(&scaled)
+            .then_some((scaled as u32, 1000))
+    };
+    if spec.focal_max_mm < spec.focal_min_mm {
+        return None;
+    }
+    Some(Entry::rationals(
+        TAG_LENS_SPECIFICATION,
+        &[
+            rational(spec.focal_min_mm)?,
+            rational(spec.focal_max_mm)?,
+            spec.aperture_at_min.and_then(rational).unwrap_or((0, 0)),
+            spec.aperture_at_max.and_then(rational).unwrap_or((0, 0)),
+        ],
+    ))
+}
+
 /// Degrees, minutes and seconds (to a thousandth) of an absolute angle.
 fn dms(degrees: f64) -> [(u32, u32); 3] {
     let thousandths = (degrees.abs() * 3_600_000.0).round() as u64;
@@ -242,6 +309,11 @@ pub fn exif_block(
 ) -> Vec<u8> {
     let software = concat!("photo-workflow-lab ", env!("CARGO_PKG_VERSION"));
     let descriptive = extras.descriptive;
+    let details = &capture.details;
+    let time = capture
+        .capture_time
+        .as_deref()
+        .filter(|time| is_exif_time(time));
     let creators = descriptive
         .map(|descriptive| descriptive.creators.join("; "))
         .unwrap_or_default();
@@ -256,6 +328,10 @@ pub fn exif_block(
         Entry::ascii(TAG_MAKE, &capture.make),
         Entry::ascii(TAG_MODEL, &capture.model),
         Some(Entry::short(TAG_ORIENTATION, 1)),
+        Some(Entry::rational(TAG_X_RESOLUTION, 72, 1)),
+        Some(Entry::rational(TAG_Y_RESOLUTION, 72, 1)),
+        Some(Entry::short(TAG_RESOLUTION_UNIT, 2)),
+        Some(Entry::short(TAG_YCBCR_POSITIONING, 1)),
         Entry::ascii(TAG_SOFTWARE, software),
         Entry::ascii(TAG_ARTIST, &creators),
         Entry::ascii(
@@ -271,6 +347,7 @@ pub fn exif_block(
     let mut exif: Vec<Entry> = [
         capture
             .exposure_time
+            .filter(|time| time.numerator > 0 && time.denominator > 0)
             .map(|time| Entry::rational(TAG_EXPOSURE_TIME, time.numerator, time.denominator)),
         capture
             .f_number
@@ -279,22 +356,20 @@ pub fn exif_block(
             .iso
             .and_then(|iso| u16::try_from(iso).ok())
             .map(|iso| Entry::short(TAG_ISO, iso)),
-        Some(Entry {
-            tag: TAG_EXIF_VERSION,
-            kind: UNDEFINED,
-            count: 4,
-            data: b"0232".to_vec(),
-        }),
-        capture
-            .capture_time
-            .as_deref()
-            .filter(|time| is_exif_time(time))
-            .and_then(|time| Entry::ascii(TAG_DATE_TIME_ORIGINAL, time)),
-        capture
-            .capture_utc_offset
-            .as_deref()
-            .filter(|offset| offset.len() == 6)
+        Some(Entry::undefined(TAG_EXIF_VERSION, *b"0232")),
+        Some(Entry::undefined(TAG_COMPONENTS_CONFIGURATION, [1, 2, 3, 0])),
+        Some(Entry::undefined(TAG_FLASHPIX_VERSION, *b"0100")),
+        time.and_then(|time| Entry::ascii(TAG_DATE_TIME_ORIGINAL, time)),
+        time.and(capture.capture_utc_offset.as_deref())
+            .filter(|offset| is_exif_offset(offset))
             .and_then(|offset| Entry::ascii(TAG_OFFSET_TIME_ORIGINAL, offset)),
+        time.and(details.capture.subsec_time_original.as_deref())
+            .filter(|subsec| subsec.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|subsec| Entry::ascii(TAG_SUBSEC_TIME_ORIGINAL, subsec)),
+        details
+            .exposure
+            .exposure_bias_ev
+            .and_then(Entry::exposure_bias),
         capture
             .focal_length_mm
             .and_then(|value| Entry::tenths(TAG_FOCAL_LENGTH, value)),
@@ -304,11 +379,35 @@ pub fn exif_block(
         capture
             .lens
             .as_deref()
+            .or(details.camera.lens_model.as_deref())
             .and_then(|lens| Entry::ascii(TAG_LENS_MODEL, lens)),
+        details
+            .camera
+            .lens_make
+            .as_deref()
+            .and_then(|make| Entry::ascii(TAG_LENS_MAKE, make)),
+        details
+            .camera
+            .lens_specification
+            .and_then(lens_specification),
     ]
     .into_iter()
     .flatten()
     .collect();
+
+    for (tag, value) in [
+        (TAG_EXPOSURE_PROGRAM, details.exposure.exposure_program),
+        (TAG_METERING_MODE, details.exposure.metering_mode),
+        (TAG_LIGHT_SOURCE, details.exposure.light_source),
+        (TAG_FLASH, details.exposure.flash),
+        (TAG_EXPOSURE_MODE, details.exposure.exposure_mode),
+        (TAG_WHITE_BALANCE, details.exposure.white_balance),
+        (TAG_FOCAL_LENGTH_35MM, details.exposure.focal_length_35mm),
+    ] {
+        if let Some(value) = value {
+            exif.push(Entry::short(tag, value));
+        }
+    }
 
     // The sub-IFD pointers' values depend only on IFD sizes, which the
     // (inline) pointers themselves are part of.
@@ -356,7 +455,7 @@ pub(crate) fn read_entries(block: &[u8]) -> Vec<(u16, u16, u32, Vec<u8>)> {
             let size = match kind {
                 SHORT => 2,
                 LONG => 4,
-                RATIONAL => 8,
+                RATIONAL | SRATIONAL => 8,
                 _ => 1,
             } * count as usize;
             let value = if size <= 4 {
@@ -455,6 +554,70 @@ mod tests {
         for tag in [TAG_IMAGE_DESCRIPTION, TAG_ARTIST, TAG_COPYRIGHT] {
             assert!(find(&entries, tag).is_none(), "{tag:#06x}");
         }
+    }
+
+    #[test]
+    fn fuller_capture_metadata_round_trips_without_serial_numbers() {
+        use photo_metadata::{
+            CameraDetails, CaptureDetails, ExposureDetails, LensSpecification, PhotoDetails,
+        };
+
+        let exposure = ExposureDetails {
+            exposure_bias_ev: Some(-0.75),
+            metering_mode: Some(5),
+            exposure_program: Some(3),
+            exposure_mode: Some(1),
+            flash: Some(16),
+            white_balance: Some(0),
+            light_source: Some(1),
+            focal_length_35mm: Some(36),
+        };
+        let spec = LensSpecification {
+            focal_min_mm: 24.0,
+            focal_max_mm: 70.0,
+            aperture_at_min: Some(2.8),
+            aperture_at_max: None,
+        };
+        let capture = CaptureMetadata {
+            capture_time: Some("2024:05:06 07:08:09".into()),
+            details: Box::new(PhotoDetails {
+                camera: CameraDetails {
+                    serial_number: Some("Private body ID".into()),
+                    lens_serial_number: Some("Private lens ID".into()),
+                    lens_make: Some("Lens maker".into()),
+                    lens_model: Some("Zoom".into()),
+                    lens_specification: Some(spec),
+                    ..CameraDetails::default()
+                },
+                exposure: exposure.clone(),
+                capture: CaptureDetails {
+                    subsec_time_original: Some("042".into()),
+                    ..CaptureDetails::default()
+                },
+                ..PhotoDetails::default()
+            }),
+            ..CaptureMetadata::default()
+        };
+        let block = exif_block(&capture, ExifExtras::default(), 10, 10);
+        let entries = read_entries(&block);
+        assert_eq!(
+            find(&entries, TAG_COMPONENTS_CONFIGURATION),
+            Some(vec![1, 2, 3, 0])
+        );
+        assert_eq!(find(&entries, TAG_YCBCR_POSITIONING), Some(vec![1, 0]));
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        jpeg.extend_from_slice(&((block.len() + 8) as u16).to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&block);
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+        let read = raw_loader::read_jpeg_metadata(&jpeg);
+        assert_eq!(read.exposure, exposure);
+        assert_eq!(read.camera.lens_make.as_deref(), Some("Lens maker"));
+        assert_eq!(read.camera.lens_model.as_deref(), Some("Zoom"));
+        assert_eq!(read.camera.lens_specification, Some(spec));
+        assert_eq!(read.capture.subsec_time_original.as_deref(), Some("042"));
+        assert!(read.camera.serial_number.is_none());
+        assert!(read.camera.lens_serial_number.is_none());
     }
 
     #[test]

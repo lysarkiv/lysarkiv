@@ -1,12 +1,12 @@
 //! JPEG export (#62): the render, encoded as baseline JPEG in sRGB with an
-//! embedded sRGB ICC profile and, by default, metadata (EXIF basics, the GPS
-//! position unless stripped, and the descriptive fields as XMP and IPTC-IIM,
-//! #191), written atomically.
+//! embedded sRGB ICC profile and the chosen set of Exif, XMP and IPTC-IIM
+//! metadata (#191), written atomically.
 
 mod batch;
 mod descriptive;
 mod exif;
 mod icc;
+mod metadata_mode;
 mod naming;
 mod sharpen;
 mod write;
@@ -24,10 +24,13 @@ use raw_loader::{InspectOptions, RawDecoder};
 
 use crate::render::{RenderControl, RenderError, RenderRequest, Rendered, Timings, render_with};
 
-pub use batch::{BatchSummary, ExportBatch, ExportJob, ExportOutcome, ExportProgress, run_batch};
+pub use batch::{
+    BatchSummary, ExportBatch, ExportCulling, ExportJob, ExportOutcome, ExportProgress, run_batch,
+};
 pub use descriptive::embed_descriptive;
 pub use exif::{ExifExtras, exif_block};
 pub use icc::srgb_icc_profile;
+pub use metadata_mode::MetadataMode;
 pub use naming::{
     CaptureTime, FilenameTemplate, MAX_PATH_BYTES, MAX_SEGMENT_BYTES, NamingFacts, ORIGINAL_TOKEN,
     OverwritePolicy, RelativePath, TOKENS, TemplateError, sanitise,
@@ -66,12 +69,7 @@ pub struct ExportOptions {
     pub size: ExportSize,
     /// JPEG quality, 1 to 100.
     pub quality: u8,
-    /// Write metadata: camera, lens, capture time and exposure EXIF, the
-    /// GPS position, and the descriptive fields (EXIF, XMP and IPTC-IIM).
-    /// Off writes none of it.
-    pub metadata: bool,
-    /// Leave the GPS position out even when writing metadata.
-    pub strip_gps: bool,
+    pub metadata: MetadataMode,
     /// How keywords are written (#228): with their parents, synonyms and
     /// `lr:hierarchicalSubject` paths, or only the assigned ones.
     pub keywords: KeywordExport,
@@ -85,8 +83,7 @@ impl Default for ExportOptions {
         Self {
             size: ExportSize::Original,
             quality: DEFAULT_QUALITY,
-            metadata: true,
-            strip_gps: false,
+            metadata: MetadataMode::All,
             keywords: KeywordExport::WithHierarchy,
             sharpening: OutputSharpening::OFF,
         }
@@ -175,6 +172,7 @@ pub fn export_jpeg(
         edits,
         None,
         None,
+        None,
         options,
         destination,
         policy,
@@ -190,9 +188,10 @@ fn export_metadata(
     source: &Path,
     rendered: &Rendered,
     descriptive: Option<&Descriptive>,
+    culling: Option<&ExportCulling>,
     keywords: Option<&ExportKeywords>,
     options: &ExportOptions,
-) -> (Vec<u8>, Descriptive) {
+) -> (Option<Vec<u8>>, Descriptive) {
     let mut capture = RawDecoder
         .inspect(source, InspectOptions::default())
         .map(|inspection| inspection.capture)
@@ -202,11 +201,44 @@ fn export_metadata(
             ..Default::default()
         });
     capture.details.sidecar = raw_loader::read_xmp_sidecar(source);
-    let descriptive = descriptive
-        .cloned()
-        .unwrap_or_else(|| capture.details.descriptive());
+    let file_descriptive = capture.details.descriptive();
+    let mut descriptive = if let Some(descriptive) = descriptive {
+        let mut descriptive = descriptive.clone();
+        // The catalog cannot edit this field, and older catalogs did not read it.
+        if descriptive.creator_contact.is_none() {
+            descriptive.creator_contact = file_descriptive.creator_contact;
+        }
+        descriptive
+    } else {
+        file_descriptive
+    };
+    if options.metadata == MetadataMode::CopyrightAndContactOnly {
+        return (
+            None,
+            Descriptive {
+                creators: descriptive.creators,
+                copyright: descriptive.copyright,
+                creator_contact: descriptive.creator_contact,
+                ..Descriptive::default()
+            },
+        );
+    }
+    if options.metadata == MetadataMode::AllExceptLocation {
+        descriptive.location = Default::default();
+        descriptive.creator_contact = descriptive
+            .creator_contact
+            .map(|contact| contact.without_address())
+            .filter(|contact| !contact.is_empty())
+            .map(Box::new);
+    }
+    if let Some(culling) = culling {
+        descriptive.rating = Some(culling.rating);
+        descriptive.label.clone_from(&culling.label);
+    }
     let descriptive = with_keywords(descriptive, keywords, options.keywords);
-    let gps = capture.details.gps().filter(|_| !options.strip_gps);
+    let gps = (options.metadata == MetadataMode::All)
+        .then(|| capture.details.gps())
+        .flatten();
     let exif = exif_block(
         &capture,
         ExifExtras {
@@ -216,7 +248,7 @@ fn export_metadata(
         rendered.dimensions.width(),
         rendered.dimensions.height(),
     );
-    (exif, descriptive)
+    (Some(exif), descriptive)
 }
 
 /// `descriptive` with the keywords `choice` writes: `keywords`' lists when
@@ -243,6 +275,7 @@ pub(crate) fn export_reserving(
     source: &Path,
     edits: EditParameters,
     descriptive: Option<&Descriptive>,
+    culling: Option<&ExportCulling>,
     keywords: Option<&ExportKeywords>,
     options: &ExportOptions,
     destination: &Path,
@@ -258,14 +291,13 @@ pub(crate) fn export_reserving(
     }
     let sharpen = started.elapsed();
     let started = Instant::now();
-    let metadata = options
-        .metadata
-        .then(|| export_metadata(source, &rendered, descriptive, keywords, options));
-    let (exif, descriptive) = metadata.unzip();
-    let mut bytes = encode_jpeg(&rendered, options.quality, exif)?;
-    if let Some(descriptive) = descriptive {
-        bytes = embed_descriptive(bytes, &descriptive);
-    }
+    let bytes = if options.metadata == MetadataMode::None {
+        encode_jpeg(&rendered, options.quality, None)?
+    } else {
+        let (exif, descriptive) =
+            export_metadata(source, &rendered, descriptive, culling, keywords, options);
+        embed_descriptive(encode_jpeg(&rendered, options.quality, exif)?, &descriptive)
+    };
     let encode = started.elapsed();
     let cancelled = || {
         control

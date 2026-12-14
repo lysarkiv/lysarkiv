@@ -8,7 +8,7 @@
 //!     {
 //!       "folder": "/Users/someone/Pictures/Web",
 //!       "keywords": "hierarchy",
-//!       "metadata": true,
+//!       "metadata": "all-except-location",
 //!       "name": "Web & sharing",
 //!       "overwrite": "number",
 //!       "quality": 90,
@@ -17,7 +17,6 @@
 //!         "level": "standard"
 //!       },
 //!       "size": 2000,
-//!       "strip_gps": true,
 //!       "template": "{date}-{original}"
 //!     }
 //!   ],
@@ -39,8 +38,8 @@
 use std::path::{Path, PathBuf};
 
 use render_core::export::{
-    ExportSize, FilenameTemplate, KeywordExport, OutputSharpening, OverwritePolicy, SharpenFor,
-    SharpenLevel, SharpenParams,
+    ExportSize, FilenameTemplate, KeywordExport, MetadataMode, OutputSharpening, OverwritePolicy,
+    SharpenFor, SharpenLevel, SharpenParams,
 };
 use serde_json::{Map, Value, json};
 
@@ -327,14 +326,15 @@ fn read_entry(entry: &Value) -> Result<Profile, String> {
             .and_then(OverwritePolicy::parse)
             .ok_or_else(|| bad("overwrite"))?;
     }
-    for (key, flag) in [
-        ("metadata", &mut settings.metadata),
-        ("strip_gps", &mut settings.strip_gps),
-    ] {
-        if let Some(value) = object.get(key) {
-            *flag = value.as_bool().ok_or_else(|| bad(key))?;
-        }
-    }
+    let strip_gps = object.get("strip_gps").map_or(Ok(false), |value| {
+        value.as_bool().ok_or_else(|| bad("strip_gps"))
+    })?;
+    settings.metadata = match object.get("metadata") {
+        Some(Value::String(value)) => MetadataMode::parse(value).ok_or_else(|| bad("metadata"))?,
+        Some(Value::Bool(include)) => MetadataMode::from_legacy(*include, strip_gps),
+        None => MetadataMode::from_legacy(true, strip_gps),
+        Some(_) => return Err(bad("metadata")),
+    };
     if let Some(keywords) = object.get("keywords") {
         settings.keywords = keywords
             .as_str()
@@ -372,8 +372,8 @@ fn write_entry(profile: &Profile) -> Map<String, Value> {
     entry.insert("quality".to_owned(), json!(settings.quality));
     entry.insert("template".to_owned(), json!(settings.template));
     entry.insert("overwrite".to_owned(), json!(settings.policy.as_str()));
-    entry.insert("metadata".to_owned(), json!(settings.metadata));
-    entry.insert("strip_gps".to_owned(), json!(settings.strip_gps));
+    entry.insert("metadata".to_owned(), json!(settings.metadata.as_str()));
+    entry.remove("strip_gps");
     entry.insert("keywords".to_owned(), json!(settings.keywords.as_str()));
     entry.insert("sharpen".to_owned(), write_sharpening(settings.sharpening));
     entry
@@ -443,10 +443,41 @@ mod tests {
             folder: Some(PathBuf::from("/Users/someone/Pictures/Web")),
             size: ExportSize::LongEdge(2000),
             template: "{date}-{original}".to_owned(),
-            strip_gps: true,
+            metadata: MetadataMode::AllExceptLocation,
             sharpening: OutputSharpening::screen(SharpenLevel::Standard),
             ..ExportSettings::default()
         }
+    }
+
+    #[test]
+    fn legacy_profile_metadata_flags_map_to_privacy_modes() {
+        let profiles = Profiles::parse(
+            r#"{"version":1,"profiles":[
+            {"name":"Keep it","metadata":true},
+            {"name":"Strip GPS","strip_gps":true},
+            {"name":"Skip it","metadata":false,"strip_gps":true},
+            {"name":"Only credit","metadata":"copyright-and-contact-only","strip_gps":true}
+        ]}"#,
+        );
+        let modes = |profiles: &Profiles| {
+            profiles
+                .list()
+                .iter()
+                .map(|profile| profile.settings.metadata)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            modes(&profiles),
+            [
+                MetadataMode::All,
+                MetadataMode::AllExceptLocation,
+                MetadataMode::None,
+                MetadataMode::CopyrightAndContactOnly,
+            ]
+        );
+        let saved = profiles.to_text();
+        assert!(!saved.contains("strip_gps"));
+        assert_eq!(modes(&Profiles::parse(&saved)), modes(&profiles));
     }
 
     #[test]
@@ -458,7 +489,7 @@ mod tests {
             size: ExportSize::Original,
             quality: 100,
             policy: OverwritePolicy::Skip,
-            metadata: false,
+            metadata: MetadataMode::None,
             keywords: KeywordExport::LeavesOnly,
             ..ExportSettings::default()
         };

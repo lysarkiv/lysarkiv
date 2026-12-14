@@ -4662,6 +4662,7 @@ dependencies = [
  "image",
  "image-domain",
  "libc",
+ "md5",
  "moxcms",
  "photo-metadata",
  "raw-loader",

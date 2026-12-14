@@ -213,11 +213,55 @@ pub struct Descriptive {
     pub hierarchical_keywords: Vec<String>,
     pub creators: Vec<String>,
     pub copyright: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator_contact: Option<Box<CreatorContact>>,
     pub location: Location,
     /// `xmp:Rating`, −1 (rejected) to 5.
     pub rating: Option<i32>,
     /// `xmp:Label`, e.g. `Red`.
     pub label: Option<String>,
+}
+
+/// IPTC Core Creator Contact Info, distinct from where the photo was made.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatorContact {
+    pub address: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub website: Option<String>,
+}
+
+impl CreatorContact {
+    pub fn fields(&self) -> [(&'static str, &Option<String>); 8] {
+        [
+            ("CiAdrExtadr", &self.address),
+            ("CiAdrCity", &self.city),
+            ("CiAdrRegion", &self.region),
+            ("CiAdrPcode", &self.postal_code),
+            ("CiAdrCtry", &self.country),
+            ("CiEmailWork", &self.email),
+            ("CiTelWork", &self.phone),
+            ("CiUrlWork", &self.website),
+        ]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn without_address(self) -> Self {
+        Self {
+            email: self.email,
+            phone: self.phone,
+            website: self.website,
+            ..Self::default()
+        }
+    }
 }
 
 /// IPTC location fields.
@@ -273,6 +317,9 @@ impl Descriptive {
         );
         take_list(&mut self.creators, &fallback.creators);
         take(&mut self.copyright, &fallback.copyright);
+        if self.creator_contact.is_none() {
+            self.creator_contact.clone_from(&fallback.creator_contact);
+        }
         take(
             &mut self.location.sublocation,
             &fallback.location.sublocation,

@@ -8,7 +8,6 @@ import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { DevelopSlider } from "develop-slider.slint";
 import { Dropdown } from "dropdown.slint";
 import { Field, NumberField } from "field.slint";
-import { Checkbox } from "toggles.slint";
 import { DevelopMetrics, DialogMetrics, Metrics, Palette } from "theme.slint";
 
 export global ExportState {
@@ -46,10 +45,8 @@ export global ExportState {
     in-out property <string> template: "{original}";
     // 0 = skip, 1 = add a number, 2 = overwrite.
     in-out property <int> policy: 1;
-    // Embed Exif basics, GPS and the catalog's title, caption, keywords,
-    // creator, copyright and location (#191), and whether to leave GPS out.
-    in-out property <bool> metadata: true;
-    in-out property <bool> strip-gps: false;
+    // 0 = all, 1 = all except location, 2 = copyright/contact only, 3 = none.
+    in-out property <int> metadata-index: 0;
     // Keywords (#228): 0 = with hierarchy (parents, synonyms and
     // lr:hierarchicalSubject paths, per each keyword's export flags),
     // 1 = leaves only (just the assigned keywords).
@@ -474,28 +471,18 @@ export component ExportDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     FieldLabel { text: "METADATA"; }
-                    Checkbox {
-                        text: "Include metadata";
-                        accessible-description: "Camera and exposure details, title, caption, keywords, creator, copyright and location";
+                    Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "export.metadata";
+                        labels: ["All", "All except location", "Copyright and contact only", "None"];
+                        accessible-label: "Metadata";
+                        accessible-description: "Choose which photo metadata to include. Serial numbers are never included.";
                         accessible-id: "export.metadata";
-                        checked: ExportState.metadata;
-                        toggled(on) => {
-                            ExportState.metadata = on;
-                            ExportState.edited();
-                        }
+                        current-index <=> ExportState.metadata-index;
+                        index-selected(index) => { ExportState.edited(); }
+                        horizontal-stretch: 1;
                     }
-                    Checkbox {
-                        text: "Remove location";
-                        enabled: ExportState.metadata;
-                        accessible-description: "Leave the GPS position out";
-                        accessible-id: "export.strip_gps";
-                        checked: ExportState.strip-gps;
-                        toggled(on) => {
-                            ExportState.strip-gps = on;
-                            ExportState.edited();
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
                 }
 
                 HorizontalLayout {
@@ -506,7 +493,7 @@ export component ExportDialog inherits Rectangle {
                         compact: false;
                         id-prefix: "export.keywords";
                         labels: ["With hierarchy", "Leaves only"];
-                        enabled: ExportState.metadata;
+                        enabled: ExportState.metadata-index <= 1;
                         accessible-label: "Keywords";
                         accessible-description: ExportState.keywords-mode == 0
                             ? "Each keyword with its parents and synonyms, and its path for apps that read keyword hierarchies"

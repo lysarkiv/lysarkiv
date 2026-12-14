@@ -29,17 +29,18 @@ use std::thread::JoinHandle;
 
 pub mod profiles;
 
-use catalog_sqlite::Availability;
+use catalog_sqlite::{Availability, ColorLabel, Culling, Flag};
 use render_core::export::{
-    BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportJob, ExportOptions, ExportOutcome,
-    ExportSize, FilenameTemplate, KeywordExport, NamingFacts, ORIGINAL_TOKEN, OutputSharpening,
-    OverwritePolicy, SharpenFor, SharpenLevel, SharpenParams, run_batch,
+    BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportCulling, ExportJob, ExportOptions,
+    ExportOutcome, ExportSize, FilenameTemplate, KeywordExport, MetadataMode, NamingFacts,
+    ORIGINAL_TOKEN, OutputSharpening, OverwritePolicy, SharpenFor, SharpenLevel, SharpenParams,
+    run_batch,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use profiles::{Profile, Profiles};
 
-use crate::library::{LibraryController, picker};
+use crate::library::{LibraryController, culling::label_name, picker};
 use crate::{AppWindow, Editor, ExportState, LibraryState};
 
 /// JPEG's own limit on either dimension.
@@ -61,10 +62,7 @@ pub struct ExportSettings {
     /// The file name without `.jpg`, with tokens and `/` for subfolders.
     pub template: String,
     pub policy: OverwritePolicy,
-    /// Embed Exif basics and the descriptive IPTC/XMP fields (#191).
-    pub metadata: bool,
-    /// Leave the GPS position out of embedded metadata.
-    pub strip_gps: bool,
+    pub metadata: MetadataMode,
     /// Keywords with their hierarchy, or only the assigned ones (#228).
     pub keywords: KeywordExport,
     /// Output sharpening (#300): off, or for screen at a level.
@@ -79,8 +77,7 @@ impl Default for ExportSettings {
             quality: DEFAULT_QUALITY,
             template: ORIGINAL_TOKEN.to_owned(),
             policy: OverwritePolicy::default(),
-            metadata: true,
-            strip_gps: false,
+            metadata: MetadataMode::All,
             keywords: KeywordExport::WithHierarchy,
             sharpening: OutputSharpening::OFF,
         }
@@ -103,6 +100,7 @@ impl ExportSettings {
         let mut settings = Self::default();
         let (mut template, mut suffix) = (None, None);
         let (mut level, mut custom) = (None, [None; 3]);
+        let (mut metadata, mut include_metadata, mut strip_gps) = (None, true, false);
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key.trim() {
                 "folder" if !value.is_empty() => settings.folder = Some(PathBuf::from(value)),
@@ -136,13 +134,15 @@ impl ExportSettings {
                     }
                 }
                 "metadata" => {
-                    if let Some(on) = parse_flag(value) {
-                        settings.metadata = on;
+                    if let Some(choice) = MetadataMode::parse(value) {
+                        metadata = Some(choice);
+                    } else if let Some(on) = parse_flag(value) {
+                        include_metadata = on;
                     }
                 }
                 "strip_gps" => {
                     if let Some(on) = parse_flag(value) {
-                        settings.strip_gps = on;
+                        strip_gps = on;
                     }
                 }
                 "keywords" => {
@@ -165,6 +165,8 @@ impl ExportSettings {
         if let Some(template) = template.or(suffix) {
             settings.template = template;
         }
+        settings.metadata =
+            metadata.unwrap_or_else(|| MetadataMode::from_legacy(include_metadata, strip_gps));
         settings.sharpening.level = match level.as_deref() {
             Some("custom") => SharpenLevel::Custom(custom_params(custom)),
             Some(name) => SharpenLevel::preset(name).unwrap_or_default(),
@@ -200,8 +202,7 @@ impl ExportSettings {
             let _ = writeln!(text, "suffix={suffix}");
         }
         let _ = writeln!(text, "overwrite={}", self.policy.as_str());
-        let _ = writeln!(text, "metadata={}", self.metadata);
-        let _ = writeln!(text, "strip_gps={}", self.strip_gps);
+        let _ = writeln!(text, "metadata={}", self.metadata.as_str());
         let _ = writeln!(text, "keywords={}", self.keywords.as_str());
         let sharpening = self.sharpening;
         let _ = writeln!(text, "sharpen={}", sharpening.target.as_str());
@@ -313,6 +314,24 @@ pub fn keyword_choice(mode: i32) -> KeywordExport {
         KeywordExport::LeavesOnly
     } else {
         KeywordExport::WithHierarchy
+    }
+}
+
+pub fn metadata_index(choice: MetadataMode) -> i32 {
+    match choice {
+        MetadataMode::All => 0,
+        MetadataMode::AllExceptLocation => 1,
+        MetadataMode::CopyrightAndContactOnly => 2,
+        MetadataMode::None => 3,
+    }
+}
+
+pub fn metadata_choice(index: i32) -> MetadataMode {
+    match index {
+        0 => MetadataMode::All,
+        1 => MetadataMode::AllExceptLocation,
+        2 => MetadataMode::CopyrightAndContactOnly,
+        _ => MetadataMode::None,
     }
 }
 
@@ -611,8 +630,7 @@ impl ExportController {
             OverwritePolicy::Number => 1,
             OverwritePolicy::Overwrite => 2,
         });
-        state.set_metadata(settings.metadata);
-        state.set_strip_gps(settings.strip_gps);
+        state.set_metadata_index(metadata_index(settings.metadata));
         state.set_keywords_mode(keywords_mode(settings.keywords));
         let sharpening = settings.sharpening;
         state.set_sharpen_mode(i32::from(sharpening.target == SharpenFor::Screen));
@@ -668,8 +686,7 @@ impl ExportController {
             quality,
             template,
             policy,
-            metadata: state.get_metadata(),
-            strip_gps: state.get_strip_gps(),
+            metadata: metadata_choice(state.get_metadata_index()),
             keywords: keyword_choice(state.get_keywords_mode()),
             sharpening: dialog_sharpening(&state)?,
         })
@@ -932,7 +949,6 @@ impl ExportController {
                 size: settings.size,
                 quality: settings.quality,
                 metadata: settings.metadata,
-                strip_gps: settings.strip_gps,
                 keywords: settings.keywords,
                 sharpening: settings.sharpening,
             },
@@ -1277,12 +1293,14 @@ pub fn jobs(
                 Ok(edits) => {
                     let library = library.borrow();
                     let (descriptive, keywords) = library.develop_export_metadata();
+                    let photo = library.develop_photo_row();
                     jobs.push(ExportJob {
                         source,
                         edits,
                         descriptive,
+                        culling: photo.and_then(|photo| export_culling(photo.culling)),
                         keywords,
-                        naming: library.develop_photo_row().and_then(naming_facts),
+                        naming: photo.and_then(naming_facts),
                         version,
                     });
                 }
@@ -1321,6 +1339,7 @@ pub fn jobs(
                 source: photo.path.clone(),
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
+                culling: export_culling(photo.culling),
                 keywords: library.export_keywords(photo),
                 naming: naming_facts(photo),
                 version,
@@ -1332,6 +1351,17 @@ pub fn jobs(
         }
     }
     (jobs, left_out)
+}
+
+fn export_culling(culling: Culling) -> Option<ExportCulling> {
+    let rating = if culling.flag == Flag::Rejected {
+        -1
+    } else {
+        i32::from(culling.rating)
+    };
+    let label = (culling.color_label != ColorLabel::None)
+        .then(|| label_name(culling.color_label).to_owned());
+    (culling.reviewed || rating != 0 || label.is_some()).then_some(ExportCulling { rating, label })
 }
 
 /// The capture time and camera model the catalog holds for `photo`, so
@@ -1471,6 +1501,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_export_metadata_flags_map_to_privacy_modes() {
+        for (text, expected) in [
+            ("metadata=true\nstrip_gps=false", MetadataMode::All),
+            (
+                "strip_gps=true\nmetadata=true",
+                MetadataMode::AllExceptLocation,
+            ),
+            ("strip_gps=true", MetadataMode::AllExceptLocation),
+            ("metadata=false\nstrip_gps=true", MetadataMode::None),
+            (
+                "metadata=copyright-and-contact-only\nstrip_gps=true",
+                MetadataMode::CopyrightAndContactOnly,
+            ),
+        ] {
+            let settings = ExportSettings::parse(text);
+            assert_eq!(settings.metadata, expected, "{text}");
+            assert!(!settings.to_text().contains("strip_gps"));
+            assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
+        }
+    }
+
+    #[test]
     fn settings_round_trip_and_ignore_bad_values() {
         let settings = ExportSettings {
             folder: Some(PathBuf::from("/tmp/out folder")),
@@ -1478,8 +1530,7 @@ mod tests {
             quality: 77,
             template: "{YYYY}/{date}-{original}-web".to_owned(),
             policy: OverwritePolicy::Skip,
-            metadata: false,
-            strip_gps: true,
+            metadata: MetadataMode::CopyrightAndContactOnly,
             keywords: KeywordExport::LeavesOnly,
             sharpening: OutputSharpening::screen(SharpenLevel::Custom(
                 SharpenParams::new(80, 8, 3).expect("custom"),
@@ -1557,7 +1608,7 @@ mod tests {
         // Settings saved before #191 embed metadata and keep GPS, and
         // before #228 write keywords with their hierarchy.
         let older = ExportSettings::parse("quality=80\n");
-        assert!(older.metadata && !older.strip_gps);
+        assert_eq!(older.metadata, MetadataMode::All);
         assert_eq!(older.sharpening, OutputSharpening::OFF, "#300");
         assert_eq!(older.keywords, KeywordExport::WithHierarchy);
         let original = ExportSettings {

@@ -15,6 +15,10 @@ without changing settings schema 25 or earlier process rendering.
 per-catalog settings, conflict handling, last-write stamps and saves that
 still wait (library schema v18, #191).
 
+[JPEG export metadata](tech/final-renders-outside-the-viewport-render-core.md)
+covers Exif, XMP, IPTC and the four export privacy choices (#191), without
+changing the catalog or develop settings schemas.
+
 <!-- Topic links also keep the former in-page anchors working. -->
 - [Catalog switching (#333)](tech/catalog-switching.md#catalog-switching-333)
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)
