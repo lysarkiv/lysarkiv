@@ -28,7 +28,10 @@ pub(super) fn run(
     check(!sidecar.exists(), "an edit while off does not write a sidecar")?;
 
     client.execute("app.settings", json!({}))?;
-    client.execute("library.sidecars.settings", json!({"auto_write": true}))?;
+    client.call(
+        "ui.click",
+        json!({"id": "settings.sidecars.auto", "window": "settings"}),
+    )?;
     let shot = client.call(
         "ui.screenshot",
         json!({"name": "sidecars-settings", "window": "settings"}),
@@ -69,7 +72,10 @@ pub(super) fn run(
         "ui.screenshot",
         json!({"name": "sidecars-resolve", "window": "settings"}),
     )?;
-    client.execute("library.sidecars.merge_conflicts", json!({}))?;
+    client.call(
+        "ui.click",
+        json!({"id": "settings.sidecars.resolve", "window": "settings"}),
+    )?;
     let view = settle(&mut client)?;
     check(view["library"]["sidecars"]["conflicts"] == json!([]), "the conflict was resolved")?;
     check(
