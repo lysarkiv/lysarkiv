@@ -97,7 +97,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             shot["inspect"]["lightroom"]["progress"]["cancellable"] == true,
             "Import progress is visible and cancellable",
         )?;
-        client.execute("lightroom.cancel", json!({}))?;
+        client.execute("lightroom.stop", json!({}))?;
         wait_import_idle(client)?;
         let cancelled = client.call("ui.inspect", json!({}))?;
         check(
@@ -108,7 +108,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         // Clear the cancellation message by restoring the chosen policy.
         client.execute("lightroom.policy", json!({ "policy": "fill-empty" }))?;
     }
-    client.execute("lightroom.cancel", json!({}))?;
+    background(client, dir, &photos)?;
     client.execute("lightroom.open", json!({ "path": path(&fixture.catalog)? }))?;
     let shot = client.screenshot("01-lightroom")?;
     let state = &shot["inspect"]["lightroom"];
@@ -253,6 +253,88 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "Apply Lightroom Collections and Keywords finds nothing to apply",
     )?;
     client.execute("lightroom.cancel", json!({}))?;
+    Ok(())
+}
+
+/// #364: Continue in background leaves the import running, with progress and Cancel
+/// Import in the Library's status bar; quitting asks Cancel import? first.
+/// Large enough that the import is still running for the screenshots.
+fn background(client: &mut Client, dir: &Path, photos: &Value) -> Result<(), Box<dyn Error>> {
+    client.execute("lightroom.cancel", json!({}))?;
+    let large =
+        lightroom_import::synthetic::create_import_progress(&dir.join("background"), 100_000)?;
+    let catalog = large
+        .catalog
+        .to_str()
+        .ok_or("the fixture path is not UTF-8")?;
+    client.execute("lightroom.open", json!({ "path": catalog }))?;
+    wait_import_idle(client)?;
+    client.execute("lightroom.import", json!({}))?;
+    client.execute("lightroom.cancel", json!({}))?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let state = client.call("ui.inspect", json!({}))?;
+        let state = &state["lightroom"];
+        if state["progress"]["edits_paused"] == true
+            && state["progress"]["done"]
+                .as_f64()
+                .is_some_and(|done| done > 0.0)
+        {
+            break;
+        }
+        check(
+            state["background"]["running"] == true && Instant::now() < deadline,
+            "the import runs in the background",
+        )?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shot = client.call(
+        "ui.screenshot",
+        json!({ "name": "01-lightroom-import-background.png", "settle": false }),
+    )?;
+    let state = &shot["inspect"]["lightroom"];
+    check(
+        state["dialog_open"] == false
+            && state["background"]["status_visible"] == true
+            && state["background"]["status"]
+                .as_str()
+                .is_some_and(|status| status.starts_with("Saving edits is paused"))
+            && state["progress"]["cancellable"] == true,
+        "the status bar shows the import's progress and Cancel Import",
+    )?;
+    client.execute("lightroom.show", json!({}))?;
+    let reopened = client.call(
+        "ui.screenshot",
+        json!({ "name": "01-lightroom-import-reopened.png", "settle": false }),
+    )?;
+    check(
+        reopened["inspect"]["lightroom"]["dialog_open"] == true
+            && reopened["inspect"]["lightroom"]["progress"]["edits_paused"] == true,
+        "Show progress reopens the same import and explains the saving pause",
+    )?;
+    client.execute("lightroom.cancel", json!({}))?;
+    // Asks first, and Keep Importing leaves it running. The import is still
+    // running here, so app.quit cannot quit the demo.
+    client.execute("app.quit", json!({}))?;
+    let shot = client.call(
+        "ui.screenshot",
+        json!({ "name": "01-lightroom-import-confirm.png", "settle": false }),
+    )?;
+    check(
+        shot["inspect"]["lightroom"]["background"]["confirm"] == "quit",
+        "quitting during an import asks Cancel import?",
+    )?;
+    client.execute("lightroom.confirm", json!({ "answer": "keep" }))?;
+    client.execute("lightroom.stop", json!({}))?;
+    wait_import_idle(client)?;
+    let cancelled = client.call("ui.inspect", json!({}))?;
+    check(
+        cancelled["lightroom"]["background"]["problem"] == "Import cancelled; nothing was changed."
+            && cancelled["lightroom"]["background"]["quit_requested"] == false
+            && cancelled["library"]["photos"] == *photos,
+        "Cancel Import in the status bar rolls back",
+    )?;
+    client.execute("lightroom.dismiss", json!({}))?;
     Ok(())
 }
 

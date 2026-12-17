@@ -131,7 +131,7 @@ fn lightroom_import_progress_survives_a_ui_pause_and_cancel_rolls_back() {
         assert!(state.get_progress_count().contains(" of "));
         ui.render();
         assert!(crate::control::widgets::find(&app, "lightroom.progress").is_ok());
-        let cancel = crate::control::widgets::find(&app, "lightroom.close")
+        let cancel = crate::control::widgets::find(&app, "lightroom.stop")
             .unwrap()
             .point(0.5, 0.5);
         let stopped = Instant::now();

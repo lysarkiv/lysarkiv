@@ -22,7 +22,8 @@ changing the catalog or develop settings schemas.
 
 [Lightroom import progress](tech/lightroom-import-progress.md) covers the
 bounded orientation reads, progress checkpoints and atomic cancellation
-(#364). The dialog remains modal; background exploration is separate work.
+(#364), and the import running in the background with its progress in a
+status bar while the Library stays usable.
 
 <!-- Topic links also keep the former in-page anchors working. -->
 - [Catalog switching (#333)](tech/catalog-switching.md#catalog-switching-333)

@@ -76,6 +76,103 @@ The demo exercises progress and cancellation in both preparation and writing
 without using a network share or real photo data.
 
 No catalog schema, settings schema or process version changes. The single
-transaction and Library undo step remain. Letting the dialog close while
-import continues, with status-area progress, is a separate follow-up; this
-change does not introduce partial commits or background editing.
+transaction and Library undo step remain.
+
+## Running in the background
+
+Continue in background (or Escape) hides the dialog and leaves the worker
+running. Progress already lives in `LightroomState`, so the status bar
+(`LightroomStatus`, beside the Export and file-import bars) shows the same
+step, count and bar, with Show progress (`lightroom.show`) and Cancel Import
+(`lightroom.stop`). `lightroom.cancel` is Continue in background while importing; it still cancels a
+read, and the backfill's write still cannot be left. A background import
+that is cancelled or fails sets `status-problem` until Dismiss. A finished
+one reports in the Library header as before and leaves the dialog closed.
+`lightroom.open` and the backfill are disabled while an import runs, and
+the menu title says why. Still one transaction and one undo step, with no
+partial commits: photos appear when it commits.
+
+**Edits during an import.** The UI writes on its own connection. Reads
+can continue under WAL. Opening an up-to-date catalog and finding an
+already-catalogued photo in Develop do not take a write lock.
+The import's preparation does not hold the write
+lock, so edits then are saved normally, and the write step reads each
+photo's current state inside its transaction: fill-empty decisions, the
+develop policy's "edited here" check and the undo step's before-state all
+see those edits. The write step holds SQLite's write lock until it commits
+or rolls back. `Library::import_lightroom_observed`
+marks it as a long write (`LongWrite`), and the UI thread is marked
+`fail_fast_during_long_writes`: its busy handler then gives up at once and
+the error reads `LONG_WRITE_BUSY` ("Saving edits is paused while the
+Lightroom import saves"), instead of freezing the UI for
+the 5 s busy timeout and then failing with "database is locked". Other
+threads keep the normal 5 s busy wait. A refused rating or metadata save
+leaves the catalog unchanged and says why. Develop checks the same
+per-window write gate before previews and commits, including direct
+slider, crop, spot, mask and preset callbacks. A refused interaction
+cancels its uncommitted preview and says the change was not applied.
+If the worker acquires the lock between the gate check and the save,
+`record` restores the document and history it held before the attempt.
+Thus no accepted-looking, unsaved step is left behind when navigating
+away. Changes saved before the import takes the lock are visible to the
+import's conflict policy. No edit queue or automatic retry is added.
+
+Cancelling Masks or Spots while saving is refused before their undo
+loops, leaving the tool open. Each loop also stops if Undo does not
+advance history, including a save refused after passing the gate.
+Crop input checks the gate before changing the tool session. A refusal
+resets its geometry and guides to the saved document; the write-phase
+wake does this even without further input, before completion reopens
+editing. Done or navigation cannot later save the rejected crop.
+
+An Info field still being typed (never submitted) is kept as a
+field-level draft. On completion it is held back for the whole refresh,
+so a refilter, selection change or collection update cannot commit it
+early. The Library first adopts the imported rows and records the
+import's undo step, then applies only the pending field against those
+refreshed rows. For example, a pending title keeps a newly imported
+caption. Undo follows the actual write order: the title first, then the
+import. The draft's photos are found by ID, and those the refresh took
+out of the source (a smart collection that no longer matches after the
+import) are read from the catalog, so the field still reaches them. A
+photo no longer in the catalog at all is reported instead of dropped
+silently. Only this held draft uses the catalog: an ordinary commit (for
+example a draft left while switching to a source without its photo)
+still covers only the photos the source shows, as before. A submitted
+field whose save is refused (Return during the write)
+is dropped and reports the error, as any failed save does; it is not
+retried when the import completes.
+
+The worker also sets a per-window atomic flag at the start of the write
+phase. The registry disables catalog-edit commands until the result is
+drained, including command introspection and native menu enabled states.
+`LightroomState.edits-paused` invalidates the menu bindings and displays
+the reason with the progress count in the dialog and status area.
+Navigation, reopening progress and cancelling remain available.
+
+The ignored `measure_142k_write_phase` release test measured **5.031 s**
+from the start of writing through commit for 142,416 synthetic Lightroom
+images (142,412 links). This fixture shares three originals: it measures
+link-writing throughput, not 142k unique photo inserts, full develop
+imports, SMB traffic or the pause on a real catalog.
+
+### Quit and catalog switches
+
+`catalog.new`, `catalog.open` and
+`catalog.recent` call `LightroomState.ask-cancel` once their path is
+chosen. The window's close button returns `KeepWindowShown` while an
+import runs. These and the `app.quit` command set
+`confirm` ("quit" or "switch") and keep the action as `Pending`.
+`lightroom.confirm {answer}`: keep forgets it; cancel cancels the import,
+and the wake that sees the rollback quits or runs the catalog command
+again with its path.
+
+On macOS, the app menu's Quit item and Cmd-Q are pointed at `app.quit`.
+**Separate follow-up: ordinary Dock Quit and OS logout bypass confirmation.**
+They send `terminate:` directly. An unfinished transaction rolls back,
+without partial commits, but the user is not asked first and the import
+does not resume automatically. This change contains no native delegate
+hook or backend patch. Force Quit, SIGKILL and forced OS shutdown cannot
+be confirmed.
+The control channel's `app.quit` method still quits directly for harness
+cleanup; normal application commands use the confirmation path.

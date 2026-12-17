@@ -16,6 +16,18 @@ pub(in crate::control) fn add(inspected: &mut Value, host: &Host, app: &AppWindo
         "detail": state.get_progress_detail().as_str(),
         "elapsed": state.get_progress_elapsed().as_str(),
         "cancellable": state.get_cancellable(),
+        "edits_paused": state.get_edits_paused(),
+        "edit_pause_reason": state.get_edit_pause_reason().as_str(),
+    });
+    // #364: an import running with its dialog closed, the status bar and
+    // Cancel import? ("quit" or "switch").
+    inspected["lightroom"]["background"] = serde_json::json!({
+        "running": state.get_background(),
+        "status_visible": state.get_status_visible(),
+        "status": state.get_status_label().as_str(),
+        "problem": state.get_status_problem().as_str(),
+        "confirm": state.get_confirm().as_str(),
+        "quit_requested": state.get_quit_requested(),
     });
     inspected["lightroom"]["thumbnails"] = inspect::lightroom_thumbnails(
         host.library

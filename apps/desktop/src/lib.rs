@@ -786,7 +786,7 @@ impl Editor {
         self.cancel_mixer_drag();
         self.develop.begin_step();
         let offline = around.offline.clone();
-        let edits = match (&self.catalog_path, around.version.as_ref(), &offline) {
+        let mut edits = match (&self.catalog_path, around.version.as_ref(), &offline) {
             (Some(catalog_path), Some(version), _) => {
                 EditController::open_catalogued(catalog_path, &version.photo, Some(&version.id))
             }
@@ -796,6 +796,7 @@ impl Editor {
             (Some(catalog_path), None, None) => EditController::open(catalog_path, path),
             (None, _, _) => EditController::unsaved("edits will not be saved: no catalog location"),
         };
+        edits.set_catalog_writing(self.commands.catalog_writing());
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
         }
@@ -872,6 +873,15 @@ impl Editor {
         self.apply(change);
     }
 
+    pub(crate) fn refuse_paused_edit(&self) -> bool {
+        let change = self.edits.borrow_mut().refuse_if_paused();
+        if let Some(change) = change {
+            self.apply(Ok(change));
+            return true;
+        }
+        false
+    }
+
     pub fn apply(&self, change: Result<Change, develop_settings::SettingsError>) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -884,6 +894,9 @@ impl Editor {
                 return;
             }
         };
+        if self.edits.borrow_mut().take_write_refused() {
+            self.restore_crop_after_refusal();
+        }
         self.sync_ui(&app);
         self.publish_spots();
         self.publish_masks();
@@ -984,6 +997,7 @@ impl Editor {
         self.close_masks();
         self.cancel_mixer_drag();
         let mut edits = EditController::open_catalogued(catalog_path, &open.photo, Some(&open.id));
+        edits.set_catalog_writing(self.commands.catalog_writing());
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
         }

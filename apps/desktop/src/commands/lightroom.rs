@@ -27,6 +27,8 @@ fn can_open(app: &AppWindow) -> bool {
     let state = app.global::<LightroomState>();
     state.get_available()
         && !state.get_dialog_open()
+        // One Lightroom import at a time (#364).
+        && !state.get_importing()
         && app.global::<LibraryState>().get_active()
         && !app.global::<CompareState>().get_active()
 }
@@ -281,16 +283,84 @@ pub fn register(registry: &Registry, app: &AppWindow) {
     registry.register(
         CommandSpec::new(
             "lightroom.cancel",
-            "Cancel Lightroom Import",
-            "Cancels reading or importing. An import rolls back before the dialog can close; \
-             nothing is changed. Otherwise closes the dialog.",
+            "Close Lightroom Import",
+            "Continues a running import in the background, or closes the dialog and cancels a read. \
+             Progress and Cancel Import stay in the Library's status bar \
+             (`lightroom.stop`, `lightroom.show`). The backfill's write cannot be left.",
         ),
         when(app, |app| {
             let state = app.global::<LightroomState>();
-            state.get_dialog_open() && (!state.get_importing() || state.get_cancellable())
+            state.get_dialog_open() && (!state.get_importing() || !state.get_backfill())
         }),
         on_app(app, |app| {
             app.global::<LightroomState>().invoke_close_dialog()
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "lightroom.stop",
+            "Cancel Lightroom Import",
+            "Cancels the running import, in its dialog or in the background. It rolls back, \
+             so the catalog is not changed.",
+        ),
+        when(app, |app| {
+            let state = app.global::<LightroomState>();
+            state.get_importing() && !state.get_backfill() && state.get_cancellable()
+        }),
+        on_app(app, |app| {
+            app.global::<LightroomState>().invoke_cancel_import()
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "lightroom.show",
+            "Show Lightroom Import",
+            "Reopens the dialog of an import running in the background, with its progress.",
+        )
+        .menu("File"),
+        when(app, |app| {
+            let state = app.global::<LightroomState>();
+            state.get_importing() && !state.get_backfill() && !state.get_dialog_open()
+        }),
+        on_app(app, |app| {
+            app.global::<LightroomState>().invoke_show_dialog()
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "lightroom.dismiss",
+            "Dismiss Lightroom Import Problem",
+            "Hides the status bar that says why a background import stopped.",
+        ),
+        when(app, |app| {
+            !app.global::<LightroomState>()
+                .get_status_problem()
+                .is_empty()
+        }),
+        on_app(app, |app| {
+            app.global::<LightroomState>().invoke_dismiss_status()
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "lightroom.confirm",
+            "Answer Cancel Import?",
+            "Answers Cancel import?, asked before quitting or switching catalogs while a \
+             Lightroom import runs. `cancel` rolls the import back, then quits or switches; \
+             `keep` stays and keeps importing.",
+        )
+        .param(ParamSpec::required(
+            "answer",
+            ParamKind::choice(&["cancel", "keep"]),
+            "Whether to cancel the import.",
+        )),
+        when(app, |app| {
+            !app.global::<LightroomState>().get_confirm().is_empty()
+        }),
+        on_app_with(app, |app, params| {
+            let cancel = params.text("answer") == Some("cancel");
+            app.global::<LightroomState>().invoke_answer_confirm(cancel);
+            Ok(())
         }),
     );
 }

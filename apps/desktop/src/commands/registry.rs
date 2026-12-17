@@ -5,6 +5,8 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -362,6 +364,7 @@ pub struct Registry {
     bindings: Vec<KeyBinding>,
     /// Called after each registration (the UI re-evaluates `enabled`).
     on_register: RefCell<Option<Box<dyn Fn()>>>,
+    catalog_writing: Arc<AtomicBool>,
 }
 
 impl Registry {
@@ -370,6 +373,7 @@ impl Registry {
             entries: RefCell::new(Vec::new()),
             bindings: bindings.to_vec(),
             on_register: RefCell::new(None),
+            catalog_writing: Arc::default(),
         }
     }
 
@@ -434,9 +438,17 @@ impl Registry {
         self.entry(id).is_some()
     }
 
+    pub fn catalog_writing(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.catalog_writing)
+    }
+
+    fn paused(&self, id: &str) -> bool {
+        self.catalog_writing.load(Ordering::Acquire) && super::writes_catalog(id)
+    }
+
     /// Whether `id` is registered and enabled now.
     pub fn is_enabled(&self, id: &str) -> bool {
-        self.entry(id).is_some_and(|entry| (entry.enabled)())
+        !self.paused(id) && self.entry(id).is_some_and(|entry| (entry.enabled)())
     }
 
     /// Runs `id` with `params` (a JSON object, or null for none) if it is
@@ -452,7 +464,7 @@ impl Registry {
                 command: id.to_owned(),
                 reason,
             })?;
-        if !(entry.enabled)() {
+        if self.paused(id) || !(entry.enabled)() {
             return Err(CommandError::Disabled(id.to_owned()));
         }
         (entry.run)(self, &params).map_err(|reason| CommandError::Failed {
@@ -517,7 +529,7 @@ impl Registry {
                     "menu": spec.menu,
                     "keys": keys,
                     "params": params,
-                    "enabled": (entry.enabled)(),
+                    "enabled": self.is_enabled(spec.id),
                 })
             })
             .collect();

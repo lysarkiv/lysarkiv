@@ -21,12 +21,43 @@ is read from small metadata headers, not by reading whole RAWs. Already
 indexed photos reuse their known orientation; copies share their master's
 header read. Offline originals are not opened.
 
-**Cancel** or **Escape** also stops an import. The dialog stays open while
-the current operation returns and the write transaction rolls back, then
-says **Import cancelled; nothing was changed.** This includes versions,
+**Cancel Import** stops an import. The dialog stays open while the
+current operation returns and the write transaction rolls back, then says
+**Import cancelled; nothing was changed.** This includes versions,
 keywords, collections and waiting sidecar saves. Until the commit finishes,
 no partially imported photos appear. A system folder-permission prompt
 can pause the work; progress continues after you answer it.
+
+**Continue in background** or **Escape** leaves the import running while you work in the
+Library, Loupe or Develop. A bar at the bottom of the window shows its
+step, count and progress, with **Show progress** (back to the same dialog, also
+**File ▸ Show Lightroom Import**) and **Cancel Import**. The imported
+photos appear all at once when it finishes, as one step you can undo.
+If it is cancelled or fails meanwhile, the bar says why until you click
+**Dismiss**. Only one Lightroom import runs at a time: **Import Lightroom
+Catalog…** is unavailable, and says so, until it ends.
+
+While it runs you can browse and edit as usual. Ratings, flags, keywords,
+metadata or develop edits made before it starts writing are kept: with
+**Fill only empty fields**, the import reads each photo as it is when it
+writes. During the final write step, edit commands are disabled. The
+status bar says **Saving edits is paused while the Lightroom import saves**
+and shows the count. Browsing and **Show progress** remain available.
+Controls or typed fields that still try to save report the same reason
+straight away, rather than hanging. Retry those changes after the import.
+
+Develop controls also refuse changes during the pause and say
+**this change was not applied**. A drag crossing into the saving phase
+returns to the last saved value. Changes already saved before the pause
+remain in the catalog; there is no queue of unsaved edits.
+
+The app's **Quit** menu item, **Open Catalog…**, **New Catalog…** or **Open Recent** while an
+import runs first asks **Cancel import?** **Keep Importing** leaves
+everything as it was; **Cancel Import and Quit** (or **and Switch**) rolls
+the import back, then goes on.
+On macOS, app-menu Quit, Cmd-Q and closing the window ask first.
+**Dock Quit and OS logout do not show this confirmation.** An unfinished
+transaction rolls back; the import does not resume automatically.
 
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
    **dry run**: how many photos Lightroom has, how many are RAW files

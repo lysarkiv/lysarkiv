@@ -71,8 +71,10 @@ mod smart;
 mod versions;
 mod volumes;
 
+use std::cell::Cell;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use develop_settings::SettingsError;
@@ -137,6 +139,64 @@ pub use volumes::{
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(5);
 
+/// Write transactions that hold the catalog's write lock for long (a
+/// Lightroom import's, #364) open in this process now.
+static LONG_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// This thread (the app's UI) must not wait for a long write.
+    static FAIL_FAST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the calling thread as one that must not wait for a long write:
+/// while one is open, its writes fail at once with [`LONG_WRITE_BUSY`]
+/// rather than freezing it for the busy timeout and then failing.
+pub fn fail_fast_during_long_writes() {
+    FAIL_FAST.with(|flag| flag.set(true));
+}
+
+/// What a write refused because of a long write says.
+pub const LONG_WRITE_BUSY: &str = "Saving edits is paused while the Lightroom import saves";
+
+/// Whether a long write is open in this process.
+pub fn long_write_open() -> bool {
+    LONG_WRITES.load(Ordering::Acquire) > 0
+}
+
+/// Holds [`LONG_WRITES`] up while a long write transaction is open.
+pub(crate) struct LongWrite;
+
+impl LongWrite {
+    pub(crate) fn start() -> Self {
+        LONG_WRITES.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for LongWrite {
+    fn drop(&mut self) {
+        LONG_WRITES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn fails_fast() -> bool {
+    long_write_open() && FAIL_FAST.with(Cell::get)
+}
+
+/// SQLite's busy handler: retries every [`BUSY_RETRY`] for up to
+/// [`BUSY_TIMEOUT`], except on a fail-fast thread during a long write.
+fn busy(attempt: i32) -> bool {
+    if fails_fast() {
+        return false;
+    }
+    let waited = BUSY_RETRY * u32::try_from(attempt).unwrap_or(0);
+    if waited >= BUSY_TIMEOUT {
+        return false;
+    }
+    std::thread::sleep(BUSY_RETRY);
+    true
+}
+
 /// A stable catalog photo identity. New photos receive a random UUID; photos
 /// imported from the catalog/preview spike keep that catalog's asset id.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -163,7 +223,7 @@ impl fmt::Display for PhotoId {
 /// Opens (creating if needed) and migrates a catalog connection.
 pub(crate) fn open_connection(path: &Path) -> Result<Connection, CatalogError> {
     let mut connection = Connection::open(path)?;
-    connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.busy_handler(Some(busy))?;
     // Write transactions take the write lock up front. A deferred one that
     // reads first fails at once (without waiting) when another connection
     // commits before its first write.
@@ -242,6 +302,11 @@ pub enum CatalogError {
 impl fmt::Display for CatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message)))
+                if message == LONG_WRITE_BUSY =>
+            {
+                formatter.write_str(LONG_WRITE_BUSY)
+            }
             Self::Sqlite(error) => write!(formatter, "catalog database error: {error}"),
             Self::Settings(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "catalog file error: {error}"),
@@ -312,9 +377,26 @@ impl std::error::Error for CatalogError {
     }
 }
 
+impl CatalogError {
+    pub fn is_write_busy(&self) -> bool {
+        matches!(self, Self::Sqlite(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(error.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+    }
+}
+
 impl From<rusqlite::Error> for CatalogError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
+        match error {
+            rusqlite::Error::SqliteFailure(failure, _)
+                if failure.code == ErrorCode::DatabaseBusy && fails_fast() =>
+            {
+                Self::Sqlite(rusqlite::Error::SqliteFailure(
+                    failure,
+                    Some(LONG_WRITE_BUSY.to_owned()),
+                ))
+            }
+            error => Self::Sqlite(error),
+        }
     }
 }
 

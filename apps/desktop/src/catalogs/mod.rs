@@ -313,6 +313,20 @@ pub fn install(
                         {
                             return Ok(());
                         }
+                        // A running Lightroom import asks Cancel import? first,
+                        // and runs this again with the chosen path once it has
+                        // rolled back (#364).
+                        let params = serde_json::json!({ "path": path.to_string_lossy() });
+                        if crate::library::picker::parent()?
+                            .global::<crate::LightroomState>()
+                            .invoke_ask_cancel(
+                                "switch".into(),
+                                id.into(),
+                                params.to_string().into(),
+                            )
+                        {
+                            return Ok(());
+                        }
                         let target = prepare(&path, create)?;
                         if pending.borrow().is_some() {
                             return Err("A catalog switch is already pending".into());

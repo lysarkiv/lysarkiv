@@ -311,6 +311,16 @@ struct PendingEdit {
     targets: Vec<PhotoId>,
 }
 
+/// Where a draft's photos are looked up when it is committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DraftTargets {
+    /// Only the source's rows; photos it no longer shows are left out.
+    Source,
+    /// The source's rows, then the catalog: for the draft a Lightroom
+    /// import held back while its refresh changed the source.
+    Catalog,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum ScanStatus {
     Idle,
@@ -1930,13 +1940,18 @@ impl LibraryController {
         &mut self,
         outcome: &ImportOutcome,
     ) -> Result<Option<String>, String> {
-        self.commit_pending()?;
+        // A field still being typed is held back for the whole refresh, so
+        // no refilter or selection change commits it before the import's
+        // undo step; it is then applied to the imported values.
+        let draft = self.pending_edit.take();
         // New links: the Info panel's Lightroom section is read again.
         self.info_lightroom = None;
         if outcome.roots_added > 0 || !outcome.created.is_empty() {
             self.lightroom_photos_added();
         }
         if outcome.changes.is_empty() && outcome.tree.is_empty() && outcome.develop.is_empty() {
+            self.pending_edit = draft;
+            self.commit_pending_from(DraftTargets::Catalog)?;
             self.update_ui();
             return Ok(None);
         }
@@ -1968,6 +1983,10 @@ impl LibraryController {
             tree: outcome.tree.clone(),
             develop: outcome.develop.clone(),
         }));
+        // The draft holds only the field the user typed. Apply it to the
+        // imported rows, after recording the earlier write's undo step.
+        self.pending_edit = draft;
+        self.commit_pending_from(DraftTargets::Catalog)?;
         self.update_ui();
         Ok(Some(label))
     }
@@ -3045,24 +3064,26 @@ impl LibraryController {
     }
 
     fn commit_pending(&mut self) -> Result<Option<String>, String> {
+        self.commit_pending_from(DraftTargets::Source)
+    }
+
+    fn commit_pending_from(&mut self, from: DraftTargets) -> Result<Option<String>, String> {
         let Some(pending) = self.pending_edit.take() else {
             return Ok(None);
         };
         set_strings(&self.info_suggestions, Vec::new());
-        if pending.field == EditField::Keywords {
-            let targets: Vec<PhotoId> = pending
+        let targets = match from {
+            DraftTargets::Source => pending
                 .targets
                 .iter()
-                .filter(|id| self.row_of.contains_key(*id))
-                .cloned()
-                .collect();
+                .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
+                .collect(),
+            DraftTargets::Catalog => self.draft_targets(&pending)?,
+        };
+        if pending.field == EditField::Keywords {
+            let targets: Vec<PhotoId> = targets.into_iter().map(|target| target.id).collect();
             return self.commit_keyword_field(&targets, &pending.text);
         }
-        let targets: Vec<Target> = pending
-            .targets
-            .iter()
-            .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
-            .collect();
         let changes = describe::edit(&targets, pending.field, &pending.text);
         if changes.is_empty() {
             return Ok(None);
@@ -3079,6 +3100,43 @@ impl LibraryController {
             after,
         }));
         Ok(Some(label))
+    }
+
+    /// The photos a draft held through a Lightroom import's refresh was
+    /// typed for, as they are now. The refresh may have taken one out of
+    /// the source (an import that changed what a smart collection
+    /// matches): it is read from the catalog, so the field still reaches
+    /// it. Photos no longer in the catalog are reported, not dropped
+    /// silently.
+    fn draft_targets(&mut self, pending: &PendingEdit) -> Result<Vec<Target>, String> {
+        let mut targets = Vec::with_capacity(pending.targets.len());
+        let mut gone = 0;
+        for id in &pending.targets {
+            if let Some(&row) = self.row_of.get(id) {
+                targets.push(Target::of(&self.rows[row]));
+                continue;
+            }
+            let photo = self
+                .catalog
+                .as_ref()
+                .map_err(|error| format!("metadata editing is unavailable: {error}"))?
+                .photo(id)
+                .map_err(|error| format!("could not read photo {id}: {error}"))?;
+            match photo {
+                Some(photo) => targets.push(Target::of(&photo)),
+                None => gone += 1,
+            }
+        }
+        if gone > 0 {
+            let error = format!(
+                "The {} typed was not saved for {gone} {} no longer in the catalog.",
+                pending.field.label().to_lowercase(),
+                if gone == 1 { "photo" } else { "photos" },
+            );
+            eprintln!("photo-workflow warning: {error}");
+            self.notice = Some(error);
+        }
+        Ok(targets)
     }
 
     /// Stores each photo's complete descriptive edits in the catalog and

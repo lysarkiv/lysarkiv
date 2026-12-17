@@ -64,6 +64,9 @@ impl EditCatalog {
         let canonical = canonical
             .to_str()
             .ok_or_else(|| CatalogError::NonUtf8Path(canonical.clone()))?;
+        if let Some(id) = photo_at(&self.connection, Path::new(canonical))? {
+            return Ok(PhotoId(id));
+        }
         let transaction = self.connection.transaction()?;
         let id = match photo_at(&transaction, Path::new(canonical))? {
             Some(id) => id,
