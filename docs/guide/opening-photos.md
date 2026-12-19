@@ -18,8 +18,13 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   **File ▸ Open Files…**, and opening a RAW by path, open the photo's
   current version if it is already in the catalog.
 
+- On macOS, the app remembers the window's size, position, screen, and
+  whether it was zoomed (maximized) or full screen. This is shared across
+  catalogs, including when you open a photo or folder directly. If the
+  old frame no longer fits, the window opens at its preferred size (or
+  as large as fits) on the main screen.
 - Opened without a photo or folder, the app **reopens where you left
-  off**: the same view (the grid, the Loupe or Develop), source, filter,
+  off**: the same view, source, filter,
   selection and grid scroll. It keeps them next to the catalog
   (`CATALOG_PATH.session`) whenever they change and at quit, so a crash
   still restores.
@@ -28,9 +33,13 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
     that was deleted does too.
   - If the current photo is gone, the nearest one in the source is
     selected instead.
-  - Develop and the Loupe open the photo as a click would, at Fit (the
-    zoom is not kept). Compare and Survey come back as the grid, with
-    their photos selected.
+  - Compare reopens on the same select and candidate, including two
+    versions of the same photo. Survey reopens on the same photos. If
+    a photo was removed or is hidden by the filter, the grid opens
+    instead with the remaining photos selected.
+  - Develop and the Loupe remember the zoom and where you were in the
+    photo. A different photo, or one whose shape changed through
+    cropping or rotation, opens at Fit.
   - **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) has an **At Launch**
     section. **Show the import screen** opens **File ▸ Import Photos…**
     at launch instead; **Reopen where I left off** is the default.
