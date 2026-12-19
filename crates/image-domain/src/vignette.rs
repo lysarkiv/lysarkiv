@@ -36,10 +36,10 @@ use crate::mask::{
 
 /// Manual lens vignetting (#189, process 10), in Develop ▸ Lens ▸
 /// Vignetting Correction. Values are the controls' own: `amount` in
-/// `-200..=200` (positive brightens the corners, removing vignetting;
+/// `-400..=400` (positive brightens the corners, removing vignetting;
 /// negative darkens them, e.g. to undo an over-correcting profile; #204
-/// widened it from `-100..=100`, every 100 still being
-/// [`Self::CORNER_STOPS`]), the rest in `0..=100` apart from the centre
+/// widened it from `-100..=100` and #384 from `-200..=200`, every 100
+/// still being [`Self::CORNER_STOPS`]), the rest in `0..=100` apart from the centre
 /// offset in `-100..=100` (percent of the half-size).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LensVignetting {
@@ -59,11 +59,14 @@ pub struct LensVignetting {
 }
 
 impl LensVignetting {
-    /// ±4 EV at the corners (#204): strong vignetting (a fast lens wide
-    /// open, an adapted or medium-format lens) needs more than ±2 EV.
-    pub const AMOUNT_MIN: f32 = -200.0;
-    pub const AMOUNT_MAX: f32 = 200.0;
-    /// The corners' gain at an amount of 100: +2 EV (+4 EV at 200).
+    /// ±8 EV at the corners of the uncropped frame (#204, #384): strong
+    /// vignetting (a fast lens wide open, an adapted or medium-format lens)
+    /// needs more than ±2 EV, and a photo cropped to 1:1 or tighter only
+    /// sees part of it (a 1:1 crop's corners get about 60–70 % of the
+    /// stops at Midpoint 50).
+    pub const AMOUNT_MIN: f32 = -400.0;
+    pub const AMOUNT_MAX: f32 = 400.0;
+    /// The corners' gain at an amount of 100: +2 EV (+8 EV at 400).
     pub const CORNER_STOPS: f32 = 2.0;
     pub const OFF: Self = Self {
         amount: 0.0,
@@ -771,20 +774,27 @@ mod tests {
     }
 
     /// Beyond ±100 (#204) each further 100 is another 2 EV: the lens
-    /// corners gain ±4 EV at ±200, the Exposure vignette offsets the edges
-    /// by ±4 EV, and Paint saturates further into the frame.
+    /// corners gain ±8 EV at ±400 (#384), the Exposure vignette offsets the
+    /// edges by ±4 EV at ±200, and Paint saturates further into the frame.
     #[test]
     fn amounts_beyond_100_go_on_at_the_same_rate() {
         assert_eq!(
             (LensVignetting::AMOUNT_MIN, LensVignetting::AMOUNT_MAX),
-            (-200.0, 200.0)
+            (-400.0, 400.0)
         );
         assert_eq!(
             (PostCropVignette::AMOUNT_MIN, PostCropVignette::AMOUNT_MAX),
             (-200.0, 200.0)
         );
         let corner = (6000.0, 4000.0);
-        for (amount, gain) in [(200.0, 16.0), (150.0, 8.0), (-200.0, 1.0 / 16.0)] {
+        for (amount, gain) in [
+            (400.0, 256.0),
+            (300.0, 64.0),
+            (200.0, 16.0),
+            (150.0, 8.0),
+            (-200.0, 1.0 / 16.0),
+            (-400.0, 1.0 / 256.0),
+        ] {
             let field = lens(amount).field(STORED, (0.0, 0.0)).expect("on");
             assert!(
                 (field.gain_at(corner) / gain - 1.0).abs() < 1e-4,

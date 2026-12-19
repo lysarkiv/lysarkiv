@@ -219,9 +219,9 @@ is identical on any worker count.
   process 9 Texture's noise threshold `detail.texture_threshold` and
   Clarity's scale `detail.clarity_size`, #172), and from process 10 manual
   lens vignetting correction over the uncropped frame (`lens.vignetting*`,
-  #189; ±2 EV at the corners per 100, up to ±200, #204), and from process 6
-  Lens ▸ Defringe, which pulls purple and green edge fringes (axial
-  chromatic aberration) to the neutral colour around them
+  #189; ±2 EV at the corners per 100, up to ±400, #204 and #384), and
+  from process 6 Lens ▸ Defringe, which pulls purple and green edge
+  fringes (axial chromatic aberration) to the neutral colour around them
   (`lens.defringe_purple_amount` and `lens.defringe_green_amount`, 0…20, and
   their hue ranges in degrees, `lens.defringe_purple_hue_min` …
   `lens.defringe_green_hue_max`, #173); the creative post-crop

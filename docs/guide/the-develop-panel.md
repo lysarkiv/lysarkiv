@@ -127,11 +127,14 @@ heading for a reminder.
 
 - **Lens ▸ Vignetting Correction** fixes the lens: it brightens the
   corners the lens darkened, over the whole uncropped frame, before
-  exposure, on top of any profile in the RAF. +100 lifts the corners 2 EV
-  and +200 lifts them 4 EV, for fast or adapted lenses that vignette
-  strongly; negative values darken them (for a profile that
-  over-corrects). Midpoint, Hardness, Roundness and the centre shape it.
-  It does not move with a crop: the corners it fixes are the lens's.
+  exposure, on top of any profile in the RAF. +100 lifts the corners 2 EV,
+  +200 lifts them 4 EV and +400 lifts them 8 EV, for fast or adapted
+  lenses that vignette strongly; negative values darken them (for a
+  profile that over-corrects). Midpoint, Hardness, Roundness and the
+  centre shape it. It does not move with a crop: the corners it fixes are
+  the lens's. So a photo cropped to 1:1 gets less at its own corners
+  (about 60–70 % of those stops at Midpoint 50); use a higher amount, or
+  a higher Midpoint for a lens that darkens only near the edge.
 - **Effects ▸ Post-Crop Vignette** is a creative effect: it darkens or
   lightens the edges of the cropped picture and follows the crop. Its
   default **Style**, **Exposure**, changes the edges' exposure in the scene

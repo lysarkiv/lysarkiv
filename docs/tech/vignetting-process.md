@@ -22,7 +22,8 @@ another editor's code.
   covers soft, wide fall-off (Hardness 0) and the small, hard vignettes
   of a hood or a stacked filter (Midpoint high, Hardness high).
 - **Lens ▸ Vignetting (process 10).** Amount −100…100 (−200…200 since
-  #204, as Vignetting Correction), Midpoint, Hardness,
+  #204, as Vignetting Correction, and −400…400 since #384, see
+  [below](#wider-range-for-cropped-photos-384)), Midpoint, Hardness,
   Roundness (0 frame-aspect ellipse … 100 circle, default 100: lenses are
   round) and Centre X/Y (−100…100 % of the half-size, in the EXIF as-shot
   frame, so "up" is up whatever the orientation). The gain is
@@ -107,3 +108,34 @@ another editor's code.
   sRGB decode and re-encode) and +97 ns with both: about 1 s of summed CPU
   on a 10 MP K10D export (+21 % of its 4.6 s) and 5 s on the 51 MP GFX
   (+18 % of 28 s), spread over the strip workers.
+
+#### Wider range for cropped photos (#384)
+
+Vignetting Correction works over the uncropped sensor frame, so a photo
+shot at an in-camera 1:1 aspect (a default, non-destructive crop) never
+shows the frame's corners. Its own corners sit at `d ≈ 0.78` (3:2 sensors)
+or `0.85` (4:3, GFX) and get `f(d) ≈ 0.61` or `0.72` of the corner stops
+at Midpoint 50: at most about 2.5 or 2.9 EV at +200. #384 widens the
+amount to −400…400 (±8 EV at the uncropped corners, still 2 EV per 100)
+with settings schema 26. Values within ±200 render byte for byte as
+before; the post-crop vignette keeps ±200.
+
+Measured on a GFX 50R RAF with a flat embedded profile (so the slider is
+the only correction) and a 1:1 crop: same-material strips (pavement slabs,
+cobbles, a wall), scene-linear through a per-region exposure ladder. The
+pavement falls 2.96–3.12 EV from the middle of the frame out to the last
+measured patches near the crop's corners (`d ≈ 0.79–0.81`), most of it
+beyond `d ≈ 0.45`. Shapes that follow that fall-off need more than ±200:
+Midpoint 50 with Hardness 50 about +220 (3.25–3.28 EV at the crop-corner
+patches), or Midpoint 75 about +400 (3.37–3.41 EV). At the old maximum,
++200 at Midpoint 50, Hardness 50 left the pavement about 0.31 EV dark at
+`d ≈ 0.8` (worst 0.37 EV), and Hardness 0 left it 0.7–0.85 EV dark. The
+crop's corner pixel (`d = 0.849`) lies beyond the measured patches; the
+3.7–4.1 EV those shapes give there is extrapolated. Lowering Midpoint
+makes it worse: it lifts the middle of the frame (+0.46 EV at the centre
+at Midpoint 0) and still leaves the pavement 1.4–1.7 EV dark. The measured lift matched the
+formula within 0.06 EV up to +5.2 EV. After correction the corners show
+about 1.7–1.8× the fine grain of the same surface nearer the centre at a
+similar brightness (8-bit high-pass, 1:1 crops); Luminance noise reduction
+barely changes that, since it runs before the gain and sees the darker,
+un-lifted corners.
