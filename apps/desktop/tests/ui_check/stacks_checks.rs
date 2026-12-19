@@ -20,6 +20,70 @@ fn badges(library: &RefCell<LibraryController>) -> Vec<String> {
 }
 
 #[test]
+fn compare_key_opens_two_selected_versions_from_one_stack() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-compare-versions-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog_path = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::start(&catalog_path);
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: catalog_path.clone(),
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library
+        .borrow_mut()
+        .open_folder(&three_fixtures())
+        .expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let photo = grid_ids(&library).remove(0);
+    library.borrow_mut().select_id(&photo);
+    let catalog = Library::open(&catalog_path).expect("catalog");
+    let original = catalog.current_version(&photo).expect("original");
+    for name in ["Warm", "Mono"] {
+        ui.editor
+            .commands
+            .execute("library.versions.new", &json!({"name": name}))
+            .expect("new version");
+    }
+    let versions = catalog.versions(&photo).expect("versions");
+    let warm = &versions[1].id;
+    let mono = &versions[2].id;
+    assert_eq!(catalog.current_version(&photo).expect("current"), *mono);
+
+    browse::show_grid(&ui.app, &library);
+    ui.key('s');
+    library.borrow_mut().click(0, false, false);
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    assert_eq!(
+        library.borrow().selected_open_versions(),
+        [original.clone(), warm.clone()]
+    );
+
+    ui.key('c');
+    assert_eq!(layout::View::of(&ui.app), layout::View::Compare);
+    assert_eq!(ui.editor.candidate().as_ref(), Some(&photo));
+    assert!(
+        ui.app
+            .global::<CompareState>()
+            .get_candidate_name()
+            .ends_with(" (Warm)")
+    );
+    assert_eq!(
+        ui.editor.edits.borrow().version().expect("select").id,
+        original
+    );
+    assert_eq!(catalog.current_version(&photo).expect("current"), *mono);
+
+    drop((library, ui, catalog));
+    std::fs::remove_dir_all(&workspace).expect("cleanup");
+}
+
+#[test]
 fn stacks_open_select_step_collect_and_delete_versions() {
     let workspace = std::env::temp_dir().join(format!("desktop-stacks-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");

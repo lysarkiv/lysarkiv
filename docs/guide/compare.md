@@ -1,7 +1,9 @@
 ## Compare
 
-**C** (or **View ▸ Compare**) compares two photos side by side: the two
-selected in the grid, or the selected (or open) photo and the next.
+**C** (or **View ▸ Compare**) compares the first two selected grid tiles
+side by side, including two versions of the same photo in an open stack.
+With one selected tile or a photo open in Develop, it compares that look
+with the next photo.
 
 - Zoom and pan stay in sync, pixel for pixel at 100 %; **L** unlinks them.
 - **Left** and **Right** bring in another candidate on the right.
