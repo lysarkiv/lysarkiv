@@ -41,8 +41,9 @@
 //! progress and Cancel Import move to [`LightroomState`]'s status bar, Show
 //! reopens the dialog, and only one Lightroom import runs at a time. It is
 //! still one transaction and one undo step, so its photos appear when it
-//! commits. Quitting or switching catalogs asks Cancel import? first
-//! ([`Pending`]), and runs once the cancelled import has rolled back.
+//! commits. Quitting (Dock Quit and logout too, see [`crate::quit_event`])
+//! or switching catalogs asks Cancel import? first ([`Pending`]), and runs
+//! once the cancelled import has rolled back.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -611,6 +612,7 @@ impl LightroomController {
             // Finished while asking: go on at once.
         } else {
             self.pending = None;
+            crate::quit_event::reply(false);
         }
     }
 
@@ -2300,6 +2302,7 @@ fn go_on(app: &AppWindow, ready: Option<Pending>) {
 /// checks only count it.
 fn quit(app: &AppWindow) {
     app.global::<LightroomState>().set_quit_requested(true);
+    crate::quit_event::reply(true);
     if crate::test_support::enabled() {
         return;
     }

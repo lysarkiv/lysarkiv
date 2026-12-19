@@ -68,10 +68,13 @@ Leaving a thread is safe because of what it can be doing:
   that every row names a folder holding its file.
 
 A Lightroom import runs as one transaction. App-menu Quit, Cmd-Q, window
-close and catalog switches first ask **Cancel import?**. Confirming
-cancels the import and waits for its rollback, rather than letting it
-finish and commit. Ordinary Dock Quit and OS logout do not ask; see the
-[native-quit follow-up](lightroom-import-progress.md#quit-and-catalog-switches).
+close, Dock Quit, logout and catalog switches first ask **Cancel
+import?**. Confirming cancels the import and waits for its rollback,
+rather than letting it finish and commit. Dock Quit and logout arrive as
+the `quit` Apple Event; see
+[Dock Quit and logout](lightroom-import-progress.md#quit-and-catalog-switches).
+Before #371 they ran AppKit's `terminate:`, which exits inside the event
+loop, so this shutdown sequence did not run for them at all.
 On quit, an unfinished import is abandoned and rolled back, with nothing
 partly committed and no resume on the next launch. Normal shutdown
 cancels its worker and waits for rollback. Force Quit and SIGKILL leave

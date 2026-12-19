@@ -824,3 +824,101 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
     drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// #371: a Dock Quit or logout request waits for Cancel import? and gets
+/// exactly one answer: no on Keep Importing, yes once the import has rolled
+/// back or finished. Requests arriving meanwhile join the first.
+#[test]
+fn native_quit_requests_wait_for_cancel_import_and_get_one_answer_each() {
+    let dir: PathBuf = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("pwl371-native-quit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fixture = synthetic::create_import_progress(&dir.join("source"), 50_000).unwrap();
+    let catalog = dir.join("library.sqlite3");
+    let mut ui = Harness::start(&catalog);
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: dir.join("cache"),
+        },
+    );
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = std::rc::Rc::clone(&ui.editor.commands);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LightroomState>();
+    let lightroom = &installed.lightroom;
+    let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    // What the Apple Event handler does: hold the request, then app.quit.
+    let request = |n: u8| {
+        let answers = std::rc::Rc::clone(&answers);
+        crate::quit_event::receive(Box::new(move |quit| answers.borrow_mut().push((n, quit))))
+    };
+    let start = || {
+        commands
+            .execute("lightroom.open", &json!({ "path": fixture.catalog }))
+            .unwrap();
+        lightroom.borrow_mut().wait();
+        lightroom.borrow_mut().start_import();
+        commands.execute("lightroom.cancel", &json!({})).unwrap();
+        assert!(state.get_background() && state.get_importing());
+    };
+
+    // No import: quits at once.
+    assert!(request(0));
+    commands.execute("app.quit", &json!({})).unwrap();
+    assert_eq!(*answers.borrow(), [(0, true)]);
+    assert!(state.get_quit_requested());
+    state.set_quit_requested(false);
+
+    // Two requests during an import; Keep Importing refuses both, once.
+    start();
+    assert!(request(1));
+    assert!(!request(2), "joins the waiting request");
+    commands.execute("app.quit", &json!({})).unwrap();
+    assert_eq!(state.get_confirm(), "quit");
+    assert_eq!(answers.borrow().len(), 1, "waits for the answer");
+    click(&mut ui, "lightroom.confirm.keep");
+    assert_eq!(answers.borrow()[1..], [(1, false), (2, false)]);
+    assert!(state.get_importing() && !state.get_quit_requested());
+
+    // Asked again, Cancel Import: answered only after the rollback.
+    assert!(request(3));
+    commands.execute("app.quit", &json!({})).unwrap();
+    click(&mut ui, "lightroom.confirm.cancel");
+    assert_eq!(answers.borrow().len(), 3, "rollback first");
+    lightroom.borrow_mut().wait();
+    state.invoke_wake();
+    assert_eq!(answers.borrow().last(), Some(&(3, true)));
+    assert!(state.get_quit_requested());
+    assert_eq!(imports(&catalog), 0);
+    commands.execute("lightroom.dismiss", &json!({})).unwrap();
+    state.set_quit_requested(false);
+
+    // It finishes while asking: still waits, then quits on Cancel Import.
+    start();
+    assert!(request(4));
+    commands.execute("app.quit", &json!({})).unwrap();
+    let started = Instant::now();
+    while lightroom.borrow().import_running() {
+        assert!(started.elapsed() < Duration::from_secs(120), "import ends");
+        state.invoke_wake();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(state.get_confirm(), "quit");
+    assert_eq!(answers.borrow().len(), 4, "waits for the user's choice");
+    commands
+        .execute("lightroom.confirm", &json!({ "answer": "cancel" }))
+        .unwrap();
+    assert_eq!(answers.borrow().last(), Some(&(4, true)));
+    assert!(state.get_quit_requested());
+    assert_eq!(imports(&catalog), 1);
+    assert_eq!(crate::quit_event::waiting(), 0);
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(installed);
+    drop(library);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
