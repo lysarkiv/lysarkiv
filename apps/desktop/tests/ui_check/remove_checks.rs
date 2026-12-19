@@ -960,7 +960,9 @@ fn change_saved_share_ids(path: &Path) {
 fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     let workspace = DeleteWorkspace::new(
         "stuck",
-        &["c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef"],
+        &[
+            "c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef", "i.pef",
+        ],
     );
     let shoot = &workspace.shoot;
     let share = shoot.parent().unwrap();
@@ -974,11 +976,13 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     let commands = Rc::clone(&ui.editor.commands);
     let run = |name, params| commands.execute(name, &params);
     run("library.open_folder", json!({"path": shoot})).unwrap();
-    super::wait_for_grid(&mut ui, &library, 6);
-    let ids: Vec<PhotoId> = ["c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef"]
-        .iter()
-        .map(|name| id_of(&library, name))
-        .collect();
+    super::wait_for_grid(&mut ui, &library, 7);
+    let ids: Vec<PhotoId> = [
+        "c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef", "i.pef",
+    ]
+    .iter()
+    .map(|name| id_of(&library, name))
+    .collect();
     // f is held normally and must stay manageable.
     select(&library, &["f.pef"]);
     run("library.photos.remove", json!({"mode": "trash"})).unwrap();
@@ -1031,10 +1035,29 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     let original_bytes = std::fs::read(shoot.join("g.pef")).unwrap();
     intend(&mut catalog, &ids[4], "g.pef");
     std::fs::write(batch.join("g.pef"), b"").unwrap();
+    let marker = batch.join(format!(
+        "{}{}-0{}",
+        library_index::IMPORT_TEMP_PREFIX,
+        std::process::id(),
+        library_index::IMPORT_RESERVE_SUFFIX
+    ));
+    {
+        use std::os::unix::fs::MetadataExt;
+        let reserved = std::fs::metadata(batch.join("g.pef")).unwrap();
+        std::fs::write(
+            &marker,
+            format!("g.pef\n{} {}\n", reserved.dev(), reserved.ino()),
+        )
+        .unwrap();
+    }
     // h: the hard-link fallback linked the held name, then stopped before
     // unlinking the original.
     intend(&mut catalog, &ids[5], "h.pef");
     std::fs::hard_link(shoot.join("h.pef"), batch.join("h.pef")).unwrap();
+    // i never moved, and an empty file that no reservation marker names
+    // sits at its held path: it is not PWL's, so it must stay.
+    intend(&mut catalog, &ids[6], "i.pef");
+    std::fs::write(batch.join("i.pef"), b"").unwrap();
 
     run("library.deleted_photos", json!({})).unwrap();
     wait_until(&mut ui, &library, "recovery then review", |library| {
@@ -1050,6 +1073,10 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     for name in ["c.pef", "g.pef", "h.pef"] {
         assert!(!details.contains(name), "{name}: {report}");
     }
+    assert!(
+        details.contains("i.pef") && details.contains("left alone"),
+        "{report}"
+    );
     assert!(details.contains("kept in Deleted Photos"), "{report}");
 
     assert!(
@@ -1077,6 +1104,14 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
         assert_eq!(std::fs::read(shoot.join(name)).unwrap(), original_bytes);
         assert!(!batch.join(name).exists(), "{name}");
     }
+    assert!(!marker.exists(), "the reservation's marker goes with it");
+    assert!(!held.contains(&ids[6]));
+    assert!(catalog.photo(&ids[6]).unwrap().is_some());
+    assert_eq!(std::fs::read(shoot.join("i.pef")).unwrap(), original_bytes);
+    assert!(
+        batch.join("i.pef").is_file(),
+        "an unproven empty file is left alone"
+    );
     assert!(
         rusqlite::Connection::open(&workspace.paths.catalog)
             .unwrap()

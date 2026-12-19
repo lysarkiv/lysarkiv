@@ -95,7 +95,8 @@ being touched. Nothing on disk is changed.
     holding folder needs nothing. If the recorded file is still at its
     original path, the move never happened: PWL removes only its own
     leftover in the holding folder (a second hard link to the same file, or
-    the empty file that reserved the name) and keeps the photo. A file that
+    the empty file that reserved the name, when its `.reserve` marker names
+    it) and keeps the photo. Any other file there is left alone. A file that
     cannot go back (its name is taken, or it changed) becomes a normal held
     record, with the photo removed from the catalog only if its original is
     held. The interrupted record is always cleared, and **Empty Deleted

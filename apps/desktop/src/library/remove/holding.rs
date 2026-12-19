@@ -669,28 +669,28 @@ fn still_in_place(paths: &Trashed) -> io::Result<bool> {
 
 /// Removes what an interrupted move left in the holding folder while the
 /// original stayed put: a second hard link to the original, or the empty
-/// file that reserved the name. Anything else there is left alone.
+/// file that reserved the name (only when its marker proves it is ours).
+/// Anything else there is left alone.
 fn clear_partial_move(paths: &Trashed) -> io::Result<Option<&'static str>> {
     let original = fs::symlink_metadata(&paths.original)?;
     let held = fs::symlink_metadata(&paths.trashed)?;
-    let same_inode = file_id(&held).is_some() && file_id(&held) == file_id(&original);
-    let reservation = held.is_file()
-        && held.len() == 0
-        && paths.stamp.as_ref().is_some_and(|stamp| stamp.bytes() > 0);
-    if !held.is_file() || !(same_inode || reservation) {
-        return Ok(Some(
-            "the file never moved; something else in the holding folder was left alone",
-        ));
+    let left_alone = "the file never moved; something else in the holding folder was left alone";
+    if !held.is_file() {
+        return Ok(Some(left_alone));
     }
-    // Look again right before removing, so only that same entry goes.
-    let now = fs::symlink_metadata(&paths.trashed)?;
-    if file_id(&now) != file_id(&held) || now.len() != held.len() {
-        return Ok(Some(
-            "the file never moved; the holding folder changed, so it was left alone",
-        ));
+    if file_id(&held).is_some() && file_id(&held) == file_id(&original) {
+        // Look again right before removing, so only that same link goes.
+        let now = fs::symlink_metadata(&paths.trashed)?;
+        if file_id(&now) != file_id(&held) {
+            return Ok(Some(left_alone));
+        }
+        fs::remove_file(&paths.trashed)?;
+        return Ok(None);
     }
-    fs::remove_file(&paths.trashed)?;
-    Ok(None)
+    if held.len() == 0 && library_index::remove_reservation_at(&paths.trashed) {
+        return Ok(None);
+    }
+    Ok(Some(left_alone))
 }
 
 fn file_id(metadata: &fs::Metadata) -> Option<(u64, u64)> {
