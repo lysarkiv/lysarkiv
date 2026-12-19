@@ -1979,6 +1979,11 @@ impl DevelopController {
         }
     }
 
+    /// How many Slint frames the window has rendered.
+    pub fn frames_rendered(&self) -> u64 {
+        self.frames.get().count
+    }
+
     /// Where the renderer is with the open photo (#30).
     /// The view of the open photo and, while comparing, the candidate's.
     pub fn view_states(&self) -> [Option<ViewState>; 2] {

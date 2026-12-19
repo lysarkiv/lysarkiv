@@ -131,7 +131,11 @@ impl WindowSession {
     pub fn frame_observer(&self) -> impl Fn(&AppWindow) + 'static + use<> {
         |_| {}
     }
-    pub fn start(&self, _: &crate::AppWindow) -> Result<(), slint::EventLoopError> {
+    pub fn start(
+        &self,
+        _: &crate::AppWindow,
+        _: impl Fn() -> u64 + 'static,
+    ) -> Result<(), slint::EventLoopError> {
         Ok(())
     }
     pub fn save_at_quit(&self, _: &crate::AppWindow) {}

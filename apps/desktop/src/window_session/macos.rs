@@ -182,6 +182,23 @@ impl Tracker {
     }
 }
 
+/// How long a full screen restore waits for the window's first frame.
+const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+
+fn enter_full_screen_when_drawn(
+    window: Retained<NSWindow>,
+    rendered: impl Fn() -> u64 + 'static,
+    deadline: Instant,
+) {
+    if rendered() > 0 || Instant::now() >= deadline {
+        window.toggleFullScreen(None);
+        return;
+    }
+    slint::Timer::single_shot(Duration::from_millis(16), move || {
+        enter_full_screen_when_drawn(window, rendered, deadline);
+    });
+}
+
 pub(crate) struct WindowSession {
     tracker: Rc<Tracker>,
     launch: Option<State>,
@@ -267,7 +284,13 @@ impl WindowSession {
         }
     }
 
-    pub fn start(&self, app: &AppWindow) -> Result<(), slint::EventLoopError> {
+    /// `rendered` counts the window's frames: a full screen restore waits
+    /// for the first, so macOS doesn't animate an empty window into it.
+    pub fn start(
+        &self,
+        app: &AppWindow,
+        rendered: impl Fn() -> u64 + 'static,
+    ) -> Result<(), slint::EventLoopError> {
         let weak = app.as_weak();
         let tracker = Rc::clone(&self.tracker);
         let fullscreen = self.launch.is_some_and(|state| state.full_screen);
@@ -283,7 +306,7 @@ impl WindowSession {
             tracker.capture(&window, false);
             tracker.observe(&window);
             if fullscreen {
-                window.toggleFullScreen(None);
+                enter_full_screen_when_drawn(window, rendered, Instant::now() + FIRST_FRAME_WAIT);
             }
         })?;
 

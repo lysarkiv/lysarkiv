@@ -550,7 +550,8 @@ fn run_window(
 
     window_chrome::check_when_shown(&app);
     if let Some(window) = &window_session {
-        window.start(&app)?;
+        let develop = Rc::clone(&editor.develop);
+        window.start(&app, move || develop.frames_rendered())?;
     }
     if let Some(note) = launch_note {
         help::show_problem(&app, &note);
