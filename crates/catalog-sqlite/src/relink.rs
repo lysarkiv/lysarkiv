@@ -113,26 +113,93 @@ pub struct RelinkTarget {
 
 /// Rows read before a change, to be written back on undo: whole rows of
 /// each table, in an order that satisfies the foreign keys.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
     tables: Vec<TableRows>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct TableRows {
     table: String,
     columns: Vec<String>,
     /// The columns holding photo or version ids.
     keys: Vec<(usize, Key)>,
+    #[serde(with = "snapshot_values")]
     rows: Vec<Vec<Value>>,
 }
 
 /// What a key column holds: a photo id, or the id of one of a photo's
 /// versions (#320), whose rows go with the photo.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Key {
     Photo,
     Version,
+}
+
+mod snapshot_values {
+    use rusqlite::types::Value;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    enum Stored {
+        Null,
+        Integer(i64),
+        Real(u64),
+        Text(String),
+        Blob(Vec<u8>),
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        rows: &[Vec<Value>],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| match cell {
+                        Value::Null => Stored::Null,
+                        Value::Integer(value) => Stored::Integer(*value),
+                        Value::Real(value) => Stored::Real(value.to_bits()),
+                        Value::Text(value) => Stored::Text(value.clone()),
+                        Value::Blob(value) => Stored::Blob(value.clone()),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Vec<Value>>, D::Error> {
+        Vec::<Vec<Stored>>::deserialize(deserializer).map(|rows| {
+            rows.into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|cell| match cell {
+                            Stored::Null => Value::Null,
+                            Stored::Integer(value) => Value::Integer(value),
+                            Stored::Real(bits) => Value::Real(f64::from_bits(bits)),
+                            Stored::Text(value) => Value::Text(value),
+                            Stored::Blob(value) => Value::Blob(value),
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+    }
+}
+
+pub(crate) fn migrate_deleted(connection: &rusqlite::Transaction<'_>) -> Result<(), CatalogError> {
+    connection.execute_batch(
+        "CREATE TABLE deleted_holding (
+             photo_id TEXT PRIMARY KEY NOT NULL,
+             files TEXT NOT NULL,
+             snapshot TEXT NOT NULL
+         );
+         CREATE TABLE permanently_deleted (photo_id TEXT PRIMARY KEY NOT NULL);",
+    )?;
+    Ok(())
 }
 
 impl Snapshot {
@@ -484,6 +551,8 @@ fn snapshot_photos(connection: &Connection, ids: &[PhotoId]) -> Result<Snapshot,
 /// by it stay out with it.
 fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, CatalogError> {
     let mut restored = Restored::default();
+    let mut deleted = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM permanently_deleted WHERE photo_id = ?1)")?;
     for rows in &snapshot.tables {
         let columns = rows
             .columns
@@ -502,6 +571,12 @@ fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, Cat
         let seen_scan = rows.columns.iter().position(|column| column == "seen_scan");
         let file_name = rows.columns.iter().position(|column| column == "file_name");
         for row in &rows.rows {
+            if rows.table == "photos"
+                && let Some(&(index, _)) = rows.keys.first()
+                && deleted.query_row([&row[index]], |row| row.get::<_, bool>(0))?
+            {
+                continue;
+            }
             let mut inserted = statement.execute(params_from_iter(row.iter())).is_ok();
             if !inserted
                 && rows.table == "photos"
@@ -1333,7 +1408,77 @@ impl Library {
         ids: &[PhotoId],
         roots: &[RootId],
     ) -> Result<RemovedPhotos, CatalogError> {
-        self.remove(ids, roots, false)
+        self.remove(ids, roots, false, &[])
+    }
+
+    /// Saves the file-move records and matching photo rows in the same
+    /// transaction that removes the photos from the Library.
+    pub fn remove_photos_into_holding(
+        &mut self,
+        ids: &[PhotoId],
+        held: &[(PhotoId, String)],
+    ) -> Result<RemovedPhotos, CatalogError> {
+        self.remove(ids, &[], false, held)
+    }
+
+    pub fn held_photos(&self) -> Result<Vec<(PhotoId, String)>, CatalogError> {
+        Ok(self
+            .connection
+            .prepare("SELECT photo_id, files FROM deleted_holding ORDER BY photo_id")?
+            .query_map([], |row| Ok((PhotoId(row.get(0)?), row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Finishes a put back or an empty operation. Keeps any files still
+    /// held, and optionally restores the original's catalog rows.
+    pub fn finish_held_photo(
+        &mut self,
+        id: &PhotoId,
+        remaining: Option<&str>,
+        put_back_original: bool,
+    ) -> Result<Restored, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut restored = Restored::default();
+        if put_back_original {
+            let snapshot: String = transaction.query_row(
+                "SELECT snapshot FROM deleted_holding WHERE photo_id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )?;
+            let snapshot = serde_json::from_str(&snapshot)
+                .map_err(|_| CatalogError::Corrupt("deleted photo snapshot"))?;
+            restored = restore(&transaction, &snapshot)?;
+            if !restored.conflicts.is_empty() {
+                return Ok(restored);
+            }
+        }
+        match remaining {
+            Some(files) => transaction.execute(
+                "UPDATE deleted_holding SET files = ?2 WHERE photo_id = ?1",
+                params![id.as_str(), files],
+            )?,
+            None => transaction.execute(
+                "DELETE FROM deleted_holding WHERE photo_id = ?1",
+                [id.as_str()],
+            )?,
+        };
+        transaction.commit()?;
+        Ok(restored)
+    }
+
+    pub fn remove_photos_permanently(&mut self, ids: &[PhotoId]) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        stage_ids(&transaction, ids)?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO permanently_deleted SELECT id FROM temp.relink_ids",
+            [],
+        )?;
+        transaction.execute(
+            "DELETE FROM photos WHERE id IN (SELECT id FROM temp.relink_ids)",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// As [`Self::remove_photos`], for Remove from Catalog: the files of
@@ -1347,7 +1492,7 @@ impl Library {
         ids: &[PhotoId],
         roots: &[RootId],
     ) -> Result<RemovedPhotos, CatalogError> {
-        self.remove(ids, roots, true)
+        self.remove(ids, roots, true, &[])
     }
 
     fn remove(
@@ -1355,6 +1500,7 @@ impl Library {
         ids: &[PhotoId],
         roots: &[RootId],
         keep_out: bool,
+        held: &[(PhotoId, String)],
     ) -> Result<RemovedPhotos, CatalogError> {
         let transaction = self.connection.transaction()?;
         let mut snapshot = Snapshot::default();
@@ -1378,6 +1524,17 @@ impl Library {
             )?);
         }
         snapshot.extend(snapshot_photos(&transaction, ids)?);
+        for (id, files) in held {
+            let mut photo = snapshot.clone();
+            photo.retain(&HashSet::from([id.clone()]));
+            let photo = serde_json::to_string(&photo)
+                .map_err(|_| CatalogError::InvalidValue("deleted photo snapshot"))?;
+            transaction.execute(
+                "INSERT INTO deleted_holding (photo_id, files, snapshot) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (photo_id) DO UPDATE SET files = excluded.files, snapshot = excluded.snapshot",
+                params![id.as_str(), files, photo],
+            )?;
+        }
         stage_ids(&transaction, ids)?;
         let mut places: Vec<(PhotoId, i64, String)> = Vec::new();
         if keep_out {

@@ -1,14 +1,12 @@
-//! Delete Rejected Photos… and Remove Photo… (#316): Remove from Catalog,
-//! or Move to Trash, the one place the app moves originals.
+//! Delete Rejected Photos… and Remove Photo… (#316, #372): review photos
+//! before removing catalog entries, moving files, or deleting permanently.
 //!
 //! Remove from Catalog is the folder removal's (#227 step 4) on the chosen
 //! photos. Move to Trash moves each photo's files to the Trash
 //! ([`library_index::trash_photos`]: the original, its XMP sidecars and the
 //! JPEG of a RAW+JPEG pair), then removes from the catalog only the photos
-//! whose original moved. Nothing is ever deleted: a file the Trash refuses
-//! (a volume without one, read-only media) stays where it is, and the
-//! dialog then offers Remove from Catalog for those photos. Offline
-//! photos can only be removed from the catalog.
+//! whose original moved. Network shares without a Trash use a same-share
+//! holding folder. Unmovable files stay where they are.
 //!
 //! Either is one undo step. Undoing Move to Trash moves the files back from
 //! where the Trash put them, if they are still there and nothing has taken
@@ -36,8 +34,7 @@
 //! does the same); the dialog says how many are hidden.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -47,16 +44,22 @@ use std::time::Instant;
 
 use catalog_sqlite::{Availability, Flag, PhotoId, RemovalSummary, RemovedPhotos};
 use library_index::{
-    NoTrash, PhotoFiles, Trash, Trashed, TrashedPhoto, photo_files, put_back, trash_photos,
+    Mount, MountKey, NoTrash, PhotoFiles, ShareTrash, Trash, Trashed, TrashedPhoto, is_held,
+    mount_of, photo_files, put_back, trash_photos,
 };
 use serde_json::{Value, json};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::relink::RemoveScope;
 use super::system_trash::SystemTrash;
 use super::thumbnails::Notify;
 use super::{LibraryController, LibraryStep, count_label, group_digits};
-use crate::RemovePhotosState;
+use crate::{RemovalTile, RemovePhotosState};
+
+mod holding;
+mod review;
+use holding::{HeldFiles, Holding};
+use review::{DeletePhoto, Deletion, ReviewPhoto};
 
 /// File names the dialog lists before "and N more".
 const NAMES_SHOWN: usize = 3;
@@ -71,6 +74,7 @@ pub(super) struct Removing {
     dialog: Option<RemoveDialog>,
     background_from: usize,
     job: Option<TrashJob>,
+    holding: Holding,
 }
 
 /// Files moving on the worker thread.
@@ -91,6 +95,8 @@ enum Work {
     Trash(TrashWork),
     /// An undo moving the files back.
     PutBack(TrashStep),
+    Delete,
+    Holding,
 }
 
 /// Photos to move to the Trash, and those that cannot go.
@@ -101,12 +107,15 @@ struct TrashWork {
     asked: usize,
     /// The step a redo moves again.
     redo: Option<TrashStep>,
+    mounts: Vec<Mount>,
 }
 
 /// What the worker thread did.
 enum Moved {
     Trashed(Vec<io::Result<TrashedPhoto>>),
     PutBack(PutBack),
+    Deleted(Result<Deletion, String>),
+    Holding(Result<holding::HoldingRun, String>),
 }
 
 /// The photos whose originals came back, and the files that could not.
@@ -153,12 +162,12 @@ impl Default for Removing {
             dialog: None,
             background_from: BACKGROUND_FROM,
             job: None,
+            holding: Holding::default(),
         }
     }
 }
 
 /// What the dialog asks about.
-#[derive(Clone, Debug, PartialEq)]
 struct RemoveDialog {
     photos: Vec<PhotoId>,
     title: String,
@@ -170,6 +179,37 @@ struct RemoveDialog {
     can_trash: bool,
     trash_label: String,
     cancel_label: String,
+    review: Vec<ReviewPhoto>,
+    rejected: bool,
+    selected: usize,
+    preview: bool,
+    pending: Option<mpsc::Receiver<Vec<ReviewPhoto>>>,
+    permanent: Option<Vec<DeletePhoto>>,
+    result: Vec<String>,
+    images: HashMap<PhotoId, slint::Image>,
+}
+
+impl Default for RemoveDialog {
+    fn default() -> Self {
+        Self {
+            photos: Vec::new(),
+            title: String::new(),
+            names: String::new(),
+            note: String::new(),
+            trash_note: String::new(),
+            can_trash: false,
+            trash_label: "Move to Trash".to_owned(),
+            cancel_label: "Cancel".to_owned(),
+            review: Vec::new(),
+            rejected: false,
+            selected: 0,
+            preview: false,
+            pending: None,
+            permanent: None,
+            result: Vec::new(),
+            images: HashMap::new(),
+        }
+    }
 }
 
 /// Which photos Remove… applies to.
@@ -220,6 +260,7 @@ struct Target {
     id: PhotoId,
     path: PathBuf,
     byte_size: Option<u64>,
+    mount: Option<MountKey>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -304,11 +345,11 @@ impl LibraryController {
     }
 
     /// An error while files are moving: undo, redo and removals wait.
-    pub(super) fn trash_idle(&self) -> Result<(), String> {
+    pub(crate) fn trash_idle(&self) -> Result<(), String> {
         match &self.removing.job {
             None => Ok(()),
             Some(_) => {
-                Err("files are still moving to or from the Trash; try again when done".to_owned())
+                Err("a file operation is still running; try again when it finishes".to_owned())
             }
         }
     }
@@ -342,7 +383,7 @@ impl LibraryController {
 
     /// The photos of `which`: every one must be in the source.
     fn photos_to_remove(&self, which: &PhotosToRemove) -> Result<(Vec<PhotoId>, usize), String> {
-        let (ids, hidden) = match which {
+        let (mut ids, hidden) = match which {
             PhotosToRemove::Rejected => self.rejected(),
             PhotosToRemove::Photos(ids) => (ids.clone(), 0),
         };
@@ -358,18 +399,110 @@ impl LibraryController {
                 stranger.as_str()
             ));
         }
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(id.clone()));
         Ok((ids, hidden))
+    }
+
+    fn deletion_mounts(&self) -> Result<Vec<Mount>, String> {
+        self.mounts
+            .mounts()
+            .map_err(|error| format!("could not read volumes: {error}"))
+    }
+
+    fn deletion_volumes(
+        &self,
+    ) -> Result<BTreeMap<catalog_sqlite::VolumeId, catalog_sqlite::Volume>, String> {
+        self.catalog
+            .as_ref()
+            .map_err(|error| format!("the Library is unavailable: {error}"))?
+            .volumes()
+            .map(|volumes| {
+                volumes
+                    .into_iter()
+                    .map(|volume| (volume.id, volume))
+                    .collect()
+            })
+            .map_err(|error| format!("could not identify the catalogued volumes: {error}"))
     }
 
     /// Opens the dialog for `which`.
     pub fn open_photo_removal(&mut self, which: &PhotosToRemove) -> Result<(), String> {
         self.commit_pending()?;
         self.trash_idle()?;
-        let (photos, hidden) = self.photos_to_remove(which)?;
-        let summary = self.removal_summary(&photos)?;
+        let (photos, _) = self.photos_to_remove(which)?;
+        let mounts = self.deletion_mounts();
+        let volumes = self.deletion_volumes()?;
         let rejected = matches!(which, PhotosToRemove::Rejected);
+        let mut dialog = RemoveDialog {
+            photos,
+            rejected,
+            ..Default::default()
+        };
+        dialog.review = dialog
+            .photos
+            .iter()
+            .filter_map(|id| self.photo(id))
+            .map(|photo| {
+                ReviewPhoto::new(
+                    photo,
+                    rejected && !self.positions.contains_key(&photo.id),
+                    match &mounts {
+                        Ok(mounts) => {
+                            review::photo_mount(photo, volumes.get(&photo.volume), mounts)
+                        }
+                        Err(error) => Err(error.clone()),
+                    },
+                )
+            })
+            .collect();
+        if dialog.review.len() >= BACKGROUND_FROM
+            || dialog
+                .review
+                .iter()
+                .any(|row| row.share && row.blocker.is_none())
+        {
+            let rows = dialog
+                .review
+                .iter()
+                .map(ReviewPhoto::clone_for_probe)
+                .collect();
+            let (send, receive) = mpsc::channel();
+            let notify = Arc::clone(&self.notify);
+            let trash = Arc::clone(&self.removing.trash);
+            std::thread::Builder::new()
+                .name("library-removal-review".to_owned())
+                .spawn(move || {
+                    let _ = send.send(review::probe(rows, &trash));
+                    notify();
+                })
+                .map_err(|error| format!("could not check the photo files: {error}"))?;
+            dialog.pending = Some(receive);
+        } else {
+            dialog.review = review::probe(dialog.review, &self.removing.trash);
+        }
+        self.describe_removal(&mut dialog)?;
+        self.removing.holding.dialog = None;
+        self.removing.dialog = Some(dialog);
+        self.update_ui();
+        Ok(())
+    }
+
+    fn describe_removal(&self, dialog: &mut RemoveDialog) -> Result<(), String> {
+        let photos: Vec<_> = dialog
+            .review
+            .iter()
+            .filter(|row| row.include)
+            .map(|row| row.id.clone())
+            .collect();
         let count = photos.len();
-        let title = match (rejected, count) {
+        let summary = self.removal_summary(&photos)?;
+        let hidden = dialog
+            .review
+            .iter()
+            .filter(|row| row.include && row.hidden)
+            .count();
+        dialog.title = match (dialog.rejected, count) {
             (true, 1) => "Delete 1 Rejected Photo".to_owned(),
             (true, count) => format!("Delete {} Rejected Photos", group_digits(count)),
             (false, 1) => "Remove 1 Photo".to_owned(),
@@ -381,29 +514,40 @@ impl LibraryController {
             1 => names.push_str(" (1 hidden by the filter)"),
             hidden => names.push_str(&format!(" ({} hidden by the filter)", group_digits(hidden))),
         }
-        let online: Vec<&PhotoId> = photos
+        dialog.names = names;
+        dialog.note = catalog_note(&summary);
+        dialog.photos = photos;
+        if dialog.pending.is_some() {
+            dialog.trash_note = "Checking the original files and their companions…".to_owned();
+            return Ok(());
+        }
+        let trashable: HashSet<_> = dialog
+            .review
             .iter()
-            .filter(|id| {
-                self.photo(id)
-                    .is_some_and(|photo| photo.availability == Availability::Online)
-            })
+            .filter(|row| row.trashable())
+            .map(|row| &row.id)
             .collect();
-        let offline = count - online.len();
-        let companions = photo_files(
-            &online
-                .iter()
-                .filter_map(|id| self.photo(id).map(|photo| photo.path.clone()))
-                .collect::<Vec<_>>(),
-        );
+        let eligible = trashable.len();
+        let blocked = dialog
+            .review
+            .iter()
+            .filter(|row| row.include && !row.eligible())
+            .count();
+        let without_trash = count - eligible - blocked;
         let mut trash_note = String::new();
-        if !online.is_empty() {
+        if eligible > 0 {
+            let companions: Vec<_> = review::scope(&dialog.review)
+                .iter()
+                .filter(|photo| trashable.contains(&photo.id))
+                .map(DeletePhoto::paths)
+                .collect();
             trash_note.push_str("Move to Trash moves ");
-            trash_note.push_str(if online.len() == 1 && offline == 0 {
+            trash_note.push_str(if eligible == 1 && eligible == count {
                 "the file"
-            } else if offline == 0 {
+            } else if eligible == count {
                 "the files"
             } else {
-                "the files of those online"
+                "the available files"
             });
             if let Some(going) = companion_label(&companions) {
                 trash_note.push_str(", with ");
@@ -411,38 +555,70 @@ impl LibraryController {
                 trash_note.push(',');
             }
             trash_note.push_str(" to the Trash. Nothing is deleted.");
+            if dialog.review.iter().any(|row| row.share && row.trashable()) {
+                trash_note.push_str(" If a share has no Mac Trash, its files move to PWL’s holding folder on that share, not the Mac’s Trash.");
+            }
         }
-        match (offline, online.is_empty()) {
+        match (blocked, blocked == count) {
             (0, _) => {}
             (_, true) => trash_note.push_str(&format!(
-                "{} offline or missing, so only Remove from Catalog is possible.",
-                if count == 1 { "It is" } else { "They are" }
+                "Only Remove from Catalog is available. See {} above.",
+                if count == 1 {
+                    "the reason"
+                } else {
+                    "the reasons"
+                }
             )),
-            (1, false) => trash_note
-                .push_str(" 1 is offline or missing and can only be removed from the catalog."),
-            (offline, false) => trash_note.push_str(&format!(
-                " {} are offline or missing and can only be removed from the catalog.",
-                group_digits(offline)
+            (1, false) => trash_note.push_str(" 1 photo can only be removed from the catalog."),
+            (blocked, false) => trash_note.push_str(&format!(
+                " {} photos can only be removed from the catalog.",
+                group_digits(blocked)
             )),
         }
-        let trash_label = if offline > 0 && !online.is_empty() {
-            format!("Move {} to Trash", group_digits(online.len()))
+        if without_trash > 0 {
+            trash_note.push_str(&format!(
+                " No Trash is available for {}.",
+                count_label(without_trash, "photo")
+            ));
+        }
+        dialog.trash_label = if eligible != dialog.review.len() && eligible > 0 {
+            format!("Move {} to Trash", group_digits(eligible))
         } else {
             "Move to Trash".to_owned()
         };
-        let can_trash = !online.is_empty();
-        self.removing.dialog = Some(RemoveDialog {
-            photos,
-            title,
-            names,
-            note: catalog_note(&summary),
-            trash_note: trash_note.trim().to_owned(),
-            can_trash,
-            trash_label,
-            cancel_label: "Cancel".to_owned(),
-        });
-        self.update_ui();
+        dialog.can_trash = eligible > 0;
+        dialog.trash_note = trash_note.trim().to_owned();
         Ok(())
+    }
+
+    fn drain_removal_review(&mut self) -> bool {
+        let Some(dialog) = self.removing.dialog.as_mut() else {
+            return false;
+        };
+        let Some(pending) = &dialog.pending else {
+            return false;
+        };
+        match pending.try_recv() {
+            Ok(mut review) => {
+                for (new, prior) in review.iter_mut().zip(&dialog.review) {
+                    new.include = prior.include;
+                }
+                dialog.review = review;
+            }
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                for row in &mut dialog.review {
+                    row.blocker = Some("Could not check this file".to_owned());
+                }
+            }
+        }
+        let mut dialog = self.removing.dialog.take().expect("review is open");
+        dialog.pending = None;
+        if let Err(error) = self.describe_removal(&mut dialog) {
+            dialog.trash_note = error;
+        }
+        self.removing.dialog = Some(dialog);
+        true
     }
 
     /// After a Move to Trash that could not move `unmoved`: asks whether
@@ -480,6 +656,7 @@ impl LibraryController {
             can_trash: false,
             trash_label: String::new(),
             cancel_label: "Keep".to_owned(),
+            ..Default::default()
         });
     }
 
@@ -508,15 +685,28 @@ impl LibraryController {
     /// The dialog's answer: `catalog`, `trash` or `cancel`. What it did,
     /// for the status line.
     pub fn answer_photo_removal(&mut self, answer: &str) -> Result<String, String> {
+        if answer == "cancel" && self.removing.dialog.take().is_some() {
+            self.update_ui();
+            return Ok(String::new());
+        }
+        if matches!(
+            answer,
+            "permanent" | "confirm-permanent" | "back" | "preview"
+        ) {
+            return self.answer_review(answer);
+        }
         let dialog = self
             .removing
             .dialog
             .as_ref()
             .ok_or("no Remove dialog is open")?;
+        if dialog.permanent.is_some() || !dialog.result.is_empty() {
+            return Err("finish or close the current review first".to_owned());
+        }
         let mode = match answer {
-            "cancel" => None,
-            "catalog" => Some(RemoveMode::Catalog),
-            "trash" if dialog.can_trash => Some(RemoveMode::Trash),
+            "catalog" if !dialog.photos.is_empty() => RemoveMode::Catalog,
+            "catalog" => return Err("no photos are included".to_owned()),
+            "trash" if dialog.can_trash => RemoveMode::Trash,
             "trash" => return Err("these photos can only be removed from the catalog".to_owned()),
             other => {
                 return Err(format!(
@@ -526,11 +716,148 @@ impl LibraryController {
         };
         let dialog = self.removing.dialog.take().expect("open");
         let outcome = match mode {
-            None => Ok(String::new()),
-            Some(mode) => self.remove_photos(&dialog.photos, mode),
+            RemoveMode::Catalog => self.remove_photos(&dialog.photos, mode),
+            RemoveMode::Trash => self.move_to_trash(&dialog.photos, &dialog.review),
         };
         self.update_ui();
         outcome
+    }
+
+    pub fn review_removal_photo(&mut self, index: usize, toggle: bool) -> Result<String, String> {
+        let mut dialog = self
+            .removing
+            .dialog
+            .take()
+            .ok_or("no Remove dialog is open")?;
+        let outcome = if let Some(row) = dialog.review.get_mut(index)
+            && dialog.permanent.is_none()
+        {
+            dialog.selected = index;
+            if toggle {
+                row.include = !row.include;
+                self.describe_removal(&mut dialog)
+            } else {
+                Ok(())
+            }
+        } else {
+            Err("that photo is not in this review".to_owned())
+        };
+        self.removing.dialog = Some(dialog);
+        self.update_ui();
+        outcome.map(|()| String::new())
+    }
+
+    fn answer_review(&mut self, answer: &str) -> Result<String, String> {
+        let dialog = self
+            .removing
+            .dialog
+            .as_mut()
+            .ok_or("no Remove dialog is open")?;
+        match answer {
+            "preview" if dialog.permanent.is_none() && !dialog.review.is_empty() => {
+                dialog.preview = !dialog.preview;
+            }
+            "permanent"
+                if dialog.permanent.is_none()
+                    && dialog.review.iter().any(ReviewPhoto::eligible) =>
+            {
+                dialog.permanent = Some(review::scope(&dialog.review));
+                dialog.preview = false;
+            }
+            "back" if dialog.permanent.is_some() => dialog.permanent = None,
+            "confirm-permanent" if dialog.permanent.is_some() => {
+                let photos = dialog.permanent.take().expect("reviewed scope");
+                self.removing.dialog = None;
+                let result = self.start_permanent_delete(photos);
+                self.update_ui();
+                return result;
+            }
+            _ => return Err("that choice is not available in this review".to_owned()),
+        }
+        self.update_ui();
+        Ok(String::new())
+    }
+
+    fn start_permanent_delete(&mut self, photos: Vec<DeletePhoto>) -> Result<String, String> {
+        self.trash_idle()?;
+        let mounts = self.deletion_mounts()?;
+        let files = photos.iter().map(|photo| 1 + photo.companions.len()).sum();
+        if files < self.removing.background_from && !photos.iter().any(|photo| photo.share) {
+            let catalog = self
+                .catalog
+                .as_ref()
+                .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            let run = review::delete(photos, catalog, &mounts);
+            return self.finish_permanent_delete(run);
+        }
+        let path = self
+            .catalog_path()
+            .ok_or("no catalog location")?
+            .to_path_buf();
+        let moving = photos.iter().map(|photo| photo.id.clone()).collect();
+        self.spawn_job(
+            Work::Delete,
+            moving,
+            files,
+            "Deleting the reviewed files…".to_owned(),
+            move |_| {
+                Moved::Deleted(
+                    catalog_sqlite::Library::open(&path)
+                        .map(|catalog| review::delete(photos, &catalog, &mounts))
+                        .map_err(|error| {
+                            format!("could not open the catalog to check the photos: {error}")
+                        }),
+                )
+            },
+        )
+    }
+
+    fn finish_permanent_delete(&mut self, run: Deletion) -> Result<String, String> {
+        let status = format!(
+            "Permanently deleted {}",
+            count_label(run.deleted.len(), "file")
+        );
+        if !run.photos.is_empty() {
+            self.catalog
+                .as_mut()
+                .map_err(|error| format!("the Library is unavailable: {error}"))?
+                .remove_photos_permanently(&run.photos)
+                .map_err(|error| {
+                    format!("{status}, but the catalog could not be updated: {error}")
+                })?;
+            self.selection.retain(|id| !run.photos.contains(id));
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|id| run.photos.contains(id))
+            {
+                self.selected = None;
+            }
+            self.after_removal();
+            self.previews_changed();
+        }
+        if !run.skipped.is_empty() {
+            self.removing.dialog = Some(RemoveDialog {
+                title: "Permanent Deletion Results".to_owned(),
+                note: format!(
+                    "{status}. {} not deleted:",
+                    count_label(run.skipped.len(), "file")
+                ),
+                result: run
+                    .skipped
+                    .into_iter()
+                    .map(|(path, reason)| format!("Kept {} — {reason}", path.display()))
+                    .chain(
+                        run.deleted
+                            .into_iter()
+                            .map(|path| format!("Deleted {}", path.display())),
+                    )
+                    .collect(),
+                cancel_label: "Close".to_owned(),
+                ..Default::default()
+            });
+        }
+        Ok(status)
     }
 
     /// Removes `photos` (of the source) without asking: from the catalog,
@@ -551,7 +878,7 @@ impl LibraryController {
                     count_label(count, "photo")
                 ))
             }
-            RemoveMode::Trash => self.move_to_trash(photos),
+            RemoveMode::Trash => self.move_to_trash(photos, &[]),
         }
     }
 
@@ -560,19 +887,62 @@ impl LibraryController {
         self.photos_to_remove(which).map(|(ids, _)| ids)
     }
 
-    fn move_to_trash(&mut self, photos: &[PhotoId]) -> Result<String, String> {
+    fn move_to_trash(
+        &mut self,
+        photos: &[PhotoId],
+        review: &[ReviewPhoto],
+    ) -> Result<String, String> {
         self.commit_pending()?;
         self.trash_idle()?;
+        let mounts = self.deletion_mounts()?;
+        let volumes = self.deletion_volumes()?;
+        let reviewed: HashMap<_, _> = review.iter().map(|row| (&row.id, row)).collect();
         let mut targets = Vec::new();
         let mut unmoved = Vec::new();
         for id in photos {
             let photo = self.photo(id).ok_or("a photo is not in the source")?;
+            if let Some(row) = reviewed.get(id)
+                && !row.trashable()
+            {
+                let reason = match photo.availability {
+                    Availability::Offline => Unmoved::Offline,
+                    Availability::Missing => Unmoved::NotFound,
+                    Availability::Online => row
+                        .blocker
+                        .as_ref()
+                        .map_or(Unmoved::NoTrash, |reason| Unmoved::Failed(reason.clone())),
+                };
+                unmoved.push((id.clone(), reason));
+                continue;
+            }
             match photo.availability {
-                Availability::Online => targets.push(Target {
-                    id: id.clone(),
-                    path: photo.path.clone(),
-                    byte_size: photo.identity.as_ref().map(|identity| identity.byte_size),
-                }),
+                Availability::Online if photo.version_count > 1 => {
+                    unmoved.push((
+                        id.clone(),
+                        Unmoved::Failed("other versions share this original".to_owned()),
+                    ));
+                }
+                Availability::Online if is_held(&photo.path) => {
+                    unmoved.push((
+                        id.clone(),
+                        Unmoved::Failed("it is already in a holding folder".to_owned()),
+                    ));
+                }
+                Availability::Online => {
+                    match review::photo_mount(photo, volumes.get(&photo.volume), &mounts) {
+                        Err(error) => unmoved.push((id.clone(), Unmoved::Failed(error))),
+                        Ok(Some(mount)) if mount.known_read_only() => unmoved.push((
+                            id.clone(),
+                            Unmoved::Failed("the volume is read-only".to_owned()),
+                        )),
+                        Ok(mount) => targets.push(Target {
+                            id: id.clone(),
+                            path: photo.path.clone(),
+                            byte_size: photo.identity.as_ref().map(|identity| identity.byte_size),
+                            mount: mount.map(Mount::key),
+                        }),
+                    }
+                }
                 Availability::Offline => unmoved.push((id.clone(), Unmoved::Offline)),
                 Availability::Missing => unmoved.push((id.clone(), Unmoved::NotFound)),
             }
@@ -582,6 +952,7 @@ impl LibraryController {
             unmoved,
             asked: photos.len(),
             redo: None,
+            mounts,
         })
     }
 
@@ -594,19 +965,27 @@ impl LibraryController {
             .iter()
             .map(|target| target.path.clone())
             .collect();
-        let files: usize = photo_files(&paths)
+        let network = paths
             .iter()
-            .map(|files| 1 + files.companions.len())
-            .sum();
+            .any(|path| mount_of(&work.mounts, path).is_some_and(Mount::is_network));
+        let files: usize = if network {
+            paths.len()
+        } else {
+            photo_files(&paths)
+                .iter()
+                .map(|files| 1 + files.companions.len())
+                .sum()
+        };
         let photos: Vec<(PathBuf, Option<u64>)> = work
             .targets
             .iter()
             .map(|target| (target.path.clone(), target.byte_size))
             .collect();
         let trash = Arc::clone(&self.removing.trash);
-        if files < self.removing.background_from {
+        let mounts = work.mounts.clone();
+        if files < self.removing.background_from && !network {
             let started = Instant::now();
-            let results = trash_photos(trash.as_ref(), &photos);
+            let results = trash_photos(&ShareTrash::new(trash.as_ref(), &mounts), &photos);
             return self.trashed(work, results, started);
         }
         let status = moving_status(work.targets.len(), 0, files);
@@ -617,8 +996,9 @@ impl LibraryController {
             .map(|target| target.id.clone())
             .collect();
         self.spawn_job(Work::Trash(work), moving, files, status, move |done| {
+            let dest = ShareTrash::new(trash.as_ref(), &mounts);
             let counted = Counted {
-                trash: trash.as_ref(),
+                trash: &dest,
                 done,
                 notify: Some(&notify),
             };
@@ -670,20 +1050,26 @@ impl LibraryController {
     /// Applies what the worker thread did: progress in the status line
     /// while it moves, then the catalog change and the undo step.
     pub(super) fn drain_trash(&mut self) -> bool {
+        let reviewed = self.drain_removal_review();
         let Some(job) = self.removing.job.as_mut() else {
-            return false;
+            return reviewed;
         };
         let moved = match job.receiver.try_recv() {
             Ok(moved) => moved,
             Err(mpsc::TryRecvError::Empty) => {
                 let done = job.done.load(Ordering::Relaxed);
                 if done == job.shown {
-                    return false;
+                    return reviewed;
                 }
                 job.shown = done;
                 self.notice = Some(match &job.work {
                     Work::Trash(work) => moving_status(work.targets.len(), done, job.files),
                     Work::PutBack(step) => putting_back_status(step, done, job.files),
+                    Work::Delete => "Deleting the reviewed files…".to_owned(),
+                    Work::Holding => self
+                        .notice
+                        .clone()
+                        .unwrap_or_else(|| "Working on Deleted Photos…".to_owned()),
                 });
                 return true;
             }
@@ -693,7 +1079,7 @@ impl LibraryController {
                     self.now_done(step);
                 }
                 self.invalidate_sequence();
-                self.notice = Some("moving the files stopped unexpectedly".to_owned());
+                self.notice = Some("the file operation stopped unexpectedly".to_owned());
                 self.update_ui();
                 return true;
             }
@@ -733,6 +1119,10 @@ impl LibraryController {
                     }
                 }
             }
+            (Work::Delete, Moved::Deleted(result)) => result
+                .and_then(|run| self.finish_permanent_delete(run))
+                .unwrap_or_else(|error| error),
+            (Work::Holding, Moved::Holding(result)) => self.finish_holding(result),
             _ => unreachable!("each job sends its own result"),
         };
         self.notice = Some(status);
@@ -773,6 +1163,7 @@ impl LibraryController {
             mut unmoved,
             asked,
             redo,
+            mounts,
         } = work;
         eprintln!(
             "library: moved {} of {} photos to the Trash in {} ms",
@@ -780,10 +1171,16 @@ impl LibraryController {
             asked,
             started.elapsed().as_millis()
         );
-        let mut run = self.remove_trashed(&targets, results)?;
+        let mut run = self.remove_trashed(&targets, results, &mounts)?;
         unmoved.append(&mut run.unmoved);
         let moved = run.moved.len();
         let files: usize = run.moved.iter().map(|photo| photo.files.len()).sum();
+        let held = run
+            .moved
+            .iter()
+            .flat_map(|photo| &photo.files)
+            .filter(|file| is_held(&file.trashed))
+            .count();
         if let Some(removed) = run.removed.take() {
             let gone: HashSet<&PhotoId> = run.moved.iter().map(|photo| &photo.target.id).collect();
             self.selection.retain(|id| !gone.contains(id));
@@ -826,14 +1223,25 @@ impl LibraryController {
             self.update_ui();
             return Ok(note.join("; "));
         }
-        let mut status = match moved {
-            0 => "Moved no photo to the Trash".to_owned(),
-            moved => format!("Moved {} to the Trash", count_label(moved, "photo")),
+        let all_held = held > 0 && held == files;
+        let mut status = match (moved, all_held) {
+            (0, _) => "Moved no photo to the Trash".to_owned(),
+            (moved, false) => format!("Moved {} to the Trash", count_label(moved, "photo")),
+            (moved, true) => format!(
+                "Moved {} to PWL’s holding folder on the share, not the Mac’s Trash",
+                count_label(moved, "photo")
+            ),
         };
         if files > moved {
             status.push_str(&format!(
                 " (with {} that went with them)",
                 count_label(files - moved, "file")
+            ));
+        }
+        if held > 0 && !all_held {
+            status.push_str(&format!(
+                "; {} moved to PWL’s holding folder on the share, not the Mac’s Trash",
+                count_label(held, "file")
             ));
         }
         if !unmoved.is_empty() {
@@ -860,6 +1268,7 @@ impl LibraryController {
         &mut self,
         targets: &[Target],
         results: Vec<io::Result<TrashedPhoto>>,
+        mounts: &[Mount],
     ) -> Result<TrashRun, String> {
         let mut run = TrashRun::default();
         for (target, result) in targets.iter().zip(results) {
@@ -888,22 +1297,50 @@ impl LibraryController {
             .iter()
             .map(|photo| photo.target.id.clone())
             .collect();
-        let removed = self
-            .catalog
-            .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))
-            .and_then(|catalog| {
-                catalog
-                    .remove_photos(&ids, &[])
-                    .map_err(|error| format!("could not remove the photos: {error}"))
-            });
+        let held = run
+            .moved
+            .iter()
+            .filter_map(|photo| {
+                let files = match HeldFiles::recorded(photo, mounts) {
+                    Ok(Some(files)) => files,
+                    Ok(None) => return None,
+                    Err(error) => return Some(Err(error)),
+                };
+                let mut files = files;
+                let encoded = if let Some(previous) = self
+                    .removing
+                    .holding
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == photo.target.id)
+                {
+                    files
+                        .include_remaining(&previous.held)
+                        .and_then(|()| files.encode())
+                } else {
+                    files.encode()
+                };
+                Some(encoded.map(|files| (photo.target.id.clone(), files)))
+            })
+            .collect::<Result<Vec<_>, String>>();
+        let removed = held.and_then(|held| {
+            self.catalog
+                .as_mut()
+                .map_err(|error| format!("the Library is unavailable: {error}"))
+                .and_then(|catalog| {
+                    catalog
+                        .remove_photos_into_holding(&ids, &held)
+                        .map_err(|error| format!("could not remove the photos: {error}"))
+                })
+        });
         match removed {
             Ok(removed) => {
                 run.removed = Some(removed);
+                self.refresh_held_photos();
                 Ok(run)
             }
             Err(error) => {
-                let (_, problems) = put_all_back(&run.moved, &|| {});
+                let (_, problems) = put_all_back(&run.moved, mounts, &|| {});
                 Err(if problems.is_empty() {
                     format!("{error}; their files were put back")
                 } else {
@@ -919,9 +1356,15 @@ impl LibraryController {
     pub(super) fn undo_trash(&mut self, step: &TrashStep) -> Result<TrashUndo, String> {
         self.trash_idle()?;
         let moved = step.state.borrow().moved.clone();
+        let mounts = self.deletion_mounts()?;
         let files: usize = moved.iter().map(|photo| photo.files.len()).sum();
-        if files < self.removing.background_from {
-            let put_back = put_all_back(&moved, &|| {});
+        if files < self.removing.background_from
+            && !moved
+                .iter()
+                .flat_map(|photo| &photo.files)
+                .any(|file| is_held(&file.trashed))
+        {
+            let put_back = put_all_back(&moved, &mounts, &|| {});
             return self.put_back_done(step, put_back).map(TrashUndo::Done);
         }
         let status = putting_back_status(step, 0, files);
@@ -936,7 +1379,7 @@ impl LibraryController {
                     done.fetch_add(1, Ordering::Relaxed);
                     notify();
                 };
-                Moved::PutBack(put_all_back(&moved, &progress))
+                Moved::PutBack(put_all_back(&moved, &mounts, &progress))
             },
         )?;
         Ok(TrashUndo::Started)
@@ -972,6 +1415,7 @@ impl LibraryController {
                 })?
                 .conflicts;
         }
+        self.finish_holding_undo(&state.moved, &problems)?;
         let lost = state.moved.len() - back.len();
         state.back = back;
         state.moved.clear();
@@ -1004,17 +1448,68 @@ impl LibraryController {
             )));
         }
         let asked = targets.len();
+        let mounts = self.deletion_mounts()?;
+        let mut unmoved = Vec::new();
+        let catalog = self
+            .catalog
+            .as_ref()
+            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+        let mut valid = Vec::new();
+        for target in targets {
+            let mount = mount_of(&mounts, &target.path);
+            let photo = catalog
+                .photo(&target.id)
+                .map_err(|error| format!("could not check the photo: {error}"))?;
+            let problem = match photo {
+                Some(photo) if photo.version_count > 1 => Some(Unmoved::Failed(
+                    "other versions share this original".to_owned(),
+                )),
+                Some(photo)
+                    if photo.availability != Availability::Online
+                        || mount.map(Mount::key) != target.mount =>
+                {
+                    Some(Unmoved::Offline)
+                }
+                Some(photo) if photo.path != target.path => Some(Unmoved::Changed),
+                Some(_) => None,
+                None => Some(Unmoved::NotFound),
+            };
+            if let Some(problem) = problem {
+                unmoved.push((target.id, problem));
+            } else {
+                valid.push(target);
+            }
+        }
         let status = self.start_trash(TrashWork {
-            targets,
-            unmoved: Vec::new(),
+            targets: valid,
+            unmoved,
             asked,
             redo: Some(step.clone()),
+            mounts,
         })?;
         Ok(if self.removing.job.is_some() {
             TrashUndo::Started
         } else {
             TrashUndo::Done((!status.is_empty()).then_some(status))
         })
+    }
+
+    pub(super) fn cache_removal_thumbnails(&mut self, wanted: &mut HashSet<String>) {
+        let Some(dialog) = &mut self.removing.dialog else {
+            return;
+        };
+        for row in &dialog.review {
+            if dialog.images.contains_key(&row.id) {
+                continue;
+            }
+            if let Some(&index) = self.row_of.get(&row.id)
+                && let Some(image) =
+                    self.looks
+                        .review_thumbnail(&self.rows[index], self.loader.as_ref(), wanted)
+            {
+                dialog.images.insert(row.id.clone(), image);
+            }
+        }
     }
 
     /// The dialog, and the menu's counts.
@@ -1028,16 +1523,205 @@ impl LibraryController {
         };
         state.set_selected(i32::try_from(selected).unwrap_or(i32::MAX));
         state.set_rejected(i32::try_from(self.rejected_count()).unwrap_or(i32::MAX));
+        let holding = &self.removing.holding;
+        state.set_holding_summary(holding.summary().into());
+        if let Some(sheet) = &holding.dialog {
+            let mounts = self.deletion_mounts().unwrap_or_else(|error| {
+                eprintln!("library: {error}");
+                Vec::new()
+            });
+            let (mode, title, note) = match sheet {
+                holding::Sheet::Review => (
+                    "holding",
+                    "Deleted Photos on Shares",
+                    if holding.entries.is_empty() {
+                        "No deleted files are recorded for this catalog."
+                    } else {
+                        "These files are held on the share, not in the Mac’s Trash. You can put them back while they are still there."
+                    },
+                ),
+                holding::Sheet::Confirm(_) => (
+                    "empty",
+                    "Empty Deleted Photos?",
+                    "This permanently deletes the reviewed holding-folder files from connected, writable shares. Undo cannot restore them.",
+                ),
+                holding::Sheet::Report(_) => ("holding-result", "Deleted Photos Results", ""),
+            };
+            state.set_mode(mode.into());
+            state.set_title(title.into());
+            state.set_names("".into());
+            state.set_note(note.into());
+            state.set_trash_note("".into());
+            state.set_tiles(ModelRc::default());
+            state.set_lines(string_model(holding.details(&mounts)));
+            state.set_can_trash(false);
+            state.set_can_catalog(false);
+            state.set_can_manage_holding(holding.can_manage(&mounts));
+            state.set_preview(false);
+            state.set_preview_image(slint::Image::default());
+            state.set_cancel_label(
+                if mode == "holding-result" {
+                    "Close"
+                } else {
+                    "Cancel"
+                }
+                .into(),
+            );
+            state.set_open(true);
+            return;
+        }
         let Some(dialog) = &self.removing.dialog else {
             state.set_open(false);
+            state.set_tiles(ModelRc::default());
+            state.set_lines(ModelRc::default());
             return;
         };
-        state.set_title(dialog.title.as_str().into());
-        state.set_names(dialog.names.as_str().into());
-        state.set_note(dialog.note.as_str().into());
-        state.set_trash_note(dialog.trash_note.as_str().into());
+        if let Some(plan) = &dialog.permanent {
+            let hidden = plan.iter().filter(|photo| photo.hidden).count();
+            let files = plan.iter().map(|photo| 1 + photo.companions.len()).sum();
+            let companions =
+                companion_label(&plan.iter().map(DeletePhoto::paths).collect::<Vec<_>>());
+            let mut note = format!(
+                "Permanently delete {} in {}{}? Undo cannot restore these files.",
+                count_label(files, "file"),
+                count_label(plan.len(), "photo"),
+                if hidden > 0 {
+                    format!(", including {} hidden by the filter", group_digits(hidden))
+                } else {
+                    String::new()
+                },
+            );
+            if let Some(companions) = companions {
+                note.push_str(&format!(" This includes {companions}."));
+            }
+            if plan.iter().any(|photo| photo.share) {
+                note.push_str(" Some shares have their own recycle bin, but PWL cannot detect it or count on it.");
+            }
+            state.set_mode("confirm".into());
+            state.set_title("Delete Permanently?".into());
+            state.set_names("".into());
+            state.set_note(note.into());
+            state.set_trash_note("".into());
+            state.set_lines(string_model(plan.iter().flat_map(|photo| {
+                std::iter::once(format!(
+                    "{}{}",
+                    photo.original.path.display(),
+                    if photo.hidden {
+                        " (hidden by filter)"
+                    } else {
+                        ""
+                    }
+                ))
+                .chain(
+                    photo
+                        .companions
+                        .iter()
+                        .map(|file| format!("    {}", file.path.display())),
+                )
+            })));
+        } else {
+            state.set_mode(
+                if dialog.result.is_empty() {
+                    "review"
+                } else {
+                    "result"
+                }
+                .into(),
+            );
+            state.set_title(dialog.title.as_str().into());
+            state.set_names(if dialog.review.is_empty() {
+                dialog.names.as_str().into()
+            } else {
+                "".into()
+            });
+            state.set_note(dialog.note.as_str().into());
+            state.set_trash_note(dialog.trash_note.as_str().into());
+            state.set_lines(string_model(dialog.result.clone()));
+        }
+        let scope = review::scope(&dialog.review);
+        let scope: BTreeMap<_, _> = scope
+            .into_iter()
+            .map(|photo| (photo.id.clone(), photo))
+            .collect();
+        state.set_tiles(ModelRc::new(VecModel::from(
+            dialog
+                .review
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let mut details = Vec::new();
+                    if row.hidden {
+                        details.push("Hidden by filter".to_owned());
+                    }
+                    if let Some(blocker) = &row.blocker {
+                        details.push(blocker.clone());
+                    } else if dialog.pending.is_none() {
+                        details.push(
+                            match (row.has_trash, row.share) {
+                                (Some(true), _) => "Mac Trash available",
+                                (Some(false), true) => {
+                                    "No Mac Trash — PWL holding folder on this share"
+                                }
+                                (Some(false), false) => "No Trash on this volume",
+                                (None, true) => {
+                                    "Mac Trash unconfirmed — PWL holding folder if unavailable"
+                                }
+                                (None, false) => "Mac Trash availability unconfirmed",
+                            }
+                            .to_owned(),
+                        );
+                    }
+                    if let Some(photo) = scope.get(&row.id) {
+                        details.extend(photo.companions.iter().map(|file| file_name(&file.path)));
+                    } else {
+                        details.extend(row.files.iter().skip(1).map(|file| file_name(&file.path)));
+                    }
+                    details.extend(
+                        row.unapproved
+                            .iter()
+                            .map(|(path, reason)| format!("{} stays: {reason}", file_name(path))),
+                    );
+                    RemovalTile {
+                        name: file_name(&row.path).into(),
+                        details: details.join("\n").into(),
+                        image: dialog.images.get(&row.id).cloned().unwrap_or_default(),
+                        included: row.include,
+                        selected: index == dialog.selected,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )));
+        state.set_preview(dialog.preview);
+        let preview = dialog.review.get(dialog.selected);
+        state.set_preview_image(
+            preview
+                .and_then(|row| dialog.images.get(&row.id))
+                .cloned()
+                .unwrap_or_default(),
+        );
+        state.set_preview_label(
+            preview
+                .map(|row| file_name(&row.path))
+                .unwrap_or_default()
+                .into(),
+        );
         state.set_can_trash(dialog.can_trash);
+        state.set_can_catalog(!dialog.photos.is_empty());
         state.set_trash_label(dialog.trash_label.as_str().into());
+        state.set_catalog_label(
+            if !dialog.review.is_empty() && dialog.photos.len() != dialog.review.len() {
+                format!("Remove {} from Catalog", group_digits(dialog.photos.len())).into()
+            } else {
+                "Remove from Catalog".into()
+            },
+        );
+        state.set_permanent_label(if scope.is_empty() {
+            "".into()
+        } else if scope.len() != dialog.review.len() {
+            format!("Delete {} Permanently…", group_digits(scope.len())).into()
+        } else {
+            "Delete Permanently…".into()
+        });
         state.set_cancel_label(dialog.cancel_label.as_str().into());
         state.set_open(true);
     }
@@ -1054,26 +1738,78 @@ impl LibraryController {
                 "trash_label": dialog.trash_label,
                 "cancel_label": dialog.cancel_label,
                 "photos": dialog.photos.iter().map(PhotoId::as_str).collect::<Vec<_>>(),
+                "tiles": dialog.review.iter().map(|row| json!({
+                    "id": row.id.as_str(), "path": row.path, "hidden": row.hidden, "included": row.include,
+                    "blocker": row.blocker, "share": row.share, "has_trash": row.has_trash,
+                    "files": row.files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+                    "has_thumbnail": dialog.images.contains_key(&row.id),
+                })).collect::<Vec<_>>(),
+                "preview": dialog.preview,
+                "checking": dialog.pending.is_some(),
+                "permanent": dialog.permanent.as_ref().map(|photos| photos.iter().map(|photo| {
+                    json!({"original": photo.original.path, "hidden": photo.hidden,
+                        "companions": photo.companions.iter().map(|file| &file.path).collect::<Vec<_>>()})
+                }).collect::<Vec<_>>()),
+                "result": dialog.result,
             })
         });
+        let holding = &self.removing.holding;
+        let held_open = holding.dialog.is_some();
         json!({
-            "open": dialog.is_some(),
+            "open": dialog.is_some() || held_open,
             "dialog": dialog,
             "rejected": self.rejected_count(),
+            "holding": {
+                "open": held_open,
+                "summary": holding.summary(),
+                "details": if held_open { holding.details(&self.deletion_mounts().unwrap_or_default()) } else { Vec::new() },
+            },
         })
     }
+}
+
+fn string_model(strings: impl IntoIterator<Item = String>) -> ModelRc<slint::SharedString> {
+    ModelRc::new(VecModel::from(
+        strings
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
 }
 
 /// Moves every file of `moved` back, each photo's original first, calling
 /// `progress` after each. The photos whose originals came back, and the
 /// files that could not.
-fn put_all_back(moved: &[MovedPhoto], progress: &dyn Fn()) -> PutBack {
+fn put_all_back(moved: &[MovedPhoto], mounts: &[Mount], progress: &dyn Fn()) -> PutBack {
     let mut back = Vec::new();
     let mut problems = Vec::new();
     for photo in moved {
         let mut original_back = false;
         for (index, file) in photo.files.iter().enumerate() {
-            let result = put_back(file);
+            let result = if is_held(&file.trashed) {
+                mount_of(mounts, &file.trashed)
+                    .filter(|mount| {
+                        mount.is_network()
+                            && !mount.read_only
+                            && Some(mount.key()) == photo.target.mount
+                    })
+                    .ok_or_else(|| io::Error::other("the holding share is offline or read-only"))
+                    .and_then(|mount| {
+                        let relative = file
+                            .trashed
+                            .strip_prefix(&mount.path)
+                            .map_err(io::Error::other)?;
+                        let original = file
+                            .original
+                            .strip_prefix(&mount.path)
+                            .map_err(io::Error::other)?;
+                        library_index::held_path(&mount.path, relative)?;
+                        library_index::original_path(&mount.path, original)?;
+                        put_back(file)
+                    })
+            } else {
+                put_back(file)
+            };
             progress();
             match result {
                 Ok(()) => original_back |= index == 0,
@@ -1116,6 +1852,13 @@ fn problem_note(problems: &[(PathBuf, io::Error)]) -> String {
 
 /// "Moving 120 photos to the Trash… 40 of 360 files".
 fn moving_status(photos: usize, done: usize, files: usize) -> String {
+    if done > files {
+        return format!(
+            "Moving {} to the Trash… {} files checked",
+            count_label(photos, "photo"),
+            group_digits(done)
+        );
+    }
     format!(
         "Moving {} to the Trash… {} of {} files",
         count_label(photos, "photo"),

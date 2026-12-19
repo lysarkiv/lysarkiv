@@ -18,6 +18,7 @@
 mod copy;
 mod developed;
 mod discover;
+mod holding;
 mod import;
 mod listing;
 mod monitor;
@@ -41,6 +42,9 @@ pub use developed::{
 };
 pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, file_identity, fingerprint, is_supported,
+};
+pub use holding::{
+    HOLDING_FOLDER, ShareTrash, held_path, is_held, original_path, prune_holding_parents, share_key,
 };
 pub use import::{
     CANDIDATE_THUMBNAIL_EDGE, Candidate, CandidatePreview, Skipped, VIDEO_EXTENSIONS,

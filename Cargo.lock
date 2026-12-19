@@ -696,6 +696,7 @@ dependencies = [
  "icu_normalizer",
  "photo-metadata",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "uuid",
@@ -2978,7 +2979,9 @@ dependencies = [
  "raw-loader",
  "render-core",
  "rusqlite",
+ "serde",
  "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -4025,6 +4028,7 @@ dependencies = [
  "raw-loader",
  "render-core",
  "rusqlite",
+ "serde",
  "serde_json",
  "slint",
  "slint-render-bridge",

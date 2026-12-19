@@ -160,7 +160,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
         report["dialog"]["names"],
         "a.pef, b.pef, c.pef (3 hidden by the filter)"
     );
-    assert_eq!(report["dialog"]["can_trash"], true);
+    assert_eq!(report["dialog"]["can_trash"], true, "{report}");
     assert_eq!(
         report["dialog"]["trash_note"],
         "Move to Trash moves the files, with 2 XMP sidecars and 1 paired JPEG, to the Trash. \
@@ -186,6 +186,31 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
         widgets::unlabelled(&app)
     );
     ui.snapshot("remove-1-delete-rejected");
+
+    // The review includes filtered photos. Leaving one out does not
+    // unflag it, and Space only toggles a larger cached preview.
+    wait_until(&mut ui, &library, "the reviewed thumbnails", |library| {
+        library.inspect_removal()["dialog"]["tiles"]
+            .as_array()
+            .is_some_and(|tiles| {
+                tiles.len() == 3
+                    && tiles
+                        .iter()
+                        .all(|tile| tile["hidden"] == true && tile["has_thumbnail"] == true)
+            })
+    });
+    click_id(&mut ui, "remove_photos.include.1");
+    assert_eq!(
+        removal(&library)["dialog"]["title"],
+        "Delete 2 Rejected Photos"
+    );
+    assert_eq!(removal(&library)["dialog"]["tiles"][1]["included"], false);
+    assert_eq!(removal(&library)["rejected"], 3);
+    ui.key(' ');
+    assert_eq!(removal(&library)["dialog"]["preview"], true);
+    ui.key(' ');
+    assert_eq!(removal(&library)["dialog"]["preview"], false);
+    click_id(&mut ui, "remove_photos.include.1");
 
     // Return is Remove from Catalog: the files stay.
     ui.press_key(Key::Return);
@@ -518,4 +543,327 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     assert!(fixture.exists());
     drop(_installed);
     let _ = std::fs::remove_dir_all(&workspace);
+}
+
+struct DeleteWorkspace {
+    dir: std::path::PathBuf,
+    shoot: std::path::PathBuf,
+    paths: library::LibraryPaths,
+}
+
+impl DeleteWorkspace {
+    fn new(test: &str, names: &[&str]) -> Self {
+        let dir = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("pwl372-{test}-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fresh test directory");
+        let shoot = dir.join("share/Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        for name in names {
+            std::fs::copy(&fixture, shoot.join(name)).unwrap();
+        }
+        let paths = library::LibraryPaths {
+            catalog: dir.join("catalog.sqlite3"),
+            cache_dir: dir.join("cache"),
+        };
+        Self { dir, shoot, paths }
+    }
+}
+
+impl Drop for DeleteWorkspace {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).expect("remove deletion test workspace");
+    }
+}
+
+#[test]
+fn photo_deletion_permanent_uses_the_confirmed_file_identities() {
+    let workspace = DeleteWorkspace::new("permanent", &["a.pef", "b.pef", "shared.pef"]);
+    let shoot = &workspace.shoot;
+    std::fs::write(shoot.join("a.JPG"), b"jpeg").unwrap();
+    std::fs::write(shoot.join("a.xmp"), b"sidecar").unwrap();
+    let mut ui = Harness::start(&workspace.paths.catalog);
+    let library = super::test_library(&ui, workspace.paths.clone());
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params);
+    let remove = |params| run("library.photos.remove", params);
+    let answer = |value| remove(json!({"answer": value}));
+    run("library.open_folder", json!({"path": shoot})).unwrap();
+    super::wait_for_grid(&mut ui, &library, 3);
+    select(&library, &["shared.pef"]);
+    run("library.versions.new", json!({"name": "Second version"})).unwrap();
+    crate::browse::show_grid(&ui.app, &library);
+    select(&library, &["a.pef", "b.pef", "shared.pef"]);
+    let ids: Vec<_> = ["a.pef", "b.pef", "shared.pef"]
+        .map(|name| id_of(&library, name))
+        .to_vec();
+    let mut catalog = Library::open(&workspace.paths.catalog).unwrap();
+    let earlier = catalog.remove_photos(&ids[..1], &[]).unwrap();
+    catalog.restore_removed(&earlier).unwrap();
+
+    remove(json!({})).unwrap();
+    assert!(answer("confirm-permanent").is_err());
+    let review = removal(&library);
+    assert_eq!(
+        review["dialog"]["can_trash"], false,
+        "permanent deletion on a writable disk does not require a Trash"
+    );
+    assert_eq!(
+        review["dialog"]["tiles"][2]["blocker"],
+        "Other versions share this original"
+    );
+    answer("permanent").unwrap();
+    let state = ui.app.global::<RemovePhotosState>();
+    assert_eq!(state.get_mode(), "confirm");
+    assert!(state.get_note().contains("4 files in 2 photos"));
+    assert!(state.get_note().contains("Undo cannot restore"));
+    ui.press_key(Key::Return);
+    assert!(shoot.join("a.pef").is_file(), "Return must never confirm");
+    ui.press_key(Key::Escape);
+    assert!(!state.get_open(), "Esc cancels the deletion");
+    assert!(shoot.join("a.pef").is_file());
+
+    remove(json!({})).unwrap();
+    answer("permanent").unwrap();
+    // A same-sized replacement at the reviewed path is a different file.
+    std::fs::copy(shoot.join("b.pef"), shoot.join("replacement")).unwrap();
+    std::fs::rename(shoot.join("replacement"), shoot.join("b.pef")).unwrap();
+    std::fs::write(shoot.join("a.xmp"), b"changed sidecar").unwrap();
+    answer("confirm-permanent").unwrap();
+    assert!(!shoot.join("a.pef").exists());
+    assert!(!shoot.join("a.JPG").exists());
+    assert!(shoot.join("a.xmp").is_file());
+    assert!(shoot.join("b.pef").is_file());
+    assert!(shoot.join("shared.pef").is_file());
+    let report = removal(&library);
+    let result = report["dialog"]["result"].as_array().unwrap();
+    assert_eq!(result.len(), 4, "{result:?}");
+    assert!(
+        result
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("a.xmp"))
+    );
+    assert!(
+        result
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("b.pef"))
+    );
+    assert!(catalog.photo(&ids[0]).unwrap().is_none());
+    assert_eq!(
+        catalog.restore_removed(&earlier).unwrap().photos,
+        0,
+        "an older snapshot cannot restore the deleted row"
+    );
+    assert!(catalog.photo(&ids[0]).unwrap().is_none());
+    assert_eq!(catalog.photo(&ids[2]).unwrap().unwrap().version_count, 2);
+    library.borrow_mut().shutdown();
+}
+
+#[test]
+fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
+    let workspace = DeleteWorkspace::new("holding", &["a.pef", "b.pef"]);
+    let share = workspace.shoot.parent().unwrap();
+    std::fs::write(workspace.shoot.join("a.xmp"), b"sidecar").unwrap();
+    let holding = share.join(library_index::HOLDING_FOLDER);
+    let mounts = super::fake_mounts::fake_mounts();
+    mounts.add_share(share, false);
+
+    // The headless platform is installed once per thread, as it is once per app run.
+    let id = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut ui = Harness::start(&workspace.paths.catalog);
+                let library = super::test_library_with_mounts(
+                    &ui,
+                    Some(workspace.paths.clone()),
+                    mounts.clone(),
+                );
+                let _installed = install_library(&ui.app, &library, &ui.editor);
+                let commands = Rc::clone(&ui.editor.commands);
+                let run = |name, params| commands.execute(name, &params);
+                run("library.open_folder", json!({"path": workspace.shoot})).unwrap();
+                super::wait_for_grid(&mut ui, &library, 2);
+                let id = id_of(&library, "a.pef");
+                select(&library, &["a.pef"]);
+                run("cull.rate", json!({"stars": 4})).unwrap();
+
+                // A holding path which cannot be a folder must not delete or
+                // move anything, and must leave Remove from Catalog available.
+                std::fs::write(&holding, b"not a folder").unwrap();
+                run("library.photos.remove", json!({"mode": "trash"})).unwrap();
+                wait_until(&mut ui, &library, "failed move", |library| {
+                    !library.trash_busy()
+                });
+                let report = removal(&library);
+                assert_eq!(report["dialog"]["can_trash"], false);
+                assert!(
+                    report["dialog"]["note"]
+                        .as_str()
+                        .unwrap()
+                        .contains("holding folder"),
+                    "{report}"
+                );
+                assert!(workspace.shoot.join("a.pef").is_file());
+                run("library.photos.remove", json!({"answer": "cancel"})).unwrap();
+                std::fs::remove_file(&holding).unwrap();
+
+                run("library.photos.remove", json!({})).unwrap();
+                wait_until(&mut ui, &library, "network file review", |library| {
+                    library.inspect_removal()["dialog"]["can_trash"] == true
+                });
+                let report = removal(&library);
+                assert_eq!(report["dialog"]["tiles"][0]["has_trash"], false);
+                assert!(
+                    report["dialog"]["trash_note"]
+                        .as_str()
+                        .unwrap()
+                        .contains("holding folder"),
+                    "{report}"
+                );
+                run("library.photos.remove", json!({"answer": "trash"})).unwrap();
+                wait_until(&mut ui, &library, "move to the share", |library| {
+                    !library.trash_busy()
+                });
+                assert!(!workspace.shoot.join("a.pef").exists());
+                let batch = std::fs::read_dir(&holding)
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .path();
+                assert!(
+                    batch.join("Shoot/a.pef").is_file(),
+                    "relative path survives"
+                );
+                assert!(batch.join("Shoot/a.xmp").is_file());
+                assert!(
+                    removal(&library)["holding"]["summary"]
+                        .as_str()
+                        .unwrap()
+                        .contains("2 deleted files")
+                );
+                run("library.undo", json!({})).unwrap();
+                wait_until(&mut ui, &library, "undo share move", |library| {
+                    !library.trash_busy()
+                });
+                assert!(workspace.shoot.join("a.pef").is_file());
+                run("library.redo", json!({})).unwrap();
+                wait_until(&mut ui, &library, "redo share move", |library| {
+                    !library.trash_busy()
+                });
+                assert!(!workspace.shoot.join("a.pef").exists());
+                library.borrow_mut().shutdown();
+                id
+            })
+            .join()
+            .expect("finish the first app run")
+    });
+
+    let mut ui = Harness::start(&workspace.paths.catalog);
+    let library =
+        super::test_library_with_mounts(&ui, Some(workspace.paths.clone()), mounts.clone());
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name, params| commands.execute(name, &params);
+    run("library.open_folder", json!({"path": workspace.shoot})).unwrap();
+    super::wait_for_grid(&mut ui, &library, 1);
+    select(&library, &["b.pef"]);
+    mounts.set_read_only(share, true);
+    run("library.photos.remove", json!({})).unwrap();
+    let report = removal(&library);
+    assert_eq!(report["dialog"]["can_trash"], false);
+    assert_eq!(
+        report["dialog"]["tiles"][0]["blocker"],
+        "The volume is read-only"
+    );
+    assert!(run("library.photos.remove", json!({"answer": "permanent"})).is_err());
+    run("library.photos.remove", json!({"answer": "cancel"})).unwrap();
+    mounts.remove_mount(share);
+    run("library.photos.remove", json!({})).unwrap();
+    let report = removal(&library);
+    assert_eq!(report["dialog"]["can_trash"], false);
+    assert!(
+        report["dialog"]["tiles"][0]["blocker"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("offline")
+    );
+    run("library.photos.remove", json!({"answer": "cancel"})).unwrap();
+    mounts.add_share(share, false);
+
+    run("library.deleted_photos", json!({})).unwrap();
+    let report = removal(&library);
+    assert!(
+        report["holding"]["details"][0]
+            .as_str()
+            .unwrap()
+            .contains("2 files (")
+    );
+    assert!(run("library.deleted_photos", json!({"answer": "confirm-empty"})).is_err());
+    run("library.deleted_photos", json!({"answer": "restore"})).unwrap();
+    wait_until(&mut ui, &library, "restore after restart", |library| {
+        !library.trash_busy()
+    });
+    assert!(workspace.shoot.join("a.pef").is_file());
+    assert!(workspace.shoot.join("a.xmp").is_file());
+    let catalog = Library::open(&workspace.paths.catalog).unwrap();
+    assert_eq!(catalog.photo(&id).unwrap().unwrap().culling.rating, 4);
+
+    super::wait_for_grid(&mut ui, &library, 2);
+    select(&library, &["a.pef"]);
+    run("library.photos.remove", json!({"mode": "trash"})).unwrap();
+    wait_until(&mut ui, &library, "second share move", |library| {
+        !library.trash_busy()
+    });
+    let batch = std::fs::read_dir(&holding)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_file(batch.join("Shoot/a.xmp")).unwrap();
+    run("library.undo", json!({})).unwrap();
+    wait_until(&mut ui, &library, "partial share undo", |library| {
+        !library.trash_busy()
+    });
+    assert!(workspace.shoot.join("a.pef").is_file());
+    assert!(!workspace.shoot.join("a.xmp").exists());
+    assert!(
+        ui.app
+            .global::<LibraryState>()
+            .get_status_label()
+            .contains("no longer in the holding folder")
+    );
+    run("library.redo", json!({})).unwrap();
+    wait_until(&mut ui, &library, "redo partial share move", |library| {
+        !library.trash_busy()
+    });
+    // Untracked content in the holding folder must not be emptied.
+    std::fs::write(holding.join("unrelated"), b"leave alone").unwrap();
+    run("library.deleted_photos", json!({})).unwrap();
+    run("library.deleted_photos", json!({"answer": "empty"})).unwrap();
+    ui.press_key(Key::Return);
+    assert!(removal(&library)["holding"]["open"] == true);
+    run("library.deleted_photos", json!({"answer": "confirm-empty"})).unwrap();
+    wait_until(&mut ui, &library, "empty holding", |library| {
+        !library.trash_busy()
+    });
+    assert_eq!(
+        files_in(&holding),
+        ["unrelated"],
+        "only reviewed holding files are deleted"
+    );
+    assert!(catalog.photo(&id).unwrap().is_none());
+    run("library.deleted_photos", json!({"answer": "cancel"})).unwrap();
+    run("library.undo", json!({})).unwrap();
+    wait_until(&mut ui, &library, "undo after empty", |library| {
+        !library.trash_busy()
+    });
+    assert!(!workspace.shoot.join("a.pef").exists());
+    assert!(catalog.photo(&id).unwrap().is_none());
+    library.borrow_mut().shutdown();
 }

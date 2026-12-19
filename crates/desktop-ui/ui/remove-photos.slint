@@ -1,41 +1,109 @@
-// Delete Rejected Photos… and Remove Photo… (#316): Remove from Catalog
-// (the default; Return) or Move to Trash, the one place the app moves
-// originals. Rust (src/library/remove.rs) fills it in; the buttons run
-// `library.photos.remove` and Esc cancels.
-import { DialogMetrics, Metrics, Palette } from "theme.slint";
+import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button, ButtonKind } from "button.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct RemovalTile {
+    name: string,
+    details: string,
+    image: image,
+    included: bool,
+    selected: bool,
+}
 
 export global RemovePhotosState {
     in-out property <bool> open: false;
-    // "Delete 3 Rejected Photos" or "Remove 2 Photos".
-    in property <string> title: "";
-    // A few names: "DSCF0001.RAF, DSCF0002.RAF and 1 more".
-    in property <string> names: "";
-    // What Remove from Catalog loses, and that it can be undone.
-    in property <string> note: "";
-    // What Move to Trash moves with the photos, and those it cannot move.
-    in property <string> trash-note: "";
-    // Whether any of them can be moved to the Trash (online). After some
-    // could not be moved, only Remove from Catalog is offered.
-    in property <bool> can-trash: true;
+    in property <string> mode: "review";
+    in property <string> title;
+    in property <string> names;
+    in property <string> note;
+    in property <string> trash-note;
+    in property <bool> can-trash;
+    in property <bool> can-catalog;
     in property <string> trash-label: "Move to Trash";
+    in property <string> catalog-label: "Remove from Catalog";
+    in property <string> permanent-label: "Delete Permanently…";
     in property <string> cancel-label: "Cancel";
-    // The photos Remove Photo… applies to, for the menu's title.
-    in property <int> selected: 0;
-    // The current source's rejected photos, shown or filtered out.
-    in property <int> rejected: 0;
+    in property <[RemovalTile]> tiles;
+    in property <bool> preview;
+    in property <image> preview-image;
+    in property <string> preview-label;
+    in property <[string]> lines;
+    in property <bool> can-manage-holding;
+    in property <string> holding-summary;
+    in property <int> selected;
+    in property <int> rejected;
 }
 
-// Covers the window while open.
+component ReviewCell inherits Rectangle {
+    in property <RemovalTile> tile;
+    in property <int> index;
+    background: Palette.background;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.divider-width;
+    border-color: tile.selected ? Palette.accent : Palette.border;
+    clip: true;
+
+    VerticalLayout {
+        padding: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        Rectangle {
+            height: 82px;
+            Image { source: root.tile.image; image-fit: contain; opacity: root.tile.included ? 1 : 0.45; }
+            accessible-role: button;
+            accessible-label: "Select " + root.tile.name + " for preview";
+            accessible-id: "remove_photos.select." + root.index;
+            accessible-action-default => { pick.clicked(); }
+            pick := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Commands.run("library.photos.remove", "{\"index\":" + root.index + "}"); }
+            }
+        }
+        Text {
+            text: root.tile.name;
+            overflow: elide;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        details := ScrollView {
+            vertical-stretch: 1;
+            viewport-width: self.visible-width;
+            viewport-height: max(self.visible-height, detail.preferred-height);
+            detail := Text {
+                width: details.visible-width;
+                height: self.preferred-height;
+                text: root.tile.details;
+                wrap: word-wrap;
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+        Button {
+            text: root.tile.included ? "Included" : "Left out";
+            checkable: true;
+            checked: root.tile.included;
+            accessible-id: "remove_photos.include." + root.index;
+            accessible-label: (root.tile.included ? "Leave out " : "Include ") + root.tile.name;
+            clicked => { Commands.run("library.photos.remove", "{\"index\":" + root.index + ",\"toggle\":true}"); }
+        }
+    }
+}
+
 export component RemovePhotosDialog inherits Rectangle {
     background: Palette.modal-scrim;
+    property <bool> holding: RemovePhotosState.mode == "holding"
+        || RemovePhotosState.mode == "empty" || RemovePhotosState.mode == "holding-result";
+    property <bool> review: RemovePhotosState.mode == "review";
+    property <bool> photos: root.review && RemovePhotosState.tiles.length > 0;
 
     function answer(mode: string) {
-        Commands.run("library.photos.remove", "{\"answer\":\"" + mode + "\"}");
+        Commands.run(root.holding ? "library.deleted_photos" : "library.photos.remove", "{\"answer\":\"" + mode + "\"}");
     }
 
-    // Swallow clicks meant for what is underneath.
     TouchArea { }
 
     keys := FocusScope {
@@ -43,20 +111,19 @@ export component RemovePhotosDialog inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.answer("cancel");
-                return accept;
-            }
-            if (event.text == Key.Return) {
+            } else if (event.text == Key.Return && root.review && RemovePhotosState.can-catalog) {
                 root.answer("catalog");
-                return accept;
+            } else if (event.text == " " && root.photos) {
+                root.answer("preview");
             }
             accept
         }
 
         Rectangle {
             x: (root.width - self.width) / 2;
-            y: max(Metrics.space-lg, (root.height - self.height) / 3);
-            width: DialogMetrics.export-dialog-width;
-            height: panel.preferred-height;
+            y: max(Metrics.space-sm, (root.height - self.height) / 2);
+            width: min(780px, root.width - 2 * Metrics.space-sm);
+            height: min(root.height - 2 * Metrics.space-sm, panel.preferred-height);
             background: Palette.panel;
             border-radius: Metrics.radius-md;
             border-width: Metrics.divider-width;
@@ -64,7 +131,7 @@ export component RemovePhotosDialog inherits Rectangle {
 
             panel := VerticalLayout {
                 padding: Metrics.space-lg;
-                spacing: Metrics.space-md;
+                spacing: Metrics.space-sm;
                 Text {
                     text: RemovePhotosState.title;
                     color: Palette.text;
@@ -75,17 +142,87 @@ export component RemovePhotosDialog inherits Rectangle {
                     accessible-id: "remove_photos.title";
                     accessible-label: self.text;
                 }
-                Text {
+                if RemovePhotosState.names != "": Text {
                     text: RemovePhotosState.names;
                     color: Palette.text;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
                 }
-                Text {
+                if RemovePhotosState.note != "": Text {
                     text: RemovePhotosState.note;
                     color: Palette.muted;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
+                }
+                if root.photos: Rectangle {
+                    preferred-height: 360px;
+                    min-height: 100px;
+                    vertical-stretch: 1;
+                    grid := ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-role: list;
+                        accessible-id: "remove_photos.grid";
+                        accessible-label: "Photos in this review";
+                        viewport-width: self.visible-width;
+                        property <int> columns: max(1, floor(self.visible-width / 190px));
+                        property <length> cell-width: self.visible-width / self.columns;
+                        property <length> cell-height: 185px;
+                        viewport-height: max(self.visible-height, ceil(RemovePhotosState.tiles.length / self.columns) * self.cell-height);
+                        for tile[index] in RemovePhotosState.tiles: ReviewCell {
+                            tile: tile;
+                            index: index;
+                            x: (index - floor(index / grid.columns) * grid.columns) * grid.cell-width;
+                            y: floor(index / grid.columns) * grid.cell-height;
+                            width: grid.cell-width - Metrics.space-xs;
+                            height: grid.cell-height - Metrics.space-xs;
+                        }
+                    }
+                    if RemovePhotosState.preview: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: Palette.panel;
+                        TouchArea { }
+                        VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Image {
+                                vertical-stretch: 1;
+                                source: RemovePhotosState.preview-image;
+                                image-fit: contain;
+                            }
+                            Text {
+                                text: RemovePhotosState.preview-label;
+                                color: Palette.text;
+                                horizontal-alignment: center;
+                                accessible-role: text;
+                                accessible-id: "remove_photos.preview";
+                                accessible-label: self.text;
+                            }
+                        }
+                    }
+                }
+                if RemovePhotosState.lines.length > 0: lines := ScrollView {
+                    preferred-height: min(340px, body.preferred-height);
+                    min-height: min(80px, body.preferred-height);
+                    vertical-stretch: 1;
+                    viewport-width: self.visible-width;
+                    viewport-height: max(self.visible-height, body.preferred-height);
+                    accessible-role: list;
+                    accessible-id: "remove_photos.details";
+                    accessible-label: "File details";
+                    body := VerticalLayout {
+                        width: lines.visible-width;
+                        height: self.preferred-height;
+                        spacing: Metrics.space-xs;
+                        for line in RemovePhotosState.lines: Text {
+                            text: line;
+                            color: Palette.text;
+                            font-size: Metrics.font-sm;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                    }
                 }
                 if RemovePhotosState.trash-note != "": Text {
                     text: RemovePhotosState.trash-note;
@@ -94,29 +231,63 @@ export component RemovePhotosDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
                 HorizontalLayout {
-                    padding-top: Metrics.space-sm;
                     spacing: Metrics.space-sm;
                     alignment: end;
+                    if root.photos: Button {
+                        text: RemovePhotosState.preview ? "Show Grid" : "Preview";
+                        key: "Space";
+                        accessible-id: "remove_photos.preview_toggle";
+                        clicked => { root.answer("preview"); keys.focus(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                     Button {
-                        compact: false;
                         text: RemovePhotosState.cancel-label;
                         key: "Esc";
                         accessible-id: "remove_photos.cancel";
                         clicked => { root.answer("cancel"); }
                     }
-                    if RemovePhotosState.can-trash: Button {
-                        compact: false;
+                    if root.review && RemovePhotosState.permanent-label != "": Button {
+                        text: RemovePhotosState.permanent-label;
+                        accessible-id: "remove_photos.permanent";
+                        clicked => { root.answer("permanent"); keys.focus(); }
+                    }
+                    if root.review && RemovePhotosState.can-trash: Button {
                         text: RemovePhotosState.trash-label;
                         accessible-id: "remove_photos.trash";
                         clicked => { root.answer("trash"); }
                     }
-                    Button {
-                        compact: false;
-                        text: "Remove from Catalog";
+                    if root.review: Button {
+                        text: RemovePhotosState.catalog-label;
+                        enabled: RemovePhotosState.can-catalog;
                         key: "Return";
                         accessible-id: "remove_photos.catalog";
                         kind: ButtonKind.primary;
                         clicked => { root.answer("catalog"); }
+                    }
+                    if RemovePhotosState.mode == "confirm" || RemovePhotosState.mode == "empty": Button {
+                        text: "Back";
+                        accessible-id: "remove_photos.back";
+                        clicked => { root.answer("back"); keys.focus(); }
+                    }
+                    if RemovePhotosState.mode == "confirm": Button {
+                        text: "Delete Permanently";
+                        accessible-id: "remove_photos.confirm_permanent";
+                        clicked => { root.answer("confirm-permanent"); }
+                    }
+                    if RemovePhotosState.mode == "holding" && RemovePhotosState.can-manage-holding: Button {
+                        text: "Put Back";
+                        accessible-id: "remove_photos.restore_held";
+                        clicked => { root.answer("restore"); }
+                    }
+                    if RemovePhotosState.mode == "holding" && RemovePhotosState.can-manage-holding: Button {
+                        text: "Empty…";
+                        accessible-id: "remove_photos.empty_held";
+                        clicked => { root.answer("empty"); keys.focus(); }
+                    }
+                    if RemovePhotosState.mode == "empty": Button {
+                        text: "Empty Deleted Photos";
+                        accessible-id: "remove_photos.confirm_empty";
+                        clicked => { root.answer("confirm-empty"); }
                     }
                 }
             }

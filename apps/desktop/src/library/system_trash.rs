@@ -14,11 +14,39 @@ pub struct SystemTrash;
 
 #[cfg(target_os = "macos")]
 impl Trash for SystemTrash {
+    fn has_trash(&self, path: &Path) -> Option<bool> {
+        use objc2_foundation::{
+            NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSURL,
+        };
+
+        objc2::rc::autoreleasepool(|_| {
+            let url = NSURL::from_file_path(path)?;
+            match NSFileManager::defaultManager()
+                .URLForDirectory_inDomain_appropriateForURL_create_error(
+                    NSSearchPathDirectory::TrashDirectory,
+                    NSSearchPathDomainMask::UserDomainMask,
+                    Some(&url),
+                    false,
+                ) {
+                Ok(_) => Some(true),
+                Err(error) if trash_unsupported(&error) => Some(false),
+                Err(_) => None,
+            }
+        })
+    }
+
     fn trash(&self, path: &Path) -> io::Result<PathBuf> {
         // Many files move on a worker thread: what Cocoa autoreleases for
         // each is released with it.
         objc2::rc::autoreleasepool(|_| trash_item(path))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn trash_unsupported(error: &objc2_foundation::NSError) -> bool {
+    let domain = error.domain().to_string();
+    (domain == "NSCocoaErrorDomain" && error.code() == 3328)
+        || (domain == "NSPOSIXErrorDomain" && error.code() == libc::ENOTSUP as isize)
 }
 
 #[cfg(target_os = "macos")]
@@ -29,18 +57,18 @@ fn trash_item(path: &Path) -> io::Result<PathBuf> {
     const NO_SUCH_FILE: isize = 4;
     const NO_PERMISSION: isize = 513;
     const VOLUME_READ_ONLY: isize = 642;
-    const FEATURE_UNSUPPORTED: isize = 3328;
 
     let url = NSURL::from_file_path(path)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
     let manager = NSFileManager::defaultManager();
     let mut resulting = None;
     if let Err(error) = manager.trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting)) {
+        if trash_unsupported(&error) {
+            return Err(library_index::no_trash());
+        }
         let cocoa = error.domain().to_string() == "NSCocoaErrorDomain";
         let kind = match error.code() {
-            FEATURE_UNSUPPORTED | VOLUME_READ_ONLY if cocoa => {
-                return Err(library_index::no_trash());
-            }
+            VOLUME_READ_ONLY if cocoa => io::ErrorKind::ReadOnlyFilesystem,
             NO_SUCH_FILE if cocoa => io::ErrorKind::NotFound,
             NO_PERMISSION if cocoa => io::ErrorKind::PermissionDenied,
             _ => io::ErrorKind::Other,
@@ -60,6 +88,10 @@ fn trash_item(path: &Path) -> io::Result<PathBuf> {
 
 #[cfg(not(target_os = "macos"))]
 impl Trash for SystemTrash {
+    fn has_trash(&self, _path: &Path) -> Option<bool> {
+        Some(false)
+    }
+
     fn trash(&self, _path: &Path) -> io::Result<PathBuf> {
         Err(library_index::no_trash())
     }

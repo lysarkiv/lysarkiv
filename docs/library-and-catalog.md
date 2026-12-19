@@ -623,9 +623,9 @@ threads ([`IndexService`](../crates/library-index/src/service.rs)):
    Every event carries the scan's generation; a new scan cancels the old one,
    whose late events are dropped.
 
-Originals are opened read-only, and nothing is written beside them (the only
-file operation is Move to Trash, #316, which the user chooses). Measured
-with `cargo run --release -p library-index --example index_folder` on an
+Indexing opens originals read-only and writes nothing beside them. Move to
+Trash, share holding, and permanent deletion are separate, explicit actions.
+Measured with `cargo run --release -p library-index --example index_folder` on an
 Apple-silicon Mac (6 workers):
 
 | Folder | First row | First thumbnail | Cold scan | Warm rescan |

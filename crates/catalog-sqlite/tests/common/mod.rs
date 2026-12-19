@@ -2,11 +2,13 @@
 
 /// Turns the current library back into v16: the five tables
 /// that hold a look key on the photo again, keeping each photo's first
-/// version's rows, and `versions` and `photos.current_version` go.
+/// version's rows, and tables added since v16 go.
 macro_rules! downgrade_v17 {
     () => {
         "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE deleted_holding;
+    DROP TABLE permanently_deleted;
     DROP TABLE photo_sidecar_pending;
     DROP TABLE photo_sidecar_writes;
     DROP TRIGGER photos_first_version;

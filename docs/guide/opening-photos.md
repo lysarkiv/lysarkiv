@@ -38,10 +38,11 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   - Without a session to reopen, the app bundle opens the Library. A
     source-checkout run on the default catalog, without an explicit
     `--catalog`, opens the reviewed Pentax K10D fixture in Develop.
-- Originals are only read, never written. The one exception is **Move to
-  Trash** (Photo ▸ Delete Rejected Photos… and Remove Photo…), which moves
-  files to the Trash when you ask, never deletes them, and can be undone.
-  Everything else lives in the
+- PWL reads originals without writing edits into them. If you choose **Move
+  to Trash** in the photo removal dialog, it moves files to the Mac's Trash
+  or to a holding folder on a share. **Delete Permanently…** requires a
+  separate confirmation and cannot be undone. See [Culling](culling.md#deleting-rejected-photos).
+  Your work lives in the
   **catalog**, a SQLite file: the Library's index, culling, and every
   photo's develop settings and undo history. It defaults to
   `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`; pass

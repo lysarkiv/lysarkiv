@@ -16,14 +16,12 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.photos.remove",
             "Remove Photos…",
-            "Removes photos from the catalog, or moves their files to the Trash: every rejected \
+            "Reviews photos before removing them: every rejected \
              photo of the grid's source, those the filter hides too (`rejected: true`, Delete \
              Rejected Photos…, ⌘⌫), the photos `ids`, or the selection (Remove Photo…, Delete). \
-             Asks first, with Remove from Catalog the default, unless `mode` is given. Move to \
-             Trash takes each photo's XMP sidecars and paired JPEG along, never deletes, and \
-             leaves in the catalog the photos it could not move (no Trash on their volume, \
-             offline), offering to remove them from the catalog. `answer` answers the open \
-             dialog. One undo step, which moves the files back.",
+             Remove from Catalog is the default. Move to Trash also takes companions and uses \
+             a holding folder on shares without Trash. Delete Permanently asks a second time \
+             and cannot be undone. `mode` skips review only for catalog removal or Trash.",
         )
         .menu("Photo")
         .param(ParamSpec::optional(
@@ -43,8 +41,29 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         ))
         .param(ParamSpec::optional(
             "answer",
-            ParamKind::choice(&["catalog", "trash", "cancel"]),
+            ParamKind::choice(&[
+                "catalog",
+                "trash",
+                "cancel",
+                "preview",
+                "permanent",
+                "back",
+                "confirm-permanent",
+            ]),
             "The open dialog's answer.",
+        ))
+        .param(ParamSpec::optional(
+            "index",
+            ParamKind::Integer {
+                min: 0,
+                max: i32::MAX as i64,
+            },
+            "Select this zero-based tile in the open review.",
+        ))
+        .param(ParamSpec::optional(
+            "toggle",
+            ParamKind::Bool,
+            "Also change whether the selected tile is included.",
         )),
         context.when(|app| {
             app.global::<RemovePhotosState>().get_open() || in_grid_view(app) || in_loupe(app)
@@ -55,6 +74,12 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 let answered = library.borrow_mut().answer_photo_removal(answer);
                 current.after(app, library, editor);
                 return finish(app, library, answered);
+            }
+            if let Some(index) = params.integer("index") {
+                let updated = library
+                    .borrow_mut()
+                    .review_removal_photo(index as usize, params.bool("toggle").unwrap_or(false));
+                return finish(app, library, updated);
             }
             let which = if params.bool("rejected").unwrap_or(false) {
                 PhotosToRemove::Rejected
@@ -73,6 +98,26 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 photos.and_then(|photos| library.borrow_mut().remove_photos(&photos, mode));
             current.after(app, library, editor);
             finish(app, library, removed)
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "library.deleted_photos",
+            "Empty Deleted Photos…",
+            "Reviews deleted files held on shares. Put them back, or review and confirm permanently emptying them.",
+        )
+        .menu("Library")
+        .param(ParamSpec::optional(
+            "answer",
+            ParamKind::choice(&["cancel", "restore", "empty", "back", "confirm-empty"]),
+            "The open Deleted Photos dialog's answer.",
+        )),
+        context.when(|app| app.global::<RemovePhotosState>().get_open() || in_grid_view(app) || in_loupe(app)),
+        context.run(|app, library, editor, params| {
+            let current = Shown::before(app, library, editor);
+            let outcome = library.borrow_mut().deleted_photos(params.text("answer"));
+            current.after(app, library, editor);
+            finish(app, library, outcome)
         }),
     );
 }

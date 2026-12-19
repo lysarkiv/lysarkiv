@@ -191,7 +191,9 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
         .unwrap();
     }
     old.execute_batch(
-        "DROP TABLE photo_sidecar_pending;
+        "DROP TABLE deleted_holding;
+         DROP TABLE permanently_deleted;
+         DROP TABLE photo_sidecar_pending;
          DROP TABLE photo_sidecar_writes;
          UPDATE catalog_components SET version = 17 WHERE component = 'library';",
     )
