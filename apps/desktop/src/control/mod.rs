@@ -623,6 +623,7 @@ impl Host {
                 ))
             }
             "app.quit" => {
+                self.library.borrow().trash_idle()?;
                 // Answer first, then quit.
                 slint::Timer::single_shot(Duration::from_millis(100), || {
                     let _ = slint::quit_event_loop();

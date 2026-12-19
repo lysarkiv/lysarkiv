@@ -673,6 +673,11 @@ impl LibraryController {
         controller.reload_folders();
         controller.refresh_missing();
         controller.load_last_import();
+        controller.refresh_held_photos();
+        if let Err(error) = controller.recover_holding(false) {
+            eprintln!("library: {error}");
+            controller.notice = Some(error);
+        }
         controller.load_import_settings();
         controller.publish_sidecars();
         controller.retry_sidecars();
@@ -3240,6 +3245,7 @@ impl LibraryController {
         self.looks.visible.clear();
         let grid_slots = self.update_grid_tiles(&mut wanted, &mut pending);
         let strip_slots = self.update_strip_tiles(&mut wanted, &mut pending);
+        self.cache_removal_thumbnails(&mut wanted);
         self.looks.images.grow_to((grid_slots + strip_slots) * 3);
         if let Some(loader) = &self.loader {
             loader.retain(&wanted);

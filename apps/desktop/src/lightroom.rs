@@ -2258,7 +2258,7 @@ pub fn install(
             go_on(&app, ready);
         }
     });
-    register_quit(app, registry, &controller);
+    register_quit(app, registry, &controller, library);
     let (lightroom, catalog_library) = (Rc::clone(&controller), Rc::clone(library));
     let editor = Rc::downgrade(editor);
     let weak = app.as_weak();
@@ -2314,8 +2314,10 @@ fn register_quit(
     app: &AppWindow,
     registry: &crate::commands::Registry,
     controller: &Rc<RefCell<LightroomController>>,
+    library: &Rc<RefCell<LibraryController>>,
 ) {
     let (lightroom, weak) = (Rc::clone(controller), app.as_weak());
+    let quit_library = Rc::clone(library);
     registry.register(
         crate::commands::CommandSpec::new(
             "app.quit",
@@ -2325,6 +2327,7 @@ fn register_quit(
         ),
         || true,
         move |_, _| {
+            quit_library.borrow().trash_idle()?;
             let asked = lightroom.borrow_mut().ask_cancel(Pending::Quit);
             if !asked && let Some(app) = weak.upgrade() {
                 quit(&app);
@@ -2333,8 +2336,15 @@ fn register_quit(
         },
     );
     let lightroom = Rc::clone(controller);
+    let (library, weak) = (Rc::clone(library), app.as_weak());
     app.window().on_close_requested(move || {
-        if lightroom.borrow_mut().ask_cancel(Pending::Quit) {
+        if let Err(error) = library.borrow().trash_idle() {
+            if let Some(app) = weak.upgrade() {
+                app.global::<crate::LibraryState>()
+                    .set_status_label(error.into());
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        } else if lightroom.borrow_mut().ask_cancel(Pending::Quit) {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
             slint::CloseRequestResponse::HideWindow

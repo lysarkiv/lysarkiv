@@ -844,6 +844,34 @@ fn remove_reservation(folder: &Path, marker: &Path) -> bool {
     still && fs::remove_file(&target).is_ok()
 }
 
+/// Removes the reservation at `target` an interrupted
+/// [`place_by_reservation`] left, with its marker. It goes only if a
+/// marker beside it names `target` and noted its inode, and `target` is
+/// still that empty file; any other file at `target` stays. Returns
+/// whether it went.
+pub fn remove_reservation_at(target: &Path) -> bool {
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let marker = entry.path();
+        let is_marker = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|text| text.ends_with(RESERVE_SUFFIX) && leftover_pid(text).is_some());
+        let names_target = is_marker
+            && fs::read_to_string(&marker).is_ok_and(|text| text.lines().next() == name.to_str());
+        if names_target && remove_reservation(folder, &marker) {
+            let _ = fs::remove_file(&marker);
+            return true;
+        }
+    }
+    false
+}
+
 /// Removes the temporary copies an interrupted import left in `folder`:
 /// only names [`TEMP_PREFIX`]`<pid>-<n>`[`TEMP_SUFFIX`], of this process
 /// (a run tidies a folder before it writes there), or of a process that

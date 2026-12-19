@@ -37,6 +37,7 @@ import { LightroomConfirm, LightroomCount, LightroomDialog, LightroomField, Ligh
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { VolumeQuestionDialog, VolumeQuestionState } from "volumes.slint";
 import { RemovePhotosDialog, RemovePhotosState } from "remove-photos.slint";
+export { RemovalTile } from "remove-photos.slint";
 import { VersionsDialog, VersionsState } from "versions.slint";
 export { VersionsState }
 export { DropdownItem } from "dropdown.slint";
@@ -553,6 +554,11 @@ export component AppWindow inherits Window {
                 title: "Connect Volume";
                 enabled: Commands.is-enabled("library.volume.connect");
                 activated => { Commands.run("library.volume.connect", ""); }
+            }
+            MenuItem {
+                title: "Empty Deleted Photos…";
+                enabled: Commands.is-enabled("library.deleted_photos");
+                activated => { Commands.run("library.deleted_photos", ""); }
             }
             // Offline previews (#227 step 3).
             MenuItem {

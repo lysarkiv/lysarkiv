@@ -76,6 +76,13 @@ impl Mount {
         ) || !self.local
     }
 
+    /// Whether the mount flags reliably report a read-only path below this mount.
+    pub fn known_read_only(&self) -> bool {
+        // macOS presents the writable Data volume under paths such as /Users,
+        // even when the longest matching mount-table entry is the sealed root.
+        self.read_only && !(cfg!(target_os = "macos") && self.path == Path::new("/"))
+    }
+
     /// Whether this mount can hold catalogued folders of its own: a disk or
     /// share the Finder shows, not the startup disk or one of its system
     /// volumes, and not a pseudo file system.
