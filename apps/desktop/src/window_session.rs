@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use develop_settings::files::{Flush, write_atomically};
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,33 @@ impl State {
 
     pub fn write(self, path: &Path, flush: Flush) -> io::Result<()> {
         write_atomically(path, &serde_json::to_vec(&self)?, flush)
+    }
+}
+
+/// How long a state must hold before it is kept. A zoom animates through
+/// frames that AppKit doesn't report as zoomed yet (#369).
+pub const SETTLED: Duration = Duration::from_millis(500);
+
+/// Keeps a window state once it has held for [`SETTLED`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Settle {
+    seen: Option<(State, Instant)>,
+}
+
+impl Settle {
+    /// The state to keep, if any: `state` when `settled` (quitting, or
+    /// about to enter full screen) or when it has held long enough.
+    pub fn offer(&mut self, state: State, now: Instant, settled: bool) -> Option<State> {
+        match self.seen {
+            _ if settled => Some(state),
+            Some((seen, since)) if seen == state => {
+                (now.saturating_duration_since(since) >= SETTLED).then_some(state)
+            }
+            _ => {
+                self.seen = Some((state, now));
+                None
+            }
+        }
     }
 }
 

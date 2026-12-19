@@ -20,7 +20,7 @@ use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::dpi::LogicalPosition;
 
-use super::{Flush, Frame, State, WindowAttributes, initial};
+use super::{Flush, Frame, Settle, State, WindowAttributes, initial};
 use crate::AppWindow;
 
 const STYLE: NSWindowStyleMask = NSWindowStyleMask::Titled
@@ -61,11 +61,13 @@ struct Tracker {
     written: Cell<Option<State>>,
     flushed: Cell<bool>,
     transition_started: Cell<Option<Instant>>,
+    settle: Cell<Settle>,
     observers: RefCell<Vec<Observer>>,
 }
 
 impl Tracker {
-    fn capture(&self, window: &NSWindow) {
+    /// Records the window's state; see [`Settle`].
+    fn capture(&self, window: &NSWindow, settled: bool) {
         if self
             .transition_started
             .get()
@@ -96,12 +98,17 @@ impl Tracker {
             };
             (previous.normal, previous.screen)
         };
-        self.current.set(Some(State {
+        let state = State {
             normal,
             screen,
             zoomed,
             full_screen,
-        }));
+        };
+        let mut settle = self.settle.get();
+        if let Some(state) = settle.offer(state, Instant::now(), settled) {
+            self.current.set(Some(state));
+        }
+        self.settle.set(settle);
     }
 
     fn save(&self, flush: Flush) {
@@ -149,7 +156,7 @@ impl Tracker {
             let block = RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
                 if let Some(tracker) = tracker.upgrade() {
                     if will && fullscreen {
-                        tracker.capture(&observed);
+                        tracker.capture(&observed, true);
                     }
                     tracker.transition_started.set(will.then(Instant::now));
                     // Quitting in full screen starts an exit that never
@@ -216,6 +223,7 @@ impl WindowSession {
                 written: Cell::new(saved),
                 flushed: Cell::new(true),
                 transition_started: Cell::new(None),
+                settle: Cell::new(Settle::default()),
                 observers: RefCell::new(Vec::new()),
             }),
             launch,
@@ -254,7 +262,7 @@ impl WindowSession {
             if let Some(tracker) = tracker.upgrade()
                 && let Some(window) = crate::library::picker::ns_window(app)
             {
-                tracker.capture(&window);
+                tracker.capture(&window, false);
             }
         }
     }
@@ -272,7 +280,7 @@ impl WindowSession {
             let Some(window) = crate::library::picker::ns_window(&app) else {
                 return;
             };
-            tracker.capture(&window);
+            tracker.capture(&window, false);
             tracker.observe(&window);
             if fullscreen {
                 window.toggleFullScreen(None);
@@ -289,7 +297,7 @@ impl WindowSession {
                     .upgrade()
                     .and_then(|app| crate::library::picker::ns_window(&app))
                 {
-                    tracker.capture(&window);
+                    tracker.capture(&window, false);
                     tracker.save(Flush::Cache);
                 }
             },
@@ -300,7 +308,7 @@ impl WindowSession {
     pub fn save_at_quit(&self, app: &AppWindow) {
         self.timer.stop();
         if let Some(window) = crate::library::picker::ns_window(app) {
-            self.tracker.capture(&window);
+            self.tracker.capture(&window, true);
         }
         self.tracker.save(Flush::Durable);
     }

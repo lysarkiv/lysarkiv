@@ -358,6 +358,35 @@ fn check_zoom_relaunch(mode: &'static str, key: char) {
 }
 
 #[test]
+fn a_zoom_animation_does_not_replace_the_unzoomed_frame() {
+    use crate::window_session::{Frame, SETTLED, Settle, State};
+    let state = |width, zoomed| State {
+        normal: Frame {
+            x: 100.0,
+            y: 100.0,
+            width,
+            height: 700.0,
+        },
+        screen: 1,
+        zoomed,
+        full_screen: false,
+    };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut settle = Settle::default();
+    // Frames that AppKit doesn't yet call zoomed, each held briefly.
+    for (ms, width) in [(0, 1100.0), (16, 1600.0), (32, 2400.0)] {
+        assert_eq!(settle.offer(state(width, false), at(ms), false), None);
+    }
+    let zoomed = state(1040.0, true);
+    assert_eq!(settle.offer(zoomed, at(48), false), None);
+    assert_eq!(settle.offer(zoomed, at(48) + SETTLED, false), Some(zoomed));
+    // Quitting, or entering full screen, keeps the state at once.
+    let resized = state(1200.0, false);
+    assert_eq!(settle.offer(resized, at(2000), true), Some(resized));
+}
+
+#[test]
 fn window_state_round_trips_and_falls_back_on_the_primary_screen() {
     use crate::window_session::{self, Frame, State};
     use develop_settings::files::Flush;
