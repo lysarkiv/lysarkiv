@@ -588,15 +588,21 @@ fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, Cat
                     .push(format!("{name} (permanently deleted)"));
                 continue;
             }
-            let mut inserted = statement.execute(params_from_iter(row.iter())).is_ok();
-            if !inserted
-                && rows.table == "photos"
+            let mut row = row.clone();
+            if rows.table == "photos"
                 && let Some(position) = seen_scan
             {
-                let mut row = row.clone();
-                row[position] = Value::Null;
-                inserted = statement.execute(params_from_iter(row.iter())).is_ok();
+                // A scan already walking may have listed the folder while
+                // the photo was away (in the Trash or holding folder). Count
+                // the photo as seen by the latest scan so that scan does not
+                // mark it missing; the next scan checks it again.
+                row[position] = connection
+                    .query_row("SELECT MAX(id) FROM scans", [], |row| {
+                        row.get::<_, Option<i64>>(0)
+                    })?
+                    .map_or(Value::Null, Value::Integer);
             }
+            let inserted = statement.execute(params_from_iter(row.iter())).is_ok();
             if rows.table != "photos" {
                 continue;
             }

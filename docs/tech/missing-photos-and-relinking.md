@@ -64,7 +64,9 @@ being touched. Nothing on disk is changed.
 - **Remove from Catalog….** `removal_summary` counts what is lost;
   `remove_photos` deletes the photos and the catalogued roots at or below
   a removed folder or volume, and returns everything it deleted.
-  `restore_removed` puts it back. The snapshot lives in the
+  `restore_removed` puts it back. A restored photo counts as seen by the
+  latest scan, so a scan that listed its folder while the file was away
+  does not mark it missing. The next scan checks it again. The snapshot lives in the
   `LibraryStep::Remove` undo step for the session. The app removes with
   `remove_photos_keeping_files_out` (#316): each removed photo outside a
   removed root gets a file-level `import_excluded` row (`subtree = 0`,

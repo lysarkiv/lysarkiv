@@ -803,6 +803,42 @@ fn some_removed_photos_can_be_put_back_without_the_others() {
     assert_eq!(library.photo_count().expect("count"), 6);
 }
 
+/// A scan that listed the folder while a photo was away (moved to the
+/// Trash or a share's holding folder) must not mark it missing once Undo
+/// has put it back before the scan finishes.
+#[test]
+fn a_photo_put_back_during_a_scan_stays_online() {
+    let workspace = Workspace::new("undo-mid-scan");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+    let removed = library.remove_photos(&ids[..1], &[]).expect("remove");
+
+    // The scan lists only b.raf: a.raf is away.
+    let root = library.open_root(&folder).expect("root");
+    let running = library.begin_scan(root.id).expect("scan");
+    let source = SourceFile {
+        path: files[1].path.clone(),
+        identity: identity(files[1].size, 1),
+    };
+    library.register(running, &[source]).expect("register");
+
+    assert_eq!(
+        library.restore_removed(&removed).expect("restore").photos,
+        1
+    );
+    let missing = library
+        .finish_scan(running, ScanOutcome::Completed)
+        .expect("finish");
+    assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(photo(&library, &ids[0]).availability, Availability::Online);
+
+    // A later scan that does not find it still marks it missing.
+    scan(&mut library, &folder, &files[1..], 1);
+    assert_eq!(photo(&library, &ids[0]).availability, Availability::Missing);
+}
+
 /// Remove from Catalog (#316) keeps a photo whose file stays out of later
 /// scans; undo lets it in again with its work.
 #[test]

@@ -1492,6 +1492,12 @@ impl LibraryController {
                     "other versions share this original".to_owned(),
                 )),
                 Some(photo)
+                    if photo.availability == Availability::Missing
+                        && mount.map(Mount::key) == target.mount =>
+                {
+                    Some(Unmoved::NotFound)
+                }
+                Some(photo)
                     if photo.availability != Availability::Online
                         || mount.map(Mount::key) != target.mount =>
                 {
