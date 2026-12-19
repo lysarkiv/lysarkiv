@@ -583,15 +583,17 @@ impl LightroomController {
     /// Cancel import? and returns true; `pending` then waits for the
     /// answer. Otherwise returns false and the caller goes on.
     pub fn ask_cancel(&mut self, pending: Pending) -> bool {
-        if !self.import_running() {
-            return false;
-        }
         // A pending quit wins: a catalog switch asked while Quitting is
-        // asked or rolling back is refused, so a waiting Dock Quit or
-        // logout still gets its answer (#371).
-        if self.pending == Some(Pending::Quit) && matches!(pending, Pending::Command(..)) {
+        // asked, rolling back, or rolled back but not yet carried out, or
+        // while a Dock Quit or logout waits for its `app.quit`, is refused,
+        // so that request still gets its answer (#371).
+        let quitting = self.pending == Some(Pending::Quit) || crate::quit_event::waiting() > 0;
+        if quitting && matches!(pending, Pending::Command(..)) {
             eprintln!("catalogs: switch refused, quitting once the import has stopped");
             return true;
+        }
+        if !self.import_running() {
+            return false;
         }
         if let Some(app) = self.app.upgrade() {
             app.global::<LightroomState>().set_confirm(
@@ -2299,12 +2301,15 @@ fn go_on(app: &AppWindow, ready: Option<Pending>) {
     match ready {
         None => {}
         Some(Pending::Quit) => quit(app),
-        Some(Pending::Command(command, params)) => {
-            // Not quitting: no Dock Quit or logout may stay unanswered.
-            crate::quit_event::reply(false);
-            app.global::<crate::Commands>()
-                .invoke_run(command.into(), params.into());
+        // A Dock Quit or logout that arrived before its `app.quit` ran
+        // wins over the catalog command, as in `ask_cancel` (#371).
+        Some(Pending::Command(..)) if crate::quit_event::waiting() > 0 => {
+            eprintln!("catalogs: switch dropped, a quit request is waiting");
+            quit(app);
         }
+        Some(Pending::Command(command, params)) => app
+            .global::<crate::Commands>()
+            .invoke_run(command.into(), params.into()),
     }
 }
 
