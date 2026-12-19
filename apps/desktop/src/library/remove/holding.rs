@@ -580,16 +580,24 @@ fn resolve_pending(
         let mut prunable = Vec::new();
         for file in &held.files {
             let outcome = share_paths(&held, mounts, mount, file).and_then(|paths| {
-                // Missing from the holding folder: it never moved, or it is
-                // already back. Either way nothing is left to recover.
                 match fs::symlink_metadata(&paths.trashed) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    _ => put_back(&paths)?,
+                    // Missing from the holding folder: it never moved, or it
+                    // is already back. Nothing is left to recover.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                    Ok(_) if still_in_place(&paths)? => clear_partial_move(&paths),
+                    Ok(_) => put_back(&paths).map(|()| None),
                 }
-                Ok(paths.trashed)
+                .map(|note| (paths.trashed, note))
             });
             match outcome {
-                Ok(path) => {
+                Ok((path, note)) => {
+                    if let Some(note) = note {
+                        report.push(format!(
+                            "{}: {note}",
+                            mount.path.join(&file.original).display()
+                        ));
+                    }
                     done.insert(file.trashed.as_path());
                     prunable.push(path);
                 }
@@ -645,6 +653,57 @@ fn resolve_pending(
         restored: true,
         review,
     })
+}
+
+/// Whether the recorded file is still at its original path, so the
+/// interrupted move never took it away.
+fn still_in_place(paths: &Trashed) -> io::Result<bool> {
+    let Some(stamp) = &paths.stamp else {
+        return Ok(false);
+    };
+    match stamp.matches_on_share(&paths.original) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result,
+    }
+}
+
+/// Removes what an interrupted move left in the holding folder while the
+/// original stayed put: a second hard link to the original, or the empty
+/// file that reserved the name. Anything else there is left alone.
+fn clear_partial_move(paths: &Trashed) -> io::Result<Option<&'static str>> {
+    let original = fs::symlink_metadata(&paths.original)?;
+    let held = fs::symlink_metadata(&paths.trashed)?;
+    let same_inode = file_id(&held).is_some() && file_id(&held) == file_id(&original);
+    let reservation = held.is_file()
+        && held.len() == 0
+        && paths.stamp.as_ref().is_some_and(|stamp| stamp.bytes() > 0);
+    if !held.is_file() || !(same_inode || reservation) {
+        return Ok(Some(
+            "the file never moved; something else in the holding folder was left alone",
+        ));
+    }
+    // Look again right before removing, so only that same entry goes.
+    let now = fs::symlink_metadata(&paths.trashed)?;
+    if file_id(&now) != file_id(&held) || now.len() != held.len() {
+        return Ok(Some(
+            "the file never moved; the holding folder changed, so it was left alone",
+        ));
+    }
+    fs::remove_file(&paths.trashed)?;
+    Ok(None)
+}
+
+fn file_id(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 fn run_holding(

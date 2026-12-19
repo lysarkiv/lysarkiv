@@ -958,7 +958,10 @@ fn change_saved_share_ids(path: &Path) {
 
 #[test]
 fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
-    let workspace = DeleteWorkspace::new("stuck", &["c.pef", "d.pef", "e.pef", "f.pef"]);
+    let workspace = DeleteWorkspace::new(
+        "stuck",
+        &["c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef"],
+    );
     let shoot = &workspace.shoot;
     let share = shoot.parent().unwrap();
     let holding = share.join(library_index::HOLDING_FOLDER);
@@ -971,8 +974,8 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     let commands = Rc::clone(&ui.editor.commands);
     let run = |name, params| commands.execute(name, &params);
     run("library.open_folder", json!({"path": shoot})).unwrap();
-    super::wait_for_grid(&mut ui, &library, 4);
-    let ids: Vec<PhotoId> = ["c.pef", "d.pef", "e.pef", "f.pef"]
+    super::wait_for_grid(&mut ui, &library, 6);
+    let ids: Vec<PhotoId> = ["c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef"]
         .iter()
         .map(|name| id_of(&library, name))
         .collect();
@@ -1023,6 +1026,15 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     intend(&mut catalog, &ids[2], "e.pef");
     std::fs::rename(shoot.join("e.pef"), batch.join("e.pef")).unwrap();
     append(&batch.join("e.pef"));
+    // g: the SMB fallback reserved the held name with an empty file, then
+    // stopped before renaming the original over it.
+    let original_bytes = std::fs::read(shoot.join("g.pef")).unwrap();
+    intend(&mut catalog, &ids[4], "g.pef");
+    std::fs::write(batch.join("g.pef"), b"").unwrap();
+    // h: the hard-link fallback linked the held name, then stopped before
+    // unlinking the original.
+    intend(&mut catalog, &ids[5], "h.pef");
+    std::fs::hard_link(shoot.join("h.pef"), batch.join("h.pef")).unwrap();
 
     run("library.deleted_photos", json!({})).unwrap();
     wait_until(&mut ui, &library, "recovery then review", |library| {
@@ -1035,7 +1047,9 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
         details.contains("d.pef") && details.contains("e.pef"),
         "{report}"
     );
-    assert!(!details.contains("c.pef"), "{report}");
+    for name in ["c.pef", "g.pef", "h.pef"] {
+        assert!(!details.contains(name), "{name}: {report}");
+    }
     assert!(details.contains("kept in Deleted Photos"), "{report}");
 
     assert!(
@@ -1050,11 +1064,27 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    for id in &ids[1..] {
+    for id in &ids[1..4] {
         assert!(held.contains(id));
         assert!(catalog.photo(id).unwrap().is_none());
     }
     assert!(!held.contains(&ids[0]));
+    // The originals never moved: they stay catalogued, nothing of theirs
+    // is held, and only the leftover reservation and link went.
+    for (id, name) in [(&ids[4], "g.pef"), (&ids[5], "h.pef")] {
+        assert!(!held.contains(id), "{name}");
+        assert!(catalog.photo(id).unwrap().is_some(), "{name}");
+        assert_eq!(std::fs::read(shoot.join(name)).unwrap(), original_bytes);
+        assert!(!batch.join(name).exists(), "{name}");
+    }
+    assert!(
+        rusqlite::Connection::open(&workspace.paths.catalog)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM permanently_deleted", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap()
+            == 0
+    );
 
     // Put Back still works for the healthy photo; stuck ones are reported.
     run("library.deleted_photos", json!({"answer": "restore"})).unwrap();
