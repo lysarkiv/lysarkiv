@@ -1131,3 +1131,51 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     assert_eq!(std::fs::read(shoot.join("d.pef")).unwrap(), b"new file");
     library.borrow_mut().shutdown();
 }
+
+/// The review tiles' captions sit below the thumbnail on the tile's own
+/// background, not over the photo: the gap between the thumbnail box and
+/// the file name is one plain colour.
+#[test]
+fn photo_removal_review_captions_sit_below_the_thumbnail() {
+    let workspace = DeleteWorkspace::new("captions", &["a.pef"]);
+    let mut ui = Harness::start(&workspace.paths.catalog);
+    let library = super::test_library(&ui, workspace.paths.clone());
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name, params| commands.execute(name, &params);
+    run("library.open_folder", json!({"path": workspace.shoot})).unwrap();
+    super::wait_for_grid(&mut ui, &library, 1);
+    select(&library, &["a.pef"]);
+    run("library.photos.remove", json!({})).unwrap();
+    wait_until(&mut ui, &library, "review thumbnail", |library| {
+        library.inspect_removal()["dialog"]["tiles"][0]["has_thumbnail"] == true
+    });
+    ui.render();
+
+    let thumbnail = widgets::find(&ui.app, "remove_photos.select.0")
+        .unwrap()
+        .rect();
+    let frame = ui.app.window().take_snapshot().expect("render the review");
+    if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
+        let path = format!("{}-removal-review.png", Path::new(&prefix).display());
+        crate::control::write_png(Path::new(&path), &frame).unwrap();
+    }
+    let scale = ui.app.window().scale_factor();
+    let pixel = |x: f32, y: f32| {
+        let (x, y) = ((x * scale) as u32, (y * scale) as u32);
+        let pixel = frame.as_slice()[(y * frame.width() + x) as usize];
+        (pixel.r, pixel.g, pixel.b)
+    };
+    // In the layout's spacing, just below the thumbnail box.
+    let (x, y, width, height) = thumbnail;
+    let row = y + height + 2.0;
+    let colours: std::collections::HashSet<_> = (2..(width as u32 - 2))
+        .map(|dx| pixel(x + dx as f32, row))
+        .collect();
+    assert_eq!(
+        colours.len(),
+        1,
+        "the photo spills below its box: {colours:?}"
+    );
+    library.borrow_mut().shutdown();
+}

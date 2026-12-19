@@ -49,7 +49,16 @@ component ReviewCell inherits Rectangle {
         spacing: Metrics.space-xs;
         Rectangle {
             height: 82px;
-            Image { source: root.tile.image; image-fit: contain; opacity: root.tile.included ? 1 : 0.45; }
+            // Without a size the image draws at the thumbnail's own size,
+            // over the name and details below it.
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.tile.image;
+                image-fit: contain;
+                opacity: root.tile.included ? 1 : 0.45;
+            }
             accessible-role: button;
             accessible-label: "Select " + root.tile.name + " for preview";
             accessible-id: "remove_photos.select." + root.index;
