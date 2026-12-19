@@ -152,7 +152,9 @@ impl Tracker {
                         tracker.capture(&observed);
                     }
                     tracker.transition_started.set(will.then(Instant::now));
-                    if let Some(mut state) = tracker.current.get() {
+                    // Quitting in full screen starts an exit that never
+                    // finishes, so only a finished transition changes it.
+                    if !will && let Some(mut state) = tracker.current.get() {
                         state.full_screen = fullscreen;
                         tracker.current.set(Some(state));
                     }
