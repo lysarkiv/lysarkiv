@@ -506,11 +506,22 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
             .is_some_and(|text| text.contains("uncropped")),
         "the correction says it covers the whole frame"
     );
-    for id in ["slider.lens.vignetting", "slider.effects.vignette"] {
+    for (id, minimum, maximum) in [
+        (
+            "slider.lens.vignetting",
+            image_domain::LensVignetting::AMOUNT_MIN,
+            image_domain::LensVignetting::AMOUNT_MAX,
+        ),
+        (
+            "slider.effects.vignette",
+            image_domain::PostCropVignette::AMOUNT_MIN,
+            image_domain::PostCropVignette::AMOUNT_MAX,
+        ),
+    ] {
         let slider = json_of(&list, id);
         assert_eq!(
             (&slider["minimum"], &slider["maximum"]),
-            (&(-200.0).into(), &200.0.into()),
+            (&f64::from(minimum).into(), &f64::from(maximum).into()),
             "{slider}"
         );
     }
