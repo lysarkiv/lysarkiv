@@ -178,6 +178,14 @@ impl ViewState {
         self.center = self.bounds.center();
     }
 
+    /// Restores a manual zoom centred on an image pixel, clamped to this viewport.
+    pub fn restore_zoom(&mut self, zoom: f64, center: (f64, f64)) {
+        if zoom.is_finite() && center.0.is_finite() && center.1.is_finite() {
+            self.center = center;
+            self.set_zoom_keeping_center(zoom);
+        }
+    }
+
     /// Applies a preset. 1:2 and 100 % keep the current centre.
     pub fn apply_preset(&mut self, preset: ZoomPreset) {
         match preset {

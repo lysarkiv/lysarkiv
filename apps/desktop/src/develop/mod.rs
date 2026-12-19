@@ -27,6 +27,7 @@ pub(crate) mod corrections;
 pub mod histogram;
 pub mod input;
 pub(crate) mod panel;
+pub(crate) mod session_zoom;
 pub mod standins;
 
 use std::cell::{Cell, RefCell};
@@ -248,6 +249,7 @@ pub struct TestPhoto {
 impl DevelopController {
     pub fn set_test_photo(&self, photo: TestPhoto) {
         self.test_photo.set(Some(photo));
+        self.apply_test_session_zoom();
     }
 
     pub fn clear_test_photo(&self) {
@@ -723,6 +725,7 @@ pub struct DevelopController {
     test_photo: Cell<Option<TestPhoto>>,
     /// The stand-in photo's view, which input zooms and pans.
     test_view: Cell<Option<ViewState>>,
+    restore_zoom: Cell<Option<session_zoom::SavedZoom>>,
     white_balance_listener: RefCell<Option<WhiteBalanceListener>>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
@@ -783,6 +786,7 @@ impl DevelopController {
             decoded_listener: RefCell::new(None),
             test_photo: Cell::new(None),
             test_view: Cell::new(None),
+            restore_zoom: Cell::new(None),
             white_balance_listener: RefCell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
@@ -955,6 +959,8 @@ impl DevelopController {
         summary: String,
         around: Surroundings,
     ) {
+        self.restore_zoom.set(None);
+        self.test_view.set(None);
         if let Some(elapsed) = self.trace.borrow().elapsed_ms() {
             eprintln!(
                 "develop: step to {} (edits loaded after {elapsed:.1} ms)",
@@ -1864,6 +1870,7 @@ impl DevelopController {
     fn compose_if_needed(&self) {
         self.compose_scheduled.set(false);
         self.sync_view_modes();
+        self.apply_session_zoom();
         let needed = self
             .pool
             .borrow()
@@ -1970,6 +1977,11 @@ impl DevelopController {
             frames.record(begun.elapsed());
             self.frames.set(frames);
         }
+    }
+
+    /// How many Slint frames the window has rendered.
+    pub fn frames_rendered(&self) -> u64 {
+        self.frames.get().count
     }
 
     /// Where the renderer is with the open photo (#30).

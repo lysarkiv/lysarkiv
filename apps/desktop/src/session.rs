@@ -4,16 +4,15 @@
 //! the panel layout: written whenever they change (checked every
 //! [`EVERY`]), so a crash still restores, and at quit. A launch without a
 //! photo or folder shows them again, unless Settings window’s At Launch section asks for
-//! the Import sheet. Nothing heavy starts that the user did not ask for:
-//! Develop and the Loupe open the photo as a click would, at Fit (the
-//! zoom is not kept); Compare and Survey come back as the grid with their
-//! photos selected.
+//! the Import sheet. The extra view state is restored only when its
+//! photos are still in the source (#369).
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use catalog_sqlite::{PhotoId, Version, VersionId};
 use develop_settings::files::{Flush, write_atomically};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
@@ -24,6 +23,7 @@ use crate::{AppWindow, CompareState, Editor, LibraryState, PreferencesState, bro
 
 /// How often the session is checked for changes.
 const EVERY: Duration = Duration::from_secs(1);
+const PHOTO_CHECK: Duration = Duration::from_millis(250);
 
 /// The file next to `catalog` that keeps the session.
 pub fn path_for(catalog: &Path) -> PathBuf {
@@ -54,13 +54,166 @@ fn view(app: &AppWindow) -> &'static str {
 }
 
 /// The session now; `None` before the grid shows a source.
-pub fn snapshot(app: &AppWindow, library: &RefCell<LibraryController>) -> Option<Value> {
-    let place = library.try_borrow().ok()?.grid_place()?;
+pub fn snapshot(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+) -> Option<Value> {
+    let library = library.try_borrow().ok()?;
+    let place = library.grid_place()?;
+    let mode = view(app);
+    let edits = editor.edits.borrow();
+    let detail = match mode {
+        "compare" => json!(
+            edits
+                .version()
+                .into_iter()
+                .cloned()
+                .chain(editor.candidate_version())
+                .map(|version| json!({
+                    "photo": version.photo.as_str(),
+                    "version": version.id.as_str(),
+                }))
+                .collect::<Vec<_>>()
+        ),
+        "survey" => json!({
+            "photos": library.survey_photos().iter().map(PhotoId::as_str).collect::<Vec<_>>(),
+            "active": library.survey_active().as_ref().map(PhotoId::as_str),
+        }),
+        "develop" | "loupe" => json!({
+            "version": edits.version().map(|version| version.id.as_str()),
+            "zoom": editor.develop.saved_zoom(),
+        }),
+        _ => Value::Null,
+    };
     Some(json!({
         "version": 1,
-        "view": view(app),
+        "view": mode,
         "grid": place.to_json(),
+        "detail": detail,
     }))
+}
+
+fn exact_version(library: &LibraryController, id: &VersionId) -> Option<Version> {
+    library
+        .version(id)
+        .inspect_err(|error| eprintln!("session: {error}"))
+        .ok()
+        .flatten()
+}
+
+fn restore_compare(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    detail: &Value,
+) {
+    let Some(pair) = detail.as_array().filter(|pair| pair.len() == 2) else {
+        return;
+    };
+    let mut looks = Vec::new();
+    let mut versions = Vec::new();
+    {
+        let mut grid = library.borrow_mut();
+        let mounts = grid.session_mounts();
+        let deadline = Instant::now() + PHOTO_CHECK;
+        for item in pair {
+            let (Some(photo), Some(id)) = (item["photo"].as_str(), item["version"].as_str()) else {
+                continue;
+            };
+            let photo = PhotoId::from_catalog(photo);
+            if !grid.session_photo_present(&photo, &mounts, deadline) {
+                continue;
+            }
+            let id = VersionId::from_catalog(id);
+            if let Some(version) = exact_version(&grid, &id).filter(|v| v.photo == photo) {
+                versions.push(version);
+                looks.push((photo, id));
+            }
+        }
+        grid.reveal_comparison_versions(&versions);
+        if looks.is_empty() {
+            grid.clear_restored_selection();
+        } else {
+            grid.select_looks(&looks);
+        }
+    }
+    if let [select, candidate] = versions.as_slice()
+        && let Err(error) = crate::compare::start_versions(app, library, editor, select, candidate)
+    {
+        eprintln!("session: could not reopen Compare: {error}");
+        crate::compare::end(library, editor);
+        browse::show_grid(app, library);
+        library.borrow_mut().select_looks(&looks);
+    }
+}
+
+fn restore_survey(app: &AppWindow, library: &RefCell<LibraryController>, detail: &Value) {
+    let Some(saved) = detail["photos"]
+        .as_array()
+        .filter(|photos| !photos.is_empty())
+    else {
+        return;
+    };
+    let mut grid = library.borrow_mut();
+    let mounts = grid.session_mounts();
+    let deadline = Instant::now() + PHOTO_CHECK;
+    let photos: Vec<_> = saved
+        .iter()
+        .filter_map(Value::as_str)
+        .map(PhotoId::from_catalog)
+        .filter(|id| grid.session_photo_present(id, &mounts, deadline))
+        .collect();
+    let active = detail["active"]
+        .as_str()
+        .map(PhotoId::from_catalog)
+        .filter(|id| photos.contains(id));
+    if photos.len() == saved.len()
+        && let Some(active) = active.as_ref()
+    {
+        grid.resume_survey(photos, active);
+        drop(grid);
+        app.invoke_focus_current();
+    } else if let Some(current) = active.as_ref().or_else(|| photos.first()) {
+        grid.select_ids(&photos, current);
+    } else {
+        grid.clear_restored_selection();
+    }
+}
+
+fn restore_photo(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    detail: &Value,
+    loupe: bool,
+) {
+    let id = detail["version"].as_str().map(VersionId::from_catalog);
+    let exact = {
+        let grid = library.borrow();
+        id.as_ref()
+            .and_then(|id| exact_version(&grid, id))
+            .filter(|version| grid.selected_id() == Some(&version.photo))
+    };
+    if let Some(version) = exact {
+        if let Err(error) = browse::open_version(app, library, editor, &version, false) {
+            eprintln!("session: {error}");
+        }
+    } else {
+        browse::show_selected(app, library, editor);
+    }
+    if loupe && let Err(error) = crate::loupe::open(app, library, editor) {
+        eprintln!("session: {error}");
+    }
+    if id.is_some()
+        && editor.edits.borrow().version().map(|version| &version.id) == id.as_ref()
+        && !detail["zoom"].is_null()
+    {
+        match serde_json::from_value(detail["zoom"].clone()) {
+            Ok(zoom) => editor.develop.queue_session_zoom(zoom),
+            Err(error) => eprintln!("session: ignoring saved zoom: {error}"),
+        }
+    }
 }
 
 /// What a launch without a photo or folder showed.
@@ -99,14 +252,13 @@ pub fn launch(
     let note = library.borrow_mut().resume(&place);
     browse::show_grid(app, library);
     let opened = library.borrow().selected_id().is_some();
-    if note.is_none() && opened {
+    if note.is_none() {
+        let detail = &saved["detail"];
         match saved["view"].as_str() {
-            Some("develop") => browse::show_selected(app, library, editor),
-            Some("loupe") => {
-                if let Err(error) = crate::loupe::open(app, library, editor) {
-                    eprintln!("photo-workflow warning: {error}");
-                }
-            }
+            Some("compare") => restore_compare(app, library, editor, detail),
+            Some("survey") => restore_survey(app, library, detail),
+            Some("develop") if opened => restore_photo(app, library, editor, detail, false),
+            Some("loupe") if opened => restore_photo(app, library, editor, detail, true),
             _ => {}
         }
     }
@@ -155,21 +307,32 @@ impl Keeper {
     /// the poll runs on the UI thread, and a full flush (`F_FULLFSYNC` on
     /// macOS) would cost frames while the grid scrolls. The rename still
     /// keeps a whole file through an app crash.
-    pub fn save(&self, app: &AppWindow, library: &RefCell<LibraryController>) {
-        self.keep(app, library, Flush::Cache);
+    pub fn save(&self, app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+        self.keep(app, library, editor, Flush::Cache);
     }
 
     /// Writes the session at quit and flushes it to the disk, even when the
     /// poll already wrote it.
-    pub fn save_at_quit(&self, app: &AppWindow, library: &RefCell<LibraryController>) {
-        self.keep(app, library, Flush::Durable);
+    pub fn save_at_quit(
+        &self,
+        app: &AppWindow,
+        library: &RefCell<LibraryController>,
+        editor: &Editor,
+    ) {
+        self.keep(app, library, editor, Flush::Durable);
     }
 
-    fn keep(&self, app: &AppWindow, library: &RefCell<LibraryController>, flush: Flush) {
+    fn keep(
+        &self,
+        app: &AppWindow,
+        library: &RefCell<LibraryController>,
+        editor: &Editor,
+        flush: Flush,
+    ) {
         let Some(path) = &self.path else {
             return;
         };
-        let Some(session) = snapshot(app, library) else {
+        let Some(session) = snapshot(app, library, editor) else {
             return;
         };
         if self.holding.get() {
@@ -202,12 +365,16 @@ impl Keeper {
         self: &Rc<Self>,
         app: &AppWindow,
         library: &Rc<RefCell<LibraryController>>,
+        editor: &Rc<Editor>,
     ) -> slint::Timer {
         let timer = slint::Timer::default();
         let (keeper, weak, library) = (Rc::clone(self), app.as_weak(), Rc::downgrade(library));
+        let editor = Rc::downgrade(editor);
         timer.start(slint::TimerMode::Repeated, EVERY, move || {
-            if let (Some(app), Some(library)) = (weak.upgrade(), library.upgrade()) {
-                keeper.save(&app, &library);
+            if let (Some(app), Some(library), Some(editor)) =
+                (weak.upgrade(), library.upgrade(), editor.upgrade())
+            {
+                keeper.save(&app, &library, &editor);
             }
         });
         timer

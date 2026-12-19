@@ -20,6 +20,12 @@ pub struct SharedWgpuContext {
 /// request off, which keeps the standard opaque `NSWindow` and lets the
 /// renderer keep the surface's default `Opaque` alpha mode.
 pub fn select_wgpu_backend() -> Result<(), BridgeError> {
+    select_wgpu_backend_with_attributes(|attributes| attributes)
+}
+
+pub fn select_wgpu_backend_with_attributes(
+    customise: impl Fn(WindowAttributes) -> WindowAttributes + 'static,
+) -> Result<(), BridgeError> {
     let mut settings = WGPUSettings::default();
     #[cfg(target_os = "macos")]
     {
@@ -28,7 +34,9 @@ pub fn select_wgpu_backend() -> Result<(), BridgeError> {
     settings.device_required_limits = wgpu::Limits::default();
     slint::BackendSelector::new()
         .require_wgpu_29(WGPUConfiguration::Automatic(settings))
-        .with_winit_window_attributes_hook(opaque_window_attributes)
+        .with_winit_window_attributes_hook(move |attributes| {
+            customise(opaque_window_attributes(attributes))
+        })
         .select()
         .map_err(|error| BridgeError::Backend(error.to_string()))
 }

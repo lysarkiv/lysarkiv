@@ -227,6 +227,47 @@ impl GridPlace {
 }
 
 impl LibraryController {
+    /// Check for a removed local original before a new folder scan has
+    /// updated the catalog. Don't probe offline originals or network shares.
+    pub(crate) fn session_photo_present(
+        &self,
+        id: &PhotoId,
+        mounts: &[library_index::Mount],
+        deadline: std::time::Instant,
+    ) -> bool {
+        let Some(photo) = self.photo(id).filter(|_| self.positions.contains_key(id)) else {
+            return false;
+        };
+        if Self::develop_blocker(photo).is_some() || self.trash_blocker(id).is_some() {
+            return false;
+        }
+        if photo.availability == catalog_sqlite::Availability::Offline
+            || library_index::mount_of(mounts, &photo.path).is_some_and(|mount| mount.is_network())
+        {
+            return true;
+        }
+        let path = photo.path.clone();
+        let Some(wait) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return false;
+        };
+        library_index::touch_path(mounts, &photo.path, wait, move || path.is_file()) == Some(true)
+    }
+
+    pub(crate) fn session_mounts(&self) -> Vec<library_index::Mount> {
+        self.mounts
+            .mounts()
+            .inspect_err(|error| eprintln!("session: could not read mount table: {error}"))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn clear_restored_selection(&mut self) {
+        self.selected = None;
+        self.anchor = None;
+        self.selection.clear();
+        self.clear_cell_selection();
+        self.update_ui();
+    }
+
     /// Where the grid is, for the next launch; `None` before a source
     /// shows.
     pub fn grid_place(&self) -> Option<GridPlace> {

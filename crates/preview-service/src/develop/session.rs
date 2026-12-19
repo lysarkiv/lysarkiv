@@ -1511,6 +1511,11 @@ impl DevelopView {
         self.apply_preset_over(preset, Duration::ZERO);
     }
 
+    pub fn restore_zoom(&mut self, zoom: f64, center: (f64, f64)) {
+        self.zoom_ease = None;
+        self.changed_view(false, |view| view.restore_zoom(zoom, center));
+    }
+
     /// Fit / 1:2 / 100 %, gliding there over `duration` (#71, see
     /// [`ViewEase`]); with no duration it jumps and settles immediately.
     /// While a zoom is under way, 1:2 and 100 % keep the centre it is

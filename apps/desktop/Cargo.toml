@@ -39,6 +39,7 @@ raw-loader = { path = "../../crates/raw-loader" }
 # File > Export… (#62) renders through the same core as `pwl export`.
 render-core = { path = "../../crates/render-core" }
 # Command params and the command list (#32), already used by develop-settings.
+serde.workspace = true
 serde_json.workspace = true
 # `unstable-winit-030` (no new packages) reads the native window back for
 # the #70 opaque-title-bar check in `window_chrome`.
@@ -59,7 +60,7 @@ libc.workspace = true
 libc.workspace = true
 objc2.workspace = true
 block2 = "=0.6.2"
-objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem", "NSGraphicsContext", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem", "NSGraphics", "NSGraphicsContext", "NSScreen", "block2"] }
 objc2-foundation.workspace = true
 
 [dev-dependencies]
