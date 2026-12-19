@@ -64,7 +64,9 @@ being touched. Nothing on disk is changed.
 - **Remove from Catalog….** `removal_summary` counts what is lost;
   `remove_photos` deletes the photos and the catalogued roots at or below
   a removed folder or volume, and returns everything it deleted.
-  `restore_removed` puts it back. The snapshot lives in the
+  `restore_removed` puts it back. A restored photo counts as seen by the
+  latest scan, so a scan that listed its folder while the file was away
+  does not mark it missing. The next scan checks it again. The snapshot lives in the
   `LibraryStep::Remove` undo step for the session. The app removes with
   `remove_photos_keeping_files_out` (#316): each removed photo outside a
   removed root gets a file-level `import_excluded` row (`subtree = 0`,
@@ -78,14 +80,31 @@ being touched. Nothing on disk is changed.
   `restore_removed` returns `Restored`, with the file names of photos
   that could not come back because another photo is catalogued at their
   place; undo's status line names them.
-- **Delete Rejected Photos… and Move to Trash (#316).** The one place the
-  app changes originals, and only by moving them to the Trash:
+- **Photo removal and deletion (#316, #372).** The review shows cached
+  thumbnails and the file actions available for each photo:
   - `library_index::Trash` is the seam: `SystemTrash` (macOS
-    `NSFileManager trashItemAtURL:resultingItemURL:error:`; Cocoa errors
-    3328 and 642 mean the volume has no Trash) in the app; `FolderTrash`, a
+    `NSFileManager trashItemAtURL:resultingItemURL:error:`; Cocoa error
+    3328 means no Trash; 642 means read-only) in the app; `FolderTrash`, a
     folder, in ui_check and the control demo (`PHOTO_WORKFLOW_TRASH_DIR`,
     honoured only with `--control`); `NoTrash` by default under
-    `cfg(test)`. Nothing ever deletes a file.
+    test mode. A failed Trash move never permanently deletes a file.
+  - `ShareTrash` uses `.pwl-deleted/<batch>/<relative path>` when a writable
+    share has no Trash. It never copies files to another volume. The catalog
+    keeps the held file identities and removed rows for **Put Back** after
+    restart. Each same-share move is recorded before it starts. On restart,
+    PWL puts back files from interrupted moves rather than treating them as
+    deleted. It handles each file on its own: a file missing from the
+    holding folder needs nothing. If the recorded file is still at its
+    original path, the move never happened: PWL removes only its own
+    leftover in the holding folder (a second hard link to the same file, or
+    the empty file that reserved the name, when its `.reserve` marker names
+    it) and keeps the photo. Any other file there is left alone. A file that
+    cannot go back (its name is taken, or it changed) becomes a normal held
+    record, with the photo removed from the catalog only if its original is
+    held. The interrupted record is always cleared, and **Empty Deleted
+    Photos…** still opens, listing those files and why. **Empty Deleted
+    Photos…** deletes only the reviewed, tracked files after confirmation;
+    there is no automatic cleanup.
   - `photo_files` gives a photo's companions: its XMP sidecars and, for a
     RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
     `trash_photos` checks each original is still a regular file of the
@@ -123,6 +142,10 @@ being touched. Nothing on disk is changed.
     starts (also after an undo or redo that removed its photo).
   - Delete Rejected acts on every rejected photo of the source, before the
     filter, as Lightroom does; the dialog says how many the filter hides.
+  - **Delete Permanently…** is separate from Move to Trash. It verifies
+    reviewed file identities, skips shared originals and reports which
+    files were deleted or kept. Permanent deletion marks the removed photo
+    IDs so earlier undo snapshots cannot restore their rows.
   - `library.photos.remove` (`mode`, `rejected`, `ids`, `answer`) runs it;
     `ui.inspect`'s `library.remove_photos` reports the dialog.
 - **UI.** `ui/relink.slint`:

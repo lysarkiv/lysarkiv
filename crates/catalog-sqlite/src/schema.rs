@@ -116,6 +116,8 @@
 //!   [`crate::versions::migrate`].
 //! - `library` v18: the last sidecar this app wrote to each photo, and the
 //!   photos whose sidecar still waits to be saved (#191).
+//! - `library` v19: records for restoring deleted photos on shares, and
+//!   IDs that undo must not restore after permanent deletion (#372).
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -130,7 +132,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 18;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 19;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -259,6 +261,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 18,
         apply: crate::sidecars::migrate_writes,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 19,
+        apply: crate::relink::migrate_deleted,
         rebuilds_tables: false,
     },
 ];

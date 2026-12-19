@@ -628,6 +628,16 @@ pub(crate) fn show_version(
     editor: &Editor,
     version: &catalog_sqlite::Version,
 ) -> Result<(), String> {
+    open_version(app, library, editor, version, true)
+}
+
+pub(crate) fn open_version(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    version: &catalog_sqlite::Version,
+    select: bool,
+) -> Result<(), String> {
     let photo = library.borrow().version_photo(&version.id)?;
     if let Some(reason) = LibraryController::develop_blocker(&photo)
         .or_else(|| library.borrow().trash_blocker(&photo.id))
@@ -644,7 +654,9 @@ pub(crate) fn show_version(
         around.set_thumbnail(library.borrow_mut().thumbnail(&photo.id));
     }
     around.offline = LibraryController::read_only(&photo).then(|| photo.id.clone());
-    library.borrow_mut().select_id(&photo.id);
+    if select {
+        library.borrow_mut().select_id(&photo.id);
+    }
     app.global::<crate::LoupeState>().set_active(false);
     develop(app, library, editor, &photo.path, around);
     Ok(())

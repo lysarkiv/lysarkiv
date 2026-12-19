@@ -33,6 +33,37 @@ pub struct FakeMounts {
 }
 
 impl FakeMounts {
+    pub fn add_share(&self, path: &Path, read_only: bool) {
+        let mut added = self.added.lock().unwrap();
+        let share = added.len();
+        added.push(Mount {
+            path: path.to_path_buf(),
+            source: format!("//fake-host/share-{share}"),
+            fs_type: "smbfs".to_owned(),
+            read_only,
+            local: false,
+            hidden: false,
+            fsid: 0x5eed_1000_0000 + share as u64,
+        });
+    }
+
+    pub fn remove_mount(&self, path: &Path) {
+        self.added
+            .lock()
+            .unwrap()
+            .retain(|mount| mount.path != path);
+    }
+
+    pub fn set_read_only(&self, path: &Path, read_only: bool) {
+        self.added
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|mount| mount.path == path)
+            .expect("fake mount")
+            .read_only = read_only;
+    }
+
     /// Mounts `path` as a local disk; `card` makes it removable media, as
     /// a memory card in a reader.
     pub fn add_disk(&self, path: &Path, card: bool) {

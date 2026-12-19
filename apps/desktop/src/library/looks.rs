@@ -630,6 +630,28 @@ impl Looks {
                 Some((image, key.starts_with(DEVELOPED_PREFIX)))
             })
     }
+
+    pub(super) fn review_thumbnail(
+        &mut self,
+        photo: &LibraryPhoto,
+        loader: Option<&ThumbnailLoader>,
+        wanted: &mut HashSet<String>,
+    ) -> Option<slint::Image> {
+        if let Some((image, _)) = self.thumbnail(photo) {
+            return Some(image);
+        }
+        let embedded = self.embedded(photo)?;
+        self.fetch_look(
+            photo,
+            &embedded,
+            &Sources {
+                loader,
+                renderer: None,
+            },
+            wanted,
+        )
+        .0
+    }
 }
 
 /// The job that makes `look`, a [`Look::Developed`].

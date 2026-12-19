@@ -122,6 +122,7 @@ impl LibraryController {
         source: &VersionId,
         name: Option<&str>,
     ) -> Result<Version, String> {
+        self.trash_idle()?;
         let created = self
             .edit_versions()?
             .create_version(source, name)

@@ -39,37 +39,49 @@ the Library grid and the Loupe; **Remove N Photos…** with several selected)
 acts on the selection. With a collection shown, **Delete** still only takes
 photos out of the collection; use the menu item to remove them.
 
-The dialog names the photos and says what the catalog would lose. It
-offers:
+The dialog shows a scrollable thumbnail grid, with hidden rejects marked.
+Each tile lists related XMP sidecars or paired JPEGs, and says if the
+original is offline or cannot be moved. Click **Included** on a tile to
+leave it out without changing its reject flag. Select a thumbnail and
+press **Space** to see it larger; press **Space** again to go back.
 
 - **Remove from Catalog** (the default, **Return**): the photos leave the
   catalog with their culling, edits, keywords, collection memberships and
   snapshots. The files stay on disk, and synchronising or opening the
   folder again does not bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
-  sidecars and, for a RAW+JPEG pair, the JPEG, and the photo leaves the
-  catalog. Nothing is ever deleted: empty the Trash yourself when you are
-  sure.
+  sidecars and paired JPEG, and the photo leaves the catalog. On a writable
+  share without a Mac Trash, PWL moves the files to `.pwl-deleted/` on the
+  same share instead. Neither move deletes files.
+- **Delete Permanently…**: review the full list of files, including hidden
+  rejects and companions, then confirm. There is no shortcut, and Undo
+  cannot restore the files. A share might have its own recycle bin, but
+  PWL cannot detect it or count on it.
 - **Cancel** (**Esc**).
 
-Offline or missing photos can only be removed from the catalog: when every
-photo is, Move to Trash is not offered. A volume without a Trash (some
-network shares, read-only media) cannot take the files either. Photos that
-were not moved stay in the catalog, the status line says how many
-were moved and why the rest were not, and a second dialog offers to remove
-them from the catalog instead (**Keep** leaves them).
+Offline, missing and read-only originals can only be removed from the
+catalog. Originals shared by more than one version cannot be moved or
+deleted from this dialog. Photos that could not be moved stay in the
+catalog, and PWL offers to remove them from the catalog instead (**Keep**
+leaves them). A failed move never causes a permanent deletion. If a file
+has changed since review or could not be deleted, the results list says
+what was left and why.
 
-Either choice is one undo step (**Cmd-Z** in the Library, or **Photo ▸ Undo
-Library Step**): it puts the photos back in the catalog with everything
-they had and, after Move to Trash, moves their files back from the Trash.
-A file you already put back with Finder's **Put Back** counts as back. With
-many files, moving them (and an undo's moving back) runs in the background,
-with progress in the status line; undo waits until it is done, and a
-photo on its way to the Trash cannot be opened in Develop (the Loupe moves
-on to the next photo). A flag or other change made while photos move to
-the Trash is a step of its own: undo brings the photos back first, then
-takes the change back. A photo
-whose original is no longer in the Trash (or whose folder is gone, or whose
-name is taken) stays out of the catalog, and the undo's status line says
-so; a sidecar or JPEG that cannot come back is reported the same way. This is the one place the
-app changes your files; originals are otherwise only read.
+**Remove from Catalog** and **Move to Trash** are undoable (**Cmd-Z** in
+the Library, or **Photo ▸ Undo Library Step**). Undo restores the catalog
+entries and, for Move to Trash, puts the files back if it can. A file
+already put back with Finder's **Put Back** counts as back. PWL reports
+files that are gone or can't be restored without replacing something else.
+
+The Library header shows the number and size of files this catalog has
+on record as held on shares. **Library ▸ Empty Deleted Photos…** shows
+those totals per share. Choose **Put Back** to restore them, even after restarting
+PWL. Choose **Empty…** and then confirm to permanently delete the files
+held on connected, writable shares. PWL never empties the holding folder
+automatically. If PWL finds that a held file is already back at its
+original path, it restores the catalog entry instead of removing it.
+
+If PWL stopped in the middle of moving files to the holding folder, it
+puts them back when it starts again or when you open Deleted Photos. A file
+that can't go back (for example, another file now has its name) stays in
+Deleted Photos, and the list says why.

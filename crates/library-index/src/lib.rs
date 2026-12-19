@@ -18,6 +18,7 @@
 mod copy;
 mod developed;
 mod discover;
+mod holding;
 mod import;
 mod listing;
 mod monitor;
@@ -29,9 +30,10 @@ mod thumbnail;
 mod trash;
 
 pub use copy::{
-    BY_DATE, Copied, CopyError, CopyRequest, ImportNaming, Organise, Placement, SIDECAR_EXTENSIONS,
-    TEMP_PREFIX as IMPORT_TEMP_PREFIX, TEMP_SUFFIX as IMPORT_TEMP_SUFFIX, copy_verified,
-    free_space_for, remove_leftovers, sidecars, sync_folder,
+    BY_DATE, Copied, CopyError, CopyRequest, ImportNaming, Organise, Placement,
+    RESERVE_SUFFIX as IMPORT_RESERVE_SUFFIX, SIDECAR_EXTENSIONS, TEMP_PREFIX as IMPORT_TEMP_PREFIX,
+    TEMP_SUFFIX as IMPORT_TEMP_SUFFIX, copy_verified, free_space_for, remove_leftovers,
+    remove_reservation_at, sidecars, sync_folder,
 };
 pub use developed::{
     DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, RenderPriority, Trimmed,
@@ -41,6 +43,10 @@ pub use developed::{
 };
 pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, file_identity, fingerprint, is_supported,
+};
+pub use holding::{
+    HOLDING_FOLDER, HoldingJournal, ShareTrash, held_path, is_held, original_path,
+    prune_holding_parents, share_key,
 };
 pub use import::{
     CANDIDATE_THUMBNAIL_EDGE, Candidate, CandidatePreview, Skipped, VIDEO_EXTENSIONS,

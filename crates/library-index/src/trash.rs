@@ -23,10 +23,20 @@ pub const PAIRED_JPEG_EXTENSIONS: [&str; 2] = ["jpg", "jpeg"];
 
 /// Where files go when they are moved to the Trash.
 pub trait Trash: Send + Sync {
+    /// Whether a Trash is known to be available at `path`, without creating one.
+    /// `None` means availability will be determined by the move.
+    fn has_trash(&self, _path: &Path) -> Option<bool> {
+        None
+    }
+
     /// Moves the file at `path` to the Trash and returns where it went.
-    /// `ErrorKind::Unsupported` means the file's volume has no Trash (some
-    /// network shares, read-only media); the file stays where it is.
+    /// `ErrorKind::Unsupported` means the file's volume has no Trash;
+    /// the file stays where it is.
     fn trash(&self, path: &Path) -> io::Result<PathBuf>;
+
+    fn trash_companion(&self, _original: &Path, path: &Path) -> io::Result<PathBuf> {
+        self.trash(path)
+    }
 }
 
 /// A Trash that moves nothing: every file's volume has none. The app's
@@ -35,6 +45,10 @@ pub trait Trash: Send + Sync {
 pub struct NoTrash;
 
 impl Trash for NoTrash {
+    fn has_trash(&self, _path: &Path) -> Option<bool> {
+        Some(false)
+    }
+
     fn trash(&self, _path: &Path) -> io::Result<PathBuf> {
         Err(no_trash())
     }
@@ -79,17 +93,23 @@ impl FolderTrash {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(path.into());
     }
-}
 
-impl Trash for FolderTrash {
-    fn trash(&self, path: &Path) -> io::Result<PathBuf> {
-        let refused = self
-            .refused
+    fn refuses(&self, path: &Path) -> bool {
+        self.refused
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .any(|below| path.starts_with(below));
-        if refused {
+            .any(|below| path.starts_with(below))
+    }
+}
+
+impl Trash for FolderTrash {
+    fn has_trash(&self, path: &Path) -> Option<bool> {
+        Some(!self.refuses(path))
+    }
+
+    fn trash(&self, path: &Path) -> io::Result<PathBuf> {
+        if self.refuses(path) {
             return Err(no_trash());
         }
         let name = path
@@ -233,7 +253,7 @@ fn is_file(path: &Path) -> bool {
 }
 
 /// A file moved to the Trash.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Trashed {
     /// Where it was.
     pub original: PathBuf,
@@ -263,7 +283,7 @@ impl Trashed {
 /// What tells one file from another of the same name: its size,
 /// modification time and (on Unix) device and inode, none of which a move
 /// within a volume changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,
@@ -271,6 +291,26 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
+    pub fn bytes(&self) -> u64 {
+        self.len
+    }
+
+    pub fn matches(&self, path: &Path) -> io::Result<bool> {
+        let metadata = fs::symlink_metadata(path)?;
+        Ok(metadata.is_file() && *self == Self::of(&metadata))
+    }
+
+    pub fn matches_on_share(&self, path: &Path) -> io::Result<bool> {
+        let metadata = fs::symlink_metadata(path)?;
+        let current = Self::of(&metadata);
+        // The caller verifies the share. SMB may change both device and inode
+        // on reconnect, so use size and mtime when those identifiers differ.
+        Ok(metadata.is_file()
+            && self.modified.is_some()
+            && self.len == current.len
+            && self.modified == current.modified)
+    }
+
     fn of(metadata: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let inode = {
@@ -332,7 +372,7 @@ pub fn trash_photos(
             break;
         };
         for companion in files.companions {
-            match trash.trash(&companion) {
+            match trash.trash_companion(&files.original, &companion) {
                 Ok(trashed) => photo.moved.push(Trashed::record(companion, trashed)),
                 Err(error) => photo.left.push((companion, error.to_string())),
             }
@@ -365,20 +405,40 @@ fn trash_original(
 /// was (Finder's Put Back, or an earlier undo whose catalog half failed)
 /// is `Ok` and nothing moves.
 pub fn put_back(file: &Trashed) -> io::Result<()> {
-    let gone = || io::Error::new(io::ErrorKind::NotFound, "no longer in the Trash");
-    if file.stamp.is_some()
-        && fs::symlink_metadata(&file.original)
-            .is_ok_and(|metadata| file.stamp.as_ref() == Some(&FileStamp::of(&metadata)))
-    {
+    let held = crate::is_held(&file.trashed);
+    let matches = |path: &Path| {
+        let Some(stamp) = &file.stamp else {
+            return Ok(false);
+        };
+        if held {
+            stamp.matches_on_share(path)
+        } else {
+            stamp.matches(path)
+        }
+    };
+    let gone = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            if crate::is_held(&file.trashed) {
+                "no longer in the holding folder or changed"
+            } else {
+                "no longer in the Trash"
+            },
+        )
+    };
+    if !held && matches(&file.original).unwrap_or(false) {
         return Ok(());
     }
-    match fs::symlink_metadata(&file.trashed) {
-        Ok(metadata) => {
-            if file.stamp.as_ref() != Some(&FileStamp::of(&metadata)) {
-                return Err(gone());
-            }
+    match matches(&file.trashed) {
+        Ok(true) => {}
+        Ok(false) => return Err(gone()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return match held.then(|| matches(&file.original)) {
+                Some(Ok(true)) => Ok(()),
+                Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Err(gone()),
+            };
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(gone()),
         Err(error) => return Err(error),
     }
     if let Some(folder) = file.original.parent()

@@ -12,6 +12,7 @@ import { CompareState } from "compare.slint";
 import { LibraryState } from "library.slint";
 import { LoupeState } from "loupe.slint";
 import { SurveyState } from "survey.slint";
+import { RemovePhotosState } from "remove-photos.slint";
 import { Button } from "button.slint";
 
 component Separator inherits Rectangle {
@@ -140,6 +141,15 @@ export component AppHeader inherits Rectangle {
             font-size: Metrics.font-sm;
             vertical-alignment: center;
             overflow: elide;
+        }
+        if LibraryState.active && RemovePhotosState.holding-summary != "": VerticalLayout {
+            alignment: center;
+            Button {
+                text: RemovePhotosState.holding-summary;
+                accessible-id: "header.deleted_photos";
+                accessible-description: "Review deleted photos held on shares";
+                clicked => { Commands.run("library.deleted_photos", ""); }
+            }
         }
 
         if root.comparing: HorizontalLayout {

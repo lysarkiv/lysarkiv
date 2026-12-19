@@ -79,21 +79,6 @@ pub fn sections_moving(app: &AppWindow) -> bool {
     SECTIONS_MOVED.get().is_some_and(|at| at.elapsed() < until)
 }
 
-/// Follows the system's Reduce Motion each time the window becomes active.
-pub fn follow_system(app: &AppWindow) {
-    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-
-    let weak = app.as_weak();
-    app.window().on_winit_window_event(move |_, event| {
-        if let WindowEvent::Focused(true) = event
-            && let Some(app) = weak.upgrade()
-        {
-            sync_appearance(&app);
-        }
-        EventResult::Propagate
-    });
-}
-
 #[cfg(target_os = "macos")]
 mod platform {
     use objc2_app_kit::NSWorkspace;
