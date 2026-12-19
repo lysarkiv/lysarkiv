@@ -727,6 +727,31 @@ impl Library {
         self.register_files(scan, files, true)
     }
 
+    /// Deletes the photos among `ids` that `scan` itself just created and
+    /// that are still waiting to be indexed: rows for files that went away
+    /// between the walk listing them and registering them. Move to Trash
+    /// and the share holding folder move a file first and remove its photo
+    /// after, so a walk that listed the file before the move must not bring
+    /// it back as a new photo. Returns how many went.
+    pub fn forget_vanished(
+        &mut self,
+        scan: ScanId,
+        ids: &[PhotoId],
+    ) -> Result<usize, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut forgotten = 0;
+        for id in ids {
+            forgotten += transaction.execute(
+                "DELETE FROM photos
+                 WHERE id = ?1 AND seen_scan = ?2 AND index_state = 'pending'
+                   AND created_unix_ms >= (SELECT started_unix_ms FROM scans WHERE id = ?2)",
+                params![id.as_str(), scan.0],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(forgotten)
+    }
+
     /// [`Library::register`] for the photos an import was asked to
     /// catalogue: none is skipped as left out.
     pub fn register_chosen(

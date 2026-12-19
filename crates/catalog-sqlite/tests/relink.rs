@@ -839,6 +839,41 @@ fn a_photo_put_back_during_a_scan_stays_online() {
     assert_eq!(photo(&library, &ids[0]).availability, Availability::Missing);
 }
 
+/// A walk can list a file, then Move to Trash moves it and removes its
+/// photo, then the walk registers it as a new photo. The scan drops such a
+/// row once it sees the file is gone; an older photo is never dropped.
+#[test]
+fn a_scan_forgets_only_the_new_rows_it_made_for_vanished_files() {
+    let workspace = Workspace::new("forget-vanished");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files[..1], 1);
+    // A later scan starts in a later millisecond than a.raf was created.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let root = library.open_root(&folder).expect("root");
+    let running = library.begin_scan(root.id).expect("scan");
+    let sources: Vec<SourceFile> = files
+        .iter()
+        .map(|file| SourceFile {
+            path: file.path.clone(),
+            identity: identity(file.size, 2),
+        })
+        .collect();
+    let registered = library.register(running, &sources).expect("register");
+    let all: Vec<PhotoId> = registered
+        .iter()
+        .map(|entry| entry.photo.id.clone())
+        .collect();
+    assert!(registered.iter().all(|entry| entry.needs_index));
+    assert_eq!(library.forget_vanished(running, &all).expect("forget"), 1);
+    assert!(
+        library.photo(&ids[0]).expect("read").is_some(),
+        "older photo stays"
+    );
+    assert!(library.photo(&all[1]).expect("read").is_none());
+}
+
 /// Remove from Catalog (#316) keeps a photo whose file stays out of later
 /// scans; undo lets it in again with its work.
 #[test]

@@ -46,7 +46,7 @@
 //! [`IndexEvent::Import`], is not cancelled by a scan, and proves nothing
 //! missing.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -1652,9 +1652,28 @@ impl ScanContext {
             progress.discovered += files.len() as u64;
             let registered = match &files_from {
                 Files::Walk(_) => {
-                    let registered = library.register(scan, &files)?;
+                    let mut registered = library.register(scan, &files)?;
                     // Only what an Add import left out is not registered.
                     progress.left_out += (files.len() - registered.len()) as u64;
+                    // A file listed before Move to Trash took it, and
+                    // registered after its photo was removed, came back as a
+                    // new photo; the file is gone by now, so drop that row.
+                    let vanished: Vec<PhotoId> = registered
+                        .iter()
+                        .filter(|entry| entry.needs_index)
+                        .filter(|entry| {
+                            std::fs::symlink_metadata(&entry.photo.path)
+                                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                        })
+                        .map(|entry| entry.photo.id.clone())
+                        .collect();
+                    if !vanished.is_empty() && library.forget_vanished(scan, &vanished)? > 0 {
+                        let ids: HashSet<&PhotoId> = vanished.iter().collect();
+                        registered.retain(|entry| {
+                            !ids.contains(&entry.photo.id)
+                                || library.photo(&entry.photo.id).ok().flatten().is_some()
+                        });
+                    }
                     registered
                 }
                 Files::Feed { .. } => library.register_chosen(scan, &files)?,
