@@ -109,8 +109,12 @@ impl Tracker {
         let by_user = window.inLiveResize() || NSEvent::pressedMouseButtons() & 1 != 0;
         let mut settle = self.settle.get();
         if last {
-            self.current
-                .set(Some(settle.last(state, by_user, self.current.get())));
+            self.current.set(Some(settle.last(
+                state,
+                by_user,
+                self.current.get(),
+                Instant::now(),
+            )));
         } else if let Some(state) = settle.offer(state, Instant::now(), by_user) {
             self.current.set(Some(state));
         }

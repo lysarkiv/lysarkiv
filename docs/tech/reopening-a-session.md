@@ -34,9 +34,11 @@ first frame, with the normal macOS animation; starting sooner animates
 an empty white window. A frame is kept once it has held for half a
 second: AppKit reports a zooming window as unzoomed until the animation
 ends, and those in-between frames must not replace the unzoomed one. At
-quit, or entering full screen, a newer frame is kept only if the user
-moved or resized the window to it (a live resize, or the mouse button
-held); otherwise only the zoomed flag is updated. The full screen flag changes only when a transition
+quit, or entering full screen, a newer frame is kept if the user moved
+or resized the window to it (a live resize, or the mouse button held),
+if it has held for half a second, or if only its position changed (a
+zoom always changes the size); otherwise only the zoomed flag is
+updated. The full screen flag changes only when a transition
 finishes, because quitting from full screen starts an exit that never
 does. Control launches use 1440 × 900
 and neither read nor write the app-wide frame; headless tests also leave

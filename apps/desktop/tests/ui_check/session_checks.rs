@@ -385,7 +385,7 @@ fn a_zoom_animation_does_not_replace_the_unzoomed_frame() {
 
 #[test]
 fn a_quit_keeps_a_fresh_resize_but_not_a_zoom_in_progress() {
-    use crate::window_session::{Frame, Settle, State};
+    use crate::window_session::{Frame, SETTLED, Settle, State};
     let state = |width, zoomed| State {
         normal: Frame {
             x: 100.0,
@@ -405,24 +405,48 @@ fn a_quit_keeps_a_fresh_resize_but_not_a_zoom_in_progress() {
     let mut settle = Settle::default();
     let midway = state(1800.0, false);
     assert_eq!(settle.offer(midway, at(16), false), None);
-    assert_eq!(settle.last(midway, false, Some(regular)), regular);
+    assert_eq!(settle.last(midway, false, Some(regular), at(32)), regular);
 
     // Quit mid-unzoom: the flag changes, the frame stays the saved one.
     let mut settle = Settle::default();
     let zoomed = state(1040.0, true);
     assert_eq!(settle.offer(midway, at(16), false), None);
-    assert_eq!(settle.last(midway, false, Some(zoomed)), regular);
+    assert_eq!(settle.last(midway, false, Some(zoomed), at(32)), regular);
 
     // Quit within 0.5 s of a resize: kept, though the drag has ended.
     let mut settle = Settle::default();
     let resized = state(1200.0, false);
     assert_eq!(settle.offer(resized, at(16), true), None);
-    assert_eq!(settle.last(resized, false, Some(regular)), resized);
+    assert_eq!(settle.last(resized, false, Some(regular), at(32)), resized);
     // And during it.
     assert_eq!(
-        Settle::default().last(resized, true, Some(regular)),
+        Settle::default().last(resized, true, Some(regular), at(32)),
         resized
     );
+
+    // A move without the mouse (keyboard tiling, a display unplugged)
+    // that has held 0.5 s, then a quit before the timer keeps it.
+    let mut settle = Settle::default();
+    let resized_away = State {
+        screen: 2,
+        ..resized
+    };
+    assert_eq!(settle.offer(resized_away, at(16), false), None);
+    assert_eq!(
+        settle.last(resized_away, false, Some(regular), at(16) + SETTLED),
+        resized_away
+    );
+    // A move at once is kept too: a zoom always changes the size.
+    let moved = State {
+        normal: Frame {
+            x: 400.0,
+            ..regular.normal
+        },
+        screen: 2,
+        ..regular
+    };
+    assert_eq!(settle.offer(moved, at(1000), false), None);
+    assert_eq!(settle.last(moved, false, Some(regular), at(1016)), moved);
 }
 
 #[test]

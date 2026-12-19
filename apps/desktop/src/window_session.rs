@@ -98,20 +98,29 @@ impl Settle {
     }
 
     /// The state to keep when quitting or entering full screen, given the
-    /// last kept `current`. A frame the user moved or resized to is kept
-    /// even if it hasn't held yet. Otherwise the window may be in the
-    /// middle of a zoom: keep `current`'s frame and take only the flags.
-    pub fn last(&self, state: State, by_user: bool, current: Option<State>) -> State {
-        let by_user = by_user
-            || self
-                .seen
-                .is_some_and(|seen| seen.state == state && seen.by_user);
+    /// last kept `current`. A newer frame is kept if the user moved or
+    /// resized the window to it, if it has held for [`SETTLED`], or if it
+    /// has the same size (a move: a zoom always changes the size).
+    /// Otherwise the window may be in the middle of a zoom: keep
+    /// `current`'s frame and take only the flags.
+    pub fn last(&self, state: State, by_user: bool, current: Option<State>, now: Instant) -> State {
+        let held = self.seen.is_some_and(|seen| {
+            seen.state == state
+                && (seen.by_user || now.saturating_duration_since(seen.since) >= SETTLED)
+        });
         match current {
-            Some(current) if !by_user => State {
-                normal: current.normal,
-                screen: current.screen,
-                ..state
-            },
+            Some(current)
+                if !by_user
+                    && !held
+                    && (current.normal.width, current.normal.height)
+                        != (state.normal.width, state.normal.height) =>
+            {
+                State {
+                    normal: current.normal,
+                    screen: current.screen,
+                    ..state
+                }
+            }
             _ => state,
         }
     }
