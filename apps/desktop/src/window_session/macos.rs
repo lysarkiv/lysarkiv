@@ -8,7 +8,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSScreen, NSWindow, NSWindowDidEnterFullScreenNotification,
+    NSEvent, NSScreen, NSWindow, NSWindowDidEnterFullScreenNotification,
     NSWindowDidExitFullScreenNotification, NSWindowStyleMask,
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
 };
@@ -66,8 +66,9 @@ struct Tracker {
 }
 
 impl Tracker {
-    /// Records the window's state; see [`Settle`].
-    fn capture(&self, window: &NSWindow, settled: bool) {
+    /// Records the window's state; see [`Settle`]. `last` when quitting
+    /// or entering full screen.
+    fn capture(&self, window: &NSWindow, last: bool) {
         if self
             .transition_started
             .get()
@@ -104,8 +105,13 @@ impl Tracker {
             zoomed,
             full_screen,
         };
+        // A held button covers a move, which isn't a live resize.
+        let by_user = window.inLiveResize() || NSEvent::pressedMouseButtons() & 1 != 0;
         let mut settle = self.settle.get();
-        if let Some(state) = settle.offer(state, Instant::now(), settled) {
+        if last {
+            self.current
+                .set(Some(settle.last(state, by_user, self.current.get())));
+        } else if let Some(state) = settle.offer(state, Instant::now(), by_user) {
             self.current.set(Some(state));
         }
         self.settle.set(settle);

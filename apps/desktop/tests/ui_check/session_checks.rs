@@ -381,9 +381,48 @@ fn a_zoom_animation_does_not_replace_the_unzoomed_frame() {
     let zoomed = state(1040.0, true);
     assert_eq!(settle.offer(zoomed, at(48), false), None);
     assert_eq!(settle.offer(zoomed, at(48) + SETTLED, false), Some(zoomed));
-    // Quitting, or entering full screen, keeps the state at once.
+}
+
+#[test]
+fn a_quit_keeps_a_fresh_resize_but_not_a_zoom_in_progress() {
+    use crate::window_session::{Frame, Settle, State};
+    let state = |width, zoomed| State {
+        normal: Frame {
+            x: 100.0,
+            y: 100.0,
+            width,
+            height: 700.0,
+        },
+        screen: 1,
+        zoomed,
+        full_screen: false,
+    };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let regular = state(1040.0, false);
+
+    // Quit mid-zoom: AppKit doesn't call the window zoomed yet.
+    let mut settle = Settle::default();
+    let midway = state(1800.0, false);
+    assert_eq!(settle.offer(midway, at(16), false), None);
+    assert_eq!(settle.last(midway, false, Some(regular)), regular);
+
+    // Quit mid-unzoom: the flag changes, the frame stays the saved one.
+    let mut settle = Settle::default();
+    let zoomed = state(1040.0, true);
+    assert_eq!(settle.offer(midway, at(16), false), None);
+    assert_eq!(settle.last(midway, false, Some(zoomed)), regular);
+
+    // Quit within 0.5 s of a resize: kept, though the drag has ended.
+    let mut settle = Settle::default();
     let resized = state(1200.0, false);
-    assert_eq!(settle.offer(resized, at(2000), true), Some(resized));
+    assert_eq!(settle.offer(resized, at(16), true), None);
+    assert_eq!(settle.last(resized, false, Some(regular)), resized);
+    // And during it.
+    assert_eq!(
+        Settle::default().last(resized, true, Some(regular)),
+        resized
+    );
 }
 
 #[test]

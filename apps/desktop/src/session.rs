@@ -138,14 +138,13 @@ fn restore_compare(
             grid.select_looks(&looks);
         }
     }
-    if let [select, candidate] = versions.as_slice() {
-        if let Err(error) = crate::compare::start_versions(app, library, editor, select, candidate)
-        {
-            eprintln!("session: could not reopen Compare: {error}");
-            crate::compare::end(library, editor);
-            browse::show_grid(app, library);
-            library.borrow_mut().select_looks(&looks);
-        }
+    if let [select, candidate] = versions.as_slice()
+        && let Err(error) = crate::compare::start_versions(app, library, editor, select, candidate)
+    {
+        eprintln!("session: could not reopen Compare: {error}");
+        crate::compare::end(library, editor);
+        browse::show_grid(app, library);
+        library.borrow_mut().select_looks(&looks);
     }
 }
 

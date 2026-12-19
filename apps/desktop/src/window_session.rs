@@ -62,25 +62,57 @@ impl State {
 /// frames that AppKit doesn't report as zoomed yet (#369).
 pub const SETTLED: Duration = Duration::from_millis(500);
 
-/// Keeps a window state once it has held for [`SETTLED`].
+/// Keeps a window state once it has held for [`SETTLED`], or at once
+/// if it came from the user dragging the window.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Settle {
-    seen: Option<(State, Instant)>,
+    seen: Option<Seen>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    state: State,
+    since: Instant,
+    /// Seen while the user was moving or resizing the window.
+    by_user: bool,
 }
 
 impl Settle {
-    /// The state to keep, if any: `state` when `settled` (quitting, or
-    /// about to enter full screen) or when it has held long enough.
-    pub fn offer(&mut self, state: State, now: Instant, settled: bool) -> Option<State> {
-        match self.seen {
-            _ if settled => Some(state),
-            Some((seen, since)) if seen == state => {
-                (now.saturating_duration_since(since) >= SETTLED).then_some(state)
+    /// The state to keep while the app runs, if any: `state` once it has
+    /// held for [`SETTLED`]. `by_user` notes a live move or resize.
+    pub fn offer(&mut self, state: State, now: Instant, by_user: bool) -> Option<State> {
+        match &mut self.seen {
+            Some(seen) if seen.state == state => {
+                seen.by_user |= by_user;
+                (now.saturating_duration_since(seen.since) >= SETTLED).then_some(state)
             }
             _ => {
-                self.seen = Some((state, now));
+                self.seen = Some(Seen {
+                    state,
+                    since: now,
+                    by_user,
+                });
                 None
             }
+        }
+    }
+
+    /// The state to keep when quitting or entering full screen, given the
+    /// last kept `current`. A frame the user moved or resized to is kept
+    /// even if it hasn't held yet. Otherwise the window may be in the
+    /// middle of a zoom: keep `current`'s frame and take only the flags.
+    pub fn last(&self, state: State, by_user: bool, current: Option<State>) -> State {
+        let by_user = by_user
+            || self
+                .seen
+                .is_some_and(|seen| seen.state == state && seen.by_user);
+        match current {
+            Some(current) if !by_user => State {
+                normal: current.normal,
+                screen: current.screen,
+                ..state
+            },
+            _ => state,
         }
     }
 }
