@@ -23,13 +23,13 @@ use std::time::{Duration, Instant};
 use catalog_sqlite::{Flag, Library, PhotoId};
 use library_index::FolderTrash;
 use serde_json::{Value, json};
-use slint::ComponentHandle;
 use slint::platform::Key;
+use slint::{ComponentHandle, Model};
 
 use super::{Harness, click_id};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
-use crate::{LibraryState, RemovePhotosState, install_library};
+use crate::{Appearance, LibraryState, Metrics, Palette, RemovePhotosState, install_library};
 
 fn removal(library: &RefCell<LibraryController>) -> Value {
     library.borrow().inspect_removal()
@@ -1177,5 +1177,102 @@ fn photo_removal_review_captions_sit_below_the_thumbnail() {
         1,
         "the photo spills below its box: {colours:?}"
     );
+    library.borrow_mut().shutdown();
+}
+
+#[test]
+fn photo_removal_review_toggles_fit_with_even_padding() {
+    let workspace = DeleteWorkspace::new("toggle-padding", &["a.pef", "b.pef"]);
+    std::fs::write(workspace.shoot.join("a.JPG"), b"jpeg").unwrap();
+    std::fs::write(workspace.shoot.join("a.xmp"), b"sidecar").unwrap();
+    let mut ui = Harness::start(&workspace.paths.catalog);
+    ui.set_scale(2.0);
+    let library = super::test_library(&ui, workspace.paths.clone());
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name, params| commands.execute(name, &params).unwrap();
+    run("library.open_folder", json!({"path": workspace.shoot}));
+    super::wait_for_grid(&mut ui, &library, 2);
+    select(&library, &["a.pef", "b.pef"]);
+    run("library.photos.remove", json!({}));
+    run("library.photos.remove", json!({"index": 0, "toggle": true}));
+    wait_until(&mut ui, &library, "review thumbnails", |library| {
+        let review = library.inspect_removal();
+        (0..2).all(|index| review["dialog"]["tiles"][index]["has_thumbnail"] == true)
+    });
+
+    let tiles = ui.app.global::<RemovePhotosState>().get_tiles();
+    let with_extras = tiles.row_data(0).unwrap();
+    let without_extras = tiles.row_data(1).unwrap();
+    assert!(!with_extras.included && without_extras.included);
+    for name in ["a.JPG", "a.xmp"] {
+        assert!(with_extras.details.lines().any(|line| line == name));
+        assert!(!without_extras.details.lines().any(|line| line == name));
+    }
+
+    for (text_size, larger) in [("normal", false), ("larger", true)] {
+        ui.app.global::<Appearance>().set_larger_text(larger);
+        ui.render();
+        let frame = ui.app.window().take_snapshot().expect("render the review");
+        if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
+            let path = format!(
+                "{}-removal-toggles-{text_size}.png",
+                Path::new(&prefix).display()
+            );
+            crate::control::write_png(Path::new(&path), &frame).unwrap();
+        }
+        let scale = ui.app.window().scale_factor();
+        let pixel = |x: f32, y: f32| {
+            let (x, y) = ((x * scale) as u32, (y * scale) as u32);
+            let pixel = frame.as_slice()[(y * frame.width() + x) as usize];
+            (pixel.r, pixel.g, pixel.b)
+        };
+        let rgb = |color: slint::Color| (color.red(), color.green(), color.blue());
+        let metrics = ui.app.global::<Metrics>();
+        let padding = metrics.get_space_xs();
+        let half_border = metrics.get_divider_width() / 2.0;
+        let palette = ui.app.global::<Palette>();
+        let background = rgb(palette.get_background());
+        for (index, tile) in [&with_extras, &without_extras].into_iter().enumerate() {
+            let (_, image_top, _, _) =
+                widgets::find(&ui.app, &format!("remove_photos.select.{index}"))
+                    .unwrap()
+                    .rect();
+            let (left, top, width, height) =
+                widgets::find(&ui.app, &format!("remove_photos.include.{index}"))
+                    .unwrap()
+                    .rect();
+            // Sample away from the label and rounded corners.
+            let x = left + width / 4.0;
+            let bottom = top + height;
+            let fill = rgb(if tile.included {
+                palette.get_selected()
+            } else {
+                palette.get_raised()
+            });
+            let border = rgb(if tile.selected {
+                palette.get_accent()
+            } else {
+                palette.get_border()
+            });
+            let context = format!("{text_size} text, {}", tile.name);
+            assert_eq!(pixel(x, bottom - 1.0), fill, "{context}: toggle cut off");
+            assert_eq!(
+                pixel(x, bottom + padding / 2.0),
+                background,
+                "{context}: no bottom gap"
+            );
+            assert_eq!(
+                pixel(x, bottom + padding - half_border),
+                border,
+                "{context}: bottom inset"
+            );
+            assert_eq!(
+                pixel(x, image_top - padding + half_border),
+                border,
+                "{context}: top inset"
+            );
+        }
+    }
     library.borrow_mut().shutdown();
 }
