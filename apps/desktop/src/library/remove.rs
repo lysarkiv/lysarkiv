@@ -58,7 +58,7 @@ use crate::{RemovalTile, RemovePhotosState};
 
 mod holding;
 mod review;
-use holding::{HeldFiles, Holding};
+use holding::{HeldFiles, Holding, HoldingBatch};
 use review::{DeletePhoto, Deletion, ReviewPhoto};
 
 /// File names the dialog lists before "and N more".
@@ -112,7 +112,7 @@ struct TrashWork {
 
 /// What the worker thread did.
 enum Moved {
-    Trashed(Vec<io::Result<TrashedPhoto>>),
+    Trashed(Result<Vec<io::Result<TrashedPhoto>>, String>),
     PutBack(PutBack),
     Deleted(Result<Deletion, String>),
     Holding(Result<holding::HoldingRun, String>),
@@ -139,7 +139,11 @@ struct Counted<'a> {
 
 impl Trash for Counted<'_> {
     fn trash(&self, path: &Path) -> io::Result<PathBuf> {
-        let moved = self.trash.trash(path);
+        self.trash_companion(path, path)
+    }
+
+    fn trash_companion(&self, original: &Path, path: &Path) -> io::Result<PathBuf> {
+        let moved = self.trash.trash_companion(original, path);
         self.done.fetch_add(1, Ordering::Relaxed);
         if let Some(notify) = self.notify {
             notify();
@@ -985,7 +989,7 @@ impl LibraryController {
         let mounts = work.mounts.clone();
         if files < self.removing.background_from && !network {
             let started = Instant::now();
-            let results = trash_photos(&ShareTrash::new(trash.as_ref(), &mounts), &photos);
+            let results = trash_photos(trash.as_ref(), &photos);
             return self.trashed(work, results, started);
         }
         let status = moving_status(work.targets.len(), 0, files);
@@ -995,14 +999,28 @@ impl LibraryController {
             .iter()
             .map(|target| target.id.clone())
             .collect();
+        let catalog = self
+            .catalog_path()
+            .ok_or("no catalog location")?
+            .to_path_buf();
+        let targets = work.targets.clone();
         self.spawn_job(Work::Trash(work), moving, files, status, move |done| {
-            let dest = ShareTrash::new(trash.as_ref(), &mounts);
-            let counted = Counted {
-                trash: &dest,
-                done,
-                notify: Some(&notify),
+            let run = |dest: &dyn Trash| {
+                trash_photos(
+                    &Counted {
+                        trash: dest,
+                        done,
+                        notify: Some(&notify),
+                    },
+                    &photos,
+                )
             };
-            let results = trash_photos(&counted, &photos);
+            let results = if network {
+                HoldingBatch::open(&catalog, &targets)
+                    .map(|journal| run(&ShareTrash::new(trash.as_ref(), &mounts, &journal)))
+            } else {
+                Ok(run(trash.as_ref()))
+            };
             notify();
             Moved::Trashed(results)
         })
@@ -1089,7 +1107,7 @@ impl LibraryController {
         let status = match (job.work, moved) {
             (Work::Trash(work), Moved::Trashed(results)) => {
                 let redo = work.redo.clone();
-                let outcome = self.trashed(work, results, job.started);
+                let outcome = results.and_then(|results| self.trashed(work, results, job.started));
                 match (redo, outcome) {
                     (None, outcome) => outcome.unwrap_or_else(|error| error),
                     (Some(step), Ok(note)) => {
@@ -1289,9 +1307,11 @@ impl LibraryController {
                 }
             }
         }
-        if run.moved.is_empty() {
-            return Ok(run);
-        }
+        let attempted: Vec<PhotoId> = targets
+            .iter()
+            .filter(|target| mount_of(mounts, &target.path).is_some_and(Mount::is_network))
+            .map(|target| target.id.clone())
+            .collect();
         let ids: Vec<PhotoId> = run
             .moved
             .iter()
@@ -1329,13 +1349,15 @@ impl LibraryController {
                 .map_err(|error| format!("the Library is unavailable: {error}"))
                 .and_then(|catalog| {
                     catalog
-                        .remove_photos_into_holding(&ids, &held)
+                        .remove_photos_into_holding(&ids, &held, &attempted)
                         .map_err(|error| format!("could not remove the photos: {error}"))
                 })
         });
         match removed {
             Ok(removed) => {
-                run.removed = Some(removed);
+                if !run.moved.is_empty() {
+                    run.removed = Some(removed);
+                }
                 self.refresh_held_photos();
                 Ok(run)
             }
@@ -1400,22 +1422,27 @@ impl LibraryController {
             return Ok(None);
         }
         let ids: Vec<PhotoId> = back.iter().map(|target| target.id.clone()).collect();
-        let mut conflicts = Vec::new();
-        if let Some(removed) = &state.removed
+        let restored = if let Some(removed) = &state.removed
             && !ids.is_empty()
         {
-            let catalog = self
-                .catalog
+            self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))?;
-            conflicts = catalog
-                .restore_removed(&removed.only(&ids))
-                .map_err(|error| {
-                    format!("the files were put back, but their photos could not be: {error}")
-                })?
-                .conflicts;
-        }
+                .map_err(|error| format!("the Library is unavailable: {error}"))
+                .and_then(|catalog| {
+                    catalog
+                        .restore_removed(&removed.only(&ids))
+                        .map(|restored| restored.conflicts)
+                        .map_err(|error| {
+                            format!(
+                                "the files were put back, but their photos could not be: {error}"
+                            )
+                        })
+                })
+        } else {
+            Ok(Vec::new())
+        };
         self.finish_holding_undo(&state.moved, &problems)?;
+        let conflicts = restored?;
         let lost = state.moved.len() - back.len();
         state.back = back;
         state.moved.clear();
@@ -1471,6 +1498,9 @@ impl LibraryController {
                     Some(Unmoved::Offline)
                 }
                 Some(photo) if photo.path != target.path => Some(Unmoved::Changed),
+                Some(_) if mount.is_some_and(Mount::known_read_only) => {
+                    Some(Unmoved::Failed("the volume is read-only".to_owned()))
+                }
                 Some(_) => None,
                 None => Some(Unmoved::NotFound),
             };
@@ -1877,8 +1907,7 @@ fn putting_back_status(step: &TrashStep, done: usize, files: usize) -> String {
     )
 }
 
-/// "2 photos could not come back: another photo is catalogued at A.RAF,
-/// B.RAF", for an undo whose photos' places a scan or an import took.
+/// Names the photos that could not come back from a catalog snapshot.
 pub(super) fn conflict_note(conflicts: &[String]) -> Option<String> {
     if conflicts.is_empty() {
         return None;
@@ -1890,7 +1919,7 @@ pub(super) fn conflict_note(conflicts: &[String]) -> Option<String> {
         .collect();
     let more = conflicts.len() - listed.len();
     Some(format!(
-        "{} could not come back: another photo is catalogued at {}{}",
+        "{} could not come back: {}{}",
         count_label(conflicts.len(), "photo"),
         listed.join(", "),
         if more > 0 {

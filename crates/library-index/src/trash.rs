@@ -33,6 +33,10 @@ pub trait Trash: Send + Sync {
     /// `ErrorKind::Unsupported` means the file's volume has no Trash;
     /// the file stays where it is.
     fn trash(&self, path: &Path) -> io::Result<PathBuf>;
+
+    fn trash_companion(&self, _original: &Path, path: &Path) -> io::Result<PathBuf> {
+        self.trash(path)
+    }
 }
 
 /// A Trash that moves nothing: every file's volume has none. The app's
@@ -296,6 +300,17 @@ impl FileStamp {
         Ok(metadata.is_file() && *self == Self::of(&metadata))
     }
 
+    pub fn matches_on_share(&self, path: &Path) -> io::Result<bool> {
+        let metadata = fs::symlink_metadata(path)?;
+        let current = Self::of(&metadata);
+        // The caller verifies the share. SMB may change both device and inode
+        // on reconnect, so use size and mtime when those identifiers differ.
+        Ok(metadata.is_file()
+            && self.modified.is_some()
+            && self.len == current.len
+            && self.modified == current.modified)
+    }
+
     fn of(metadata: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let inode = {
@@ -357,7 +372,7 @@ pub fn trash_photos(
             break;
         };
         for companion in files.companions {
-            match trash.trash(&companion) {
+            match trash.trash_companion(&files.original, &companion) {
                 Ok(trashed) => photo.moved.push(Trashed::record(companion, trashed)),
                 Err(error) => photo.left.push((companion, error.to_string())),
             }
@@ -390,6 +405,17 @@ fn trash_original(
 /// was (Finder's Put Back, or an earlier undo whose catalog half failed)
 /// is `Ok` and nothing moves.
 pub fn put_back(file: &Trashed) -> io::Result<()> {
+    let held = crate::is_held(&file.trashed);
+    let matches = |path: &Path| {
+        let Some(stamp) = &file.stamp else {
+            return Ok(false);
+        };
+        if held {
+            stamp.matches_on_share(path)
+        } else {
+            stamp.matches(path)
+        }
+    };
     let gone = || {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -400,20 +426,19 @@ pub fn put_back(file: &Trashed) -> io::Result<()> {
             },
         )
     };
-    if file.stamp.is_some()
-        && fs::symlink_metadata(&file.original).is_ok_and(|metadata| {
-            metadata.is_file() && file.stamp.as_ref() == Some(&FileStamp::of(&metadata))
-        })
-    {
+    if !held && matches(&file.original).unwrap_or(false) {
         return Ok(());
     }
-    match fs::symlink_metadata(&file.trashed) {
-        Ok(metadata) => {
-            if !metadata.is_file() || file.stamp.as_ref() != Some(&FileStamp::of(&metadata)) {
-                return Err(gone());
-            }
+    match matches(&file.trashed) {
+        Ok(true) => {}
+        Ok(false) => return Err(gone()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return match held.then(|| matches(&file.original)) {
+                Some(Ok(true)) => Ok(()),
+                Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Err(gone()),
+            };
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(gone()),
         Err(error) => return Err(error),
     }
     if let Some(folder) = file.original.parent()

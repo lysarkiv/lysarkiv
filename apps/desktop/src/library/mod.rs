@@ -674,6 +674,10 @@ impl LibraryController {
         controller.refresh_missing();
         controller.load_last_import();
         controller.refresh_held_photos();
+        if let Err(error) = controller.recover_holding() {
+            eprintln!("library: {error}");
+            controller.notice = Some(error);
+        }
         controller.load_import_settings();
         controller.publish_sidecars();
         controller.retry_sidecars();

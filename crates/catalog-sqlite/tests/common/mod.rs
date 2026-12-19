@@ -8,6 +8,7 @@ macro_rules! downgrade_v17 {
         "
     PRAGMA foreign_keys = OFF;
     DROP TABLE deleted_holding;
+    DROP TABLE pending_holding;
     DROP TABLE permanently_deleted;
     DROP TABLE photo_sidecar_pending;
     DROP TABLE photo_sidecar_writes;

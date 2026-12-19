@@ -652,11 +652,12 @@ fn photo_deletion_permanent_uses_the_confirmed_file_identities() {
             .any(|line| line.as_str().unwrap().contains("b.pef"))
     );
     assert!(catalog.photo(&ids[0]).unwrap().is_none());
+    let undo = catalog.restore_removed(&earlier).unwrap();
     assert_eq!(
-        catalog.restore_removed(&earlier).unwrap().photos,
-        0,
+        undo.photos, 0,
         "an older snapshot cannot restore the deleted row"
     );
+    assert_eq!(undo.conflicts, ["a.pef (permanently deleted)"]);
     assert!(catalog.photo(&ids[0]).unwrap().is_none());
     assert_eq!(catalog.photo(&ids[2]).unwrap().unwrap().version_count, 2);
     library.borrow_mut().shutdown();
@@ -762,12 +763,54 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
             .expect("finish the first app run")
     });
 
+    // Simulate a process dying after one file moved but before either the
+    // catalog commit or the next planned move.
+    let b = workspace.shoot.join("b.pef");
+    let b_sidecar = workspace.shoot.join("b.xmp");
+    std::fs::write(&b_sidecar, b"not moved before interruption").unwrap();
+    let interrupted = holding.join("interrupted/Shoot");
+    std::fs::create_dir_all(&interrupted).unwrap();
+    let record = |path: &Path, name: &str| {
+        let mut file = library_index::Trashed::record(path.to_path_buf(), path.to_path_buf());
+        file.original = Path::new("Shoot").join(name);
+        file.trashed = Path::new(".pwl-deleted/interrupted/Shoot").join(name);
+        file
+    };
+    let mut catalog = Library::open(&workspace.paths.catalog).unwrap();
+    let b_id = catalog.photo_at_path(&b).unwrap().unwrap().id;
+    catalog
+        .record_holding_intent(
+            &b_id,
+            &json!({
+                "share": "smb://fake-host/share-0", "last_mount": share,
+                "original": ".pwl-deleted/interrupted/Shoot/b.pef",
+                "files": [record(&b, "b.pef"), record(&b_sidecar, "b.xmp")],
+            })
+            .to_string(),
+            true,
+        )
+        .unwrap();
+    std::fs::rename(&b, interrupted.join("b.pef")).unwrap();
+    assert_eq!(
+        catalog.held_photos().unwrap().len(),
+        1,
+        "pending files are not held"
+    );
+    change_saved_share_ids(&workspace.paths.catalog);
+
     let mut ui = Harness::start(&workspace.paths.catalog);
     let library =
         super::test_library_with_mounts(&ui, Some(workspace.paths.clone()), mounts.clone());
     let _installed = install_library(&ui.app, &library, &ui.editor);
     let commands = Rc::clone(&ui.editor.commands);
     let run = |name, params| commands.execute(name, &params);
+    wait_until(&mut ui, &library, "recover interrupted move", |library| {
+        !library.trash_busy()
+    });
+    assert!(catalog.pending_holding().unwrap().is_empty());
+    assert!(b.is_file() && b_sidecar.is_file());
+    assert!(!interrupted.exists());
+    assert!(catalog.photo(&b_id).unwrap().is_some());
     run("library.open_folder", json!({"path": workspace.shoot})).unwrap();
     super::wait_for_grid(&mut ui, &library, 1);
     select(&library, &["b.pef"]);
@@ -842,6 +885,32 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
     wait_until(&mut ui, &library, "redo partial share move", |library| {
         !library.trash_busy()
     });
+    select(&library, &["b.pef"]);
+    run("cull.rate", json!({"stars": 3})).unwrap();
+    run("library.photos.remove", json!({"mode": "trash"})).unwrap();
+    wait_until(&mut ui, &library, "hold b", |library| !library.trash_busy());
+    // Fault only the catalog half of Undo. The companion record should
+    // be cleared, but keep the original's snapshot so Empty can recover it.
+    let raw = rusqlite::Connection::open(&workspace.paths.catalog).unwrap();
+    raw.execute_batch("ALTER TABLE permanently_deleted RENAME TO unavailable_receipts")
+        .unwrap();
+    run("library.undo", json!({})).unwrap();
+    wait_until(&mut ui, &library, "undo with a catalog error", |library| {
+        !library.trash_busy()
+    });
+    raw.execute_batch("ALTER TABLE unavailable_receipts RENAME TO permanently_deleted")
+        .unwrap();
+    assert!(catalog.photo(&b_id).unwrap().is_none());
+    assert!(b.is_file() && b_sidecar.is_file());
+    let (_, b_held) = catalog
+        .held_photos()
+        .unwrap()
+        .into_iter()
+        .find(|(id, _)| id == &b_id)
+        .unwrap();
+    let b_held: Value = serde_json::from_str(&b_held).unwrap();
+    assert_eq!(b_held["files"].as_array().unwrap().len(), 1);
+    change_saved_share_ids(&workspace.paths.catalog);
     // Untracked content in the holding folder must not be emptied.
     std::fs::write(holding.join("unrelated"), b"leave alone").unwrap();
     run("library.deleted_photos", json!({})).unwrap();
@@ -858,6 +927,9 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
         "only reviewed holding files are deleted"
     );
     assert!(catalog.photo(&id).unwrap().is_none());
+    assert!(b.is_file());
+    assert_eq!(catalog.photo(&b_id).unwrap().unwrap().culling.rating, 3);
+    assert!(catalog.held_photos().unwrap().is_empty());
     run("library.deleted_photos", json!({"answer": "cancel"})).unwrap();
     run("library.undo", json!({})).unwrap();
     wait_until(&mut ui, &library, "undo after empty", |library| {
@@ -866,4 +938,20 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
     assert!(!workspace.shoot.join("a.pef").exists());
     assert!(catalog.photo(&id).unwrap().is_none());
     library.borrow_mut().shutdown();
+}
+
+fn change_saved_share_ids(path: &Path) {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    let catalog = Library::open(path).unwrap();
+    for (id, files) in catalog.held_photos().unwrap() {
+        let mut value: Value = serde_json::from_str(&files).unwrap();
+        for file in value["files"].as_array_mut().unwrap() {
+            file["stamp"]["inode"] = json!([0, 0]);
+        }
+        raw.execute(
+            "UPDATE deleted_holding SET files = ?2 WHERE photo_id = ?1",
+            rusqlite::params![id.as_str(), value.to_string()],
+        )
+        .unwrap();
+    }
 }

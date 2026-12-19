@@ -197,6 +197,11 @@ pub(crate) fn migrate_deleted(connection: &rusqlite::Transaction<'_>) -> Result<
              files TEXT NOT NULL,
              snapshot TEXT NOT NULL
          );
+         CREATE TABLE pending_holding (
+             photo_id TEXT PRIMARY KEY NOT NULL,
+             files TEXT NOT NULL,
+             snapshot TEXT NOT NULL
+         );
          CREATE TABLE permanently_deleted (photo_id TEXT PRIMARY KEY NOT NULL);",
     )?;
     Ok(())
@@ -348,9 +353,8 @@ struct LeftOut {
 pub struct Restored {
     /// Photos back in the catalog.
     pub photos: usize,
-    /// The file names of photos that could not come back: another photo
-    /// is catalogued at the same place (a scan or an import found the file
-    /// again since).
+    /// The file names of photos that could not come back, including those
+    /// permanently deleted since the snapshot.
     pub conflicts: Vec<String>,
 }
 
@@ -575,6 +579,13 @@ fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, Cat
                 && let Some(&(index, _)) = rows.keys.first()
                 && deleted.query_row([&row[index]], |row| row.get::<_, bool>(0))?
             {
+                let name = match file_name.map(|position| &row[position]) {
+                    Some(Value::Text(name)) => name.as_str(),
+                    _ => "a photo",
+                };
+                restored
+                    .conflicts
+                    .push(format!("{name} (permanently deleted)"));
                 continue;
             }
             let mut inserted = statement.execute(params_from_iter(row.iter())).is_ok();
@@ -1408,7 +1419,7 @@ impl Library {
         ids: &[PhotoId],
         roots: &[RootId],
     ) -> Result<RemovedPhotos, CatalogError> {
-        self.remove(ids, roots, false, &[])
+        self.remove(ids, roots, false, &[], &[])
     }
 
     /// Saves the file-move records and matching photo rows in the same
@@ -1417,8 +1428,54 @@ impl Library {
         &mut self,
         ids: &[PhotoId],
         held: &[(PhotoId, String)],
+        attempted: &[PhotoId],
     ) -> Result<RemovedPhotos, CatalogError> {
-        self.remove(ids, &[], false, held)
+        self.remove(ids, &[], false, held, attempted)
+    }
+
+    pub fn pending_holding(&self) -> Result<Vec<(PhotoId, String)>, CatalogError> {
+        Ok(self
+            .connection
+            .prepare("SELECT photo_id, files FROM pending_holding ORDER BY photo_id")?
+            .query_map([], |row| Ok((PhotoId(row.get(0)?), row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn record_holding_intent(
+        &mut self,
+        id: &PhotoId,
+        files: &str,
+        first: bool,
+    ) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        if first {
+            let snapshot = snapshot_photos(&transaction, std::slice::from_ref(id))?;
+            if snapshot.row_count("photos") != 1 {
+                return Err(CatalogError::InvalidValue("pending holding photo"));
+            }
+            let snapshot = serde_json::to_string(&snapshot)
+                .map_err(|_| CatalogError::InvalidValue("deleted photo snapshot"))?;
+            transaction.execute(
+                "INSERT INTO pending_holding (photo_id, files, snapshot) VALUES (?1, ?2, ?3)",
+                params![id.as_str(), files, snapshot],
+            )?;
+        } else if transaction.execute(
+            "UPDATE pending_holding SET files = ?2 WHERE photo_id = ?1",
+            params![id.as_str(), files],
+        )? != 1
+        {
+            return Err(CatalogError::InvalidValue("missing holding intent"));
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_holding_intent(&mut self, id: &PhotoId) -> Result<(), CatalogError> {
+        self.connection.execute(
+            "DELETE FROM pending_holding WHERE photo_id = ?1",
+            [id.as_str()],
+        )?;
+        Ok(())
     }
 
     pub fn held_photos(&self) -> Result<Vec<(PhotoId, String)>, CatalogError> {
@@ -1436,10 +1493,17 @@ impl Library {
         id: &PhotoId,
         remaining: Option<&str>,
         put_back_original: bool,
+        delete_original: bool,
     ) -> Result<Restored, CatalogError> {
         let transaction = self.connection.transaction()?;
         let mut restored = Restored::default();
-        if put_back_original {
+        if put_back_original
+            && !transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1)",
+                [id.as_str()],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
             let snapshot: String = transaction.query_row(
                 "SELECT snapshot FROM deleted_holding WHERE photo_id = ?1",
                 [id.as_str()],
@@ -1451,6 +1515,13 @@ impl Library {
             if !restored.conflicts.is_empty() {
                 return Ok(restored);
             }
+        }
+        if delete_original {
+            transaction.execute(
+                "INSERT OR IGNORE INTO permanently_deleted VALUES (?1)",
+                [id.as_str()],
+            )?;
+            transaction.execute("DELETE FROM photos WHERE id = ?1", [id.as_str()])?;
         }
         match remaining {
             Some(files) => transaction.execute(
@@ -1492,7 +1563,7 @@ impl Library {
         ids: &[PhotoId],
         roots: &[RootId],
     ) -> Result<RemovedPhotos, CatalogError> {
-        self.remove(ids, roots, true, &[])
+        self.remove(ids, roots, true, &[], &[])
     }
 
     fn remove(
@@ -1501,6 +1572,7 @@ impl Library {
         roots: &[RootId],
         keep_out: bool,
         held: &[(PhotoId, String)],
+        attempted: &[PhotoId],
     ) -> Result<RemovedPhotos, CatalogError> {
         let transaction = self.connection.transaction()?;
         let mut snapshot = Snapshot::default();
@@ -1533,6 +1605,12 @@ impl Library {
                 "INSERT INTO deleted_holding (photo_id, files, snapshot) VALUES (?1, ?2, ?3)
                  ON CONFLICT (photo_id) DO UPDATE SET files = excluded.files, snapshot = excluded.snapshot",
                 params![id.as_str(), files, photo],
+            )?;
+        }
+        for id in attempted {
+            transaction.execute(
+                "DELETE FROM pending_holding WHERE photo_id = ?1",
+                [id.as_str()],
             )?;
         }
         stage_ids(&transaction, ids)?;

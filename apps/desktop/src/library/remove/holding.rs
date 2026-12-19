@@ -1,16 +1,84 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use catalog_sqlite::PhotoId;
 use library_index::{
-    Mount, Trashed, held_path, is_held, mount_of, original_path, prune_holding_parents, put_back,
-    share_key,
+    HoldingJournal, Mount, Trashed, held_path, is_held, mount_of, original_path,
+    prune_holding_parents, put_back, share_key,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{LibraryController, Moved, MovedPhoto, Work, count_label, group_digits};
+use super::{LibraryController, Moved, MovedPhoto, Target, Work, count_label, group_digits};
+
+pub(super) struct HoldingBatch {
+    ids: HashMap<PathBuf, PhotoId>,
+    state: Mutex<(catalog_sqlite::Library, HashMap<PhotoId, HeldFiles>)>,
+}
+
+impl HoldingBatch {
+    pub(super) fn open(path: &Path, targets: &[Target]) -> Result<Self, String> {
+        let catalog = catalog_sqlite::Library::open(path).map_err(|error| error.to_string())?;
+        let pending: HashSet<_> = catalog
+            .pending_holding()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if targets.iter().any(|target| pending.contains(&target.id)) {
+            return Err(
+                "recover the interrupted move in Deleted Photos before trying again".to_owned(),
+            );
+        }
+        Ok(Self {
+            ids: targets
+                .iter()
+                .map(|target| (target.path.clone(), target.id.clone()))
+                .collect(),
+            state: Mutex::new((catalog, HashMap::new())),
+        })
+    }
+}
+
+impl HoldingJournal for HoldingBatch {
+    fn before_move(&self, mount: &Mount, original: &Path, file: Trashed) -> io::Result<()> {
+        let id = self
+            .ids
+            .get(original)
+            .ok_or_else(|| io::Error::other("photo not in the move"))?;
+        let (catalog, records) = &mut *self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("holding journal stopped unexpectedly"))?;
+        let previous = records.get(id);
+        let mut held = previous.cloned().unwrap_or_else(|| HeldFiles {
+            share: share_key(mount),
+            last_mount: mount.path.clone(),
+            original: None,
+            files: Vec::new(),
+        });
+        if held.last_mount != mount.path || held.share != share_key(mount) {
+            return Err(io::Error::other(
+                "the photo's files are on different shares",
+            ));
+        }
+        if mount.path.join(&file.original) == original {
+            held.original = Some(file.trashed.clone());
+        }
+        held.files.push(file);
+        catalog
+            .record_holding_intent(
+                id,
+                &held.encode().map_err(io::Error::other)?,
+                previous.is_none(),
+            )
+            .map_err(io::Error::other)?;
+        records.insert(id.clone(), held);
+        Ok(())
+    }
+}
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct HeldFiles {
@@ -218,6 +286,46 @@ fn size_label(bytes: u64) -> String {
 }
 
 impl LibraryController {
+    pub(in super::super) fn recover_holding(&mut self) -> Result<bool, String> {
+        let Ok(catalog) = &self.catalog else {
+            return Ok(false);
+        };
+        let pending = catalog
+            .pending_holding()
+            .map_err(|error| error.to_string())?;
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let mounts = self.deletion_mounts()?;
+        let entries = pending
+            .into_iter()
+            .map(|(id, files)| {
+                serde_json::from_str::<HeldFiles>(&files)
+                    .map(|held| Entry { id, held })
+                    .map_err(|error| format!("could not read interrupted move: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let entries: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| entry.held.mount(&mounts).is_ok())
+            .collect();
+        if entries.is_empty() {
+            return Ok(false);
+        }
+        let path = self
+            .catalog_path()
+            .ok_or("no catalog location")?
+            .to_path_buf();
+        self.spawn_job(
+            Work::Holding,
+            HashSet::new(),
+            totals(&entries).0,
+            "Putting back files from interrupted moves…".to_owned(),
+            move |_| Moved::Holding(rollback_pending(&path, entries, &mounts)),
+        )?;
+        Ok(true)
+    }
+
     pub(in super::super) fn refresh_held_photos(&mut self) {
         let entries = self
             .catalog
@@ -251,6 +359,9 @@ impl LibraryController {
         match (answer, &holding.dialog) {
             (None, _) => {
                 self.removing.dialog = None;
+                if self.recover_holding()? {
+                    return Ok("Putting back files from interrupted moves…".to_owned());
+                }
                 self.refresh_held_photos();
                 self.removing.holding.dialog = Some(Sheet::Review);
             }
@@ -358,18 +469,25 @@ impl LibraryController {
             else {
                 continue;
             };
+            // Keep the original and snapshot recoverable if catalog restoration
+            // failed, even when the files already went back.
+            let catalog_restored = catalog
+                .photo(&entry.id)
+                .map_err(|error| error.to_string())?
+                .is_some();
             let successful: HashSet<_> = photo
                 .files
                 .iter()
                 .filter(|file| !failures.contains(file.original.as_path()))
                 .filter_map(|file| file.trashed.strip_prefix(&entry.held.last_mount).ok())
+                .filter(|path| catalog_restored || Some(*path) != entry.held.original.as_deref())
                 .collect();
             let remaining = entry.held.remaining(&successful);
             let data = (!remaining.files.is_empty())
                 .then(|| remaining.encode())
                 .transpose()?;
             catalog
-                .finish_held_photo(&entry.id, data.as_deref(), false)
+                .finish_held_photo(&entry.id, data.as_deref(), false, false)
                 .map_err(|error| format!("could not update holding records: {error}"))?;
             for file in &entry.held.files {
                 if successful.contains(file.trashed.as_path())
@@ -388,6 +506,72 @@ pub(super) struct HoldingRun {
     status: String,
     report: Vec<String>,
     restored: bool,
+}
+
+fn share_paths(
+    held: &HeldFiles,
+    mounts: &[Mount],
+    mount: &Mount,
+    file: &Trashed,
+) -> io::Result<Trashed> {
+    let file = held.paths(&mount.path, file)?;
+    if [&file.original, &file.trashed]
+        .into_iter()
+        .any(|path| mount_of(mounts, path).is_none_or(|actual| actual.key() != mount.key()))
+    {
+        return Err(io::Error::other(
+            "a different volume is mounted at this path",
+        ));
+    }
+    Ok(file)
+}
+
+fn rollback_pending(
+    catalog_path: &Path,
+    entries: Vec<Entry>,
+    mounts: &[Mount],
+) -> Result<HoldingRun, String> {
+    let mut catalog =
+        catalog_sqlite::Library::open(catalog_path).map_err(|error| error.to_string())?;
+    let mut report = Vec::new();
+    let mut recovered = 0;
+    for Entry { id, held } in entries {
+        let mount = held.mount(mounts)?;
+        let mut paths = Vec::new();
+        let mut failed = false;
+        for file in &held.files {
+            match share_paths(&held, mounts, mount, file).and_then(|file| {
+                put_back(&file)?;
+                Ok(file.trashed)
+            }) {
+                Ok(path) => paths.push(path),
+                Err(error) => {
+                    failed = true;
+                    report.push(format!(
+                        "{}: {error}",
+                        mount.path.join(&file.original).display()
+                    ));
+                }
+            }
+        }
+        if !failed {
+            catalog
+                .clear_holding_intent(&id)
+                .map_err(|error| error.to_string())?;
+            recovered += 1;
+            for path in paths {
+                prune_holding_parents(&mount.path, &path);
+            }
+        }
+    }
+    Ok(HoldingRun {
+        status: format!(
+            "Recovered {} from interrupted moves",
+            count_label(recovered, "photo")
+        ),
+        report,
+        restored: recovered > 0,
+    })
 }
 
 fn run_holding(
@@ -425,35 +609,35 @@ fn run_holding(
         };
         let mut successful = HashSet::new();
         let mut prunable = Vec::new();
+        let mut original_restored = false;
         for file in &held.files {
-            let outcome = if restore {
-                held.paths(&mount.path, file).and_then(|file| {
-                    // A nested mount must not turn a move into a change on another share.
-                    if [&file.original, &file.trashed].into_iter().any(|path| {
-                        mount_of(mounts, path).is_none_or(|actual| actual.key() != mount.key())
-                    }) {
-                        return Err(io::Error::other(
-                            "a different volume is mounted at this path",
+            let outcome = share_paths(&held, mounts, mount, file).and_then(|paths| {
+                let disposition = if restore {
+                    put_back(&paths)?;
+                    Disposition::PutBack
+                } else {
+                    empty_file(&paths)?
+                };
+                Ok((paths.trashed, disposition))
+            });
+            match outcome {
+                Ok((path, disposition)) => {
+                    original_restored |= disposition == Disposition::PutBack
+                        && held.original.as_ref() == Some(&file.trashed);
+                    if !restore && disposition != Disposition::Deleted {
+                        let note = if disposition == Disposition::PutBack {
+                            "the file was already back; not deleted"
+                        } else {
+                            "the held file was already gone"
+                        };
+                        report.push(format!(
+                            "{}: {note}",
+                            mount.path.join(&file.original).display()
                         ));
                     }
-                    put_back(&file)?;
-                    Ok(file.trashed)
-                })
-            } else {
-                empty_file(mounts, mount, file)
-            };
-            match outcome {
-                Ok(path) => {
                     successful.insert(file.trashed.as_path());
                     files_done += 1;
                     prunable.push(path);
-                }
-                Err(error) if !restore && error.kind() == io::ErrorKind::NotFound => {
-                    successful.insert(file.trashed.as_path());
-                    report.push(format!(
-                        "{}: the held file was already gone",
-                        mount.path.join(&file.original).display()
-                    ));
                 }
                 Err(error) => report.push(format!(
                     "{}: {error}",
@@ -469,15 +653,13 @@ fn run_holding(
         let data = (!remaining.files.is_empty())
             .then(|| remaining.encode())
             .transpose()?;
-        if original_done && !restore {
-            catalog
-                .remove_photos_permanently(std::slice::from_ref(&id))
-                .map_err(|error| {
-                    format!("the file was deleted, but the catalog could not be updated: {error}")
-                })?;
-        }
         let result = catalog
-            .finish_held_photo(&id, data.as_deref(), original_done && restore)
+            .finish_held_photo(
+                &id,
+                data.as_deref(),
+                original_restored,
+                original_done && !original_restored,
+            )
             .map_err(|error| format!("could not update holding records: {error}"))?;
         restored |= result.photos > 0;
         if result.conflicts.is_empty() {
@@ -489,7 +671,7 @@ fn run_holding(
                 result
                     .conflicts
                     .into_iter()
-                    .map(|file| format!("{file}: a photo is already catalogued there")),
+                    .map(|file| format!("{file}: could not restore the catalog entry")),
             );
         }
     }
@@ -511,25 +693,37 @@ fn run_holding(
     })
 }
 
-fn empty_file(mounts: &[Mount], mount: &Mount, file: &Trashed) -> io::Result<PathBuf> {
-    let path = held_path(&mount.path, &file.trashed)?;
-    if mount_of(mounts, &path).is_none_or(|actual| actual.key() != mount.key()) {
-        return Err(io::Error::other(
-            "a different volume is mounted at this path",
-        ));
-    }
+#[derive(PartialEq, Eq)]
+enum Disposition {
+    Deleted,
+    Gone,
+    PutBack,
+}
+
+fn empty_file(file: &Trashed) -> io::Result<Disposition> {
     let stamp = file
         .stamp
         .as_ref()
         .ok_or_else(|| io::Error::other("its identity was not recorded"))?;
-    match stamp.matches(&path) {
-        Ok(true) => {
-            fs::remove_file(&path)?;
-            Ok(path)
+    let deleted = match stamp.matches_on_share(&file.trashed) {
+        Ok(true) => fs::remove_file(&file.trashed),
+        Ok(false) => {
+            return Err(io::Error::other(
+                "the held file changed; it was not deleted",
+            ));
         }
-        Ok(false) => Err(io::Error::other(
-            "the held file changed; it was not deleted",
-        )),
+        Err(error) => Err(error),
+    };
+    match deleted {
+        Ok(()) => Ok(Disposition::Deleted),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match stamp.matches_on_share(&file.original) {
+                Ok(true) => Ok(Disposition::PutBack),
+                Ok(false) => Err(io::Error::other("another file is at the original path")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Disposition::Gone),
+                Err(error) => Err(error),
+            }
+        }
         Err(error) => Err(error),
     }
 }

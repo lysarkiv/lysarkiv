@@ -192,6 +192,7 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
     }
     old.execute_batch(
         "DROP TABLE deleted_holding;
+         DROP TABLE pending_holding;
          DROP TABLE permanently_deleted;
          DROP TABLE photo_sidecar_pending;
          DROP TABLE photo_sidecar_writes;

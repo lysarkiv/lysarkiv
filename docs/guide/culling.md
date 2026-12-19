@@ -78,4 +78,5 @@ on record as held on shares. **Library ▸ Empty Deleted Photos…** shows
 those totals per share. Choose **Put Back** to restore them, even after restarting
 PWL. Choose **Empty…** and then confirm to permanently delete the files
 held on connected, writable shares. PWL never empties the holding folder
-automatically.
+automatically. If PWL finds that a held file is already back at its
+original path, it restores the catalog entry instead of removing it.

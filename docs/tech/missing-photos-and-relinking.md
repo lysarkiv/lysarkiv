@@ -89,7 +89,9 @@ being touched. Nothing on disk is changed.
   - `ShareTrash` uses `.pwl-deleted/<batch>/<relative path>` when a writable
     share has no Trash. It never copies files to another volume. The catalog
     keeps the held file identities and removed rows for **Put Back** after
-    restart. **Empty Deleted Photos…** deletes only the reviewed, tracked
+    restart. Each same-share move is recorded before it starts. On restart,
+    PWL puts back files from interrupted moves rather than treating them as
+    deleted. **Empty Deleted Photos…** deletes only the reviewed, tracked
     files after confirmation; there is no automatic cleanup.
   - `photo_files` gives a photo's companions: its XMP sidecars and, for a
     RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
