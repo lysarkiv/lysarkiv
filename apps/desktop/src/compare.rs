@@ -4,7 +4,7 @@
 //! select stays open in the edit controller (read-only), so D or a swap
 //! opens it in Develop without a decode.
 //!
-//! C starts a comparison: from the grid, of the first two selected photos
+//! C starts a comparison: from the grid, of the first two selected versions
 //! (or the selected one and the next), from Develop, of the open photo and
 //! the next. While comparing, Left/Right bring in the next or previous
 //! candidate (skipping the select), S swaps the sides, Shift+Left/Right
@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use catalog_sqlite::{Flag, PhotoId, Version};
+use catalog_sqlite::{Flag, LibraryPhoto, PhotoId, Version, VersionId};
 use preview_service::develop::PhotoRequest;
 use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
@@ -55,64 +55,60 @@ pub fn toggle(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
     if editor.comparing() {
         return;
     }
-    let in_grid = app.global::<LibraryState>().get_active();
-    let pair = if in_grid {
-        let sequence = library.borrow().sequence();
-        let selected: Vec<PhotoId> = library
-            .borrow()
-            .selection_ids()
-            .into_iter()
-            .filter(|id| developable(&sequence, id).is_some())
-            .collect();
-        match selected.as_slice() {
-            [first, second, ..] => Some((first.clone(), Some(second.clone()))),
-            [only] => Some((only.clone(), neighbour(library, only))),
-            [] => None,
-        }
+    let pair = if app.global::<LibraryState>().get_active() {
+        grid_pair(library)
     } else {
         // The open photo, even when the filter hides it.
-        open_photo(editor).map(|open| {
-            let candidate = neighbour(library, &open);
-            (open, candidate)
-        })
-    };
-    match pair {
-        Some((select, Some(candidate))) => start(app, library, editor, &select, &candidate),
-        Some((_, None)) => report(app, library, "Nothing to compare with".to_owned()),
-        None => report(
-            app,
-            library,
-            "Compare needs a photo of the Library".to_owned(),
-        ),
-    }
-}
-
-/// Opens `select` (unless it is open) with `candidate` beside it.
-pub fn start(
-    app: &AppWindow,
-    library: &RefCell<LibraryController>,
-    editor: &Editor,
-    select: &PhotoId,
-    candidate: &PhotoId,
-) {
-    let pair = {
-        let library = library.borrow();
-        let in_grid = app.global::<LibraryState>().get_active();
-        let open = editor.edits.borrow();
-        let select = match open
+        editor
+            .edits
+            .borrow()
             .version()
-            .filter(|version| !in_grid && &version.photo == select)
-        {
-            Some(version) => Ok(version.clone()),
-            None => library.current_version(select),
-        };
-        select.and_then(|select| Ok((select, library.current_version(candidate)?)))
+            .cloned()
+            .ok_or_else(|| "Compare needs a photo of the Library".to_owned())
+            .and_then(|select| {
+                let candidate = neighbour_version(library, &select.photo)?;
+                Ok((select, candidate))
+            })
     };
     if let Err(error) = pair
         .and_then(|(select, candidate)| start_versions(app, library, editor, &select, &candidate))
     {
         report(app, library, error);
     }
+}
+
+fn grid_pair(library: &RefCell<LibraryController>) -> Result<(Version, Version), String> {
+    let grid = library.borrow();
+    let sequence = grid.sequence();
+    let mut selected = grid
+        .selected_looks()
+        .into_iter()
+        .filter(|(photo, _)| developable(&sequence, &photo.id).is_some());
+    let resolve = |(photo, version): (&LibraryPhoto, Option<VersionId>)| match version {
+        Some(id) => grid
+            .version(&id)?
+            .ok_or_else(|| format!("version {id} is not in this catalog")),
+        None => grid.current_version(&photo.id),
+    };
+    let select = resolve(
+        selected
+            .next()
+            .ok_or_else(|| "Compare needs a photo of the Library".to_owned())?,
+    )?;
+    let candidate = match selected.next() {
+        Some(look) => resolve(look)?,
+        None => neighbour_version(library, &select.photo)?,
+    };
+    Ok((select, candidate))
+}
+
+fn neighbour_version(
+    library: &RefCell<LibraryController>,
+    photo: &PhotoId,
+) -> Result<Version, String> {
+    let candidate =
+        neighbour(library, photo).ok_or_else(|| "Nothing to compare with".to_owned())?;
+    library.borrow().current_version(&candidate)
 }
 
 pub(crate) fn start_versions(
@@ -161,16 +157,19 @@ pub fn end(library: &RefCell<LibraryController>, editor: &Editor) {
 }
 
 /// Esc, G or C: ends the comparison and returns to the grid with the two
-/// photos selected (the select current).
+/// photos (or versions) selected (the select current).
 pub fn to_grid(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
-    let pair: Vec<PhotoId> = open_photo(editor)
+    let pair: Vec<(PhotoId, VersionId)> = editor
+        .edits
+        .borrow()
+        .version()
+        .cloned()
         .into_iter()
-        .chain(editor.candidate())
+        .chain(editor.candidate_version())
+        .map(|version| (version.photo, version.id))
         .collect();
     end(library, editor);
-    if let Some(select) = pair.first() {
-        library.borrow_mut().select_ids(&pair, select);
-    }
+    library.borrow_mut().select_looks(&pair);
     browse::show_grid(app, library);
 }
 
