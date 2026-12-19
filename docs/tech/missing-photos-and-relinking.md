@@ -91,7 +91,12 @@ being touched. Nothing on disk is changed.
     keeps the held file identities and removed rows for **Put Back** after
     restart. Each same-share move is recorded before it starts. On restart,
     PWL puts back files from interrupted moves rather than treating them as
-    deleted. **Empty Deleted Photos…** deletes only the reviewed, tracked
+    deleted. It handles each file on its own: a file missing from the
+    holding folder needs nothing, and a file that cannot go back (its name
+    is taken, or it changed) becomes a normal held record, with the photo
+    removed from the catalog only if its original is held. The interrupted
+    record is always cleared, and **Empty Deleted Photos…** still opens,
+    listing those files and why. **Empty Deleted Photos…** deletes only the reviewed, tracked
     files after confirmation; there is no automatic cleanup.
   - `photo_files` gives a photo's companions: its XMP sidecars and, for a
     RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.

@@ -955,3 +955,114 @@ fn change_saved_share_ids(path: &Path) {
         .unwrap();
     }
 }
+
+#[test]
+fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
+    let workspace = DeleteWorkspace::new("stuck", &["c.pef", "d.pef", "e.pef", "f.pef"]);
+    let shoot = &workspace.shoot;
+    let share = shoot.parent().unwrap();
+    let holding = share.join(library_index::HOLDING_FOLDER);
+    let mounts = super::fake_mounts::fake_mounts();
+    mounts.add_share(share, false);
+    let mut ui = Harness::start(&workspace.paths.catalog);
+    let library =
+        super::test_library_with_mounts(&ui, Some(workspace.paths.clone()), mounts.clone());
+    let _installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name, params| commands.execute(name, &params);
+    run("library.open_folder", json!({"path": shoot})).unwrap();
+    super::wait_for_grid(&mut ui, &library, 4);
+    let ids: Vec<PhotoId> = ["c.pef", "d.pef", "e.pef", "f.pef"]
+        .iter()
+        .map(|name| id_of(&library, name))
+        .collect();
+    // f is held normally and must stay manageable.
+    select(&library, &["f.pef"]);
+    run("library.photos.remove", json!({"mode": "trash"})).unwrap();
+    wait_until(&mut ui, &library, "hold f", |library| !library.trash_busy());
+    assert!(!shoot.join("f.pef").exists());
+
+    // Interrupted moves that cannot simply be rolled back.
+    let mut catalog = Library::open(&workspace.paths.catalog).unwrap();
+    let batch = holding.join("stuck/Shoot");
+    std::fs::create_dir_all(&batch).unwrap();
+    let intend = |catalog: &mut Library, id: &PhotoId, name: &str| {
+        let path = shoot.join(name);
+        let mut file = library_index::Trashed::record(path.clone(), path);
+        file.original = Path::new("Shoot").join(name);
+        file.trashed = Path::new(".pwl-deleted/stuck/Shoot").join(name);
+        catalog
+            .record_holding_intent(
+                id,
+                &json!({
+                    "share": "smb://fake-host/share-0", "last_mount": share,
+                    "original": file.trashed, "files": [file],
+                })
+                .to_string(),
+                true,
+            )
+            .unwrap();
+    };
+    let append = |path: &Path| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"changed")
+            .unwrap();
+    };
+    // c never moved, and then its original changed.
+    intend(&mut catalog, &ids[0], "c.pef");
+    append(&shoot.join("c.pef"));
+    // d moved, and then a new file appeared at its original path.
+    intend(&mut catalog, &ids[1], "d.pef");
+    std::fs::rename(shoot.join("d.pef"), batch.join("d.pef")).unwrap();
+    std::fs::write(shoot.join("d.pef"), b"new file").unwrap();
+    // e moved, and then its held copy changed on the share.
+    intend(&mut catalog, &ids[2], "e.pef");
+    std::fs::rename(shoot.join("e.pef"), batch.join("e.pef")).unwrap();
+    append(&batch.join("e.pef"));
+
+    run("library.deleted_photos", json!({})).unwrap();
+    wait_until(&mut ui, &library, "recovery then review", |library| {
+        !library.trash_busy() && library.inspect_removal()["holding"]["open"] == true
+    });
+    assert!(catalog.pending_holding().unwrap().is_empty());
+    let report = removal(&library);
+    let details = report["holding"]["details"].to_string();
+    assert!(
+        details.contains("d.pef") && details.contains("e.pef"),
+        "{report}"
+    );
+    assert!(!details.contains("c.pef"), "{report}");
+    assert!(details.contains("kept in Deleted Photos"), "{report}");
+
+    assert!(
+        catalog.photo(&ids[0]).unwrap().is_some(),
+        "c stays catalogued"
+    );
+    assert_eq!(std::fs::read(shoot.join("d.pef")).unwrap(), b"new file");
+    assert!(batch.join("d.pef").is_file() && batch.join("e.pef").is_file());
+    let held: Vec<PhotoId> = catalog
+        .held_photos()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    for id in &ids[1..] {
+        assert!(held.contains(id));
+        assert!(catalog.photo(id).unwrap().is_none());
+    }
+    assert!(!held.contains(&ids[0]));
+
+    // Put Back still works for the healthy photo; stuck ones are reported.
+    run("library.deleted_photos", json!({"answer": "restore"})).unwrap();
+    wait_until(&mut ui, &library, "put back", |library| {
+        !library.trash_busy()
+    });
+    assert!(shoot.join("f.pef").is_file());
+    assert!(catalog.photo(&ids[3]).unwrap().is_some());
+    assert_eq!(std::fs::read(shoot.join("d.pef")).unwrap(), b"new file");
+    library.borrow_mut().shutdown();
+}

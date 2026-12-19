@@ -80,3 +80,8 @@ PWL. Choose **Empty…** and then confirm to permanently delete the files
 held on connected, writable shares. PWL never empties the holding folder
 automatically. If PWL finds that a held file is already back at its
 original path, it restores the catalog entry instead of removing it.
+
+If PWL stopped in the middle of moving files to the holding folder, it
+puts them back when it starts again or when you open Deleted Photos. A file
+that can't go back (for example, another file now has its name) stays in
+Deleted Photos, and the list says why.

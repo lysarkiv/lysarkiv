@@ -1471,10 +1471,39 @@ impl Library {
     }
 
     pub fn clear_holding_intent(&mut self, id: &PhotoId) -> Result<(), CatalogError> {
-        self.connection.execute(
+        self.resolve_holding_intent(id, None, false)
+    }
+
+    /// Ends an interrupted move in one transaction. Files that stayed in
+    /// the holding folder become a normal holding record (`held`) using the
+    /// intent's snapshot; the photo's rows go only when its original is held.
+    pub fn resolve_holding_intent(
+        &mut self,
+        id: &PhotoId,
+        held: Option<&str>,
+        remove_photo: bool,
+    ) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        if let Some(files) = held {
+            let snapshot: String = transaction.query_row(
+                "SELECT snapshot FROM pending_holding WHERE photo_id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )?;
+            transaction.execute(
+                "INSERT INTO deleted_holding (photo_id, files, snapshot) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (photo_id) DO UPDATE SET files = excluded.files",
+                params![id.as_str(), files, snapshot],
+            )?;
+        }
+        if remove_photo {
+            transaction.execute("DELETE FROM photos WHERE id = ?1", [id.as_str()])?;
+        }
+        transaction.execute(
             "DELETE FROM pending_holding WHERE photo_id = ?1",
             [id.as_str()],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 

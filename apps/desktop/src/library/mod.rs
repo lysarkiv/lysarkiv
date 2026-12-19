@@ -674,7 +674,7 @@ impl LibraryController {
         controller.refresh_missing();
         controller.load_last_import();
         controller.refresh_held_photos();
-        if let Err(error) = controller.recover_holding() {
+        if let Err(error) = controller.recover_holding(false) {
             eprintln!("library: {error}");
             controller.notice = Some(error);
         }

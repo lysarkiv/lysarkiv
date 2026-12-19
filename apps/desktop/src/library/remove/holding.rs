@@ -187,6 +187,8 @@ pub(super) struct Holding {
     pub entries: Vec<Entry>,
     pub error: Option<String>,
     pub dialog: Option<Sheet>,
+    /// Problems from the recovery that ran as the review opened.
+    pub notes: Vec<String>,
 }
 
 pub(super) enum Sheet {
@@ -229,6 +231,10 @@ impl Holding {
         if let Some(error) = &self.error {
             return vec![error.clone()];
         }
+        let notes = match &self.dialog {
+            Some(Sheet::Review) => self.notes.clone(),
+            _ => Vec::new(),
+        };
         let mut shares = BTreeMap::<&str, Vec<&Entry>>::new();
         let entries = if let Some(Sheet::Confirm(entries)) = &self.dialog {
             entries
@@ -238,23 +244,21 @@ impl Holding {
         for entry in entries {
             shares.entry(&entry.held.share).or_default().push(entry);
         }
-        shares
-            .values()
-            .map(|entries| {
-                let (count, bytes) = totals(entries.iter().copied());
-                let held = &entries[0].held;
-                let (mount, note) = match held.mount(mounts) {
-                    Ok(mount) => (&mount.path, String::new()),
-                    Err(error) => (&held.last_mount, format!(" — {error}")),
-                };
-                format!(
-                    "{} — {} ({}){note}",
-                    mount.display(),
-                    count_label(count, "file"),
-                    size_label(bytes)
-                )
-            })
-            .collect()
+        let lines = shares.values().map(|entries| {
+            let (count, bytes) = totals(entries.iter().copied());
+            let held = &entries[0].held;
+            let (mount, note) = match held.mount(mounts) {
+                Ok(mount) => (&mount.path, String::new()),
+                Err(error) => (&held.last_mount, format!(" — {error}")),
+            };
+            format!(
+                "{} — {} ({}){note}",
+                mount.display(),
+                count_label(count, "file"),
+                size_label(bytes)
+            )
+        });
+        notes.into_iter().chain(lines).collect()
     }
 }
 
@@ -286,7 +290,9 @@ fn size_label(bytes: u64) -> String {
 }
 
 impl LibraryController {
-    pub(in super::super) fn recover_holding(&mut self) -> Result<bool, String> {
+    /// Rolls back interrupted moves on connected shares. With `review`, the
+    /// Deleted Photos review opens when it finishes.
+    pub(in super::super) fn recover_holding(&mut self, review: bool) -> Result<bool, String> {
         let Ok(catalog) = &self.catalog else {
             return Ok(false);
         };
@@ -321,7 +327,7 @@ impl LibraryController {
             HashSet::new(),
             totals(&entries).0,
             "Putting back files from interrupted moves…".to_owned(),
-            move |_| Moved::Holding(rollback_pending(&path, entries, &mounts)),
+            move |_| Moved::Holding(rollback_pending(&path, entries, &mounts, review)),
         )?;
         Ok(true)
     }
@@ -359,13 +365,19 @@ impl LibraryController {
         match (answer, &holding.dialog) {
             (None, _) => {
                 self.removing.dialog = None;
-                if self.recover_holding()? {
-                    return Ok("Putting back files from interrupted moves…".to_owned());
+                self.removing.holding.notes.clear();
+                match self.recover_holding(true) {
+                    Ok(true) => return Ok("Putting back files from interrupted moves…".to_owned()),
+                    Ok(false) => {}
+                    Err(error) => self.removing.holding.notes.push(error),
                 }
                 self.refresh_held_photos();
                 self.removing.holding.dialog = Some(Sheet::Review);
             }
-            (Some("cancel"), Some(_)) => holding.dialog = None,
+            (Some("cancel"), Some(_)) => {
+                holding.dialog = None;
+                holding.notes.clear();
+            }
             (Some("empty"), Some(Sheet::Review)) if holding.error.is_none() => {
                 let entries = holding.entries.clone();
                 let mounts = self.deletion_mounts()?;
@@ -423,6 +435,7 @@ impl LibraryController {
             status,
             report,
             restored,
+            review,
         } = match result {
             Ok(run) => run,
             Err(error) => {
@@ -434,7 +447,11 @@ impl LibraryController {
             self.catalog_changed();
             self.previews_changed();
         }
-        if !report.is_empty() {
+        if review {
+            self.removing.holding.notes = report;
+            self.removing.holding.dialog = Some(Sheet::Review);
+            self.update_ui();
+        } else if !report.is_empty() {
             let mut details = vec![status.clone()];
             details.extend(report);
             self.removing.holding.dialog = Some(Sheet::Report(details));
@@ -506,6 +523,8 @@ pub(super) struct HoldingRun {
     status: String,
     report: Vec<String>,
     restored: bool,
+    /// Open the Deleted Photos review afterwards, with `report` as notes.
+    review: bool,
 }
 
 fn share_paths(
@@ -530,47 +549,101 @@ fn rollback_pending(
     catalog_path: &Path,
     entries: Vec<Entry>,
     mounts: &[Mount],
+    review: bool,
+) -> Result<HoldingRun, String> {
+    match resolve_pending(catalog_path, entries, mounts, review) {
+        // The review still opens; the problem shows at its top.
+        Err(error) if review => Ok(HoldingRun {
+            status: error.clone(),
+            report: vec![error],
+            restored: true,
+            review,
+        }),
+        result => result,
+    }
+}
+
+fn resolve_pending(
+    catalog_path: &Path,
+    entries: Vec<Entry>,
+    mounts: &[Mount],
+    review: bool,
 ) -> Result<HoldingRun, String> {
     let mut catalog =
         catalog_sqlite::Library::open(catalog_path).map_err(|error| error.to_string())?;
     let mut report = Vec::new();
     let mut recovered = 0;
+    let mut kept = 0;
     for Entry { id, held } in entries {
         let mount = held.mount(mounts)?;
-        let mut paths = Vec::new();
-        let mut failed = false;
+        let mut done = HashSet::new();
+        let mut prunable = Vec::new();
         for file in &held.files {
-            match share_paths(&held, mounts, mount, file).and_then(|file| {
-                put_back(&file)?;
-                Ok(file.trashed)
-            }) {
-                Ok(path) => paths.push(path),
-                Err(error) => {
-                    failed = true;
-                    report.push(format!(
-                        "{}: {error}",
-                        mount.path.join(&file.original).display()
-                    ));
+            let outcome = share_paths(&held, mounts, mount, file).and_then(|paths| {
+                // Missing from the holding folder: it never moved, or it is
+                // already back. Either way nothing is left to recover.
+                match fs::symlink_metadata(&paths.trashed) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    _ => put_back(&paths)?,
                 }
+                Ok(paths.trashed)
+            });
+            match outcome {
+                Ok(path) => {
+                    done.insert(file.trashed.as_path());
+                    prunable.push(path);
+                }
+                Err(error) => report.push(format!(
+                    "{}: {error}; kept in Deleted Photos",
+                    mount.path.join(&file.original).display()
+                )),
             }
         }
-        if !failed {
-            catalog
-                .clear_holding_intent(&id)
-                .map_err(|error| error.to_string())?;
-            recovered += 1;
-            for path in paths {
-                prune_holding_parents(&mount.path, &path);
+        let stuck = held.remaining(&done);
+        let data = if stuck.files.is_empty() {
+            None
+        } else {
+            let mut merged = stuck.clone();
+            if let Some((_, older)) = catalog
+                .held_photos()
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|(older, _)| older == &id)
+            {
+                let older: HeldFiles = serde_json::from_str(&older)
+                    .map_err(|error| format!("could not read holding record: {error}"))?;
+                merged.files.extend(older.files);
+                merged.original = merged.original.or(older.original);
             }
+            Some(merged.encode()?)
+        };
+        catalog
+            .resolve_holding_intent(&id, data.as_deref(), stuck.original.is_some())
+            .map_err(|error| format!("could not update holding records: {error}"))?;
+        if stuck.files.is_empty() {
+            recovered += 1;
+        } else {
+            kept += 1;
+        }
+        for path in prunable {
+            prune_holding_parents(&mount.path, &path);
         }
     }
+    let mut status = format!(
+        "Recovered {} from interrupted moves",
+        count_label(recovered, "photo")
+    );
+    if kept > 0 {
+        status.push_str(&format!(
+            "; {} kept in Deleted Photos",
+            count_label(kept, "photo")
+        ));
+    }
     Ok(HoldingRun {
-        status: format!(
-            "Recovered {} from interrupted moves",
-            count_label(recovered, "photo")
-        ),
+        status,
         report,
-        restored: recovered > 0,
+        restored: true,
+        review,
     })
 }
 
@@ -690,6 +763,7 @@ fn run_holding(
         status,
         report,
         restored,
+        review: false,
     })
 }
 
