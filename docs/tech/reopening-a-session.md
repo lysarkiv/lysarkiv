@@ -29,7 +29,13 @@ zoom the main window before it is shown, rather than asking AppKit's
 autosave to resize a window Slint is trying to size. The frame must fit
 the saved screen's usable area and be at least 900 × 560 points. The
 fallback centres a preferred 1440 × 900 window (clamped to the screen)
-on the primary display. Full screen starts after the native window is
-shown, with the normal macOS animation. Control launches use 1440 × 900
+on the primary display. Full screen starts once the window has drawn its
+first frame, with the normal macOS animation; starting sooner animates
+an empty white window. A frame is kept once it has held for half a
+second (or at quit): AppKit reports a zooming window as unzoomed until
+the animation ends, and those in-between frames must not replace the
+unzoomed one. The full screen flag changes only when a transition
+finishes, because quitting from full screen starts an exit that never
+does. Control launches use 1440 × 900
 and neither read nor write the app-wide frame; headless tests also leave
 it alone.
