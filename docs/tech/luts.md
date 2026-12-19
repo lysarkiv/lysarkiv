@@ -95,6 +95,22 @@ render-core's `final_pass_rgb8` applies the same `LookLut`, so the
 Develop view, `pwl render`, export and thumbnails agree
 (`render_core.rs` checks a channel swap end to end).
 
+**CPU cost (#370).** The CPU final pass prepares the LUT once per render
+(`LookLut::prepare`, like the Tone Curve's table): the log input's gain
+runs the whole base tone curve, and per pixel that was about half of an
+F-Log2 LUT's cost. The lookup skips its domain division over `[0, 1]`
+(exact there), picks its tetrahedron's corners and weights from a small
+table rather than from six branches, and is inlined into the pass, which
+cut a Display LUT's extra cost from about 22 to 13 ns a pixel on one
+core. All of this keeps the output bit for bit (`lut.rs` checks the
+lookup against the plain formula, ties and edges included). On the M2
+Ultra a full-size GFX 50R `pwl render` with an F-Log2 33-point LUT spent
+about 1.8 s more CPU in the final pass than the same edit without it;
+now about 0.6 s, with the same PNG bytes. `viewport-renderer`'s
+`final_pass_bench` example times the pass on one thread with and without
+LUTs of 33 and 65 points on the Display and F-Log2 inputs, and prints an
+output hash to compare changes by.
+
 **UI and commands.** A LUT heading after Black & White, collapsed by
 default (so the panel still fits a 13" screen; a collapsed heading shows
 the LUT's name or "Missing"), holds the LUT menu (`develop.lut.choice`:

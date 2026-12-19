@@ -744,6 +744,9 @@ fn develop_to_rgb8(
     );
     let curves = final_pass.curves.map(|curves| curves.table());
     let grading = final_pass.grading.map(|grading| grading.prepare());
+    let lut = final_pass
+        .lut
+        .and_then(|lut| lut.prepare(final_pass.tone_curve));
     // The grain (#265) for output pixels of `shown_step` plane pixels.
     let grain =
         vignettes.grain_plan((shown_step.0 * shown_step.1).sqrt() * f64::from(source.factor()));
@@ -761,7 +764,7 @@ fn develop_to_rgb8(
                         final_pass.exposure_scale,
                         &tone,
                         final_pass.tone_curve,
-                        final_pass.lut,
+                        lut.as_ref(),
                         curves.as_ref(),
                         grading.as_ref(),
                         final_pass.profile.as_ref(),
@@ -777,7 +780,7 @@ fn develop_to_rgb8(
                     final_pass.exposure_scale,
                     &tone,
                     final_pass.tone_curve,
-                    final_pass.lut,
+                    lut.as_ref(),
                     curves.as_ref(),
                     grading.as_ref(),
                     &vignettes,
@@ -1320,6 +1323,9 @@ fn develop_rotated_to_rgb8(
     let no_vignettes = vignettes == Vignettes::OFF;
     let curves = final_pass.curves.map(|curves| curves.table());
     let grading = final_pass.grading.map(|grading| grading.prepare());
+    let lut = final_pass
+        .lut
+        .and_then(|lut| lut.prepare(final_pass.tone_curve));
     // The grain (#265) for each output pixel's own footprint (one for the
     // frame unless it warps), as the Develop view plans it.
     let factor = f64::from(source.factor());
@@ -1344,7 +1350,7 @@ fn develop_rotated_to_rgb8(
                         final_pass.exposure_scale,
                         &tone,
                         final_pass.tone_curve,
-                        final_pass.lut,
+                        lut.as_ref(),
                         curves.as_ref(),
                         grading.as_ref(),
                         final_pass.profile.as_ref(),
@@ -1357,7 +1363,7 @@ fn develop_rotated_to_rgb8(
                     final_pass.exposure_scale,
                     &tone,
                     final_pass.tone_curve,
-                    final_pass.lut,
+                    lut.as_ref(),
                     curves.as_ref(),
                     grading.as_ref(),
                     &vignettes,

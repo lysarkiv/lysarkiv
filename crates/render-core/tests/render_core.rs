@@ -1263,7 +1263,11 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
                 stages.final_pass.exposure_scale,
                 &stages.final_pass.tone.prepare(),
                 stages.final_pass.tone_curve,
-                stages.final_pass.lut,
+                stages
+                    .final_pass
+                    .lut
+                    .and_then(|lut| lut.prepare(stages.final_pass.tone_curve))
+                    .as_ref(),
                 None,
                 None,
                 &vignettes,
@@ -2757,7 +2761,10 @@ fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
                 final_pass.exposure_scale,
                 &tone,
                 final_pass.tone_curve,
-                final_pass.lut,
+                final_pass
+                    .lut
+                    .and_then(|lut| lut.prepare(final_pass.tone_curve))
+                    .as_ref(),
                 None,
                 None,
                 &vignettes,
@@ -2856,7 +2863,10 @@ fn grain_at_one_to_one_equals_the_cpu_twin_and_is_anchored() {
                 final_pass.exposure_scale,
                 &tone,
                 final_pass.tone_curve,
-                final_pass.lut,
+                final_pass
+                    .lut
+                    .and_then(|lut| lut.prepare(final_pass.tone_curve))
+                    .as_ref(),
                 None,
                 None,
                 &vignettes,

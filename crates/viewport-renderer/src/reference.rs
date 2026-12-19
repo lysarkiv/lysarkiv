@@ -1,5 +1,5 @@
 use image_domain::{
-    CurveTable, Dimensions, EditParameters, GrainPlan, LookLut, PreparedGrading, PreparedTone,
+    CurveTable, Dimensions, EditParameters, GrainPlan, PreparedGrading, PreparedLut, PreparedTone,
     ProcessVersion, ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
 };
 
@@ -16,9 +16,10 @@ pub fn linear_to_srgb(value: f32) -> f32 {
 /// the process's tone curve, if any, to 8-bit sRGB, then the LUT look
 /// (#81), if any, then the Tone Curve (#248), if any, then Colour Grading
 /// (#267), if any. Without a curve, values are clipped by the display
-/// encoding alone (processes 1 to 3). Without a LUT, or at a strength of 0,
-/// the LUT step is skipped, and without a Tone Curve table or a grade their
-/// steps are, so the bytes are exactly those of a render without them. A camera profile (#254) first applies its
+/// encoding alone (processes 1 to 3). Callers prepare the LUT once per
+/// render with `LookLut::prepare`, which gives none at a strength of 0, so
+/// without a LUT, a Tone Curve table or a grade their steps are skipped and
+/// the bytes are exactly those of a render without them. A camera profile (#254) first applies its
 /// LookTable to `adjusted` and, when it has one, its tone curve in place of
 /// the process's. This is the CPU twin of `display()` and `look()` in
 /// `display.wgsl`, `profile_look` and `profile_tone` in `profile.wgsl` and
@@ -26,7 +27,7 @@ pub fn linear_to_srgb(value: f32) -> f32 {
 pub fn display_rgb8(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
-    lut: Option<LookLut>,
+    lut: Option<&PreparedLut>,
     curves: Option<&CurveTable>,
     grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
@@ -39,7 +40,7 @@ pub fn display_rgb8(
 pub fn display_rgb(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
-    lut: Option<LookLut>,
+    lut: Option<&PreparedLut>,
     curves: Option<&CurveTable>,
     grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
@@ -60,8 +61,8 @@ pub fn display_rgb(
         ),
     };
     let display = curved.map(linear_to_srgb);
-    let shown = match lut.filter(LookLut::is_active) {
-        Some(lut) => lut.apply(display, adjusted, tone_curve),
+    let shown = match lut {
+        Some(lut) => lut.apply(display, adjusted),
         None => display,
     };
     let shown = match curves {
@@ -95,7 +96,7 @@ pub fn final_pass_rgb8(
     exposure_scale: f32,
     tone: &PreparedTone,
     tone_curve: Option<ToneCurve>,
-    lut: Option<LookLut>,
+    lut: Option<&PreparedLut>,
     curves: Option<&CurveTable>,
     grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
@@ -140,7 +141,7 @@ pub fn final_pass_at_rgb8(
     exposure_scale: f32,
     tone: &PreparedTone,
     tone_curve: Option<ToneCurve>,
-    lut: Option<LookLut>,
+    lut: Option<&PreparedLut>,
     curves: Option<&CurveTable>,
     grading: Option<&PreparedGrading>,
     vignettes: &Vignettes,
@@ -259,6 +260,7 @@ pub fn render_reference(
     };
     let curves = edits.curves.active().map(|curves| curves.table());
     let grading = edits.grading.active().map(|grading| grading.prepare());
+    let lut = edits.lut.and_then(|lut| lut.prepare(tone_curve));
     let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
 
     for y in 0..output.height() {
@@ -277,7 +279,7 @@ pub fn render_reference(
                 scale,
                 &tone,
                 tone_curve,
-                edits.lut,
+                lut.as_ref(),
                 curves.as_ref(),
                 grading.as_ref(),
                 None,

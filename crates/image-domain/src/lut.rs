@@ -131,6 +131,8 @@ pub struct Lut3d {
     size: usize,
     domain_min: [f32; 3],
     domain_max: [f32; 3],
+    /// Whether the domain is exactly `[0, 1]`, as most tables' is.
+    unit_domain: bool,
     table: Box<[[f32; 3]]>,
 }
 
@@ -167,6 +169,7 @@ impl Lut3d {
             size,
             domain_min: [0.0; 3],
             domain_max: [1.0; 3],
+            unit_domain: true,
             table: table.into_boxed_slice(),
         })
     }
@@ -373,23 +376,31 @@ impl Lut3d {
             size,
             domain_min,
             domain_max,
+            // By bits: a `-0` low edge takes the general path.
+            unit_domain: domain_min.map(f32::to_bits) == [0; 3]
+                && domain_max.map(f32::to_bits) == [1.0_f32.to_bits(); 3],
             table: table.into_boxed_slice(),
         })
     }
 
-    fn entry(&self, r: usize, g: usize, b: usize) -> [f32; 3] {
-        self.table[(b * self.size + g) * self.size + r]
-    }
-
     /// Looks `rgb` up with tetrahedral interpolation. Inputs outside the
     /// domain are clamped to it; the output is clamped to `[0, 1]`.
+    #[inline]
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let last = (self.size - 1) as f32;
+        let size = self.size;
+        let last = (size - 1) as f32;
+        // Over `[0, 1]` `(v - 0) / (1 - 0)` is `v` exactly, so the
+        // division is skipped.
+        let unit = self.unit_domain;
         let mut base = [0_usize; 3];
         let mut fraction = [0_f32; 3];
         for channel in 0..3 {
-            let low = self.domain_min[channel];
-            let t = (rgb[channel] - low) / (self.domain_max[channel] - low);
+            let t = if unit {
+                rgb[channel]
+            } else {
+                let low = self.domain_min[channel];
+                (rgb[channel] - low) / (self.domain_max[channel] - low)
+            };
             // NaN lands on the domain's low edge.
             let t = if t >= 0.0 { t.min(1.0) } else { 0.0 };
             let scaled = t * last;
@@ -399,11 +410,11 @@ impl Lut3d {
         }
         let [r, g, b] = base;
         let [fr, fg, fb] = fraction;
-        let ((o1, o2), w) = tetrahedron(fr, fg, fb);
-        let c000 = self.entry(r, g, b);
-        let c1 = self.entry(r + o1[0], g + o1[1], b + o1[2]);
-        let c2 = self.entry(r + o2[0], g + o2[1], b + o2[2]);
-        let c111 = self.entry(r + 1, g + 1, b + 1);
+        let plane = size * size;
+        let (o1, o2, w) = tetrahedron(fr, fg, fb, [1, size, plane]);
+        // The cube's corners, from `c000` up to `c111` at `1 + size + plane`.
+        let cube = &self.table[(b * size + g) * size + r..][..=1 + size + plane];
+        let (c000, c1, c2, c111) = (cube[0], cube[o1], cube[o2], cube[1 + size + plane]);
         std::array::from_fn(|c| {
             let value = w[0] * c000[c] + w[1] * c1[c] + w[2] * c2[c] + w[3] * c111[c];
             value.clamp(0.0, 1.0)
@@ -412,24 +423,51 @@ impl Lut3d {
 }
 
 /// The tetrahedron of a unit cube holding the point `(fr, fg, fb)`: the
-/// offsets of its two middle corners and the weights of `c000`, those two
+/// table offsets of its two middle corners, given the offsets `step` of
+/// one red, green and blue step, and the weights of `c000`, those two
 /// corners and `c111`. Ties go to the same tetrahedron as in `display.wgsl`.
-fn tetrahedron(fr: f32, fg: f32, fb: f32) -> (([usize; 3], [usize; 3]), [f32; 4]) {
-    if fr > fg {
+/// The case indexes a table rather than each case returning its own
+/// corners and weights: neighbouring pixels often fall in different
+/// tetrahedra, and this form was clearly faster in `final_pass_bench`
+/// (#370).
+#[inline]
+fn tetrahedron(fr: f32, fg: f32, fb: f32, step: [usize; 3]) -> (usize, usize, [f32; 4]) {
+    // The channels from the largest fraction to the smallest, per case.
+    const ORDER: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [2, 0, 1],
+        [2, 1, 0],
+        [1, 2, 0],
+        [1, 0, 2],
+    ];
+    let case = if fr > fg {
         if fg > fb {
-            (([1, 0, 0], [1, 1, 0]), [1.0 - fr, fr - fg, fg - fb, fb])
+            0
         } else if fr > fb {
-            (([1, 0, 0], [1, 0, 1]), [1.0 - fr, fr - fb, fb - fg, fg])
+            1
         } else {
-            (([0, 0, 1], [1, 0, 1]), [1.0 - fb, fb - fr, fr - fg, fg])
+            2
         }
     } else if fb > fg {
-        (([0, 0, 1], [0, 1, 1]), [1.0 - fb, fb - fg, fg - fr, fr])
+        3
     } else if fb > fr {
-        (([0, 1, 0], [0, 1, 1]), [1.0 - fg, fg - fb, fb - fr, fr])
+        4
     } else {
-        (([0, 1, 0], [1, 1, 0]), [1.0 - fg, fg - fr, fr - fb, fb])
-    }
+        5
+    };
+    let [high, middle, low] = ORDER[case];
+    let f = [fr, fg, fb];
+    (
+        step[high],
+        step[high] + step[middle],
+        [
+            1.0 - f[high],
+            f[high] - f[middle],
+            f[middle] - f[low],
+            f[low],
+        ],
+    )
 }
 
 fn numbers<const N: usize>(text: &str, line: usize) -> Result<[f32; N], LutError> {
@@ -569,6 +607,7 @@ pub const F_LOG2: LogCurve = LogCurve {
 impl LogCurve {
     /// Encodes one scene-linear value. `log10` is evaluated as
     /// `log2 · log10(2)`, as the shader does.
+    #[inline]
     pub fn encode(self, linear: f32) -> f32 {
         if linear >= self.cut1 {
             self.c * ((self.a * linear + self.b).log2() * std::f32::consts::LOG10_2) + self.d
@@ -660,45 +699,16 @@ impl LookLut {
         self.strength > 0.0
     }
 
-    /// The table's input for a pixel: `display` (sRGB-encoded, `[0, 1]`)
-    /// or, for a camera-log input, `adjusted` (exposed scene-linear after
-    /// the tone and colour controls) lifted by [`log_input_gain`], in
-    /// F-Gamut, log-encoded.
-    pub fn table_input(
-        &self,
-        display: [f32; 3],
-        adjusted: [f32; 3],
-        tone_curve: Option<ToneCurve>,
-    ) -> [f32; 3] {
-        let curve = match self.input {
-            LutInput::Display => return display,
-            LutInput::FLog => F_LOG,
-            LutInput::FLog2 => F_LOG2,
-        };
-        let gain = log_input_gain(tone_curve);
-        let m = REC709_TO_F_GAMUT;
-        std::array::from_fn(|row| {
-            let wide = m[row * 3] * adjusted[0]
-                + m[row * 3 + 1] * adjusted[1]
-                + m[row * 3 + 2] * adjusted[2];
-            curve.encode(wide * gain)
+    /// The LUT ready for one render's CPU final pass under `tone_curve`,
+    /// the process's base curve, which a log input replaces (see
+    /// [`log_input_gain`]); `None` when it changes nothing (a strength of
+    /// 0). Made once per render, not per pixel, as
+    /// [`crate::ToneCurves::table`] and [`crate::ColourGrading::prepare`] are.
+    pub fn prepare(&self, tone_curve: Option<ToneCurve>) -> Option<PreparedLut> {
+        self.is_active().then(|| PreparedLut {
+            lut: *self,
+            gain: log_input_gain(tone_curve),
         })
-    }
-
-    /// The final display pixel (`[0, 1]`, display-encoded): the table's
-    /// output blended over the photo's own `display` pixel by strength.
-    /// `tone_curve` is the process's base curve, which a log input
-    /// replaces (see [`log_input_gain`]).
-    pub fn apply(
-        &self,
-        display: [f32; 3],
-        adjusted: [f32; 3],
-        tone_curve: Option<ToneCurve>,
-    ) -> [f32; 3] {
-        let looked = self
-            .table
-            .apply(self.table_input(display, adjusted, tone_curve));
-        std::array::from_fn(|c| display[c] + (looked[c] - display[c]) * self.strength)
     }
 
     /// The shader uniform (`lut_a`, `lut_b`, `lut_c` in `tiled.wgsl`):
@@ -721,6 +731,45 @@ impl LookLut {
             b1,
             0.0,
         ]
+    }
+}
+
+/// An active [`LookLut`] with its per-render part worked out once: the log
+/// input's gain, which runs the whole base tone curve. See
+/// [`LookLut::prepare`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreparedLut {
+    lut: LookLut,
+    gain: f32,
+}
+
+impl PreparedLut {
+    /// The table's input for a pixel: `display` (sRGB-encoded, `[0, 1]`)
+    /// or, for a camera-log input, `adjusted` (exposed scene-linear after
+    /// the tone and colour controls) lifted by [`log_input_gain`], in
+    /// F-Gamut, log-encoded.
+    #[inline]
+    pub fn table_input(&self, display: [f32; 3], adjusted: [f32; 3]) -> [f32; 3] {
+        let curve = match self.lut.input {
+            LutInput::Display => return display,
+            LutInput::FLog => F_LOG,
+            LutInput::FLog2 => F_LOG2,
+        };
+        let m = REC709_TO_F_GAMUT;
+        std::array::from_fn(|row| {
+            let wide = m[row * 3] * adjusted[0]
+                + m[row * 3 + 1] * adjusted[1]
+                + m[row * 3 + 2] * adjusted[2];
+            curve.encode(wide * self.gain)
+        })
+    }
+
+    /// The final display pixel (`[0, 1]`, display-encoded): the table's
+    /// output blended over the photo's own `display` pixel by strength.
+    #[inline]
+    pub fn apply(&self, display: [f32; 3], adjusted: [f32; 3]) -> [f32; 3] {
+        let looked = self.lut.table.apply(self.table_input(display, adjusted));
+        std::array::from_fn(|c| display[c] + (looked[c] - display[c]) * self.lut.strength)
     }
 }
 
@@ -885,6 +934,94 @@ mod tests {
     }
 
     #[test]
+    fn the_lookup_matches_the_plain_formula_bit_for_bit() {
+        // #370: the lookup skips the division over `[0, 1]` and picks its
+        // tetrahedron with selects. Neither may change a bit of the result
+        // against the plain formula, the CPU twin of `display.wgsl`'s.
+        fn plain(lut: &Lut3d, rgb: [f32; 3]) -> [f32; 3] {
+            let size = lut.size();
+            let last = (size - 1) as f32;
+            let mut base = [0_usize; 3];
+            let mut fraction = [0_f32; 3];
+            for c in 0..3 {
+                let low = lut.domain_min()[c];
+                let t = (rgb[c] - low) / (lut.domain_max()[c] - low);
+                let t = if t >= 0.0 { t.min(1.0) } else { 0.0 };
+                let scaled = t * last;
+                let cell = scaled.floor().min(last - 1.0);
+                base[c] = cell as usize;
+                fraction[c] = scaled - cell;
+            }
+            let [r, g, b] = base;
+            let [fr, fg, fb] = fraction;
+            let ((o1, o2), w) = if fr > fg {
+                if fg > fb {
+                    (([1, 0, 0], [1, 1, 0]), [1.0 - fr, fr - fg, fg - fb, fb])
+                } else if fr > fb {
+                    (([1, 0, 0], [1, 0, 1]), [1.0 - fr, fr - fb, fb - fg, fg])
+                } else {
+                    (([0, 0, 1], [1, 0, 1]), [1.0 - fb, fb - fr, fr - fg, fg])
+                }
+            } else if fb > fg {
+                (([0, 0, 1], [0, 1, 1]), [1.0 - fb, fb - fg, fg - fr, fr])
+            } else if fb > fr {
+                (([0, 1, 0], [0, 1, 1]), [1.0 - fg, fg - fb, fb - fr, fr])
+            } else {
+                (([0, 1, 0], [1, 1, 0]), [1.0 - fg, fg - fr, fr - fb, fb])
+            };
+            let entry =
+                |[dr, dg, db]: [usize; 3]| lut.table()[((b + db) * size + g + dg) * size + r + dr];
+            let (c000, c1, c2, c111) = (entry([0; 3]), entry(o1), entry(o2), entry([1; 3]));
+            std::array::from_fn(|c| {
+                (w[0] * c000[c] + w[1] * c1[c] + w[2] * c2[c] + w[3] * c111[c]).clamp(0.0, 1.0)
+            })
+        }
+        let grade = |[r, g, b]: [f32; 3]| {
+            [
+                (0.9 * r + 0.1 * b).powf(0.8),
+                g * g * (3.0 - 2.0 * g),
+                0.2 + 0.6 * b - 0.3 * r,
+            ]
+        };
+        let unit = Lut3d::from_fn(9, grade).expect("lut");
+        let wide = Lut3d::parse_cube(
+            unit.to_cube()
+                .replace(
+                    "LUT_3D_SIZE 9",
+                    "LUT_3D_SIZE 9\nDOMAIN_MIN -0.1 0 -0\nDOMAIN_MAX 1.5 1 2",
+                )
+                .as_bytes(),
+        )
+        .expect("wide");
+        let signed_zero = Lut3d::parse_cube(
+            unit.to_cube()
+                .replace("LUT_3D_SIZE 9", "LUT_3D_SIZE 9\nDOMAIN_MIN -0 -0 -0")
+                .as_bytes(),
+        )
+        .expect("signed zero");
+        // Steps of 1/64 land on cell edges, cell centres and every tie
+        // between channels; the extra values are outside the domain.
+        let mut values: Vec<f32> = (0..=64).map(|step| step as f32 / 64.0).collect();
+        values.extend([-0.0, -0.3, 1.2, 1.0 - f32::EPSILON, 0.333, f32::NAN]);
+        for lut in [&unit, &wide, &signed_zero] {
+            for &r in &values {
+                for &g in &values {
+                    for &b in &values {
+                        let rgb = [r, g, b];
+                        assert_eq!(
+                            lut.apply(rgb).map(f32::to_bits),
+                            plain(lut, rgb).map(f32::to_bits),
+                            "{rgb:?} over {:?}..{:?}",
+                            lut.domain_min(),
+                            lut.domain_max()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn grey_lands_where_fujifilm_says() {
         // 18 % grey at 470/1023 (F-Log) and 400/1023 (F-Log2); 0 % at
         // 95/1023; 90 % at 705/1023 and 570/1023.
@@ -906,7 +1043,10 @@ mod tests {
             input: LutInput::FLog2,
             strength: 1.0,
         };
-        let input = look.table_input([0.0; 3], [0.18; 3], None);
+        let input = look
+            .prepare(None)
+            .expect("active")
+            .table_input([0.0; 3], [0.18; 3]);
         for value in input {
             assert!((value - f_log2(0.18)).abs() < 1e-5, "{input:?}");
         }
@@ -914,7 +1054,10 @@ mod tests {
         let curve = ToneCurve::BASE_V4;
         let gain = log_input_gain(Some(curve));
         assert!((gain.log2() - 0.9).abs() < 0.05, "{gain}");
-        let input = look.table_input([0.0; 3], [0.18; 3], Some(curve));
+        let input = look
+            .prepare(Some(curve))
+            .expect("active")
+            .table_input([0.0; 3], [0.18; 3]);
         for value in input {
             assert!((value - f_log2(0.18 * gain)).abs() < 1e-5, "{input:?}");
         }
@@ -975,17 +1118,19 @@ mod tests {
             input: LutInput::Display,
             strength: 0.25,
         };
-        let out = half.apply([0.2, 0.4, 1.0], [9.0; 3], None);
+        let out = half
+            .prepare(None)
+            .expect("active")
+            .apply([0.2, 0.4, 1.0], [9.0; 3]);
         for (found, expected) in out.iter().zip([0.35, 0.45, 0.75]) {
             assert!((found - expected).abs() < 1e-6, "{out:?}");
         }
-        assert!(
-            !LookLut {
-                strength: 0.0,
-                ..half
-            }
-            .is_active()
-        );
+        let off = LookLut {
+            strength: 0.0,
+            ..half
+        };
+        assert!(!off.is_active());
+        assert_eq!(off.prepare(None), None);
         for input in LutInput::ALL {
             assert_eq!(LutInput::from_id(input.id()), Some(input));
         }
