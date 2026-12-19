@@ -66,8 +66,8 @@ Common options:
                        noise_color, noise_color_detail and
                        noise_color_smoothness (0..100) reduce noise
                        (process 17 and later);
-                       lens.vignetting (-200..200, +100 lifts the
-                       corners 2 EV, +200 4 EV), vignetting_midpoint,
+                       lens.vignetting (-400..400, +100 lifts the
+                       corners 2 EV, +400 8 EV), vignetting_midpoint,
                        hardness, roundness (0..100) and vignetting_x/_y
                        (-100..100) correct lens vignetting over the
                        uncropped frame (process 10 and later);

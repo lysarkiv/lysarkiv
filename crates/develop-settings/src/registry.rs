@@ -784,7 +784,8 @@ macro_rules! grain_control {
 
 const PERCENT: (f32, f32) = (0.0, 100.0);
 const SIGNED: (f32, f32) = (-100.0, 100.0);
-/// The vignettes' amounts reach ±200 (#204): ±4 EV, 2 EV per 100 as before.
+/// The vignettes' amounts reach ±200 (#204): ±4 EV, 2 EV per 100 as before;
+/// the lens correction's reaches ±400 (#384), ±8 EV at the uncropped corners.
 const LENS_VIGNETTING_AMOUNT: (f32, f32) = (
     image_domain::LensVignetting::AMOUNT_MIN,
     image_domain::LensVignetting::AMOUNT_MAX,
@@ -1903,8 +1904,8 @@ mod tests {
             (
                 "lens.vignetting",
                 "Vignetting Correction",
-                -200.0,
-                200.0,
+                -400.0,
+                400.0,
                 0.0,
             ),
             (
