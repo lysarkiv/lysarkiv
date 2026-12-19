@@ -122,14 +122,18 @@ before; the post-crop vignette keeps ±200.
 
 Measured on a GFX 50R RAF with a flat embedded profile (so the slider is
 the only correction) and a 1:1 crop: same-material strips (pavement slabs,
-cobbles, a wall), scene-linear through a per-region exposure ladder, fall
-about 3 EV from the middle of the frame to the crop's corners, most of it
+cobbles, a wall), scene-linear through a per-region exposure ladder. The
+pavement falls 2.96–3.12 EV from the middle of the frame out to the last
+measured patches near the crop's corners (`d ≈ 0.79–0.81`), most of it
 beyond `d ≈ 0.45`. Shapes that follow that fall-off need more than ±200:
-Midpoint 75 about +400 (4.1 EV at the crop corners), Midpoint 50 with
-Hardness 50 about +220 (3.7 EV); at Midpoint 50, Hardness 0, +200 left the
-pavement corners about 0.8 EV dark. Lowering Midpoint makes it worse: it
-lifts the middle of the frame (+0.5 EV at the centre at Midpoint 0) and
-still leaves the corners 1.4–1.7 EV dark. The measured lift matched the
+Midpoint 50 with Hardness 50 about +220 (3.25–3.28 EV at the crop-corner
+patches), or Midpoint 75 about +400 (3.37–3.41 EV). At the old maximum,
++200 at Midpoint 50, Hardness 50 left the pavement about 0.31 EV dark at
+`d ≈ 0.8` (worst 0.37 EV), and Hardness 0 left it 0.7–0.85 EV dark. The
+crop's corner pixel (`d = 0.849`) lies beyond the measured patches; the
+3.7–4.1 EV those shapes give there is extrapolated. Lowering Midpoint
+makes it worse: it lifts the middle of the frame (+0.46 EV at the centre
+at Midpoint 0) and still leaves the pavement 1.4–1.7 EV dark. The measured lift matched the
 formula within 0.06 EV up to +5.2 EV. After correction the corners show
 about 1.7–1.8× the fine grain of the same surface nearer the centre at a
 similar brightness (8-bit high-pass, 1:1 crops); Luminance noise reduction
