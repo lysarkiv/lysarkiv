@@ -79,6 +79,27 @@ fn compare_key_opens_two_selected_versions_from_one_stack() {
     );
     assert_eq!(catalog.current_version(&photo).expect("current"), *mono);
 
+    // Esc returns to the grid with both compared versions selected, so C
+    // compares them again.
+    ui.press_key(Key::Escape);
+    assert_eq!(layout::View::of(&ui.app), layout::View::Library);
+    assert_eq!(
+        library.borrow().selected_open_versions(),
+        [original.clone(), warm.clone()]
+    );
+    ui.key('c');
+    assert_eq!(layout::View::of(&ui.app), layout::View::Compare);
+    assert_eq!(
+        ui.editor.edits.borrow().version().expect("select").id,
+        original
+    );
+    assert!(
+        ui.app
+            .global::<CompareState>()
+            .get_candidate_name()
+            .ends_with(" (Warm)")
+    );
+
     drop((library, ui, catalog));
     std::fs::remove_dir_all(&workspace).expect("cleanup");
 }

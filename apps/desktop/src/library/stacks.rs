@@ -423,6 +423,29 @@ impl LibraryController {
         }
     }
 
+    /// Selects the cells showing `looks` (those in the grid), the first
+    /// current, e.g. the two sides of a comparison when it ends: two
+    /// versions of an open stack stay two cells.
+    pub fn select_looks(&mut self, looks: &[(PhotoId, VersionId)]) {
+        let cells: Vec<usize> = looks
+            .iter()
+            .filter_map(|(photo, version)| self.cell_of(photo, Some(version)))
+            .collect();
+        let Some((&current, others)) = cells.split_first() else {
+            return;
+        };
+        self.select_index(current);
+        for &index in others {
+            if let Some(photo) = self.shown(index) {
+                self.selection.insert(photo.id.clone());
+            }
+            if let Some(version) = self.open_version(index).cloned() {
+                self.stacks.selection.insert(version);
+            }
+        }
+        self.update_ui();
+    }
+
     /// The version open in Develop, which the filmstrip marks.
     pub fn set_develop_version(&mut self, version: Option<VersionId>) {
         if self.stacks.develop != version {

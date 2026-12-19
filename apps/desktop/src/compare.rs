@@ -157,16 +157,19 @@ pub fn end(library: &RefCell<LibraryController>, editor: &Editor) {
 }
 
 /// Esc, G or C: ends the comparison and returns to the grid with the two
-/// photos selected (the select current).
+/// photos (or versions) selected (the select current).
 pub fn to_grid(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
-    let pair: Vec<PhotoId> = open_photo(editor)
+    let pair: Vec<(PhotoId, VersionId)> = editor
+        .edits
+        .borrow()
+        .version()
+        .cloned()
         .into_iter()
-        .chain(editor.candidate())
+        .chain(editor.candidate_version())
+        .map(|version| (version.photo, version.id))
         .collect();
     end(library, editor);
-    if let Some(select) = pair.first() {
-        library.borrow_mut().select_ids(&pair, select);
-    }
+    library.borrow_mut().select_looks(&pair);
     browse::show_grid(app, library);
 }
 
