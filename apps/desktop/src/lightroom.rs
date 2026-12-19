@@ -586,6 +586,13 @@ impl LightroomController {
         if !self.import_running() {
             return false;
         }
+        // A pending quit wins: a catalog switch asked while Quitting is
+        // asked or rolling back is refused, so a waiting Dock Quit or
+        // logout still gets its answer (#371).
+        if self.pending == Some(Pending::Quit) && matches!(pending, Pending::Command(..)) {
+            eprintln!("catalogs: switch refused, quitting once the import has stopped");
+            return true;
+        }
         if let Some(app) = self.app.upgrade() {
             app.global::<LightroomState>().set_confirm(
                 match pending {
@@ -2292,9 +2299,12 @@ fn go_on(app: &AppWindow, ready: Option<Pending>) {
     match ready {
         None => {}
         Some(Pending::Quit) => quit(app),
-        Some(Pending::Command(command, params)) => app
-            .global::<crate::Commands>()
-            .invoke_run(command.into(), params.into()),
+        Some(Pending::Command(command, params)) => {
+            // Not quitting: no Dock Quit or logout may stay unanswered.
+            crate::quit_event::reply(false);
+            app.global::<crate::Commands>()
+                .invoke_run(command.into(), params.into());
+        }
     }
 }
 

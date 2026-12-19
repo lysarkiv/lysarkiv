@@ -179,7 +179,10 @@ documents. Each event is suspended and goes through `app.quit` on the next
 Slint turn; events arriving meanwhile join it. Every one is answered once:
 `userCanceledErr` (-128) on Keep Importing, which cancels a logout, or
 success just before `quit_event_loop`, after any rollback. `main` answers
-any left when the event loop ends. Force Quit, SIGKILL and forced OS
+any left when the event loop ends. A pending quit wins: a catalog switch
+asked while quitting is asked or rolling back is refused, and a catalog
+command that does run refuses any waiting events first, so none is left
+unanswered. Force Quit, SIGKILL and forced OS
 shutdown cannot be confirmed.
 The control channel's `app.quit` method still quits directly for harness
 cleanup; normal application commands use the confirmation path.

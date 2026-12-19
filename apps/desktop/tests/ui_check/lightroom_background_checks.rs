@@ -922,3 +922,91 @@ fn native_quit_requests_wait_for_cancel_import_and_get_one_answer_each() {
     drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// #371 review: a catalog switch asked while a Dock Quit or logout waits,
+/// at the prompt or during the rollback, is refused, so the quit request
+/// still gets its one answer and later ones still work.
+#[test]
+fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
+    let dir: PathBuf = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("pwl371-quit-switch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fixture = synthetic::create_import_progress(&dir.join("source"), 50_000).unwrap();
+    let catalog = dir.join("library.sqlite3");
+    let mut ui = Harness::start(&catalog);
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: dir.join("cache"),
+        },
+    );
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let commands = std::rc::Rc::clone(&ui.editor.commands);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LightroomState>();
+    let lightroom = &installed.lightroom;
+    let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let request = |n: u8| {
+        let answers = std::rc::Rc::clone(&answers);
+        crate::quit_event::receive(Box::new(move |quit| answers.borrow_mut().push((n, quit))))
+    };
+    let switch = |name: &str| {
+        commands
+            .execute("catalog.new", &json!({ "path": dir.join(name) }))
+            .unwrap();
+    };
+    let unswitched = |ui: &Harness| {
+        let catalogs = catalogs::inspect(&ui.app);
+        assert_eq!(catalogs["switching"], false);
+        assert_eq!(catalogs["pending"], "");
+        assert!(!installed.catalogs.restarting());
+    };
+    commands
+        .execute("lightroom.open", &json!({ "path": fixture.catalog }))
+        .unwrap();
+    lightroom.borrow_mut().wait();
+    lightroom.borrow_mut().start_import();
+    commands.execute("lightroom.cancel", &json!({})).unwrap();
+    assert!(state.get_background() && state.get_importing());
+
+    // At the prompt: the switch is refused, Keep Importing answers no.
+    assert!(request(1));
+    commands.execute("app.quit", &json!({})).unwrap();
+    switch("Asked.sqlite3");
+    assert_eq!(state.get_confirm(), "quit", "still asking about quitting");
+    unswitched(&ui);
+    click(&mut ui, "lightroom.confirm.keep");
+    assert_eq!(*answers.borrow(), [(1, false)]);
+    assert!(state.get_importing() && !state.get_quit_requested());
+
+    // During the rollback: refused too, and the quit is answered yes.
+    assert!(request(2), "a later request is asked about again");
+    commands.execute("app.quit", &json!({})).unwrap();
+    click(&mut ui, "lightroom.confirm.cancel");
+    switch("RollingBack.sqlite3");
+    assert!(state.get_confirm().is_empty());
+    assert_eq!(answers.borrow().len(), 1, "rollback first");
+    lightroom.borrow_mut().wait();
+    state.invoke_wake();
+    assert_eq!(answers.borrow()[1..], [(2, true)]);
+    assert!(state.get_quit_requested());
+    unswitched(&ui);
+    assert_eq!(imports(&catalog), 0);
+    assert!(!dir.join("Asked.sqlite3").exists() && !dir.join("RollingBack.sqlite3").exists());
+    commands.execute("lightroom.dismiss", &json!({})).unwrap();
+    state.set_quit_requested(false);
+
+    // Nothing is stranded: the next request quits at once.
+    assert!(request(3));
+    commands.execute("app.quit", &json!({})).unwrap();
+    assert_eq!(answers.borrow()[2..], [(3, true)]);
+    assert_eq!(crate::quit_event::waiting(), 0);
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(installed);
+    drop(library);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
