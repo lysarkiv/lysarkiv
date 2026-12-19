@@ -493,7 +493,7 @@ fn run_window(
     // Sections open and close at once under Reduce Motion (#264), read
     // again whenever the window becomes active.
     motion::sync_appearance(&app);
-    motion::follow_system(&app);
+    window_session::follow_events(&app, window_session.as_ref());
 
     let editor = Rc::new(Editor::new(&app, catalog_path));
     editor

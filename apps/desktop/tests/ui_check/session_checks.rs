@@ -5,7 +5,7 @@
 //! Each relaunch runs on a thread of its own: Slint's platform is set once
 //! per thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -14,11 +14,53 @@ use catalog_sqlite::{Flag, PhotoId, VolumeKind, VolumeState};
 use library_index::VolumeEvent;
 use serde_json::{Value, json};
 use slint::ComponentHandle;
+use slint::winit_030::{
+    EventResult,
+    winit::{
+        dpi::{PhysicalPosition, PhysicalSize},
+        event::WindowEvent,
+    },
+};
 
 use super::{Harness, three_fixtures, wait_for_grid};
 use crate::library::{self, LibraryController, Source};
 use crate::session::{self, Launched};
-use crate::{CompareState, DevelopInput, LibraryState, PreferencesState, browse, layout};
+use crate::{
+    Appearance, CompareState, DevelopInput, LibraryState, PreferencesState, browse, layout, motion,
+    window_session,
+};
+
+#[test]
+fn tracking_the_window_frame_still_syncs_reduce_motion_on_focus() {
+    let scratch = workspace("motion-focus");
+    let ui = Harness::start(&scratch.join("catalog.sqlite3"));
+    motion::pin_appearance(false);
+    let appearance = ui.app.global::<Appearance>();
+    let reduced = motion::reduced();
+    appearance.set_reduce_motion(!reduced);
+
+    let captures = Rc::new(Cell::new(0));
+    let track = Rc::clone(&captures);
+    let handle = window_session::event_handler(&ui.app, move |_| track.set(track.get() + 1));
+    for event in [
+        WindowEvent::Moved(PhysicalPosition::new(10, 20)),
+        WindowEvent::Resized(PhysicalSize::new(1000, 700)),
+        WindowEvent::Focused(false),
+    ] {
+        assert!(matches!(handle(&event), EventResult::Propagate));
+    }
+    assert_eq!(captures.get(), 2);
+    assert_eq!(appearance.get_reduce_motion(), !reduced);
+
+    assert!(matches!(
+        handle(&WindowEvent::Focused(true)),
+        EventResult::Propagate
+    ));
+    assert_eq!(appearance.get_reduce_motion(), reduced);
+    assert_eq!(captures.get(), 2);
+    drop(ui);
+    std::fs::remove_dir_all(scratch).expect("clean motion workspace");
+}
 
 /// A window and Library on `catalog`, as `run_window` builds them before
 /// it decides what to show.

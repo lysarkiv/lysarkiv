@@ -17,8 +17,8 @@ use objc2_foundation::{
     ns_string,
 };
 use slint::ComponentHandle;
-use slint::winit_030::winit::{dpi::LogicalPosition, event::WindowEvent};
-use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::dpi::LogicalPosition;
 
 use super::{Flush, Frame, State, WindowAttributes, initial};
 use crate::AppWindow;
@@ -246,19 +246,18 @@ impl WindowSession {
         })
     }
 
-    pub fn start(&self, app: &AppWindow) -> Result<(), slint::EventLoopError> {
-        let weak = app.as_weak();
+    pub fn frame_observer(&self) -> impl Fn(&AppWindow) + 'static + use<> {
         let tracker = Rc::downgrade(&self.tracker);
-        app.window().on_winit_window_event(move |_, event| {
-            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
-                && let (Some(app), Some(tracker)) = (weak.upgrade(), tracker.upgrade())
-                && let Some(window) = crate::library::picker::ns_window(&app)
+        move |app| {
+            if let Some(tracker) = tracker.upgrade()
+                && let Some(window) = crate::library::picker::ns_window(app)
             {
                 tracker.capture(&window);
             }
-            EventResult::Propagate
-        });
+        }
+    }
 
+    pub fn start(&self, app: &AppWindow) -> Result<(), slint::EventLoopError> {
         let weak = app.as_weak();
         let tracker = Rc::clone(&self.tracker);
         let fullscreen = self.launch.is_some_and(|state| state.full_screen);

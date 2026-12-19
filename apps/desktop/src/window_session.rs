@@ -5,7 +5,12 @@ use std::path::Path;
 
 use develop_settings::files::{Flush, write_atomically};
 use serde::{Deserialize, Serialize};
+use slint::ComponentHandle;
+use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::window::WindowAttributes;
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+use crate::AppWindow;
 
 const PREFERRED: (f64, f64) = (1440.0, 900.0);
 const MINIMUM: (f64, f64) = (900.0, 560.0);
@@ -95,10 +100,43 @@ impl WindowSession {
     pub fn size(&self) -> Option<slint::LogicalSize> {
         None
     }
+    pub fn frame_observer(&self) -> impl Fn(&AppWindow) + 'static + use<> {
+        |_| {}
+    }
     pub fn start(&self, _: &crate::AppWindow) -> Result<(), slint::EventLoopError> {
         Ok(())
     }
     pub fn save_at_quit(&self, _: &crate::AppWindow) {}
+}
+
+pub(crate) fn follow_events(app: &AppWindow, session: Option<&WindowSession>) {
+    let observer = session.map(WindowSession::frame_observer);
+    let handle = event_handler(app, move |app| {
+        if let Some(observe) = &observer {
+            observe(app);
+        }
+    });
+    // Slint has one event filter per window; both features share it.
+    app.window()
+        .on_winit_window_event(move |_, event| handle(event));
+}
+
+#[doc(hidden)]
+pub fn event_handler<F: Fn(&AppWindow) + 'static>(
+    app: &AppWindow,
+    observe_frame: F,
+) -> impl Fn(&WindowEvent) -> EventResult + 'static + use<F> {
+    let weak = app.as_weak();
+    move |event| {
+        if let Some(app) = weak.upgrade() {
+            match event {
+                WindowEvent::Focused(true) => crate::motion::sync_appearance(&app),
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => observe_frame(&app),
+                _ => {}
+            }
+        }
+        EventResult::Propagate
+    }
 }
 
 pub fn enabled(control: bool) -> bool {
