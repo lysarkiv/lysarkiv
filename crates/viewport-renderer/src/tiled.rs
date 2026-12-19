@@ -3356,6 +3356,7 @@ fn compose_reference_rows(
     let prepared = view.tone.prepare();
     let curves = view.curves.map(|curves| curves.table());
     let grading = view.grading.map(|grading| grading.prepare());
+    let lut = view.lut.and_then(|lut| lut.prepare(view.tone_curve));
     let grain = view.grain_plans();
     for y in rows {
         for x in 0..view.width {
@@ -3432,7 +3433,7 @@ fn compose_reference_rows(
                 let mut shown = display_rgb(
                     tone.apply(exposed),
                     view.tone_curve,
-                    view.lut,
+                    lut.as_ref(),
                     curves.as_ref(),
                     grading.as_ref(),
                     view.profile.as_ref(),

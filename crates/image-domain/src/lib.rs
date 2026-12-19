@@ -103,7 +103,7 @@ pub use local_contrast::{
 };
 pub use lut::{
     F_LOG, F_LOG2, LUT_MAX_SIZE, LUT_MIN_SIZE, LogCurve, LookLut, Lut3d, LutError, LutInput,
-    MAX_CUBE_BYTES, MAX_CUBE_LINE, REC709_TO_F_GAMUT, f_log, f_log2, log_input_gain,
+    MAX_CUBE_BYTES, MAX_CUBE_LINE, PreparedLut, REC709_TO_F_GAMUT, f_log, f_log2, log_input_gain,
 };
 pub use mask::{
     LOCAL_WHITE, LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, MaskedExposure,

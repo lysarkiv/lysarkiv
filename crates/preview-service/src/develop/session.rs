@@ -1150,7 +1150,10 @@ impl DevelopView {
         Ok(viewport_renderer::display_rgb(
             adjusted,
             final_pass.tone_curve,
-            final_pass.lut,
+            final_pass
+                .lut
+                .and_then(|lut| lut.prepare(final_pass.tone_curve))
+                .as_ref(),
             None,
             None,
             profile,
