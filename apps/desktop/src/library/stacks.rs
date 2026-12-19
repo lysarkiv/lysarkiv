@@ -446,6 +446,25 @@ impl LibraryController {
         self.update_ui();
     }
 
+    /// Reopens stacks needed to select the exact versions after resuming Compare.
+    pub(crate) fn reveal_comparison_versions(&mut self, versions: &[Version]) {
+        for version in versions {
+            if (!version.current
+                || versions
+                    .iter()
+                    .any(|other| other.photo == version.photo && other.id != version.id))
+                && let Some(index) = self.cell_of(&version.photo, None)
+                && !self.stacks.open.contains(&version.photo)
+                && self
+                    .shown(index)
+                    .is_some_and(|photo| self.stack_size(photo) > 1)
+                && let Err(error) = self.toggle_stack(Some(index))
+            {
+                eprintln!("session: {error}");
+            }
+        }
+    }
+
     /// The version open in Develop, which the filmstrip marks.
     pub fn set_develop_version(&mut self, version: Option<VersionId>) {
         if self.stacks.develop != version {

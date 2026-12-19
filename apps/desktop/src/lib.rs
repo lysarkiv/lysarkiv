@@ -39,6 +39,7 @@ pub mod survey;
 pub mod test_support;
 pub mod tone_curve;
 mod window_chrome;
+pub mod window_session;
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -475,8 +476,19 @@ fn run_window(
     if let Some(catalog_path) = &catalog_path {
         eprintln!("catalog: {}", catalog_path.display());
     }
-    slint_render_bridge::select_wgpu_backend()?;
+    let window_session =
+        window_session::enabled(control_dir.is_some()).then(window_session::WindowSession::load);
+    if let Some(window_session) = &window_session {
+        slint_render_bridge::select_wgpu_backend_with_attributes(window_session.attributes())?;
+    } else {
+        slint_render_bridge::select_wgpu_backend()?;
+    }
     let app = AppWindow::new()?;
+    if let Some(size) = window_session.as_ref().and_then(|window| window.size()) {
+        app.window().set_size(size);
+    } else if control_dir.is_some() || test_support::enabled() {
+        app.window().set_size(window_session::control_size());
+    }
     app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
     // Sections open and close at once under Reduce Motion (#264), read
     // again whenever the window becomes active.
@@ -527,7 +539,7 @@ fn run_window(
         }
     };
     let keeper = Rc::new(session::Keeper::new(catalog.as_deref(), &launched));
-    let keeping = keeper.start(&app, &library);
+    let keeping = keeper.start(&app, &library, &editor);
 
     if control_dir.is_some() {
         use_folder_trash(&library);
@@ -537,13 +549,20 @@ fn run_window(
         .transpose()?;
 
     window_chrome::check_when_shown(&app);
+    if let Some(window) = &window_session {
+        window.start(&app)?;
+    }
     if let Some(note) = launch_note {
         help::show_problem(&app, &note);
     }
-    app.run()?;
+    app.show()?;
+    slint::run_event_loop()?;
     let mut quitting = quit::Timer::start();
     drop(keeping);
-    keeper.save_at_quit(&app, &library);
+    if let Some(window) = &window_session {
+        window.save_at_quit(&app);
+    }
+    keeper.save_at_quit(&app, &library, &editor);
     drop(control);
     timer.stop();
     profile_folders.stop();

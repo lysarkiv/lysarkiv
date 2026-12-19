@@ -862,6 +862,20 @@ impl LibraryController {
             .as_ref()
             .and_then(|id| photos.iter().position(|photo| photo == id))
             .unwrap_or(0);
+        Ok(self.show_survey(photos, selection, current))
+    }
+
+    pub(crate) fn resume_survey(&mut self, photos: Vec<PhotoId>, active: &PhotoId) {
+        let current = photos.iter().position(|photo| photo == active).unwrap_or(0);
+        self.show_survey(photos, self.selection_ids(), current);
+    }
+
+    fn show_survey(
+        &mut self,
+        photos: Vec<PhotoId>,
+        selection: Vec<PhotoId>,
+        current: usize,
+    ) -> usize {
         let survey = &mut self.survey;
         survey.active = true;
         survey.current = current;
@@ -883,7 +897,7 @@ impl LibraryController {
             self.shown_large(Some(&photo));
         }
         self.update_survey();
-        Ok(self.survey.photos.len())
+        self.survey.photos.len()
     }
 
     /// Ends the survey: the grid comes back with the selection it had and
@@ -936,7 +950,6 @@ impl LibraryController {
     }
 
     /// The photos surveyed, in order.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn survey_photos(&self) -> &[PhotoId] {
         &self.survey.photos
     }
