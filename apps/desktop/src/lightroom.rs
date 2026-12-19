@@ -41,8 +41,9 @@
 //! progress and Cancel Import move to [`LightroomState`]'s status bar, Show
 //! reopens the dialog, and only one Lightroom import runs at a time. It is
 //! still one transaction and one undo step, so its photos appear when it
-//! commits. Quitting or switching catalogs asks Cancel import? first
-//! ([`Pending`]), and runs once the cancelled import has rolled back.
+//! commits. Quitting (Dock Quit and logout too, see [`crate::quit_event`])
+//! or switching catalogs asks Cancel import? first ([`Pending`]), and runs
+//! once the cancelled import has rolled back.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -582,6 +583,15 @@ impl LightroomController {
     /// Cancel import? and returns true; `pending` then waits for the
     /// answer. Otherwise returns false and the caller goes on.
     pub fn ask_cancel(&mut self, pending: Pending) -> bool {
+        // A pending quit wins: a catalog switch asked while Quitting is
+        // asked, rolling back, or rolled back but not yet carried out, or
+        // while a Dock Quit or logout waits for its `app.quit`, is refused,
+        // so that request still gets its answer (#371).
+        let quitting = self.pending == Some(Pending::Quit) || crate::quit_event::waiting() > 0;
+        if quitting && matches!(pending, Pending::Command(..)) {
+            eprintln!("catalogs: switch refused, quitting once the import has stopped");
+            return true;
+        }
         if !self.import_running() {
             return false;
         }
@@ -611,6 +621,7 @@ impl LightroomController {
             // Finished while asking: go on at once.
         } else {
             self.pending = None;
+            crate::quit_event::reply(false);
         }
     }
 
@@ -2290,6 +2301,12 @@ fn go_on(app: &AppWindow, ready: Option<Pending>) {
     match ready {
         None => {}
         Some(Pending::Quit) => quit(app),
+        // A Dock Quit or logout that arrived before its `app.quit` ran
+        // wins over the catalog command, as in `ask_cancel` (#371).
+        Some(Pending::Command(..)) if crate::quit_event::waiting() > 0 => {
+            eprintln!("catalogs: switch dropped, a quit request is waiting");
+            quit(app);
+        }
         Some(Pending::Command(command, params)) => app
             .global::<crate::Commands>()
             .invoke_run(command.into(), params.into()),
@@ -2300,6 +2317,7 @@ fn go_on(app: &AppWindow, ready: Option<Pending>) {
 /// checks only count it.
 fn quit(app: &AppWindow) {
     app.global::<LightroomState>().set_quit_requested(true);
+    crate::quit_event::reply(true);
     if crate::test_support::enabled() {
         return;
     }

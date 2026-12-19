@@ -29,6 +29,7 @@ pub mod open_files;
 pub mod preferences;
 pub mod presets;
 pub mod quit;
+pub mod quit_event;
 pub mod ruler;
 pub mod session;
 pub mod settings_sync;
@@ -556,8 +557,11 @@ fn run_window(
     if let Some(note) = launch_note {
         help::show_problem(&app, &note);
     }
+    quit_event::install(&app);
     app.show()?;
     slint::run_event_loop()?;
+    // A Dock Quit or logout still waiting (the window closed) may go on.
+    quit_event::reply(true);
     let mut quitting = quit::Timer::start();
     drop(keeping);
     if let Some(window) = &window_session {

@@ -55,9 +55,10 @@ The app's **Quit** menu item, **Open Catalog…**, **New Catalog…** or **Open 
 import runs first asks **Cancel import?** **Keep Importing** leaves
 everything as it was; **Cancel Import and Quit** (or **and Switch**) rolls
 the import back, then goes on.
-On macOS, app-menu Quit, Cmd-Q and closing the window ask first.
-**Dock Quit and OS logout do not show this confirmation.** An unfinished
-transaction rolls back; the import does not resume automatically.
+On macOS, app-menu Quit, Cmd-Q, closing the window, Dock Quit and
+logout ask first. **Keep Importing** during a logout cancels the logout.
+Force Quit and a forced shutdown do not ask: an unfinished transaction
+rolls back, and the import does not resume automatically.
 
 1. Choose the `.lrcat`. The dialog reads it in the background and shows a
    **dry run**: how many photos Lightroom has, how many are RAW files

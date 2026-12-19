@@ -168,11 +168,22 @@ and the wake that sees the rollback quits or runs the catalog command
 again with its path.
 
 On macOS, the app menu's Quit item and Cmd-Q are pointed at `app.quit`.
-**Separate follow-up: ordinary Dock Quit and OS logout bypass confirmation.**
-They send `terminate:` directly. An unfinished transaction rolls back,
-without partial commits, but the user is not asked first and the import
-does not resume automatically. This change contains no native delegate
-hook or backend patch. Force Quit, SIGKILL and forced OS shutdown cannot
-be confirmed.
+**Dock Quit and logout (#371).** These send the `quit` Apple Event
+(`'aevt'/'quit'`), which AppKit's default handler turns into
+`terminate:`. Winit 0.30's application delegate has no
+`applicationShouldTerminate:` and cannot be replaced (despite its docs;
+rust-windowing/winit#4458), so `quit_event` instead replaces AppKit's
+`quit` handler through `NSAppleEventManager`, from an
+`NSApplicationWillFinishLaunchingNotification` observer, as Apple
+documents. Each event is suspended and goes through `app.quit` on the next
+Slint turn; events arriving meanwhile join it. Every one is answered once:
+`userCanceledErr` (-128) on Keep Importing, which cancels a logout, or
+success just before `quit_event_loop`, after any rollback. `main` answers
+any left when the event loop ends. A pending quit wins: a catalog switch
+asked while quitting is asked, rolling back, or rolled back but not yet
+done, or while an event waits for its `app.quit`, is refused, and a waiting event that arrives during Cancel Import
+and Switch turns the switch into a quit, so none is left unanswered or
+answered no while the app quits. Force Quit, SIGKILL and forced OS
+shutdown cannot be confirmed.
 The control channel's `app.quit` method still quits directly for harness
 cleanup; normal application commands use the confirmation path.
