@@ -42,8 +42,9 @@ panel and the filmstrip.
   versioned `key=value` file (`appearance.accent` is `theme`, a swatch's
   name or `#rrggbb`; `overlay.info1.line1` to
   `overlay.info2.line3` keep changed overlay lines, `overlay.show` is
-  `briefly` or `always`, and `overlay.size` is `small`, `medium` or
-  `large`). On the first launch without that file, the
+  `briefly` or `always`, `overlay.size` is `small`, `medium` or
+  `large`, and `develop.histogram_type` is `colour`, `luminance` or
+  `parade`). On the first launch without that file, the
   current catalog's old appearance, text-size and launch choices are adopted
   once. Later catalogs cannot override them. Layout files keep panel layout
   only; old preference lines are harmless and disappear when layout is saved.

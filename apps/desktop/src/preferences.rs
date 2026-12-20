@@ -110,6 +110,17 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    fn with_change(&self, key: &str, change: impl FnOnce(&mut Self)) -> Self {
+        let mut next = self.clone();
+        change(&mut next);
+        next.preserved.retain(|line| {
+            !line
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim() == key)
+        });
+        next
+    }
+
     fn parse(text: &str) -> Result<Self, String> {
         let version = text
             .lines()
@@ -367,13 +378,7 @@ impl Controller {
         key: &str,
         change: impl FnOnce(&mut Preferences),
     ) -> Result<(), String> {
-        let mut next = self.preferences.clone();
-        change(&mut next);
-        next.preserved.retain(|line| {
-            !line
-                .split_once('=')
-                .is_some_and(|(name, _)| name.trim() == key)
-        });
+        let next = self.preferences.with_change(key, change);
         let path = self
             .path
             .as_deref()
@@ -917,6 +922,55 @@ mod tests {
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("overlay.size=huge\n"), "{saved}");
         assert!(!saved.contains("overlay.size=medium"), "{saved}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn histogram_type_round_trips_and_an_unknown_one_survives_until_replaced() {
+        use histogram::Mode;
+
+        let dir = workspace("histogram-type");
+        let path = dir.join("preferences");
+        for (mode, name) in [
+            (Mode::Colour, "colour"),
+            (Mode::Luminance, "luminance"),
+            (Mode::Parade, "parade"),
+        ] {
+            let prefs = Preferences {
+                histogram_type: mode,
+                ..Preferences::default()
+            };
+            prefs.write(&path).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                saved
+                    .lines()
+                    .any(|line| line == format!("{HISTOGRAM_TYPE}={name}"))
+            );
+            assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+        }
+
+        let unknown = "develop.histogram_type = future";
+        std::fs::write(&path, format!("preferences=1\n{unknown}\n")).unwrap();
+        let prefs = Preferences::load(&path, None).unwrap();
+        assert_eq!(prefs.histogram_type, Mode::Colour);
+        assert_eq!(prefs.preserved, [unknown]);
+        prefs.write(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.lines().any(|line| line == unknown), "{saved}");
+        assert!(!saved.contains("develop.histogram_type=colour"), "{saved}");
+
+        let chosen = prefs.with_change(HISTOGRAM_TYPE, |prefs| {
+            prefs.histogram_type = Mode::Luminance;
+        });
+        chosen.write(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains("develop.histogram_type=luminance\n"),
+            "{saved}"
+        );
+        assert!(!saved.contains(unknown), "{saved}");
+        assert_eq!(Preferences::load(&path, None).unwrap(), chosen);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
