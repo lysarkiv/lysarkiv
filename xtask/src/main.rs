@@ -8,6 +8,7 @@ mod docs_tables;
 mod format_drift;
 mod help;
 mod icon;
+mod look_drift;
 mod raw_corpus;
 mod verify_health;
 
@@ -112,6 +113,11 @@ Commands:
       path contains TEXT, --offline uses the cache alone. Prints a line per
       file and writes a JSON summary to target/raw-corpus/summary.json (or
       --out FILE). Runs from a release build.
+  look-drift OLD NEW [--only CAMERA] [--offline]
+      Compare two process numbers on the K10D, X-Pro2, GFX 50R and XF10
+      at defaults and with typical edits. Prints byte equality and mean
+      and max CIEDE2000 as JSON. Use a release build for full-size renders:
+      cargo run --release --locked -p xtask -- look-drift OLD NEW
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
       e.g. `cargo xtask control target/control-demo ui.inspect` or
@@ -165,6 +171,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
         Some("control") => control_demo::request(arguments),
         Some("docs-tables") => docs_tables::run(arguments),
+        Some("look-drift") => look_drift::run(arguments),
         Some("raw-corpus") => raw_corpus::run(arguments),
         Some("style-lab") => style_lab(arguments),
         Some("help-html") => {

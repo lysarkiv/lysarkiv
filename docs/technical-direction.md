@@ -11,6 +11,8 @@ model, how Develop, Compare, Export and Library undo work with it,
 
 Process 18 adds [Fujifilm exposure-bias compensation](tech/fujifilm-exposure-bias.md)
 without changing settings schema 25 or earlier process rendering.
+See [Look stability](tech/process-versions.md#look-stability-199) for the
+policy on changing how photos look and the report to run for a process bump.
 
 [XMP sidecar writing](tech/xmp-sidecar-writing.md) covers the atomic writer,
 per-catalog settings, conflict handling, last-write stamps and saves that

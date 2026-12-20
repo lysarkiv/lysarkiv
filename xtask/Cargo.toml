@@ -11,6 +11,7 @@ develop-settings = { path = "../crates/develop-settings" }
 image-domain = { path = "../crates/image-domain" }
 lightroom-import = { path = "../crates/lightroom-import" }
 raw-loader = { path = "../crates/raw-loader" }
+render-core = { path = "../crates/render-core" }
 image.workspace = true
 libc.workspace = true
 png.workspace = true

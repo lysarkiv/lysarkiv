@@ -374,18 +374,32 @@ pub fn mean_delta_e(a: &RgbImage, b: &RgbImage) -> f64 {
     if pixels == 0 {
         return 0.0;
     }
-    let sum: f64 = a
+    let sum: f64 = a.pixels().zip(b.pixels()).map(pixel_delta_e).sum();
+    sum / pixels as f64
+}
+
+/// The mean and maximum CIEDE2000 ΔE of corresponding sRGB pixels.
+/// Returns `None` for empty images or images with different dimensions.
+pub fn delta_e_stats(a: &RgbImage, b: &RgbImage) -> Option<(f64, f64)> {
+    if a.dimensions() != b.dimensions() || a.is_empty() {
+        return None;
+    }
+    let (sum, max) = a
         .pixels()
         .zip(b.pixels())
-        .map(|(a, b)| {
-            if a == b {
-                0.0
-            } else {
-                ciede2000(lab(a.0), lab(b.0))
-            }
-        })
-        .sum();
-    sum / pixels as f64
+        .map(pixel_delta_e)
+        .fold((0.0, 0.0_f64), |(sum, max), delta| {
+            (sum + delta, max.max(delta))
+        });
+    Some((sum / a.pixels().len() as f64, max))
+}
+
+fn pixel_delta_e((a, b): (&image::Rgb<u8>, &image::Rgb<u8>)) -> f64 {
+    if a == b {
+        0.0
+    } else {
+        ciede2000(lab(a.0), lab(b.0))
+    }
 }
 
 #[cfg(test)]
@@ -399,6 +413,18 @@ mod tests {
         let black = RgbImage::from_pixel(4, 3, image::Rgb([0, 0, 0]));
         let white = RgbImage::from_pixel(4, 3, image::Rgb([255, 255, 255]));
         assert!((mean_delta_e(&black, &white) - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn delta_e_stats_counts_matching_pixels_and_keeps_the_peak() {
+        let black = RgbImage::new(2, 1);
+        let mut mixed = black.clone();
+        mixed.put_pixel(1, 0, image::Rgb([255; 3]));
+        let (mean, max) = delta_e_stats(&black, &mixed).expect("comparable images");
+        assert!((mean - 50.0).abs() < 0.01);
+        assert!((max - 100.0).abs() < 0.01);
+        assert_eq!(delta_e_stats(&black, &black), Some((0.0, 0.0)));
+        assert_eq!(delta_e_stats(&black, &RgbImage::new(1, 2)), None);
     }
 
     /// The test data of Sharma, Wu and Dalal, "The CIEDE2000 color-difference
