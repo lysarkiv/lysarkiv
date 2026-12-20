@@ -73,10 +73,31 @@ fn panel_layout(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.screenshot("develop-panel-layout-hidden")?;
 
     client.execute("develop.panel.reset", json!({}))?;
+    client.execute(
+        "develop.panel.show",
+        json!({ "section": "histogram", "shown": false }),
+    )?;
+    let hidden = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let counts = |result: &Value| {
+        result["inspect"]["render"]["stage_runs"]["histogram"]
+            .as_u64()
+            .ok_or("ui.inspect has no histogram run count")
+    };
     client.execute("develop.set", json!({ "effects.vignette": 0.0 }))?;
-    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let shot = client.screenshot("develop-panel-histogram-hidden")?;
+    check(shot["inspect"]["histogram"].is_null(), "no histogram is shown")?;
+    check(
+        counts(&shot)? == counts(&hidden)?,
+        "editing with the histogram hidden does not count it",
+    )?;
+    client.execute("develop.panel.reset", json!({}))?;
+    let reset = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        counts(&reset)? > counts(&shot)? && !reset["inspect"]["histogram"].is_null(),
+        "reset shows and counts the histogram again",
+    )?;
     check(sections(client)? == defaults, "the layout is reset")?;
     client.screenshot("develop-panel-layout-reset")?;
-    eprintln!("panel layout: moved, hidden with a note, reset");
+    eprintln!("panel layout: moved, hidden with a note, histogram hidden, reset");
     Ok(())
 }

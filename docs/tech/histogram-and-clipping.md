@@ -71,5 +71,8 @@ viewport.
   Slint as vector paths. Slint draws them at the current screen resolution,
   including on Retina. Clipping bins do not set the vertical scale or
   spill into neighbouring bins during smoothing. The 86 px plot sits
-  above the scrolling controls. Collapse its heading to make more room
-  on a short screen and stop counting.
+  above the scrolling controls and cannot be reordered. Folding the
+  histogram or hiding it in the panel checklist stops counting. Hiding it
+  saves `histogram` in the app-wide `develop.panel.hidden` list without
+  changing the fold or type. Reset Panel Layout shows it again; clipping
+  does not need the histogram counts.

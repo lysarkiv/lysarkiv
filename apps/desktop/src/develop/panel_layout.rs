@@ -5,8 +5,8 @@
 //! preferences (`develop.panel.order`, `develop.panel.hidden`).
 //!
 //! Only the panel changes: the processing order and the photo do not, and
-//! a hidden section's settings still apply. The histogram stays above the
-//! sections, out of the list.
+//! a hidden section's settings still apply. The histogram can be hidden but
+//! stays pinned above the sections when shown.
 
 use std::rc::Rc;
 
@@ -15,6 +15,8 @@ use slint::{ComponentHandle, Model, VecModel};
 
 use crate::edits::{PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
 use crate::{AppWindow, PanelLayoutState, PanelSection};
+
+pub const HISTOGRAM: &str = "histogram";
 
 /// The sections the panel lists, in their default order: Presets, each
 /// control section, then Profile (the headings from Presets to Profile).
@@ -122,7 +124,7 @@ impl PanelLayout {
 
     /// Shows or hides section `id`. Returns false for an unknown id.
     pub fn set_shown(&mut self, id: &str, shown: bool) -> bool {
-        if label(id).is_none() {
+        if id != HISTOGRAM && label(id).is_none() {
             return false;
         }
         self.hidden.retain(|hidden| hidden != id);
@@ -183,10 +185,11 @@ impl PanelLayout {
             self.order = arranged.clone();
         }
         let hidden = std::mem::take(&mut self.hidden);
-        self.hidden = arranged
-            .into_iter()
-            .filter(|id| hidden.contains(id))
-            .collect();
+        if hidden.iter().any(|id| id == HISTOGRAM) {
+            self.hidden.push(HISTOGRAM.to_owned());
+        }
+        self.hidden
+            .extend(arranged.into_iter().filter(|id| hidden.contains(id)));
     }
 }
 
@@ -202,6 +205,7 @@ pub fn publish(app: &AppWindow, layout: &PanelLayout) {
         })
         .collect();
     let state = app.global::<PanelLayoutState>();
+    state.set_histogram_shown(layout.shown(HISTOGRAM));
     if state.get_sections().iter().ne(sections.iter().cloned()) {
         state.set_sections(Rc::new(VecModel::from(sections)).into());
         crate::motion::note_sections_moved();
@@ -231,7 +235,8 @@ pub fn install_menu(app: &AppWindow) {
 
 /// `ui.inspect`'s `panel`: the sections in order, and those hidden.
 pub fn inspect(app: &AppWindow) -> serde_json::Value {
-    let sections = app.global::<PanelLayoutState>().get_sections();
+    let state = app.global::<PanelLayoutState>();
+    let sections = state.get_sections();
     let ids = |shown: bool| -> Vec<String> {
         sections
             .iter()
@@ -239,9 +244,13 @@ pub fn inspect(app: &AppWindow) -> serde_json::Value {
             .map(|section| section.id.to_string())
             .collect()
     };
+    let mut hidden = ids(false);
+    if !state.get_histogram_shown() {
+        hidden.insert(0, HISTOGRAM.to_owned());
+    }
     serde_json::json!({
         "sections": ids(true),
-        "hidden": ids(false),
+        "hidden": hidden,
     })
 }
 
@@ -284,7 +293,20 @@ mod tests {
         layout.reset();
         assert_eq!(layout, PanelLayout::default());
         assert!(!layout.move_to("nothing", 0));
-        assert!(!layout.set_shown("histogram", false), "not in the list");
+    }
+
+    #[test]
+    fn histogram_visibility_round_trips_without_changing_section_order() {
+        let mut layout = PanelLayout::parse("histogram", "effects,histogram");
+        assert_eq!(layout.order_text(), "");
+        assert_eq!(layout.hidden_text(), "histogram,effects");
+        assert!(!layout.move_to(HISTOGRAM, 1), "the histogram is pinned");
+        assert!(!layout.shown(HISTOGRAM));
+        assert!(layout.set_shown(HISTOGRAM, true));
+        assert_eq!(layout.hidden_text(), "effects");
+        assert!(layout.set_shown(HISTOGRAM, false));
+        layout.reset();
+        assert!(layout.shown(HISTOGRAM));
     }
 
     #[test]

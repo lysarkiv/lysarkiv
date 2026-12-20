@@ -57,8 +57,8 @@ use crate::edits::PhotoWhiteBalance;
 use crate::state::AppState;
 use crate::{
     AppWindow, AvailabilityStatus, CompareState, DetailPreview, DevelopInput, HistogramState,
-    LayoutState, LibraryState, Palette, WhiteBalanceState, output_dimensions, set_unavailable,
-    set_unavailable_because,
+    LayoutState, LibraryState, Palette, PanelLayoutState, WhiteBalanceState, output_dimensions,
+    set_unavailable, set_unavailable_because,
 };
 use input::{ViewInput, ViewTarget};
 use preview_service::standin::StandinRequest;
@@ -1388,24 +1388,29 @@ impl DevelopController {
     /// Mirrors the overlay into the UI and the open photo's view.
     fn show_clipping(&self) {
         if let Some(app) = self.app.upgrade() {
-            let shown = self.shown_clipping();
-            let state = app.global::<HistogramState>();
-            state.set_show_highlights(shown.highlights);
-            state.set_show_shadows(shown.shadows);
-            state.set_overlay_checked(!self.clipping.get().is_off());
+            self.publish_clipping(&app);
         }
         self.sync_view_modes();
         self.schedule_compose();
     }
 
+    fn publish_clipping(&self, app: &AppWindow) {
+        let shown = self.shown_clipping();
+        let state = app.global::<HistogramState>();
+        state.set_show_highlights(shown.highlights);
+        state.set_show_shadows(shown.shadows);
+        state.set_overlay_checked(!self.clipping.get().is_off());
+    }
+
     /// Whether the Develop panel shows the histogram: Develop is showing
     /// (not the Loupe, whose side panel is its Info panel, #190), with its
-    /// side panel and the histogram heading expanded.
+    /// side panel open and the histogram shown and expanded.
     fn histogram_visible(app: &AppWindow) -> bool {
         let layout = app.global::<LayoutState>();
         !app.global::<LibraryState>().get_active()
             && !app.global::<crate::LoupeState>().get_active()
             && layout.get_side_panel()
+            && app.global::<PanelLayoutState>().get_histogram_shown()
             && layout.get_collapsed().row_data(0) != Some(true)
     }
 
@@ -1416,6 +1421,9 @@ impl DevelopController {
             return;
         };
         let histogram = Self::histogram_visible(&app);
+        if !histogram && !self.clipping_hover.replace(ClippingOverlay::OFF).is_off() {
+            self.publish_clipping(&app);
+        }
         Self::sync_surround(&app, self.pool.borrow_mut().as_mut());
         if let Some(view) = self
             .pool
