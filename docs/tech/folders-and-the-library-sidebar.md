@@ -26,13 +26,55 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   *missing folder*; its hint shows a nested catalogued folder's path.
   CATALOG's row for the folder opened last is gone: FOLDERS lists it.
 - **Sources.** `Source::Volume` reads every photo on the volume from the
-  catalog (`photos_on_volume`). A folder is opened as before (catalog rows
-  first, then a scan); with Library ▸ Include Subfolders off
+  catalog (`photos_on_volume`). A folder shows its catalog rows first,
+  then what its opening mode does (below); with Library ▸ Include Subfolders off
   (`library.source {"subfolders": false}`, for the session) it shows only
   the folder's own photos (`photos_in_folder`) and the scan's results are
   narrowed to match. The header's label names the place as FOLDERS does
   (*This Mac ▸ Rome ▸ Day 2*); a click on it runs `library.sidebar
   {"reveal": true}`.
+- **Opening without adding (#399).** A click in FOLDERS (also
+  `library.source` with a folder and a restored session) goes through
+  `LibraryController::browse_folder`, which picks a `FolderMode` from the
+  catalog alone. A folder that was *added* (a catalogued folder, or one
+  inside one) gets `Check`: `IndexService::check` walks it, but
+  `Library::register_known` registers only the files the catalog has, so
+  changed and missing photos are still found while new files are only
+  counted (`ScanProgress::uncatalogued`, *N new photos not in the
+  catalog*). The one exception keeps moved detection working. `Library::gone_twins`
+  lists the new files that share name and size with a fingerprinted photo
+  that is missing, or whose file is gone from an online volume (and has
+  no online twin with its fingerprint catalogued yet; a twin still
+  waiting to be indexed is fingerprinted and compared, so a photo that
+  only shares the name and size doesn't block the move). The scan's `moved_files` then reads
+  each one's head-and-tail fingerprint, and its capture time where the
+  photo has one, and registers only a file that matches both; each gone
+  photo claims at most one file, the first in path order. That file is
+  indexed and `detect_found` / `detect_missing` propose the move. A
+  lookalike (same name and size, other content) or a second copy stays
+  uncatalogued. If the user dismisses the move, the matched file stays
+  catalogued where it is. The folder is not filed, so it never becomes a catalogued
+  folder. A folder above the added ones (Pictures, This Mac) gets
+  `Catalog`: no walk at all (`cancel_and_forget` drops the previous
+  scan's late events), the catalog's rows, and a background check of the
+  outermost catalogued folders below it. With Settings ▸ Folders ▸ *Add
+  new photos automatically when opening added folders* on (preference
+  `folders.auto_add`, command `library.folder.auto_add`), an added
+  folder gets `Add` instead, the old scan. A rescan after the volume
+  comes back keeps the mode. A folder named by path (picker,
+  `library.open_folder`, the command line) is still scanned and filed
+  (`Add` or `AddExplicitly`).
+- **What counts as a deliberate sync (#399).** Only Import, Sync Folder…
+  (`library.folder.sync` on a folder: the Import sheet in Add, subfolders
+  on, through `sync_folder` and `open_sync_review`; it goes by path, so a
+  folder with no FOLDERS row yet works too; nothing comes in before
+  Import) and
+  `library.folder.add` (scripts) add photos. A volume's *Check Photos*,
+  `library.folder.sync` with `check`, a parent folder's click and a
+  volume coming online queue `IndexService::check_in_background`, which
+  adds nothing. A queued check for a folder becomes a sync if one is
+  asked for it. A folder `add_folder` just filed is always walked, since
+  a later check would not add its photos.
 - **Nesting.** Opening or adding a folder inside a catalogued one does not
   catalogue it again; a folder around catalogued ones becomes a new
   catalogued folder and they show inside it.
@@ -44,28 +86,30 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   where a file system does not support it.
 - **Background synchronisation.** `IndexService` keeps one `SyncRunner`
   thread per volume at utility QoS with two workers, queueing folders
-  (`sync`, `add_folder`) and skipping one a newer completed scan already
-  covers. A gate pauses every background walk while a foreground scan (a
+  (`sync`, `add_folder`, `check_in_background`) and skipping one a
+  newer completed scan already covers. A gate pauses every background walk while a foreground scan (a
   folder being opened) runs; walks resume rather than restart. A volume
-  that comes online has its catalogued folders queued; nothing is walked
-  at launch. Events: `Background {volume, folder, Started | Updated |
+  that comes online has its catalogued folders queued for a check;
+  nothing is walked at launch. Events: `Background {volume, folder, Started | Updated |
   Finished}`, `SyncIdle`, `Added`. The volume's row shows three dots
   stepped by a Slint `Timer` every 250 ms while it walks (still under
   Reduce Motion), so nothing animates when idle.
 - **Commands and inspection.** `library.folder.add` (`path`, `show`; no
   longer on a menu since #305), `library.folder.sync` (`folder` or `volume`, else the
-  source's), `library.source` (`kind: volume`, `folder` by `id`,
+  source's; `check`), `library.source` (`kind: volume`, `folder` by `id`,
   `subfolders`), `library.sidebar` (`section: folders`, a row key,
   `reveal`) and `library.volume.connect` without a volume. `ui.inspect`'s
   `library` gains `folders` (`volumes` with their trees of `id`, `name`,
   `path`, `photos`, `missing`, `folder_missing`, `catalogued`, `children`;
-  `subfolders`; `tree_ms`) and `scans` (`volume`, `folder`, `state`
-  walking, paused or queued, `foreground`); `library.volumes` stays #232's
-  report. Sidebar rows add `badge`, `dimmed` and `busy`.
+  `subfolders`; `tree_ms`), `opened` (how the folder source was opened:
+  `add`, `add_explicitly`, `check` or `catalog`, #399), `uncatalogued`
+  and `scans` (`volume`, `folder`, `state` walking, paused or queued,
+  `foreground`); `library.volumes` stays #232's report. Sidebar rows add `badge`, `dimmed` and `busy`.
 - **Deferred.** Volume Info…, Add Folder Inside…, the rows' ⋯ button and
   the sidebar's filter field come with later steps; the rows' right-click
-  menu has Connect, Show in Finder, Synchronize, Include Subfolders and
-  Rename…, and step 4 adds Find Missing Folder… and Remove from Catalog….
+  menu has Connect, Show in Finder, Sync Folder… (a volume's Check
+  Photos, #399), Include Subfolders and Rename…, and step 4 adds Find
+  Missing Folder… and Remove from Catalog….
 - **Cost.** Measured on an M-series laptop under heavy load from other
   builds (release), with 100,000 synthetic photos in 5,000 folders under
   one catalogued folder: `folder_counts` 7.7 ms (147 ms with one grouped

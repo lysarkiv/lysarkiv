@@ -20,6 +20,7 @@ use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState, S
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 const PANEL_ORDER: &str = "develop.panel.order";
 const PANEL_HIDDEN: &str = "develop.panel.hidden";
+const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
 
 pub mod accent_picker;
 pub(crate) mod native_menu;
@@ -67,6 +68,7 @@ fn known_key(key: &str) -> bool {
             | HISTOGRAM_TYPE
             | PANEL_ORDER
             | PANEL_HIDDEN
+            | AUTO_ADD_FOLDERS
             | "launch"
             | "overlay.show"
             | "overlay.size"
@@ -96,6 +98,9 @@ struct Preferences {
     overlay_size: info_overlay::Size,
     /// The Develop panel's section order and hidden sections (#382).
     panel: PanelLayout,
+    /// Opening an added folder in FOLDERS catalogues its new photos
+    /// (#399); off, only Import and Sync Folder… do.
+    auto_add_folders: bool,
     version: u32,
     preserved: Vec<String>,
 }
@@ -112,6 +117,7 @@ impl Default for Preferences {
             overlay_briefly: true,
             overlay_size: info_overlay::Size::default(),
             panel: PanelLayout::default(),
+            auto_add_folders: false,
             version: 1,
             preserved: Vec::new(),
         }
@@ -196,6 +202,12 @@ impl Preferences {
                 }
                 (PANEL_ORDER, ids) => panel.0 = ids.to_owned(),
                 (PANEL_HIDDEN, ids) => panel.1 = ids.to_owned(),
+                (AUTO_ADD_FOLDERS, "on") => prefs.auto_add_folders = true,
+                (AUTO_ADD_FOLDERS, "off") => prefs.auto_add_folders = false,
+                (AUTO_ADD_FOLDERS, _) => {
+                    prefs.auto_add_folders = false;
+                    prefs.preserved.push(line.to_owned());
+                }
                 ("overlay.show", "briefly") => prefs.overlay_briefly = true,
                 ("overlay.show", "always") => prefs.overlay_briefly = false,
                 ("overlay.show", _) => {
@@ -287,6 +299,10 @@ impl Preferences {
             ),
             ("overlay.size", self.overlay_size.name()),
             (HISTOGRAM_TYPE, self.histogram_type.name()),
+            (
+                AUTO_ADD_FOLDERS,
+                if self.auto_add_folders { "on" } else { "off" },
+            ),
         ]
         .into_iter()
         .chain(templates.iter().map(|(key, value)| (key.as_str(), *value)))
@@ -346,6 +362,8 @@ impl Preferences {
         appearance::apply_text_size(app, self.larger_text);
         app.global::<PreferencesState>()
             .set_launch_import(self.launch_import);
+        app.global::<PreferencesState>()
+            .set_auto_add_folders(self.auto_add_folders);
         info_overlay::set_templates(app, &self.overlay, self.overlay_briefly);
         info_overlay::set_size(app, self.overlay_size);
         app.global::<HistogramState>()
@@ -370,6 +388,7 @@ impl Preferences {
         state.set_accent_problem(Default::default());
         state.set_picking(accent_picker::picking());
         state.set_launch_import(self.launch_import);
+        state.set_auto_add_folders(self.auto_add_folders);
         state.set_overlay_briefly(self.overlay_briefly);
         state.set_overlay_size(self.overlay_size.to_slint());
         let lines = |set: usize| -> slint::ModelRc<slint::SharedString> {
@@ -874,6 +893,33 @@ pub fn install(
             Ok(())
         },
     );
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "library.folder.auto_add",
+            "Add New Photos When Opening Added Folders",
+            "Whether showing an added folder in FOLDERS (#399) catalogues its new photos, as \
+             Sync Folder… and Import do, remembered app-wide; off by default. A folder above \
+             the added ones never adds anything.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On or off; toggles when omitted.",
+        )),
+        || true,
+        move |_, params| {
+            if let Some(app) = weak.upgrade() {
+                handler
+                    .borrow_mut()
+                    .change(&app, AUTO_ADD_FOLDERS, |prefs| {
+                        prefs.auto_add_folders =
+                            params.bool("enabled").unwrap_or(!prefs.auto_add_folders);
+                    })?;
+            }
+            Ok(())
+        },
+    );
     let weak = app.as_weak();
     registry.register(
         CommandSpec::new(
@@ -912,6 +958,7 @@ pub fn inspect() -> serde_json::Value {
             "picking": window.global::<PreferencesState>().get_picking(),
             "larger_text": window.global::<Appearance>().get_larger_text(),
             "launch_import": window.global::<PreferencesState>().get_launch_import(),
+            "auto_add_folders": window.global::<PreferencesState>().get_auto_add_folders(),
             "info_overlay": {
                 "show": if window.global::<PreferencesState>().get_overlay_briefly() {
                     "briefly"
@@ -1112,6 +1159,28 @@ mod tests {
         );
         assert!(!saved.contains(unknown), "{saved}");
         assert_eq!(Preferences::load(&path, None).unwrap(), chosen);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folder_auto_add_is_off_by_default_round_trips_and_keeps_unknown_values() {
+        let dir = workspace("folders-auto-add");
+        let path = dir.join("preferences");
+        assert!(!Preferences::default().auto_add_folders);
+        for on in [false, true] {
+            let prefs = Preferences {
+                auto_add_folders: on,
+                ..Preferences::default()
+            };
+            prefs.write(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let line = format!("{AUTO_ADD_FOLDERS}={}\n", if on { "on" } else { "off" });
+            assert!(text.contains(&line), "{text}");
+            assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+        }
+        let prefs = Preferences::parse("preferences=1\nfolders.auto_add=sometimes\n").unwrap();
+        assert!(!prefs.auto_add_folders);
+        assert_eq!(prefs.preserved, ["folders.auto_add=sometimes"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

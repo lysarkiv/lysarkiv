@@ -17,8 +17,9 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   `recent_import_sources` is FROM's RECENT; `catalogued_paths` is the
   Add duplicate rule (a path already in the catalog).
 - **Exclusions (library v13).** Add catalogues the source folder, so a
-  later scan (showing the folder), sync (Synchronize Folder, the volume
-  coming back) would otherwise catalogue what the import left out.
+  later scan or sync (a folder opened by path, Sync Folder…'s review,
+  `IndexService::sync`) would otherwise catalogue what the import left
+  out.
   `import_excluded` keeps, by volume and relative path, each listed photo
   left unchecked (a file row) and, without Include Subfolders, each of
   the folder's subfolders (a subtree row; one with `excluded` 0 lets a
@@ -37,8 +38,10 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   catalog does not have (a catalogued one is always kept, so nothing goes
   missing) and the scan counts it (`ScanProgress::left_out`, shown once
   as *N photos left out by an earlier import*); the import's own feed
-  uses `register_chosen`, which does not. Showing a folder from FOLDERS,
-  Synchronize Folder and a volume's return respect the exclusions; a
+  uses `register_chosen`, which does not. Checks (#399: showing a folder
+  from FOLDERS, Check Photos, a volume's return) use `register_known`,
+  which registers no file the catalog lacks and counts the ones no import
+  left out as `ScanProgress::uncatalogued`; a
   folder named explicitly (`IndexService::scan_explicitly` for
   `library.open_folder` and the command-line folder, `add_folder` for
   `library.folder.add`) lifts them at and under it

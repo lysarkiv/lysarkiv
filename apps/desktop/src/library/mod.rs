@@ -321,6 +321,25 @@ enum DraftTargets {
     Catalog,
 }
 
+/// How a folder source was opened, so a rescan opens it the same way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderMode {
+    /// Scanned, cataloguing new photos: a folder opened by path, or an
+    /// added folder shown with Settings ▸ Folders' automatic adding on.
+    #[default]
+    Add,
+    /// As `Add`, letting in what an Add import left out there.
+    AddExplicitly,
+    /// An added folder (catalogued, or inside a catalogued folder) shown
+    /// in the sidebar: its catalogued photos are checked, nothing is added
+    /// (#399).
+    Check,
+    /// A folder above the added ones (or outside them) shown in the
+    /// sidebar: what the catalog has below it, without a walk of it; the
+    /// catalogued folders below are checked in the background (#399).
+    Catalog,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum ScanStatus {
     Idle,
@@ -470,6 +489,8 @@ pub struct LibraryController {
     /// The open folder's path as it was given, before the scan resolved it
     /// to `folder`.
     opened_as: Option<PathBuf>,
+    /// How the open folder was opened.
+    folder_mode: FolderMode,
     /// The offline previews' background pass (#227, step 3).
     offline: Option<Arc<OfflinePreviews>>,
     /// Which photos have one, the availability filter, the offline chip
@@ -660,6 +681,7 @@ impl LibraryController {
             question: None,
             root_volume: None,
             opened_as: None,
+            folder_mode: FolderMode::default(),
             offline,
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
@@ -694,31 +716,69 @@ impl LibraryController {
     /// What an Add import left out there stays out; see
     /// [`Self::open_folder_explicitly`].
     pub fn open_folder(&mut self, folder: &Path) -> Result<(), String> {
-        self.open_folder_as(folder, false)
+        self.open_folder_as(folder, FolderMode::Add)
     }
 
     /// As [`Self::open_folder`] for a folder the user named (by path, in
     /// the picker or on the command line): what an Add import left out
     /// there comes in after all.
     pub fn open_folder_explicitly(&mut self, folder: &Path) -> Result<(), String> {
-        self.open_folder_as(folder, true)
+        self.open_folder_as(folder, FolderMode::AddExplicitly)
     }
 
-    fn open_folder_as(&mut self, folder: &Path, explicit: bool) -> Result<(), String> {
+    /// Shows `folder` as a click in FOLDERS does (#399): what the catalog
+    /// has there and below. An added folder's photos are checked (or, with
+    /// Settings ▸ Folders' automatic adding on, its new photos come in); a
+    /// folder above the added ones is never walked and adds nothing.
+    pub fn browse_folder(&mut self, folder: &Path) -> Result<(), String> {
+        let mode = if !self.is_added_folder(folder) {
+            FolderMode::Catalog
+        } else if self.adds_when_opening() {
+            FolderMode::Add
+        } else {
+            FolderMode::Check
+        };
+        self.open_folder_as(folder, mode)
+    }
+
+    /// How the open folder source was opened.
+    pub fn folder_mode(&self) -> Option<FolderMode> {
+        matches!(self.source, Some(Source::Folder(_))).then_some(self.folder_mode)
+    }
+
+    /// Settings ▸ Folders: "Add new photos automatically when opening
+    /// added folders" (app-wide, off by default).
+    fn adds_when_opening(&self) -> bool {
+        self.app.upgrade().is_some_and(|app| {
+            app.global::<crate::PreferencesState>()
+                .get_auto_add_folders()
+        })
+    }
+
+    pub(crate) fn open_folder_as(&mut self, folder: &Path, mode: FolderMode) -> Result<(), String> {
         self.end_survey();
         let folder = folder.to_path_buf();
         let Some(index) = self.index.as_mut() else {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
             return Err(format!("the Library is unavailable: {reason}"));
         };
-        eprintln!("library: opening {}", folder.display());
+        eprintln!("library: opening {} ({mode:?})", folder.display());
         self.opened_at = Some(Instant::now());
         self.first_thumbnail = None;
-        if explicit {
-            index.scan_explicitly(&folder);
-        } else {
-            index.scan(&folder);
+        match mode {
+            FolderMode::Add => {
+                index.scan(&folder);
+            }
+            FolderMode::AddExplicitly => {
+                index.scan_explicitly(&folder);
+            }
+            FolderMode::Check => {
+                index.check(&folder);
+            }
+            // No walk: a scan of the folder shown before stops.
+            FolderMode::Catalog => index.cancel_and_forget(),
         }
+        self.folder_mode = mode;
         // Reopening the folder shown (a rescan) keeps the selection by id
         // and its filter. The scan resolves the path off this thread, so a
         // path given differently is compared as given before and lexically.
@@ -767,6 +827,9 @@ impl LibraryController {
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
         self.notice = None;
+        if mode == FolderMode::Catalog {
+            self.show_catalogued_below(&folder);
+        }
         if let Some(app) = self.app.upgrade() {
             app.global::<LibraryState>().set_viewport_y(-self.scroll);
         }
@@ -987,7 +1050,7 @@ impl LibraryController {
             && let Some(folder) = self.folder.clone()
         {
             eprintln!("library: {} is back; scanning it again", folder.display());
-            if let Err(error) = self.open_folder(&folder) {
+            if let Err(error) = self.open_folder_as(&folder, self.folder_mode) {
                 eprintln!("library: {error}");
             }
         }
@@ -3501,6 +3564,19 @@ impl LibraryController {
         {
             parts.push(left_out_label(self.progress.left_out));
         }
+        // A check adds nothing (#399): say what Sync Folder… would offer.
+        if matches!(self.status, ScanStatus::Finished { .. })
+            && away.is_none()
+            && self.progress.uncatalogued > 0
+        {
+            parts.push(format!(
+                "{} not in the catalog",
+                count_label(
+                    usize::try_from(self.progress.uncatalogued).unwrap_or(usize::MAX),
+                    "new photo"
+                )
+            ));
+        }
         if offline > 0 {
             parts.push(format!("{} offline", group_digits(offline)));
         }
@@ -3526,7 +3602,7 @@ impl LibraryController {
         match (&self.source, &self.status) {
             (None, _) => "Choose a source in the sidebar, or import photos".to_owned(),
             (Some(Source::Folder(_)), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
-                "No RAW photos in this folder".to_owned()
+                "No photos from this folder in the catalog".to_owned()
             }
             (Some(Source::All), _) if self.rows.is_empty() => {
                 "The catalog has no photos yet: import some to start".to_owned()

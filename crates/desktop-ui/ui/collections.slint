@@ -601,7 +601,9 @@ component SidebarRowView inherits Rectangle {
                 clicked => { CollectionState.row-action(root.index, "finder"); }
             }
             if root.entry.online: MenuRow {
-                label: root.volume ? "Synchronize" : "Synchronize Folder";
+                // Sync Folder… reviews new photos before adding them;
+                // a volume's catalogued photos are only checked (#399).
+                label: root.volume ? "Check Photos" : "Sync Folder…";
                 clicked => { CollectionState.row-action(root.index, "sync"); }
             }
             if !root.volume: MenuRow {

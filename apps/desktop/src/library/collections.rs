@@ -558,11 +558,12 @@ impl LibraryController {
         });
     }
 
-    /// Shows `source` in the grid. A folder is scanned, as File ▸ Open
-    /// Folder… does; the other sources are read from the catalog.
+    /// Shows `source` in the grid. A folder shows as a click in FOLDERS
+    /// shows it ([`Self::browse_folder`]); the other sources are read from
+    /// the catalog.
     pub fn show_source(&mut self, source: Source) -> Result<(), String> {
         if let Source::Folder(folder) = &source {
-            return self.open_folder(&folder.clone());
+            return self.browse_folder(&folder.clone());
         }
         if let Source::Collection(id) = source
             && self.sidebar.get(id).is_none()

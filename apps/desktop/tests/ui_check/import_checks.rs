@@ -277,50 +277,40 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     run("library.import.dismiss", json!({})).expect("dismiss");
     assert!(widgets::find(&app, "import.status").is_err());
 
-    // Showing the card's folder scans it, and Synchronize Folder syncs
-    // it: the Pentax left unchecked stays out of the catalog.
+    // Showing the card's folder checks it and adds nothing (#399): the
+    // Pentax left unchecked stays out of the catalog.
     run(
         "library.source",
         json!({ "kind": "folder", "path": std::fs::canonicalize(&card).expect("card") }),
     )
     .expect("show the card's folder");
-    wait_idle(&mut ui, &library, "the folder's scan");
-    assert_eq!(all_count(&library.borrow()), "2", "after a scan");
+    wait_idle(&mut ui, &library, "the folder's check");
+    assert_eq!(library.borrow().inspect_folders()["opened"], "check");
+    assert_eq!(all_count(&library.borrow()), "2", "after a check");
     let status = app.global::<LibraryState>().get_status_label();
     assert!(
         status.contains("1 photo left out by an earlier import"),
         "{status}"
     );
+
+    // Sync Folder… shows the card in the import review, in Add with its
+    // subfolders, and adds nothing by itself: the two are dimmed and
+    // cannot be checked, the Pentax starts unchecked as left out before;
+    // Esc closes the sheet.
     run(
         "library.folder.sync",
         json!({ "folder": std::fs::canonicalize(&card).expect("card") }),
     )
-    .expect("synchronize the card's folder");
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        library.borrow_mut().drain();
-        ui.render();
-        let report = library.borrow().inspect_folders();
-        let busy = report["folders"]["volumes"]
-            .as_array()
-            .expect("volumes")
-            .iter()
-            .any(|volume| volume["busy"] == true);
-        if !busy && report["scans"].as_array().is_some_and(Vec::is_empty) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the sync: {report:#}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    wait_idle(&mut ui, &library, "the folder's sync");
-    assert_eq!(all_count(&library.borrow()), "2", "after a sync");
-
-    // The card again: the two are dimmed and cannot be checked, the
-    // Pentax starts unchecked as left out before; Esc closes the sheet.
-    run("library.import.open", json!({ "path": card })).expect("open again");
+    .expect("Sync Folder…");
     wait_until(&mut ui, &library, "the second listing", |report| {
         report["sheet"]["listing"] == false && report["sheet"]["read"] == 3
     });
+    assert_eq!(library.borrow().inspect_import()["sheet"]["mode"], "add");
+    assert_eq!(
+        library.borrow().inspect_import()["sheet"]["subfolders"],
+        true
+    );
+    assert_eq!(all_count(&library.borrow()), "2", "after Sync Folder…");
     let report = library.borrow().inspect_import();
     assert_eq!(report["sheet"]["catalogued"], 2, "{report:#}");
     assert_eq!(report["sheet"]["checked"], 0);
