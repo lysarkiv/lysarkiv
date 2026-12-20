@@ -126,6 +126,10 @@ fn photo_switches(field: &str) -> &'static [SectionSwitch] {
 
     match field {
         "EnableCalibration" => &[Calibration],
+        // Lightroom's Detail holds sharpening and noise reduction, not
+        // this app's Presence.
+        "EnableDetail" => &[Sharpening, NoiseReduction],
+        "EnableLensCorrections" => &[Lens],
         "EnableEffects" => &[Effects],
         "EnableSplitToning" => &[ColorGrading],
         "EnableToneCurve" => &[ToneCurve],
@@ -668,15 +672,11 @@ impl<'a> Photo<'a> {
     }
 
     fn lens_profile(&mut self, value: &FieldValue) -> Outcome {
-        let panel_off = self
-            .settings
-            .get("EnableLensCorrections")
-            .and_then(FieldValue::as_bool)
-            .is_some_and(|on| !on);
         let Some(on) = value.as_bool() else {
             return Outcome::Skipped(Skip::Unsupported("not on or off"));
         };
-        self.geometry.profile_corrections = on && !panel_off;
+        // Lightroom's Lens Corrections switch becomes the Lens switch.
+        self.geometry.profile_corrections = on;
         self.lens_set = true;
         if self.geometry.profile_corrections {
             Outcome::Approximated {

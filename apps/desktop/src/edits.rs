@@ -1700,10 +1700,6 @@ impl EditController {
         self.record(|document| document.toggle_section(switch))
     }
 
-    pub fn solo_section(&mut self, switch: develop_settings::SectionSwitch) -> Change {
-        self.record(|document| document.solo_section(switch))
-    }
-
     /// Resets every develop setting to a never-edited photo's as one step
     /// (#118), keeping the history.
     pub fn reset_all(&mut self) -> Change {

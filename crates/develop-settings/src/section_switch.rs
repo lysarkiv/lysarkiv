@@ -124,13 +124,6 @@ impl Adjustments {
         }
     }
 
-    /// Whether `switch` is the only section on.
-    pub fn is_solo(&self, switch: SectionSwitch) -> bool {
-        SectionSwitch::ALL
-            .into_iter()
-            .all(|other| self.section_enabled(other) == (other == switch))
-    }
-
     /// Render the defaults for off sections without changing stored edits.
     pub fn for_render(&self) -> Cow<'_, Self> {
         if self.disabled_sections.is_empty() {
@@ -177,33 +170,6 @@ mod tests {
         assert!(document.redo());
         assert!(document.toggle_section(SectionSwitch::ToneCurve));
         assert_eq!(*document.committed(), original);
-    }
-
-    #[test]
-    fn solo_turns_off_the_others_and_again_turns_all_on() {
-        let mut edited = DevelopSettings::default();
-        edited
-            .adjustments
-            .set_section_enabled(SectionSwitch::Light, false);
-        let mut document = EditDocument::new(edited.clone(), EditHistory::default());
-        assert!(document.solo_section(SectionSwitch::Light));
-        assert_eq!(document.history().undo_label(), Some("Solo Light"));
-        let adjustments = &document.committed().adjustments;
-        assert!(adjustments.is_solo(SectionSwitch::Light));
-        assert!(!adjustments.section_enabled(SectionSwitch::ToneCurve));
-        assert!(document.solo_section(SectionSwitch::Light));
-        assert_eq!(
-            document.history().undo_label(),
-            Some("Turn on All Sections")
-        );
-        assert!(
-            SectionSwitch::ALL
-                .into_iter()
-                .all(|switch| document.committed().adjustments.section_enabled(switch))
-        );
-        assert!(document.undo());
-        assert!(document.undo());
-        assert_eq!(*document.committed(), edited);
     }
 
     #[test]

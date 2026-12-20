@@ -140,34 +140,6 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
 
     registry.register(
         CommandSpec::new(
-            "develop.solo_section",
-            "Solo Develop Section",
-            "Turns a section on and every other section off for this photo; when it is already the only one on, turns them all back on.",
-        )
-        .param(ParamSpec::required(
-            "section",
-            ParamKind::Choice(
-                SectionSwitch::ALL
-                    .map(|switch| switch.id().to_owned())
-                    .into(),
-            ),
-            "Develop section id.",
-        )),
-        when(app, editing),
-        on_editor(editor, |editor, params| {
-            let switch = params
-                .text("section")
-                .and_then(SectionSwitch::from_id)
-                .ok_or("Unknown Develop section")?;
-            editor.finish_crop();
-            let change = editor.edits.borrow_mut().solo_section(switch);
-            editor.apply(Ok(change));
-            Ok(())
-        }),
-    );
-
-    registry.register(
-        CommandSpec::new(
             "develop.reset",
             "Reset Control",
             "Resets one develop control to its default as one undo step.",

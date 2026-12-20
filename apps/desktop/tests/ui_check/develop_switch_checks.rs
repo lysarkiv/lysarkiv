@@ -43,30 +43,6 @@ fn develop_switch_retains_values_and_undo_and_reopen_restore_the_state() {
     ui.editor.redo();
     ui.render();
     assert!(!widget_checked(&ui, id));
-
-    ui.editor
-        .commands
-        .execute("develop.solo_section", &json!({"section": "tone_curve"}))
-        .unwrap();
-    ui.render();
-    assert_eq!(ui.app.get_undo_label(), "Undo Solo Tone Curve");
-    let solo = |ui: &Harness| {
-        ui.editor
-            .edits
-            .borrow()
-            .document()
-            .committed()
-            .adjustments
-            .is_solo(SectionSwitch::ToneCurve)
-    };
-    assert!(solo(&ui));
-    scroll_panel_to(&mut ui, "develop.switch.tone_curve");
-    assert!(widget_checked(&ui, "develop.switch.tone_curve"));
-    ui.editor.undo();
-    ui.render();
-    assert!(!solo(&ui), "undo brings back the state before");
-    scroll_panel_to(&mut ui, id);
-    assert!(!widget_checked(&ui, id), "Light stays off after the undo");
     drop(ui);
 
     let reopened = EditController::open(&catalog, &source);
