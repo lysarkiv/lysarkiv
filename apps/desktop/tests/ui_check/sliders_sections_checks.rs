@@ -298,8 +298,9 @@ fn distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> u32 {
 /// Section headings read as buttons (#378): open, a heading's text is
 /// Palette.heading-open, collapsed the darker heading-closed, far apart in
 /// both themes and with a custom accent; the pointer lays a soft band
-/// across its row, a little past its start; and a click anywhere on it,
-/// its marker or its far end, still folds and opens it.
+/// across its row, a little past its start, and keeps it over a button or
+/// pill on the row; and a click anywhere on it, its marker or its far end,
+/// still folds and opens it.
 #[test]
 fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
     const SCALE: f32 = 2.0;
@@ -411,6 +412,51 @@ fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
     ui.click(left + marker / 2.0, top + height / 2.0);
     ui.render();
     assert!(!expanded(&ui), "and one on its marker folds it");
+
+    // A button or pill on a heading's row takes the pointer from the row,
+    // and reports it: over Presets' ⋯ and Colour's Mixer the band stays.
+    commands
+        .execute(
+            "develop.section",
+            &json!({ "section": "color", "expanded": true }),
+        )
+        .expect("colour");
+    // With no presets folder ⋯ is disabled and lets the pointer through;
+    // as with one, it takes it. (＋ also needs a photo the save command
+    // accepts; it is the same HeadingButton.)
+    ui.app.global::<crate::PresetState>().set_available(true);
+    ui.render();
+    let mixer = widgets::find(&ui.app, "develop.section.color_mixer").expect("Mixer");
+    assert_eq!(mixer.to_json()["label"], "Mixer", "{}", mixer.to_json());
+    for (heading, child) in [
+        ("develop.section.presets", "preset.actions"),
+        ("develop.section.color", "develop.section.color_mixer"),
+    ] {
+        let enabled = widgets::find(&ui.app, child).expect(child).to_json()["enabled"].clone();
+        assert_ne!(enabled, false, "{child} takes the pointer");
+        let (left, top, _, height) = widgets::find(&ui.app, heading).expect(heading).rect();
+        // Left of the heading: only the band reaches there.
+        let probe = (physical(left - inset / 2.0), physical(top + height / 2.0));
+        let away = widgets::find(&ui.app, "develop.section.light")
+            .expect("Light")
+            .point(0.5, 3.0);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(away.x, away.y),
+        });
+        settle(&mut ui);
+        let rest = ui.pixel(probe.0, probe.1);
+        let at = widgets::find(&ui.app, child).expect(child).point(0.5, 0.5);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.x, at.y),
+        });
+        settle(&mut ui);
+        let lit = ui.pixel(probe.0, probe.1);
+        let sum = |c: (u8, u8, u8)| u32::from(c.0) + u32::from(c.1) + u32::from(c.2);
+        assert!(
+            sum(lit) >= sum(rest) + 20,
+            "over {child}, {heading}'s band stays: {rest:?}, then {lit:?}"
+        );
+    }
     snapshot_headings(&mut ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }

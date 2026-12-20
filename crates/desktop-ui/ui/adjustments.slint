@@ -426,6 +426,7 @@ component HintedNote inherits Rectangle {
     in property <string> description;
     in property <length> hint-width: Metrics.panel-width;
     in property <string> hint-id;
+    out property <bool> hovered: touch.has-hover;
     property <bool> hint-due: false;
 
     min-width: note.preferred-width;
@@ -587,6 +588,7 @@ component DisclosureToggle inherits Rectangle {
     in property <string> shows;
     in property <bool> open: false;
     in property <bool> edited: false;
+    out property <bool> hovered: pill.hovered;
     callback toggled();
 
     min-height: DevelopMetrics.group-heading-height;
@@ -602,7 +604,7 @@ component DisclosureToggle inherits Rectangle {
 
     VerticalLayout {
         alignment: center;
-        HeadingPill {
+        pill := HeadingPill {
             text: root.text;
             open: root.open;
             edited: root.edited;
@@ -1047,12 +1049,20 @@ export component DevelopPanel inherits Rectangle {
                     for span in root.sections: VerticalLayout {
                         VerticalLayout {
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
+                            // The pointer on a heading row's note, pill or
+                            // Update (#378), each while it is there.
+                            property <bool> note-hover: false;
+                            property <bool> pill-hover: false;
+                            property <bool> update-hover: false;
                             spacing: 0px;
                             SectionRule { }
                             // The heading's row (#378): one band under the
                             // pointer across all of it.
                             heading-row := SectionHeadingRow {
                                 lit: heading.hovered;
+                                child-hovered: (note-hover && span.heading-id == "light" && DynamicRangeState.shown)
+                                    || (pill-hover && expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading)
+                                    || (update-hover && span.offers-update);
                                 heading := SectionHeading {
                                     horizontal-stretch: 1;
                                     text: span.section;
@@ -1095,6 +1105,7 @@ export component DevelopPanel inherits Rectangle {
                                     hint-width: root.width - 2 * Metrics.space-md;
                                     accessible-id: "develop.light.dynamic_range";
                                     hint-id: "develop.light.dynamic_range_hint";
+                                    changed hovered => { note-hover = self.hovered; }
                                 }
                                 // A collapsed Lens heading names what is changed in
                                 // it (#204), as the LUT's names its LUT.
@@ -1183,6 +1194,7 @@ export component DevelopPanel inherits Rectangle {
                                     open: !LayoutState.collapsed[span.hosts-disclosure];
                                     edited: span.disclosure-edited;
                                     accessible-id: "develop.section." + span.disclosure-id;
+                                    changed hovered => { pill-hover = self.hovered; }
                                     toggled => {
                                         Commands.run("develop.section", "{\"section\":\"" + span.disclosure-id + "\"}");
                                     }
@@ -1195,6 +1207,7 @@ export component DevelopPanel inherits Rectangle {
                                         accessible-label: "Update to Current Process";
                                         accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
                                         accessible-id: "develop.update_process";
+                                        changed has-hover => { update-hover = self.has-hover; }
                                         clicked => { Commands.run("develop.update_process", ""); }
                                     }
                                 }

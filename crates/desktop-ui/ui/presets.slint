@@ -512,6 +512,7 @@ export component PresetsSection inherits VerticalLayout {
     // heading, ＋ and ⋯.
     heading-row := SectionHeadingRow {
         lit: heading.hovered;
+        child-hovered: new-button.hovered || actions-button.hovered;
         heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PRESETS";
@@ -535,7 +536,7 @@ export component PresetsSection inherits VerticalLayout {
             accessible-label: PresetState.summary;
             accessible-id: "preset.summary";
         }
-        HeadingButton {
+        new-button := HeadingButton {
             icon: Icons.plus;
             enabled: PresetState.available && Commands.is-enabled("develop.preset.new");
             accessible-label: "Save Current Settings as Preset";
@@ -544,7 +545,7 @@ export component PresetsSection inherits VerticalLayout {
             hint-key: "⇧⌘N";
             clicked => { Commands.run("develop.preset.new", ""); }
         }
-        HeadingButton {
+        actions-button := HeadingButton {
             icon: Icons.dots-three;
             enabled: PresetState.available;
             accessible-label: "Presets Actions";

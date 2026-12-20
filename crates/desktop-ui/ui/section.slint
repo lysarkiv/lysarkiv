@@ -142,13 +142,15 @@ export component SectionHeading inherits Rectangle {
 // A heading's row (#378): a SectionHeading (`band: false`, `lit` from
 // `hovered`) and what sits beside it (a collapsed section's summary, its
 // buttons), in a row under one soft band while the pointer is over any of
-// it. The heading, which takes the row's spare width, is the click target;
+// it. A button's or pill's own TouchArea takes the pointer from the row's,
+// so each reports its hover through `child-hovered`. The heading, which takes the row's spare width, is the click target;
 // the row only tracks the pointer, so every click lands on an accessible
 // control.
 export component SectionHeadingRow inherits Rectangle {
-    // The pointer is over the heading itself.
+    // The pointer is over the heading itself, or a button or pill beside it.
     in property <bool> lit: false;
-    out property <bool> hovered: touch.has-hover || root.lit;
+    in property <bool> child-hovered: false;
+    out property <bool> hovered: touch.has-hover || root.lit || root.child-hovered;
 
     HeadingBand {
         x: -DevelopMetrics.heading-band-inset;
@@ -172,7 +174,7 @@ export component HeadingPill inherits Rectangle {
     in property <bool> open: false;
     in property <bool> edited: false;
     callback toggled();
-    property <bool> hovered: touch.has-hover;
+    out property <bool> hovered: touch.has-hover;
     property <bool> lit: !root.open && root.edited;
 
     height: DevelopMetrics.pill-height;
