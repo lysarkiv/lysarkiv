@@ -98,7 +98,8 @@ component SurveyCell inherits Rectangle {
     }
 
     // The active photo's outline, just outside it.
-    if root.tile.active: Rectangle {
+    Rectangle {
+        visible: root.tile.active;
         x: frame.x - LibraryMetrics.current-border-width;
         y: frame.y - LibraryMetrics.current-border-width;
         width: frame.width + 2 * LibraryMetrics.current-border-width;
@@ -107,7 +108,8 @@ component SurveyCell inherits Rectangle {
         border-color: Palette.accent;
     }
 
-    if root.tile.flag != 0: Rectangle {
+    Rectangle {
+        visible: root.tile.flag != 0;
         x: frame.x + Metrics.space-xs;
         y: frame.y + Metrics.space-xs;
         width: LibraryMetrics.tile-flag-chip-size;

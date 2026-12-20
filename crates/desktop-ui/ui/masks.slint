@@ -11,7 +11,7 @@ import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { HintAlign } from "layout.slint";
-import { Button, ButtonKind } from "button.slint";
+import { Button, ButtonKind, CentredButton } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { PanelScrollView } from "primitives.slint";
 
@@ -367,30 +367,24 @@ component MaskRow inherits Rectangle {
             size: Metrics.icon-size-small;
             ink: root.item.selected ? Palette.on-selected : Palette.muted;
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                kind: ButtonKind.icon;
-                icon: root.item.visible ? Icons.eye : Icons.eye-slash;
-                checkable: true;
-                checked: !root.item.visible;
-                accessible-label: root.item.visible ? "Hide Mask" : "Show Mask";
-                accessible-id: "mask.visible." + root.index;
-                hint: root.item.visible ? "Hide (keeps the mask)" : "Show";
-                hint-key: "H";
-                hint-align: HintAlign.end;
-                clicked => { Commands.run("develop.mask.visible", "{\"index\":" + root.index + "}"); }
-            }
+        CentredButton {
+            kind: ButtonKind.icon;
+            icon: root.item.visible ? Icons.eye : Icons.eye-slash;
+            checkable: true;
+            checked: !root.item.visible;
+            label: root.item.visible ? "Hide Mask" : "Show Mask";
+            id: "mask.visible." + root.index;
+            hint: root.item.visible ? "Hide (keeps the mask)" : "Show";
+            hint-key: "H";
+            hint-align: HintAlign.end;
+            clicked => { Commands.run("develop.mask.visible", "{\"index\":" + root.index + "}"); }
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                kind: ButtonKind.icon;
-                icon: Icons.dots-three;
-                accessible-label: "Mask Actions";
-                accessible-id: "mask.menu." + root.index;
-                clicked => { menu.show(); }
-            }
+        CentredButton {
+            kind: ButtonKind.icon;
+            icon: Icons.dots-three;
+            label: "Mask Actions";
+            id: "mask.menu." + root.index;
+            clicked => { menu.show(); }
         }
     }
     menu := PopupWindow {

@@ -286,15 +286,18 @@ export component RemovePhotosDialog inherits Rectangle {
                         accessible-id: "remove_photos.confirm_permanent";
                         clicked => { root.answer("confirm-permanent"); }
                     }
-                    if RemovePhotosState.mode == "holding" && RemovePhotosState.can-manage-holding: Button {
-                        text: "Put Back";
-                        accessible-id: "remove_photos.restore_held";
-                        clicked => { root.answer("restore"); }
-                    }
-                    if RemovePhotosState.mode == "holding" && RemovePhotosState.can-manage-holding: Button {
-                        text: "Empty…";
-                        accessible-id: "remove_photos.empty_held";
-                        clicked => { root.answer("empty"); keys.focus(); }
+                    if RemovePhotosState.mode == "holding" && RemovePhotosState.can-manage-holding: HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        Button {
+                            text: "Put Back";
+                            accessible-id: "remove_photos.restore_held";
+                            clicked => { root.answer("restore"); }
+                        }
+                        Button {
+                            text: "Empty…";
+                            accessible-id: "remove_photos.empty_held";
+                            clicked => { root.answer("empty"); keys.focus(); }
+                        }
                     }
                     if RemovePhotosState.mode == "empty": Button {
                         text: "Empty Deleted Photos";

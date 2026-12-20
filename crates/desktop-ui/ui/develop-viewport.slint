@@ -360,7 +360,8 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if root.cropping: CropOverlay {
+    CropOverlay {
+        visible: root.cropping;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -498,7 +499,8 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if root.draft: Rectangle {
+    Rectangle {
+        visible: root.draft;
         x: parent.width - self.width - Metrics.space-md;
         y: zoom-keys.y + zoom-keys.height + (root.show-zoom-keys ? Metrics.space-xs : 0px);
         width: DevelopMetrics.draft-tag-width;
@@ -515,7 +517,8 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if root.caption != "": Rectangle {
+    Rectangle {
+        visible: root.caption != "";
         x: parent.width - self.width - Metrics.space-md;
         y: parent.height - self.height - Metrics.space-md;
         width: min(caption-text.preferred-width + 2 * Metrics.space-sm, parent.width / 2);
@@ -533,7 +536,8 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if root.highlighted: Rectangle {
+    Rectangle {
+        visible: root.highlighted;
         x: 0px;
         y: 0px;
         width: parent.width;

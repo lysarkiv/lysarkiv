@@ -202,6 +202,48 @@ component CountRow inherits HorizontalLayout {
     }
 }
 
+// A report section: its heading, a row per count, and optionally a button
+// that shows or hides a list of details. One component for the four
+// sections, so Slint generates their rows, button and list once (#338).
+component ReportSection inherits VerticalLayout {
+    in property <string> heading;
+    in property <[LightroomCount]> counts;
+    in property <[string]> details;
+    // Whether the details list shows.
+    in property <bool> open;
+    in property <string> button-text;
+    in property <string> button-label: root.button-text;
+    in property <string> button-id;
+    in property <string> list-label;
+    in property <string> list-id;
+    callback toggled();
+    spacing: Metrics.space-xs;
+    Heading { text: root.heading; }
+    for count in root.counts: CountRow { count: count; }
+    if root.details.length > 0: HorizontalLayout {
+        alignment: start;
+        Button {
+            focusable: true;
+            compact: false;
+            text: root.button-text;
+            accessible-label: root.button-label;
+            accessible-id: root.button-id;
+            clicked => { root.toggled(); }
+        }
+    }
+    if root.open: VerticalLayout {
+        accessible-role: list;
+        accessible-label: root.list-label;
+        accessible-id: root.list-id;
+        for detail in root.details: Text {
+            text: detail;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+    }
+}
+
 component FieldRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> in-lightroom;
@@ -425,31 +467,16 @@ export component LightroomDialog inherits Rectangle {
                         spacing: Metrics.space-md;
                         alignment: start;
 
-                        if LightroomState.counts.length > 0: VerticalLayout {
-                            spacing: Metrics.space-xs;
-                            Heading { text: "PHOTOS"; }
-                            for count in LightroomState.counts: CountRow { count: count; }
-                            if LightroomState.copy-details.length > 0: HorizontalLayout {
-                                alignment: start;
-                                Button {
-                                    focusable: true;
-                                    compact: false;
-                                    text: LightroomState.copy-details-open ? "Hide Copy Differences" : "Show Copy Differences";
-                                    accessible-id: "lightroom.copies.details";
-                                    clicked => { LightroomState.copy-details-open = !LightroomState.copy-details-open; }
-                                }
-                            }
-                            if LightroomState.copy-details-open && LightroomState.copy-details.length > 0: VerticalLayout {
-                                accessible-role: list;
-                                accessible-label: "Virtual Copy Differences";
-                                accessible-id: "lightroom.copies.list";
-                                for detail in LightroomState.copy-details: Text {
-                                    text: detail;
-                                    color: Palette.muted;
-                                    font-size: Metrics.font-sm;
-                                    wrap: word-wrap;
-                                }
-                            }
+                        if LightroomState.counts.length > 0: ReportSection {
+                            heading: "PHOTOS";
+                            counts: LightroomState.counts;
+                            details: LightroomState.copy-details;
+                            open: LightroomState.copy-details-open && LightroomState.copy-details.length > 0;
+                            button-text: LightroomState.copy-details-open ? "Hide Copy Differences" : "Show Copy Differences";
+                            button-id: "lightroom.copies.details";
+                            list-label: "Virtual Copy Differences";
+                            list-id: "lightroom.copies.list";
+                            toggled => { LightroomState.copy-details-open = !LightroomState.copy-details-open; }
                         }
 
                         if LightroomState.roots.length > 0: VerticalLayout {
@@ -478,68 +505,37 @@ export component LightroomDialog inherits Rectangle {
                             }
                         }
 
-                        if LightroomState.tree.length > 0: VerticalLayout {
-                            spacing: Metrics.space-xs;
-                            Heading { text: "COLLECTIONS AND KEYWORDS"; }
-                            for count in LightroomState.tree: CountRow { count: count; }
-                            if LightroomState.details.length > 0: HorizontalLayout {
-                                alignment: start;
-                                Button {
-                                    focusable: true;
-                                    compact: false;
-                                    text: LightroomState.details-open ? "Hide Details" : ("Show Details (" + LightroomState.details.length + ")");
-                                    accessible-id: "lightroom.details";
-                                    clicked => { LightroomState.details-open = !LightroomState.details-open; }
-                                }
-                            }
-                            if LightroomState.details-open: VerticalLayout {
-                                accessible-role: list;
-                                accessible-label: "Details";
-                                accessible-id: "lightroom.details.list";
-                                for detail in LightroomState.details: Text {
-                                    text: detail;
-                                    color: Palette.muted;
-                                    font-size: Metrics.font-sm;
-                                    wrap: word-wrap;
-                                }
-                            }
+                        if LightroomState.tree.length > 0: ReportSection {
+                            heading: "COLLECTIONS AND KEYWORDS";
+                            counts: LightroomState.tree;
+                            details: LightroomState.details;
+                            open: LightroomState.details-open;
+                            button-text: LightroomState.details-open ? "Hide Details" : ("Show Details (" + LightroomState.details.length + ")");
+                            button-id: "lightroom.details";
+                            list-label: "Details";
+                            list-id: "lightroom.details.list";
+                            toggled => { LightroomState.details-open = !LightroomState.details-open; }
                         }
 
-                        if LightroomState.develop.length > 0: VerticalLayout {
-                            spacing: Metrics.space-xs;
+                        if LightroomState.develop.length > 0: ReportSection {
                             accessible-role: list;
                             accessible-label: "Develop Settings";
                             accessible-id: "lightroom.develop.report";
-                            Heading { text: "DEVELOP SETTINGS"; }
-                            for count in LightroomState.develop: CountRow { count: count; }
-                            if LightroomState.develop-details.length > 0: HorizontalLayout {
-                                alignment: start;
-                                Button {
-                                    focusable: true;
-                                    compact: false;
-                                    text: LightroomState.develop-details-open ? "Hide Details" : ("Show Details (" + LightroomState.develop-details.length + ")");
-                                    accessible-label: LightroomState.develop-details-open ? "Hide Develop Details" : "Show Develop Details";
-                                    accessible-id: "lightroom.develop.details";
-                                    clicked => { LightroomState.develop-details-open = !LightroomState.develop-details-open; }
-                                }
-                            }
-                            if LightroomState.develop-details-open: VerticalLayout {
-                                accessible-role: list;
-                                accessible-label: "Develop Details";
-                                accessible-id: "lightroom.develop.details.list";
-                                for detail in LightroomState.develop-details: Text {
-                                    text: detail;
-                                    color: Palette.muted;
-                                    font-size: Metrics.font-sm;
-                                    wrap: word-wrap;
-                                }
-                            }
+                            heading: "DEVELOP SETTINGS";
+                            counts: LightroomState.develop;
+                            details: LightroomState.develop-details;
+                            open: LightroomState.develop-details-open;
+                            button-text: LightroomState.develop-details-open ? "Hide Details" : ("Show Details (" + LightroomState.develop-details.length + ")");
+                            button-label: LightroomState.develop-details-open ? "Hide Develop Details" : "Show Develop Details";
+                            button-id: "lightroom.develop.details";
+                            list-label: "Develop Details";
+                            list-id: "lightroom.develop.details.list";
+                            toggled => { LightroomState.develop-details-open = !LightroomState.develop-details-open; }
                         }
 
-                        if LightroomState.labels.length > 0: VerticalLayout {
-                            spacing: Metrics.space-xs;
-                            Heading { text: "COLOUR LABELS"; }
-                            for label in LightroomState.labels: CountRow { count: label; }
+                        if LightroomState.labels.length > 0: ReportSection {
+                            heading: "COLOUR LABELS";
+                            counts: LightroomState.labels;
                         }
 
                         if LightroomState.notes.length > 0: VerticalLayout {

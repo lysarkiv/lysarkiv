@@ -21,10 +21,16 @@ export enum ButtonKind { primary, secondary, ghost, icon }
 export component FocusRing inherits Rectangle {
     // The owner's corner radius.
     in property <length> radius: Metrics.radius-sm;
+    // Whether the ring draws. Where its owner is used only a few times, this
+    // replaces an `if` round the ring, which costs a generated body of its
+    // own (#338). `visible` sits on the inner ring: on the root it would copy
+    // FocusRing into every owner.
+    in property <bool> shown: true;
 
     property <length> grow: Metrics.focus-gap + Metrics.focus-width;
 
     Rectangle {
+        visible: root.shown;
         x: -root.grow;
         y: -root.grow;
         width: root.width + 2 * root.grow;
@@ -281,5 +287,44 @@ export component Button inherits Rectangle {
             text: root.hint;
             key: root.hint-key;
         }
+    }
+}
+
+// A Button centred across its row, for the common `VerticalLayout {
+// alignment: center; Button { … } }`. One component, so each use doesn't
+// generate the layout again (#338). It forwards only these properties,
+// with Button's defaults.
+export component CentredButton inherits VerticalLayout {
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+    in property <bool> focusable: false;
+    in property <string> hint;
+    in property <string> hint-key;
+    in property <HintAlign> hint-align: HintAlign.center;
+    // Button's accessible label, description and id.
+    in property <string> label: root.text;
+    in property <string> description;
+    in property <string> id;
+    callback clicked();
+    alignment: center;
+    Button {
+        kind: root.kind;
+        text: root.text;
+        icon: root.icon;
+        enabled: root.enabled;
+        checkable: root.checkable;
+        checked: root.checked;
+        focusable: root.focusable;
+        hint: root.hint;
+        hint-key: root.hint-key;
+        hint-align: root.hint-align;
+        accessible-label: root.label;
+        accessible-description: root.description;
+        accessible-id: root.id;
+        clicked => { root.clicked(); }
     }
 }

@@ -132,7 +132,8 @@ export component PanelScrollView inherits Rectangle {
         }
     }
 
-    if root.overflow > 0px: Rectangle {
+    Rectangle {
+        visible: root.overflow > 0px;
         property <length> thickness: root.active ? Metrics.scroll-thumb-active-width : Metrics.scroll-thumb-width;
         x: flickable.width + (Metrics.scroll-gutter - self.thickness) / 2;
         y: root.thumb-y;

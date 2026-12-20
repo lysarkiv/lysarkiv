@@ -330,7 +330,8 @@ export component Dropdown inherits Rectangle {
                         }
                     }
                 }
-                if list.viewport-height > list.height: Rectangle {
+                Rectangle {
+                    visible: list.viewport-height > list.height;
                     property <length> track: list.height;
                     property <length> length: max(Metrics.scroll-thumb-min-length, self.track * list.height / list.viewport-height);
                     x: parent.width - Metrics.space-xs / 2 - Metrics.scroll-thumb-width;

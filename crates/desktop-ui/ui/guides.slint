@@ -102,7 +102,8 @@ export component GuidesOverlay inherits Rectangle {
         line-color: guide.deleting ? Palette.guide-deleting : guide.selected ? Palette.guide-active : Palette.guide-line;
     }
 
-    if GuidesState.drawing: OverlayLine {
+    OverlayLine {
+        visible: GuidesState.drawing;
         x: 0px;
         y: 0px;
         width: root.width;
@@ -113,7 +114,8 @@ export component GuidesOverlay inherits Rectangle {
         by: GuidesState.y1;
         line-color: Palette.guide-active;
     }
-    if GuidesState.drawing && GuidesState.reading != "": Rectangle {
+    Rectangle {
+        visible: GuidesState.drawing && GuidesState.reading != "";
         x: max(0px, min(parent.width - self.width, GuidesState.x1 * 1phx + Metrics.space-md));
         y: max(0px, min(parent.height - self.height, GuidesState.y1 * 1phx + Metrics.space-md));
         width: reading.preferred-width + 2 * Metrics.space-sm;

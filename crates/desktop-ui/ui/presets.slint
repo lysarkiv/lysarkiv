@@ -204,7 +204,8 @@ export component MenuRow inherits Rectangle {
         font-size: Metrics.font-body;
         vertical-alignment: center;
     }
-    if root.checked: Icon {
+    Icon {
+        visible: root.checked;
         x: parent.width - self.width - Metrics.space-sm;
         icon: Icons.check;
         size: Metrics.icon-size-small;
@@ -361,17 +362,19 @@ component PresetRowView inherits Rectangle {
                 label: "Move to Group…";
                 clicked => { PresetState.row-action(root.index, "move"); }
             }
-            if root.readable: MenuRow {
-                label: "Update from Current Settings…";
-                clicked => { PresetState.row-action(root.index, "update"); }
-            }
-            if root.readable: MenuRow {
-                label: "Duplicate";
-                clicked => { PresetState.row-action(root.index, "duplicate"); }
-            }
-            if root.readable: MenuRow {
-                label: "Export…";
-                clicked => { PresetState.row-action(root.index, "export"); }
+            if root.readable: VerticalLayout {
+                MenuRow {
+                    label: "Update from Current Settings…";
+                    clicked => { PresetState.row-action(root.index, "update"); }
+                }
+                MenuRow {
+                    label: "Duplicate";
+                    clicked => { PresetState.row-action(root.index, "duplicate"); }
+                }
+                MenuRow {
+                    label: "Export…";
+                    clicked => { PresetState.row-action(root.index, "export"); }
+                }
             }
             MenuRow {
                 label: "Delete…";
@@ -491,7 +494,8 @@ component PresetFilter inherits Rectangle {
             }
         }
     }
-    if input.has-focus: FocusRing {
+    FocusRing {
+        shown: input.has-focus;
         radius: root.border-radius;
     }
 }

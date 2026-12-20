@@ -149,20 +149,23 @@ export component DevelopCullStatus inherits Rectangle {
             }
         }
         Rectangle { width: Metrics.space-sm; }
-        if root.info.label > 0: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: LibraryMetrics.label-dot-size;
-                height: LibraryMetrics.label-dot-size;
-                border-radius: LibraryMetrics.label-dot-size / 2;
-                background: CullState.label-color(root.info.label);
+        if root.info.label > 0: HorizontalLayout {
+            spacing: LibraryMetrics.cull-status-spacing;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: LibraryMetrics.label-dot-size;
+                    height: LibraryMetrics.label-dot-size;
+                    border-radius: LibraryMetrics.label-dot-size / 2;
+                    background: CullState.label-color(root.info.label);
+                }
             }
-        }
-        if root.info.label > 0: Text {
-            text: CullState.label-name(root.info.label);
-            color: Palette.text;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
+            Text {
+                text: CullState.label-name(root.info.label);
+                color: Palette.text;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
         }
         // The target collection's dot, as in the sidebar.
         if root.info.in-target: Rectangle {

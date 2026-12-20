@@ -123,7 +123,8 @@ export component SectionHeading inherits Rectangle {
     accessible-action-increment => { if (root.movable) { root.step(1); } }
     accessible-action-decrement => { if (root.movable) { root.step(-1); } }
 
-    if root.band: HeadingBand {
+    HeadingBand {
+        visible: root.band;
         x: -DevelopMetrics.heading-band-inset;
         width: parent.width + 2 * DevelopMetrics.heading-band-inset;
         height: parent.height;

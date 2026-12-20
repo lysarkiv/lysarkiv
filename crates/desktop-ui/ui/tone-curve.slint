@@ -108,7 +108,8 @@ component ChannelTab inherits Rectangle {
         vertical-alignment: center;
     }
     // Edited channels carry a dot, as changed values are coloured.
-    if root.edited: Rectangle {
+    Rectangle {
+        visible: root.edited;
         width: LibraryMetrics.spinner-dot-size;
         height: LibraryMetrics.spinner-dot-size;
         x: (parent.width - self.width) / 2;
@@ -251,7 +252,8 @@ export component ToneCurveEditor inherits VerticalLayout {
             accessible-role: none;
         }
         // The parametric region shown, shaded between its splits.
-        if plot.shown-region >= 0: Rectangle {
+        Rectangle {
+            visible: plot.shown-region >= 0;
             x: plot.region-left;
             y: plot.inset;
             width: plot.region-width;
@@ -307,7 +309,8 @@ export component ToneCurveEditor inherits VerticalLayout {
             stroke: plot.ink;
             stroke-width: DevelopMetrics.curve-line-width;
         }
-        if ToneCurveState.marker >= 0: Rectangle {
+        Rectangle {
+            visible: ToneCurveState.marker >= 0;
             x: plot.inset + ToneCurveState.marker / 255 * plot.inner-width;
             y: plot.inset;
             width: Metrics.divider-width;
@@ -326,7 +329,8 @@ export component ToneCurveEditor inherits VerticalLayout {
         }
         // The grabbed point of a region's drag: the curve passes through
         // the pointer here while the region has range.
-        if ToneCurveState.handle-x >= 0: Rectangle {
+        Rectangle {
+            visible: ToneCurveState.handle-x >= 0;
             x: plot.inset + ToneCurveState.handle-x / 255 * plot.inner-width - self.width / 2;
             y: plot.inset + (1 - ToneCurveState.handle-y / 255) * plot.inner-height - self.height / 2;
             width: DevelopMetrics.curve-handle-size;
