@@ -1,52 +1,91 @@
-// Sections B (#264): the Develop panel's section headings, their caret,
-// and the body that grows open and shrinks shut beneath a heading or a
-// disclosure. Shared with the style lab's chosen card (apps/style-lab), so
-// the lab and the app cannot drift.
+// Sections B (#264; #378): the Develop panel's section headings, their
+// fold marker and row, a heading's pill button, and the body that grows
+// open and shrinks shut beneath a heading or a disclosure. Shared with the
+// style lab's chosen card (apps/style-lab), so the lab and the app cannot
+// drift.
 
 import { Appearance, DevelopMetrics, Metrics, Motion, Palette } from "theme.slint";
-import { Icon, Icons } from "icon.slint";
+import { Icon } from "icon.slint";
 
-// A caret that points down while open and right while closed: Phosphor's
-// caret-down and caret-right cross-faded, which every renderer draws alike
-// (the software renderer does not rotate a Path).
-export component Caret inherits Rectangle {
+// How a fold marker is drawn (#378): a small filled triangle, the app's,
+// or a thin chevron, which the style lab shows beside it.
+export enum FoldMarkerStyle { triangle, chevron }
+
+// A heading's fold marker (#378): down while open, right while closed,
+// small and quiet so the heading's text carries the state. The two
+// directions cross-fade, which every renderer draws alike (the software
+// renderer does not rotate a Path).
+export component FoldMarker inherits Rectangle {
     in property <bool> open: true;
-    in property <color> ink: Palette.muted;
+    in property <FoldMarkerStyle> style: FoldMarkerStyle.triangle;
+    in property <color> ink: Palette.fold-marker;
     in property <duration> duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
+    property <bool> chevron: root.style == FoldMarkerStyle.chevron;
 
-    width: DevelopMetrics.caret-size;
-    height: DevelopMetrics.caret-size;
-    Icon {
-        icon: Icons.caret-down;
-        size: root.width;
-        ink: root.ink;
+    width: DevelopMetrics.fold-marker-size;
+    height: DevelopMetrics.fold-marker-size;
+    // On a 10 × 10 box: a triangle 7 wide and 4.5 deep, or a chevron's
+    // two strokes as wide.
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.chevron ? "M 1.5 3.25 L 5 6.75 L 8.5 3.25" : "M 1.5 3 L 8.5 3 L 5 7.5 Z";
+        fill: root.chevron ? transparent : root.ink;
+        stroke: root.chevron ? root.ink : transparent;
+        stroke-width: root.chevron ? DevelopMetrics.fold-marker-stroke : 0px;
         opacity: root.open ? 1 : 0;
         animate opacity { duration: root.duration; easing: Motion.ease-caret; }
     }
-    Icon {
-        icon: Icons.caret-right;
-        size: root.width;
-        ink: root.ink;
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.chevron ? "M 3.25 1.5 L 6.75 5 L 3.25 8.5" : "M 3 1.5 L 7.5 5 L 3 8.5 Z";
+        fill: root.chevron ? transparent : root.ink;
+        stroke: root.chevron ? root.ink : transparent;
+        stroke-width: root.chevron ? DevelopMetrics.fold-marker-stroke : 0px;
         opacity: root.open ? 0 : 1;
         animate opacity { duration: root.duration; easing: Motion.ease-caret; }
     }
 }
 
-// A Develop panel heading: tracked capitals after a caret and the
-// section's icon (HeadingIcons), muted until the pointer is over it. A click collapses or expands its section
-// (`develop.section`, remembered with the panels; #106).
+// The soft band under the pointer across a heading's row (#378). Placed
+// heading-band-inset wider than the row either side, so the fold marker
+// does not sit on its edge.
+component HeadingBand inherits Rectangle {
+    in property <bool> shown;
+    border-radius: Metrics.radius-sm;
+    background: root.shown ? Palette.heading-hover : Palette.heading-hover.with-alpha(0);
+    animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+}
+
+// A Develop panel heading: tracked capitals after a fold marker and the
+// section's icon (HeadingIcons), bright while open and a darker grey while
+// collapsed (#378), with a soft band under the pointer. A click anywhere
+// on it collapses or expands its section (`develop.section`, remembered
+// with the panels; #106). In a SectionHeadingRow the row draws the band.
 export component SectionHeading inherits Rectangle {
     in property <string> text;
-    // A Phosphor icon (`Icons.<name>`) between the caret and the text.
+    // A Phosphor icon (`Icons.<name>`) between the marker and the text.
     in property <string> icon;
     in property <bool> expanded: true;
-    // The caret's turn (the style lab's instant variant passes 0ms).
-    in property <duration> caret-duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
+    in property <FoldMarkerStyle> marker: FoldMarkerStyle.triangle;
+    // The marker's turn (the style lab's instant variant passes 0ms).
+    in property <duration> marker-duration: Appearance.reduce-motion ? 0ms : Metrics.motion-caret;
     // The style lab's state table forces it.
     in property <bool> show-hover: false;
+    // Its own band, or none in a row that draws one across all of it.
+    in property <bool> band: true;
+    // The pointer is elsewhere on its row.
+    in property <bool> lit: false;
     callback toggled();
     out property <bool> hovered: touch.has-hover || root.show-hover;
-    property <color> ink: root.hovered ? Palette.text : Palette.muted;
+    property <bool> active: root.hovered || root.lit;
+    property <color> ink: root.expanded ? Palette.heading-open
+        : root.active ? Palette.muted : Palette.heading-closed;
 
     height: DevelopMetrics.section-heading-height;
     accessible-role: button;
@@ -57,15 +96,22 @@ export component SectionHeading inherits Rectangle {
     accessible-action-default => { root.toggled(); }
     accessible-action-expand => { root.toggled(); }
 
+    if root.band: HeadingBand {
+        x: -DevelopMetrics.heading-band-inset;
+        width: parent.width + 2 * DevelopMetrics.heading-band-inset;
+        height: parent.height;
+        shown: root.active;
+    }
     HorizontalLayout {
         spacing: Metrics.space-sm;
         alignment: start;
         VerticalLayout {
             alignment: center;
-            Caret {
+            FoldMarker {
                 open: root.expanded;
-                ink: root.ink;
-                duration: root.caret-duration;
+                style: root.marker;
+                ink: root.active ? Palette.fold-marker-hover : Palette.fold-marker;
+                duration: root.marker-duration;
             }
         }
         if root.icon != "": VerticalLayout {
@@ -86,6 +132,69 @@ export component SectionHeading inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// A heading's row (#378): a SectionHeading (`band: false`, `lit` from
+// `hovered`) and what sits beside it (a collapsed section's summary, its
+// buttons), in a row under one soft band while the pointer is over any of
+// it. A click on the row away from its buttons toggles, as one on the
+// heading does.
+export component SectionHeadingRow inherits Rectangle {
+    // The pointer is over the heading itself.
+    in property <bool> lit: false;
+    callback toggled();
+    out property <bool> hovered: touch.has-hover || root.lit;
+
+    HeadingBand {
+        x: -DevelopMetrics.heading-band-inset;
+        width: parent.width + 2 * DevelopMetrics.heading-band-inset;
+        height: parent.height;
+        shown: root.hovered;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        @children
+    }
+}
+
+// A small pill button on a heading (#378): Presence's and Post-Crop
+// Vignette's "Detail", Colour's "Mixer". It shows or hides more controls,
+// filled while they show, so a section's fold marker alone means "fold".
+// While closed it is lit when a control it hides is changed.
+export component HeadingPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> open: false;
+    in property <bool> edited: false;
+    callback toggled();
+    property <bool> hovered: touch.has-hover;
+    property <bool> lit: !root.open && root.edited;
+
+    height: DevelopMetrics.pill-height;
+    width: label.preferred-width + 2 * DevelopMetrics.pill-padding;
+    border-radius: self.height / 2;
+    border-width: Metrics.outline-width;
+    border-color: root.lit ? Palette.value-changed : root.open ? Palette.pill-open : Palette.pill-border;
+    background: root.open ? Palette.pill-open : root.hovered ? Palette.ghost-hover : transparent;
+    animate background { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.lit ? Palette.value-changed
+            : root.open || root.hovered ? Palette.text : Palette.muted;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
     touch := TouchArea {
         mouse-cursor: pointer;

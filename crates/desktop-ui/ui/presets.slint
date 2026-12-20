@@ -11,7 +11,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, LayoutState } from "layout.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
-import { SectionBody, SectionHeading } from "section.slint";
+import { SectionBody, SectionHeading, SectionHeadingRow } from "section.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow, SettingsGroup } from "settings-sync.slint";
 
@@ -508,13 +508,18 @@ export component PresetsSection inherits VerticalLayout {
     changed focus-request => { filter.focus-filter(); }
 
     spacing: 0px;
-    HorizontalLayout {
-        spacing: Metrics.space-xs;
-        SectionHeading {
+    // The heading's row (#378): one band under the pointer; ＋ and ⋯ take
+    // their own clicks.
+    heading-row := SectionHeadingRow {
+        lit: heading.hovered;
+        toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
+        heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PRESETS";
             icon: HeadingIcons.of("presets");
             expanded: root.expanded;
+            band: false;
+            lit: heading-row.hovered;
             accessible-id: "develop.section.presets";
             toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
         }

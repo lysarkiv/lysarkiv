@@ -2,7 +2,8 @@
 //! caret in the current row's on-selected ink and the text's ink elsewhere,
 //! clickable over the row's full height; a hairline and a gap above
 //! FOLDERS, COLLECTIONS and KEYWORDS, in Graphite and Warm, with Larger
-//! Text, on a 13" screen.
+//! Text, on a 13" screen; section headings bright while open and darker
+//! while collapsed, as Develop's (#378).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -82,6 +83,22 @@ fn caret_ink(ui: &Harness, key: &str, depth: f32, ink: (u8, u8, u8)) -> u32 {
     let mut best = u32::MAX;
     for y in physical(y0)..physical(y0 + size) {
         for x in physical(x0)..physical(x0 + size) {
+            best = best.min(distance(ui.pixel(x, y), ink));
+        }
+    }
+    best
+}
+
+/// How close section heading `section`'s row (below its gap) comes to
+/// `ink`, at `SCALE`.
+fn heading_ink(ui: &Harness, section: &str, ink: (u8, u8, u8)) -> u32 {
+    let heading = widgets::find(&ui.app, &format!("sidebar.section.{section}")).expect("heading");
+    let (left, top, width, height) = heading.rect();
+    let row_top = top + height - ui.app.global::<LibraryMetrics>().get_sidebar_row_height();
+    let physical = |logical: f32| (logical * SCALE) as u32;
+    let mut best = u32::MAX;
+    for y in physical(row_top)..physical(top + height) {
+        for x in physical(left)..physical(left + width) {
             best = best.min(distance(ui.pixel(x, y), ink));
         }
     }
@@ -228,6 +245,11 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
             other < 40,
             "{stage}: Places's caret is the text's ink, off by {other}"
         );
+        let open = heading_ink(&ui, "folders", rgb(palette.get_heading_open()));
+        assert!(
+            open < 40,
+            "{stage}: open FOLDERS is heading-open, off by {open}"
+        );
         ui.snapshot(&format!(
             "sidebar-{theme}{}",
             if larger { "-larger" } else { "" }
@@ -288,6 +310,18 @@ fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
     ui.click(left + width / 2.0, top + height - 2.0);
     ui.render();
     assert!(!sections_open(&library), "its row folds it");
+    // Folded, and the pointer away, its heading is the darker grey.
+    ui.dispatch(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(1000.0, 500.0),
+    });
+    ui.render();
+    let palette = app.global::<Palette>();
+    let closed = heading_ink(&ui, "folders", rgb(palette.get_heading_closed()));
+    let open = heading_ink(&ui, "folders", rgb(palette.get_heading_open()));
+    assert!(
+        closed < 40 && open > 90,
+        "folded FOLDERS is heading-closed (off by {closed}), nothing heading-open ({open})"
+    );
     let heading = widgets::find(&app, "sidebar.section.folders").expect("FOLDERS");
     let (_, top, _, height) = heading.rect();
     ui.click(left + width / 2.0, top + height - 2.0);

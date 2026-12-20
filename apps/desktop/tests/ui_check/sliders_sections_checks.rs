@@ -1,6 +1,7 @@
 //! Sliders B and Sections B (#264) on the real window: the tracks that
 //! carry a meaning, the neutral fill from the default, the knob that grows
-//! under the pointer, and the sections that grow open and shrink shut.
+//! under the pointer, the sections that grow open and shrink shut, and
+//! headings that read as buttons (#378).
 
 use std::rc::Rc;
 
@@ -9,8 +10,9 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, LogicalPosition, Model};
 
 use super::{Harness, TRACK_HEIGHT};
+use crate::appearance::{self, Accent, Theme};
 use crate::control::widgets;
-use crate::{Appearance, Palette, layout};
+use crate::{Appearance, DevelopMetrics, Palette, layout};
 
 fn workspace(name: &str) -> (std::path::PathBuf, Harness) {
     let workspace = std::env::temp_dir().join(format!("pwl264-{name}-{}", std::process::id()));
@@ -281,5 +283,133 @@ fn a_section_toggle_reads_reduce_motion_again() {
     let now = ui.app.global::<Appearance>().get_reduce_motion();
     crate::motion::pin_appearance(true);
     assert_eq!(now, system, "the toggle took the system's Reduce Motion");
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+fn rgb(colour: slint::Color) -> (u8, u8, u8) {
+    (colour.red(), colour.green(), colour.blue())
+}
+
+fn distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> u32 {
+    let d = |x: u8, y: u8| u32::from(x.abs_diff(y));
+    d(a.0, b.0) + d(a.1, b.1) + d(a.2, b.2)
+}
+
+/// Section headings read as buttons (#378): open, a heading's text is
+/// Palette.heading-open, collapsed the darker heading-closed, far apart in
+/// both themes and with a custom accent; the pointer lays a soft band
+/// across its row, a little past its start; and a click anywhere on it,
+/// its marker or its far end, still folds and opens it.
+#[test]
+fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
+    const SCALE: f32 = 2.0;
+    const HEADING: &str = "develop.section.light";
+    let (workspace, mut ui) = workspace("headings");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    ui.set_scale(SCALE);
+    let commands = Rc::clone(&ui.editor.commands);
+    let light = |expanded: bool| {
+        commands
+            .execute(
+                "develop.section",
+                &json!({ "section": "light", "expanded": expanded }),
+            )
+            .expect("light");
+    };
+    // Past the hover and marker eases.
+    let settle = |ui: &mut Harness| {
+        ui.wait(300);
+        ui.render();
+    };
+    let rect = |ui: &Harness| widgets::find(&ui.app, HEADING).expect("Light").rect();
+    let expanded = |ui: &Harness| {
+        widgets::find(&ui.app, HEADING).expect("Light").to_json()["expanded"] == true
+    };
+    let physical = |logical: f32| (logical * SCALE) as u32;
+    // How close the heading's pixels come to `ink`.
+    let nearest = |ui: &Harness, ink: slint::Color| {
+        let (left, top, width, height) = rect(ui);
+        let mut best = u32::MAX;
+        for y in physical(top)..physical(top + height) {
+            for x in physical(left)..physical(left + width) {
+                best = best.min(distance(ui.pixel(x, y), rgb(ink)));
+            }
+        }
+        best
+    };
+
+    let custom = Accent::parse(&appearance::hex([0xff, 0xc8, 0x6e])).expect("custom accent");
+    for (theme, accent) in [
+        (Theme::Graphite, Accent::Theme),
+        (Theme::Warm, Accent::Theme),
+        (Theme::Graphite, custom),
+        (Theme::Warm, custom),
+    ] {
+        let stage = format!("{theme:?} {accent:?}");
+        appearance::apply(&ui.app, theme);
+        accent.show(&ui.app.global::<Appearance>());
+        let palette = ui.app.global::<Palette>();
+        let (open, closed) = (palette.get_heading_open(), palette.get_heading_closed());
+        assert!(
+            distance(rgb(open), rgb(closed)) >= 150,
+            "{stage}: open {open:?} and collapsed {closed:?} read apart"
+        );
+        light(true);
+        settle(&mut ui);
+        let lit = nearest(&ui, open);
+        assert!(
+            lit < 40,
+            "{stage}: open, Light is heading-open, off by {lit}"
+        );
+        light(false);
+        settle(&mut ui);
+        let bright = nearest(&ui, open);
+        let dim = nearest(&ui, closed);
+        assert!(
+            bright > 90 && dim < 40,
+            "{stage}: collapsed, Light is heading-closed (off by {dim}), nothing heading-open \
+             (nearest {bright})"
+        );
+    }
+    appearance::apply(&ui.app, Theme::Graphite);
+    Accent::Theme.show(&ui.app.global::<Appearance>());
+
+    // The band: under the pointer the row's end, and a point just before
+    // the heading's start, lighten.
+    let (left, top, width, height) = rect(&ui);
+    let inset = ui.app.global::<DevelopMetrics>().get_heading_band_inset();
+    let y = physical(top + height / 2.0);
+    let probes = [physical(left + width - 1.0), physical(left - inset / 2.0)];
+    let resting = probes.map(|x| ui.pixel(x, y));
+    let at = widgets::find(&ui.app, HEADING)
+        .expect("Light")
+        .point(0.9, 0.5);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(at.x, at.y),
+    });
+    settle(&mut ui);
+    for (x, rest) in probes.into_iter().zip(resting) {
+        let lit = ui.pixel(x, y);
+        let sum = |c: (u8, u8, u8)| u32::from(c.0) + u32::from(c.1) + u32::from(c.2);
+        assert!(
+            sum(lit) >= sum(rest) + 20,
+            "the band lightens the row at {x}: {rest:?}, then {lit:?}"
+        );
+    }
+
+    // A click on the heading's far end opens it, one on its marker folds
+    // it again.
+    assert!(!expanded(&ui));
+    let far = widgets::find(&ui.app, HEADING)
+        .expect("Light")
+        .point(0.98, 0.5);
+    ui.click(far.x, far.y);
+    ui.render();
+    assert!(expanded(&ui), "a click on the heading's far end opens it");
+    let marker = ui.app.global::<DevelopMetrics>().get_fold_marker_size();
+    let (left, top, _, height) = rect(&ui);
+    ui.click(left + marker / 2.0, top + height / 2.0);
+    ui.render();
+    assert!(!expanded(&ui), "and one on its marker folds it");
     let _ = std::fs::remove_dir_all(&workspace);
 }

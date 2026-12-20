@@ -10,6 +10,7 @@ import { ListView } from "std-widgets.slint";
 import { Field } from "field.slint";
 import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
+import { FoldMarker } from "section.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow } from "settings-sync.slint";
 import { Button, ButtonKind } from "button.slint";
@@ -237,8 +238,10 @@ component SidebarRowView inherits Rectangle {
         border-radius: Metrics.radius-sm;
         border-width: root.focused && CollectionState.highlighted == root.index ? Metrics.outline-width : 0px;
         border-color: Palette.accent;
+        // A section heading's soft band, as Develop's (#378).
         background: root.entry.current ? Palette.selected
-            : touch.has-hover && !root.section && !root.filter ? Palette.hover : transparent;
+            : touch.has-hover && root.section ? Palette.heading-hover
+            : touch.has-hover && !root.filter ? Palette.hover : transparent;
     }
 
     touch := TouchArea {
@@ -296,10 +299,16 @@ component SidebarRowView inherits Rectangle {
         spacing: Metrics.space-xs;
         // The disclosure caret (#314): on-selected on the current row, as
         // its name, and the text's ink elsewhere, never the faint muted it
-        // was. Its column is the click target, the row's full height.
+        // was. Its column is the click target, the row's full height. A
+        // section heading has Develop's quiet fold marker instead (#378).
         Rectangle {
             width: LibraryMetrics.sidebar-caret-size + Metrics.space-xs;
-            if root.entry.expandable: Icon {
+            if root.entry.expandable && root.section: FoldMarker {
+                x: (LibraryMetrics.sidebar-caret-size - self.width) / 2;
+                open: root.entry.expanded;
+                ink: touch.has-hover ? Palette.fold-marker-hover : Palette.fold-marker;
+            }
+            if root.entry.expandable && !root.section: Icon {
                 x: 0px;
                 icon: root.entry.expanded ? Icons.caret-down : Icons.caret-right;
                 size: LibraryMetrics.sidebar-caret-size;
@@ -350,7 +359,12 @@ component SidebarRowView inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.section ? root.entry.name.to-uppercase() : root.entry.name;
-            color: root.section && !root.entry.current ? Palette.muted : root.ink;
+            // A section heading: bright while open, darker while
+            // collapsed (#378).
+            color: root.section && !root.entry.current
+                ? (!root.entry.expandable || root.entry.expanded ? Palette.heading-open
+                    : touch.has-hover ? Palette.muted : Palette.heading-closed)
+                : root.ink;
             font-size: root.section ? Metrics.font-sm : Metrics.font-body;
             font-weight: root.section ? Metrics.weight-strong : Metrics.weight-normal;
             vertical-alignment: center;
