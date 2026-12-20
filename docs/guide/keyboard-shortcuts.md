@@ -69,6 +69,7 @@ Everywhere (menu shortcuts):
 | **Cmd-0** / **Cmd-1** / **Cmd-2** | Fit / 100 % / 1:2 |
 | **Cmd-[** / **Cmd-]** | Rotate left / right |
 | **Shift-Cmd-C** / **Shift-Cmd-V** / **Shift-Cmd-S** | Copy / Paste / Sync Settings |
+| **Option-Cmd-C** / **Option-Shift-Cmd-C** | Copy File Path / Copy File Name |
 | **Shift-Cmd-R** | Reset All Settings |
 | **Shift-Cmd-N** | Save Current Settings as Preset… |
 

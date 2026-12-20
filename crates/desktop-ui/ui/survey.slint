@@ -8,6 +8,7 @@
 import { DevelopMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { CullState, FlagMark, TileBadges } from "culling.slint";
+import { PhotoMenuState } from "photo-menu.slint";
 
 // One surveyed photo: its cell in the stage and the photo fitted in it
 // (relative to the cell), with its culling badges.
@@ -170,6 +171,13 @@ component SurveyCell inherits Rectangle {
 
     touch := TouchArea {
         clicked => { root.activated(root.tile.index); }
+        // The photo's menu (#385); another photo becomes active first.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                PhotoMenuState.open("survey", root.tile.index,
+                    self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 
     // Shown on the hovered tile; always in the accessibility tree, so the

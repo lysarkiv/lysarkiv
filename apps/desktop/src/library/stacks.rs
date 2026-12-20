@@ -195,7 +195,7 @@ impl LibraryController {
 
     /// Whether the cell at `index` is selected: its photo, and in an open
     /// stack its version.
-    pub(super) fn cell_selected(&self, index: usize) -> bool {
+    pub(crate) fn cell_selected(&self, index: usize) -> bool {
         let Some(&row) = self.grid.get(index) else {
             return false;
         };

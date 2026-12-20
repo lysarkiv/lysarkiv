@@ -31,6 +31,20 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   `controls-enabled`, `CullState.can-undo`, ...), so menu bindings stay
   reactive. Registering a command bumps `Commands.revision`, which every
   `is-enabled` reads, so items bound before their command existed update.
+- **The photo menu runs the same commands** (#385). A right-click on a
+  photo calls `PhotoMenuState.open` (`ui/photo-menu.slint`); Rust
+  (`src/photo_menu.rs`) makes that photo the one the commands apply to, as
+  a click would (comparing the exact version, so another version of the
+  same photo in an open stack is another target), bumps `Commands.revision` so the items' `enabled` is
+  fresh, and shows one `ContextMenuArea` at the window's origin (native on
+  macOS, Slint's own in the headless checks). When the photo cannot
+  become the target (a missing photo, say) no menu opens. The native
+  menu's modal loop takes the right button's release, so after it closes
+  Rust sends the window a right release (on the next event loop turn) to
+  end the photo TouchArea's grab. `photo.copy_path` and
+  `photo.copy_name` write the clipboard through Slint's platform
+  (`src/clipboard.rs`); the checks' headless platform keeps the text
+  itself, so a check never touches the real clipboard.
 - **Undo stays where it was.** Commands call the edit controller and the
   Library controller; the photo's develop history and the Library's step
   history are unchanged. `edit.undo`/`edit.redo` pick the Library's stack

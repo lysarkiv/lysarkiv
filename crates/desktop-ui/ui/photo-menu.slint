@@ -1,0 +1,133 @@
+// The menu a right-click on a photo opens (#385): in the grid, the
+// filmstrip, Survey, the Loupe, Compare and Develop. Each item runs the
+// same command as its Photo menu item and is greyed out when that command
+// cannot run. The commands apply to the photos the culling keys do: the
+// grid selection, the active photo of a survey, the active side of a
+// comparison, or the photo in the Loupe or Develop.
+import { Commands } from "commands.slint";
+import { CullState } from "culling.slint";
+import { CollectionState } from "collections.slint";
+import { RemovePhotosState } from "remove-photos.slint";
+
+export global PhotoMenuState {
+    // A right-press on a photo in `view` ("grid", "strip", "survey" or
+    // "stage"): its tile's index (the pane on the stage), and where, in
+    // window coordinates. Rust makes the photo the one the commands apply
+    // to, as a click would, then shows the menu there (or, when it cannot,
+    // none: the status line says why).
+    callback open(string, int, length, length);
+}
+
+// One per window, at its origin, so a point in the window is a point in
+// the menu's area. It takes no right-click of its own: the photos ask
+// for it through `PhotoMenuState.open`.
+export component PhotoMenu {
+    public function show(x: length, y: length) {
+        area.show({ x: x, y: y });
+    }
+
+    area := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem {
+                title: "Copy File Path";
+                enabled: Commands.is-enabled("photo.copy_path");
+                activated => { Commands.run("photo.copy_path", ""); }
+            }
+            MenuItem {
+                title: "Copy File Name";
+                enabled: Commands.is-enabled("photo.copy_name");
+                activated => { Commands.run("photo.copy_name", ""); }
+            }
+            MenuItem {
+                title: "Show in Finder";
+                enabled: Commands.is-enabled("photo.show_in_finder");
+                activated => { Commands.run("photo.show_in_finder", ""); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Pick  (P)";
+                enabled: Commands.is-enabled("cull.flag");
+                activated => { Commands.run("cull.flag", "{\"flag\":\"pick\"}"); }
+            }
+            MenuItem {
+                title: "Reject  (X)";
+                enabled: Commands.is-enabled("cull.flag");
+                activated => { Commands.run("cull.flag", "{\"flag\":\"reject\"}"); }
+            }
+            MenuItem {
+                title: "Unflag  (U)";
+                enabled: Commands.is-enabled("cull.flag");
+                activated => { Commands.run("cull.flag", "{\"flag\":\"none\"}"); }
+            }
+            Menu {
+                title: "Rating";
+                enabled: Commands.is-enabled("cull.rate");
+                MenuItem {
+                    title: "None  (0)";
+                    activated => { Commands.run("cull.rate", "{\"stars\":0}"); }
+                }
+                for stars in 5: MenuItem {
+                    title: (stars + 1) + (stars == 0 ? " Star  (" : " Stars  (") + (stars + 1) + ")";
+                    activated => { Commands.run("cull.rate", "{\"stars\":" + (stars + 1) + "}"); }
+                }
+            }
+            Menu {
+                title: "Colour Label";
+                enabled: Commands.is-enabled("cull.label");
+                for label in 4: MenuItem {
+                    title: CullState.label-name(label + 1) + "  (" + (label + 6) + ")";
+                    activated => { Commands.run("cull.label", "{\"label\":\"" + CullState.label-name(label + 1).to-lowercase() + "\"}"); }
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Copy Settings…";
+                enabled: Commands.is-enabled("settings.copy");
+                activated => { Commands.run("settings.copy", ""); }
+            }
+            MenuItem {
+                title: "Paste Settings";
+                enabled: Commands.is-enabled("settings.paste");
+                activated => { Commands.run("settings.paste", ""); }
+            }
+            MenuSeparator { }
+            // A virtual copy: another look at the same file (#320).
+            MenuItem {
+                title: "New Version";
+                enabled: Commands.is-enabled("library.versions.new");
+                activated => { Commands.run("library.versions.new", ""); }
+            }
+            Menu {
+                title: "Add to Collection";
+                MenuItem {
+                    title: "Target: " + CollectionState.target-name;
+                    enabled: Commands.is-enabled("library.collection.add");
+                    activated => { Commands.run("library.collection.add", ""); }
+                }
+                MenuItem {
+                    title: "Choose Collection…";
+                    enabled: Commands.is-enabled("library.collection.pick");
+                    activated => { Commands.run("library.collection.pick", ""); }
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Rotate Left";
+                enabled: Commands.is-enabled("crop.rotate");
+                activated => { Commands.run("crop.rotate", "{\"clockwise\":false}"); }
+            }
+            MenuItem {
+                title: "Rotate Right";
+                enabled: Commands.is-enabled("crop.rotate");
+                activated => { Commands.run("crop.rotate", "{\"clockwise\":true}"); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: RemovePhotosState.selected > 1 ? "Remove " + RemovePhotosState.selected + " Photos…" : "Remove Photo…";
+                enabled: Commands.is-enabled("library.photos.remove") && RemovePhotosState.selected > 0;
+                activated => { Commands.run("library.photos.remove", ""); }
+            }
+        }
+    }
+}

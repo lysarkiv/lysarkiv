@@ -5,6 +5,7 @@ import { ScrollView } from "std-widgets.slint";
 import { LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { CullState, FlagMark, TileBadges } from "culling.slint";
 import { TargetBadge } from "collections.slint";
+import { PhotoMenuState } from "photo-menu.slint";
 
 export struct FilmstripTile {
     shown: bool,
@@ -144,6 +145,14 @@ component StripTile inherits Rectangle {
     }
     touch := TouchArea {
         clicked => { FilmstripState.clicked(root.tile.index); }
+        // The photo's menu (#385); another photo opens first, as a click
+        // opens it.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                PhotoMenuState.open("strip", root.tile.index,
+                    self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 }
 

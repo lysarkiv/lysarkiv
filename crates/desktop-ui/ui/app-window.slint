@@ -57,10 +57,11 @@ import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
+import { PhotoMenu, PhotoMenuState } from "photo-menu.slint";
 
 export { HistogramPaths } from "histogram.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Photo Workflow Lab";
@@ -146,6 +147,12 @@ export component AppWindow inherits Window {
 
     // Gives keyboard focus to the grid or to the stage (Develop, the Loupe
     // or Compare), whichever is showing.
+    // A right-click on a photo (#385), at `x`, `y` in the window, once
+    // Rust has made that photo the one the commands apply to.
+    public function show-photo-menu(x: length, y: length) {
+        photo-menu.show(x, y);
+    }
+
     public function focus-current() {
         if (LibraryState.active) {
             library.report-viewport();
@@ -283,6 +290,25 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "Photo";
+            // The photos' files (#385), as a right-click on a photo offers.
+            MenuItem {
+                title: "Copy File Path";
+                enabled: Commands.is-enabled("photo.copy_path") && !TextInputInterface.text-input-focused;
+                shortcut: @keys(Control + Alt + C);
+                activated => { Commands.run("photo.copy_path", ""); }
+            }
+            MenuItem {
+                title: "Copy File Name";
+                enabled: Commands.is-enabled("photo.copy_name") && !TextInputInterface.text-input-focused;
+                shortcut: @keys(Control + Alt + Shift + C);
+                activated => { Commands.run("photo.copy_name", ""); }
+            }
+            MenuItem {
+                title: "Show in Finder";
+                enabled: Commands.is-enabled("photo.show_in_finder");
+                activated => { Commands.run("photo.show_in_finder", ""); }
+            }
+            MenuSeparator { }
             MenuItem {
                 title: "Pick  (P)";
                 activated => { Commands.run("cull.flag", "{\"flag\":\"pick\"}"); }
@@ -1259,6 +1285,13 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         window-title: root.window-title;
+    }
+
+    photo-menu := PhotoMenu {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
     }
 
     // Over everything, dialogs included, so a failure is seen (#255).
