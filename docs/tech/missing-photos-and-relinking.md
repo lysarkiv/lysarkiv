@@ -66,7 +66,11 @@ being touched. Nothing on disk is changed.
   a removed folder or volume, and returns everything it deleted.
   `restore_removed` puts it back. A restored photo counts as seen by the
   latest scan, so a scan that listed its folder while the file was away
-  does not mark it missing. The next scan checks it again. The snapshot lives in the
+  does not mark it missing. The next scan checks it again. A walk can list
+  a file just before Move to Trash moves it and register it after its photo
+  is removed; it then drops the new row it just made, because the file is
+  gone (`forget_vanished`). A photo a scan catalogued again while its file
+  was still in place stays, and Undo reports that one as a conflict. The snapshot lives in the
   `LibraryStep::Remove` undo step for the session. The app removes with
   `remove_photos_keeping_files_out` (#316): each removed photo outside a
   removed root gets a file-level `import_excluded` row (`subtree = 0`,
