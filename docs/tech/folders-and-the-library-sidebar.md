@@ -44,7 +44,9 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   catalog*). The one exception keeps moved detection working. `Library::gone_twins`
   lists the new files that share name and size with a fingerprinted photo
   that is missing, or whose file is gone from an online volume (and has
-  no online twin catalogued yet). The scan's `moved_files` then reads
+  no online twin with its fingerprint catalogued yet; a twin still
+  waiting to be indexed is fingerprinted and compared, so a photo that
+  only shares the name and size doesn't block the move). The scan's `moved_files` then reads
   each one's head-and-tail fingerprint, and its capture time where the
   photo has one, and registers only a file that matches both; each gone
   photo claims at most one file, the first in path order. That file is

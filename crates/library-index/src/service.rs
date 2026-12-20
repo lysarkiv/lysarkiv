@@ -2259,6 +2259,14 @@ fn moved_files(
         let same: Vec<&GoneTwin> = gone
             .iter()
             .filter(|twin| twin.fingerprint == ours && !claimed.contains(&twin.photo))
+            // A twin registered earlier (this scan's earlier batch, or a
+            // check not yet indexed) with this content already claimed it.
+            .filter(|twin| {
+                !twin
+                    .pending
+                    .iter()
+                    .any(|path| fingerprint(path).is_ok_and(|theirs| theirs == ours))
+            })
             .collect();
         if same.is_empty() {
             continue;

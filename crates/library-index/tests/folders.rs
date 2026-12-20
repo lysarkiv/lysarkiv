@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter, ScanOutcome};
+use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter, ScanOutcome, SourceFile};
 use library_index::{IndexConfig, IndexEvent, IndexService, SyncChange};
 
 const FIXTURES: [&str; 3] = [
@@ -419,4 +419,54 @@ fn a_check_catalogues_only_one_true_match_for_a_moved_photo() {
         assert_eq!(proposals[0].photos, vec![id.clone()]);
         assert_eq!(proposals[0].to, rome.join("A"));
     }
+}
+
+#[test]
+fn an_unrelated_photo_with_the_same_name_and_size_does_not_block_a_move() {
+    let workspace = Workspace::new("check-unrelated");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    let original = rome.join(FIXTURES[0]);
+    scan(&mut service, &rome);
+    let mut library = workspace.library();
+    let id = library
+        .all_photos(&PhotoFilter::default())
+        .expect("photos")
+        .into_iter()
+        .find(|photo| photo.path == original)
+        .expect("catalogued")
+        .id;
+
+    // Another photo with the same name and size is catalogued but not
+    // indexed yet (no fingerprint), as one registered by a scan still
+    // running would be.
+    let lookalike = rome.join("Other").join(FIXTURES[0]);
+    altered_copy(&original, &lookalike);
+    let root = library.catalogued_folders().expect("folders")[0].root.id;
+    let registering = library.begin_scan(root).expect("scan");
+    let metadata = fs::metadata(&lookalike).expect("metadata");
+    library
+        .register(
+            registering,
+            &[SourceFile {
+                path: lookalike.clone(),
+                identity: library_index::file_identity(&metadata),
+            }],
+        )
+        .expect("register");
+    library
+        .finish_scan(registering, ScanOutcome::Cancelled)
+        .expect("finish");
+
+    // The photo moves; the lookalike does not stop the move being found.
+    let moved = rome.join("Day 1").join(FIXTURES[0]);
+    fs::create_dir_all(moved.parent().expect("parent")).expect("folder");
+    fs::rename(&original, &moved).expect("move");
+    let (_, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!((uncatalogued, outcome), (0, ScanOutcome::Completed));
+    let proposals = library.move_proposals().expect("proposals");
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].photos, vec![id]);
+    assert_eq!(proposals[0].to, rome.join("Day 1"));
 }

@@ -86,6 +86,10 @@ pub struct GoneTwin {
     pub fingerprint: String,
     /// As the catalog keeps it (`YYYY-MM-DDTHH:MM:SS`), when known.
     pub capture_time: Option<String>,
+    /// Online photos with its name and size still waiting to be indexed
+    /// (no fingerprint yet). The caller fingerprints these: one with the
+    /// photo's content means the move was already found.
+    pub pending: Vec<PathBuf>,
 }
 
 /// One import, as logged.
@@ -511,9 +515,12 @@ impl Library {
     /// and size with a fingerprinted photo whose file is gone (missing, or
     /// no longer on its online volume), with those photos. The caller
     /// compares fingerprints and capture times before registering any. A
-    /// gone photo with an online twin catalogued already (indexed with its
-    /// fingerprint, or waiting to be) is left out, so its other copies are
-    /// not claimed later. Lists only; writes nothing.
+    /// gone photo with an online twin of the same fingerprint catalogued
+    /// already is left out, so its other copies are not claimed later; an
+    /// unrelated photo that only shares its name and size does not count.
+    /// Twins still waiting to be indexed come back in
+    /// [`GoneTwin::pending`] for the caller to compare. Lists only; writes
+    /// nothing.
     pub fn gone_twins(
         &self,
         files: &[SourceFile],
@@ -531,8 +538,13 @@ impl Library {
                    SELECT 1 FROM photos n
                    WHERE n.file_name = p.file_name AND n.byte_size = p.byte_size
                      AND n.id != p.id AND n.availability = 'online'
-                     AND (n.fingerprint = p.fingerprint
-                          OR (n.fingerprint IS NULL AND n.index_state = 'pending')))",
+                     AND n.fingerprint = p.fingerprint)",
+        )?;
+        let mut pending = self.connection.prepare_cached(
+            "SELECT source_path FROM photos
+             WHERE file_name = ?1 AND byte_size = ?2 AND id != ?3
+               AND availability = 'online' AND fingerprint IS NULL
+               AND index_state = 'pending'",
         )?;
         let mut twins = HashMap::new();
         for file in files {
@@ -554,19 +566,25 @@ impl Library {
                     ))
                 })?
                 .collect::<Result<_, _>>()?;
-            let gone: Vec<GoneTwin> = rows
-                .into_iter()
-                .filter(|(_, _, _, source, availability)| {
-                    availability == "missing"
-                        || std::fs::symlink_metadata(source)
-                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                })
-                .map(|(id, fingerprint, capture_time, _, _)| GoneTwin {
+            let mut gone = Vec::new();
+            for (id, fingerprint, capture_time, source, availability) in rows {
+                let is_gone = availability == "missing"
+                    || std::fs::symlink_metadata(&source)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                if !is_gone {
+                    continue;
+                }
+                let waiting = pending
+                    .query_map(params![name, size, id], |row| row.get::<_, String>(0))?
+                    .map(|path| path.map(PathBuf::from))
+                    .collect::<Result<_, _>>()?;
+                gone.push(GoneTwin {
                     photo: PhotoId(id),
                     fingerprint,
                     capture_time,
-                })
-                .collect();
+                    pending: waiting,
+                });
+            }
             if !gone.is_empty() {
                 twins.insert(file.path.clone(), gone);
             }
