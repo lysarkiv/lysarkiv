@@ -1719,9 +1719,7 @@ fn develop_import(
     // sideways original. Only an indexed orientation avoids this read.
     let exif = orientation();
     let conversion = develop.convert(exif).ok()?;
-    let adjustments = conversion
-        .preset
-        .apply_to(&develop_settings::Adjustments::default());
+    let adjustments = conversion.photo_adjustments();
     let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
     if !summary.edited {
         return None;

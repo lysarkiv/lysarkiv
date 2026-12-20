@@ -63,6 +63,9 @@ impl SettingsTransfer {
         let mut adjustments = target.clone();
         for section in &self.sections {
             section.copy(&self.adjustments, &mut adjustments);
+            for switch in crate::SectionSwitch::for_transfer(*section) {
+                adjustments.set_section_enabled(switch, self.adjustments.section_enabled(switch));
+            }
         }
         adjustments
     }

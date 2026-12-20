@@ -20,7 +20,7 @@ use std::fmt;
 
 use develop_settings::presets::Preset;
 use develop_settings::{
-    Adjustments, ControlId, ControlSpec, CurveChannel, ProfileAdjustments, Section,
+    Adjustments, ControlId, ControlSpec, CurveChannel, ProfileAdjustments, Section, SectionSwitch,
     WhiteBalanceAdjustments, WhiteBalanceMode, control, sanitized_points,
 };
 use image_domain::{TemperatureTint, VignetteStyle};
@@ -140,6 +140,7 @@ pub struct FieldReport {
 pub struct Conversion {
     pub preset: Preset,
     pub fields: Vec<FieldReport>,
+    pub(crate) disabled_sections: Vec<SectionSwitch>,
 }
 
 /// How many fields had each outcome.
@@ -153,6 +154,16 @@ pub struct Counts {
 }
 
 impl Conversion {
+    /// The settings of a Lightroom photo, including any preserved switch
+    /// states. Imported preset files still apply only their preset values.
+    pub fn photo_adjustments(&self) -> Adjustments {
+        let mut adjustments = self.preset.apply_to(&Adjustments::default());
+        for &switch in &self.disabled_sections {
+            adjustments.set_section_enabled(switch, false);
+        }
+        adjustments
+    }
+
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
         for field in &self.fields {
@@ -555,6 +566,15 @@ impl Builder<'_> {
     }
 
     fn field(&mut self, field: &str, value: &FieldValue) -> Outcome {
+        self.field_with_switches(field, value, |_| false)
+    }
+
+    fn field_with_switches(
+        &mut self,
+        field: &str,
+        value: &FieldValue,
+        preserves_switch: impl Fn(&str) -> bool,
+    ) -> Outcome {
         if field.starts_with("Enable") {
             return match value.as_bool() {
                 Some(true) | None => Outcome::Ignored("a panel switch; the panel is on"),
@@ -562,7 +582,8 @@ impl Builder<'_> {
             };
         }
         if let Some((_, panel, _)) = PANELS.iter().find(|(switch, _, prefixes)| {
-            prefixes.iter().any(|prefix| field.starts_with(prefix))
+            !preserves_switch(switch)
+                && prefixes.iter().any(|prefix| field.starts_with(prefix))
                 && self
                     .settings
                     .get(switch)
@@ -952,6 +973,7 @@ impl Builder<'_> {
         Conversion {
             preset,
             fields: self.fields,
+            disabled_sections: Vec::new(),
         }
     }
 }

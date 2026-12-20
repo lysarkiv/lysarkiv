@@ -6,6 +6,7 @@
 
 import { Appearance, DevelopMetrics, Metrics, Motion, Palette } from "theme.slint";
 import { Icon } from "icon.slint";
+import { Commands } from "commands.slint";
 
 // How a fold marker is drawn (#378): a small filled triangle, the app's,
 // or a thin chevron, which the style lab shows beside it.
@@ -81,6 +82,8 @@ export component SectionHeading inherits Rectangle {
     in property <bool> band: true;
     // The pointer is elsewhere on its row.
     in property <bool> lit: false;
+    in property <bool> switched-off: false;
+    in property <bool> has-switch: false;
     callback toggled();
     // A right-press on it, at `x`, `y` in the window (#382): the Develop
     // panel's section menu.
@@ -108,7 +111,8 @@ export component SectionHeading inherits Rectangle {
         : root.active ? Palette.muted : Palette.heading-closed;
 
     height: DevelopMetrics.section-heading-height;
-    min-width: root.movable ? title-layout.preferred-width + DevelopMetrics.section-switch-room : 0px;
+    min-width: root.movable ? title-layout.preferred-width
+        + (root.has-switch ? 0px : DevelopMetrics.section-switch-room) : 0px;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.expanded ? "Collapse" : "Expand";
@@ -126,6 +130,7 @@ export component SectionHeading inherits Rectangle {
         shown: root.active;
     }
     title-layout := HorizontalLayout {
+        opacity: root.switched-off ? 0.55 : 1;
         spacing: Metrics.space-sm;
         alignment: start;
         VerticalLayout {
@@ -203,6 +208,62 @@ export component SectionHeading inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+export component SectionSwitch inherits Rectangle {
+    in property <string> section-id;
+    in property <string> section-label;
+    in property <bool> on: true;
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover;
+
+    function toggle() {
+        if root.enabled {
+            Commands.run("develop.toggle_section", "{\"section\":\"" + root.section-id + "\"}");
+        }
+    }
+
+    width: DevelopMetrics.section-switch-room - Metrics.space-xs;
+    height: DevelopMetrics.section-heading-height;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-id: "develop.switch." + root.section-id;
+    accessible-label: (root.on ? "Turn off " : "Turn on ") + root.section-label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggle(); }
+
+    Rectangle {
+        width: 22px;
+        height: 12px;
+        border-radius: self.height / 2;
+        border-width: Metrics.outline-width;
+        border-color: focus.has-focus || touch.has-hover ? Palette.text : Palette.muted;
+        background: root.on ? Palette.accent-fill : Palette.raised;
+        opacity: root.enabled ? 1 : 0.55;
+        Rectangle {
+            x: root.on ? parent.width - self.width - 3px : 3px;
+            width: 6px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.on ? Palette.on-accent : Palette.muted;
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-released(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
     }
 }
 
@@ -377,6 +438,7 @@ export component SectionRule inherits VerticalLayout {
 // inside) resizes it at once.
 export component SectionBody inherits Rectangle {
     in property <bool> open: true;
+    in property <bool> dimmed: false;
     in property <duration> duration: Appearance.reduce-motion ? 0ms : Metrics.motion-expand;
     out property <bool> mounted: root.open || root.openness > 0;
     // 0 shut to 1 open; the height follows the content times it, so the
@@ -389,6 +451,7 @@ export component SectionBody inherits Rectangle {
     clip: root.openness < 1;
     height: content.preferred-height * root.openness;
     content := VerticalLayout {
+        opacity: root.dimmed ? 0.55 : 1;
         y: 0px;
         height: self.preferred-height;
         spacing: 0px;

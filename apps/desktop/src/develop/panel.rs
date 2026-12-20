@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use develop_settings::WhiteBalanceMode;
+use develop_settings::{SectionSwitch, WhiteBalanceMode};
 use slint::{ComponentHandle, Model, VecModel};
 
 use crate::edits::{self, EditController};
@@ -84,6 +84,16 @@ pub(crate) fn sync_rows(app: &AppWindow, editor: &Editor, edits: &EditController
     // The registry's sections the photo changes, for the note on hidden
     // sections (#382).
     let adjustments = &edits.document().live().adjustments;
+    let off: Vec<_> = headings
+        .iter()
+        .map(|heading| {
+            SectionSwitch::from_id(&heading.id)
+                .is_some_and(|switch| !adjustments.section_enabled(switch))
+        })
+        .collect();
+    if app.get_sections_off().iter().ne(off.iter().copied()) {
+        app.set_sections_off(Rc::new(VecModel::from(off)).into());
+    }
     let changed = develop_settings::Section::ALL
         .into_iter()
         .filter(|section| !section.is_default(adjustments))
@@ -233,7 +243,7 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                 let section = headings
                     .iter()
                     .find(|heading| heading.id == id)
-                    .map(|heading| heading.label.to_uppercase())
+                    .map(|heading| heading.label)
                     .unwrap_or_default();
                 return SectionSpan {
                     first: -1,
@@ -252,7 +262,11 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                 first: i32::try_from(first).unwrap_or_default(),
                 count: i32::try_from(count).unwrap_or_default(),
                 heading: head.heading,
-                section: head.section.clone(),
+                section: headings
+                    .get(usize::try_from(head.heading).unwrap_or_default())
+                    .map(|heading| heading.label)
+                    .unwrap_or_default()
+                    .into(),
                 heading_id: head.heading_id.clone(),
                 head_id: head.id.clone(),
                 needs_process: head.needs_process,

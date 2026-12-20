@@ -15,6 +15,10 @@ app's own tools, not a copy of Lightroom's rendering: adjust from there.
   grading, curves and the like), the **crop** and straightening, **lens
   corrections** on or off, **linear and radial gradient** masks with their
   local adjustments, and **spots** (healing and clone).
+- If Lightroom turns off a section with a matching switch in this app,
+  the switch and the supported settings come over together. You can turn
+  the section back on here. Lightroom's separate HSL and B&W mix switches
+  have no matching switch here.
 - What does not: **AI masks** (Subject, Sky, People, Objects…) and **AI
   Denoise** are never brought, as this app does not use AI tools; brush
   masks and Upright are not carried yet. Noise reduction comes onto

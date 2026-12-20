@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use develop_settings::{Adjustments, DevelopSettings};
+use develop_settings::DevelopSettings;
 use lightroom_import::delta_e::delta_e;
 use lightroom_import::previews::{Previews, extract, previews_beside};
 use lightroom_import::{Catalog, DevelopReader, DevelopSummary, REFERENCE_LONG_EDGE, sentence};
@@ -63,7 +63,7 @@ fn main() {
         let Ok(conversion) = develop.convert(exif) else {
             continue;
         };
-        let adjustments = conversion.preset.apply_to(&Adjustments::default());
+        let adjustments = conversion.photo_adjustments();
         let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
         let Ok(Some(entry)) = previews.entry(image.id) else {
             continue;

@@ -215,7 +215,10 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   (`edits::panel_headings`: a section's id, or its group's name). A click
   on a heading runs `develop.section {section, expanded?}` (`section` may
   be `all`; without `expanded` it toggles, and `all` expands only when
-  every heading is collapsed). Collapsed headings are remembered with the
+  every heading is collapsed). The switch (`develop.switch.<section>`) instead runs
+  `develop.toggle_section {section}`: one undoable edit for the photo.
+  It does not collapse, hide or reorder the section.
+  Collapsed headings are remembered with the
   panels (`develop.collapsed=` in `CATALOG_PATH.layout`) and listed by
   `ui.inspect` under `layout.collapsed`; the Presets section (#188) is a
   heading too (`presets`, under the histogram), and its closed preset

@@ -228,6 +228,7 @@ fn read_any(path: &Path, fallback: &str) -> Result<Read, (Option<Format>, String
                     conversion: Conversion {
                         preset,
                         fields: Vec::new(),
+                        disabled_sections: Vec::new(),
                     },
                     group: None,
                 }),

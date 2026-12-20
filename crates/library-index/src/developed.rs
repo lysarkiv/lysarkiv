@@ -66,11 +66,9 @@ pub const DEVELOPED_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 /// thumbnail must be developed. Geometry alone is applied to the embedded
 /// preview (#87).
 pub fn shows_develop_edits(settings: &DevelopSettings) -> bool {
-    let adjustments = Adjustments {
-        geometry: Geometry::default(),
-        ..settings.adjustments.clone()
-    };
-    adjustments != Adjustments::default()
+    let mut adjustments = settings.adjustments.for_render();
+    adjustments.to_mut().geometry = Geometry::default();
+    *adjustments != Adjustments::default()
 }
 
 /// Whether a photo shows its developed look even with no develop edits
@@ -616,7 +614,7 @@ pub(crate) fn touch(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use develop_settings::{CropRect, ProcessVersion};
+    use develop_settings::{CropRect, ProcessVersion, SectionSwitch};
 
     #[test]
     fn only_edits_beyond_the_framing_are_developed() {
@@ -627,6 +625,13 @@ mod tests {
         assert!(!shows_develop_edits(&settings), "framing alone");
         settings.adjustments.light.exposure_ev = 0.5;
         assert!(shows_develop_edits(&settings));
+        settings
+            .adjustments
+            .set_section_enabled(SectionSwitch::Light, false);
+        assert!(
+            !shows_develop_edits(&settings),
+            "a bypassed adjustment keeps the same thumbnail path as its default"
+        );
         let mut colour = DevelopSettings::default();
         colour.adjustments.color.saturation = -100.0;
         assert!(shows_develop_edits(&colour));

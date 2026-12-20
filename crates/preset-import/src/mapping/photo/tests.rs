@@ -19,7 +19,7 @@ fn settings(fields: &str) -> LightroomSettings {
 
 fn photo(fields: &str, frame: PhotoFrame) -> (Conversion, Adjustments) {
     let conversion = convert_photo("Photo", &settings(fields), &frame);
-    let adjustments = conversion.preset.apply_to(&Adjustments::default());
+    let adjustments = conversion.photo_adjustments();
     (conversion, adjustments)
 }
 
@@ -560,8 +560,8 @@ fn fields_skipped_for_one_reason_give_one_report_line() {
     let (conversion, _) = photo(
         "PerspectiveUpright = 2, UprightVersion = 151388160, UprightCenterMode = 0, \
          UprightFocalMode = 0, UprightTransformCount = 6, UprightFourSegments_0 = \"x\", \
-         AutoLateralCA = 1, EnableSplitToning = false, SplitToningShadowHue = 30, \
-         SplitToningHighlightHue = 60",
+         AutoLateralCA = 1, EnableColorAdjustments = false, HueAdjustmentRed = 30, \
+         SaturationAdjustmentRed = 60",
         LANDSCAPE,
     );
     let mut lines: Vec<String> = conversion.fields.iter().filter_map(not_carried).collect();
@@ -571,9 +571,29 @@ fn fields_skipped_for_one_reason_give_one_report_line() {
         [
             "Lightroom's Upright and Transform; level it with Geometry here",
             "Lightroom's chromatic aberration removal; PWL has Defringe",
-            "Split Toning / Colour Grading (turned off in Lightroom)",
+            "HSL / Colour (turned off in Lightroom)",
         ]
     );
+}
+
+#[test]
+fn a_photo_preserves_disabled_tone_curve_values() {
+    let (conversion, mut adjustments) = photo(
+        "EnableToneCurve = false, ToneCurvePV2012 = { 0, 0, 128, 150, 255, 255 }, \
+         ParametricShadows = -20, Exposure2012 = 0.5",
+        LANDSCAPE,
+    );
+    assert!(matches!(
+        outcome(&conversion, "EnableToneCurve"),
+        Outcome::Mapped { .. }
+    ));
+    assert_eq!(adjustments.tone_curve.point[1], [128.0, 150.0]);
+    assert_eq!(adjustments.tone_curve.shadows, -20.0);
+    assert!(!adjustments.section_enabled(SectionSwitch::ToneCurve));
+    assert!(adjustments.for_render().tone_curve.is_default());
+    assert_eq!(adjustments.for_render().light.exposure_ev, 0.5);
+    adjustments.set_section_enabled(SectionSwitch::ToneCurve, true);
+    assert_eq!(adjustments.for_render().tone_curve.point[1], [128.0, 150.0]);
 }
 
 #[test]

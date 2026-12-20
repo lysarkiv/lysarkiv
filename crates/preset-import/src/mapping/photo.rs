@@ -26,7 +26,7 @@
 
 use develop_settings::{
     Adjustments, CropRect, Geometry, MASK_EDITS, Mask, MaskEdits, MaskMode, MaskPoint, MaskShape,
-    Section, Spot, SpotMode,
+    Section, SectionSwitch, Spot, SpotMode,
 };
 use image_domain::{MAX_MASKS, MAX_PARTS, MAX_SPOT_RADIUS, MAX_SPOTS, MIN_SPOT_RADIUS};
 
@@ -62,7 +62,7 @@ impl Default for PhotoFrame {
 /// `Adobe_imageDevelopSettings`): every field [`super::convert`] maps,
 /// plus its crop, orientation, lens profile switch, masks and spots. The
 /// preset holds the photo's whole develop:
-/// `conversion.preset.apply_to(&Adjustments::default())`.
+/// [`Conversion::photo_adjustments`].
 pub fn convert_photo(name: &str, settings: &LightroomSettings, frame: &PhotoFrame) -> Conversion {
     let mut builder = Builder {
         settings,
@@ -73,12 +73,39 @@ pub fn convert_photo(name: &str, settings: &LightroomSettings, frame: &PhotoFram
         fields: Vec::new(),
     };
     let mut photo = Photo::new(settings, *frame);
+    let mut disabled_sections = Vec::new();
     for (field, value) in &settings.fields {
+        let switches = photo_switches(field);
+        if !switches.is_empty()
+            && let Some(on) = value.as_bool()
+        {
+            let outcome = if on {
+                Outcome::Neutral
+            } else {
+                disabled_sections.extend_from_slice(switches);
+                let labels = switches
+                    .iter()
+                    .map(|switch| switch.label())
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                Outcome::Mapped {
+                    to: format!("{labels} off"),
+                }
+            };
+            builder.fields.push(FieldReport {
+                field: field.clone(),
+                value: value.to_string(),
+                outcome,
+            });
+            continue;
+        }
         if let Some(rows) = photo.field(field, value) {
             builder.fields.extend(rows);
             continue;
         }
-        let outcome = photo.adjusted(field, value, builder.field(field, value));
+        let outcome =
+            builder.field_with_switches(field, value, |flag| !photo_switches(flag).is_empty());
+        let outcome = photo.adjusted(field, value, outcome);
         builder.fields.push(FieldReport {
             field: field.clone(),
             value: value.to_string(),
@@ -87,10 +114,24 @@ pub fn convert_photo(name: &str, settings: &LightroomSettings, frame: &PhotoFram
     }
     photo.finish(&mut builder);
     let mut conversion = builder.finish(name);
+    conversion.disabled_sections = disabled_sections;
     if conversion.preset.name().is_empty() {
         conversion.preset.set_name("Lightroom");
     }
     conversion
+}
+
+fn photo_switches(field: &str) -> &'static [SectionSwitch] {
+    use SectionSwitch::*;
+
+    match field {
+        "EnableCalibration" => &[Calibration],
+        "EnableEffects" => &[Effects],
+        "EnableSplitToning" => &[ColorGrading],
+        "EnableToneCurve" => &[ToneCurve],
+        "EnableTransform" => &[Transform],
+        _ => &[],
+    }
 }
 
 /// What a photo's skipped `row` is, as one line of an import's "not
