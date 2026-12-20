@@ -8,6 +8,7 @@ use develop_settings::files::{Flush, write_atomically};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::winit_030::winit::window::WindowAttributes;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 
@@ -203,13 +204,83 @@ pub fn event_handler<F: Fn(&AppWindow) + 'static>(
     move |event| {
         if let Some(app) = weak.upgrade() {
             match event {
-                WindowEvent::Focused(true) => crate::motion::sync_appearance(&app),
+                WindowEvent::Focused(focused) => {
+                    if *focused {
+                        crate::motion::sync_appearance(&app);
+                    }
+                    if let Some(held) = held_modifiers() {
+                        release_modifiers_not_held(&app, held);
+                    }
+                }
+                WindowEvent::ModifiersChanged(modifiers) => {
+                    release_modifiers_not_held(&app, modifiers.state());
+                }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => observe_frame(&app),
                 _ => {}
             }
         }
         EventResult::Propagate
     }
+}
+
+/// Sends Slint the release of every modifier key that `held` says is up
+/// (#397). Slint 1.17 knows which modifiers are held only from their key
+/// presses and releases, and drops winit's `ModifiersChanged`. A release
+/// it never gets, such as Cmd let go while the native photo menu is open
+/// or while another window is active, leaves Cmd held for every later
+/// click and key: a plain click adds to the selection and the arrows stop
+/// moving. Releasing a key that is already up changes nothing.
+///
+/// Slint 1.19 does this itself (slint-ui/slint#14668): drop this, and the
+/// `ModifiersChanged` arm calling it, once we are on Slint 1.19 or later.
+/// Keep the `Focused` arm: it also covers releases winit never reports.
+fn release_modifiers_not_held(app: &AppWindow, held: ModifiersState) {
+    use slint::platform::{Key, WindowEvent};
+    // On macOS Slint names Cmd its Control key and Ctrl its Meta key.
+    let (control, meta) = if cfg!(target_os = "macos") {
+        (held.super_key(), held.control_key())
+    } else {
+        (held.control_key(), held.super_key())
+    };
+    let keys: [(bool, &[Key]); 4] = [
+        (control, &[Key::Control, Key::ControlR]),
+        (meta, &[Key::Meta, Key::MetaR]),
+        (held.shift_key(), &[Key::Shift, Key::ShiftR]),
+        (held.alt_key(), &[Key::Alt]),
+    ];
+    for (held, keys) in keys {
+        if held {
+            continue;
+        }
+        for key in keys {
+            app.window().dispatch_event(WindowEvent::KeyReleased {
+                text: (*key).into(),
+            });
+        }
+    }
+}
+
+/// The modifier keys held right now, whichever window or menu has the
+/// keyboard.
+#[cfg(target_os = "macos")]
+fn held_modifiers() -> Option<ModifiersState> {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+    let flags = NSEvent::modifierFlags_class();
+    let mut held = ModifiersState::empty();
+    for (flag, modifier) in [
+        (NSEventModifierFlags::Command, ModifiersState::SUPER),
+        (NSEventModifierFlags::Control, ModifiersState::CONTROL),
+        (NSEventModifierFlags::Option, ModifiersState::ALT),
+        (NSEventModifierFlags::Shift, ModifiersState::SHIFT),
+    ] {
+        held.set(modifier, flags.contains(flag));
+    }
+    Some(held)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn held_modifiers() -> Option<ModifiersState> {
+    None
 }
 
 pub fn enabled(control: bool) -> bool {
