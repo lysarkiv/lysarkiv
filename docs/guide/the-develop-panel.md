@@ -24,7 +24,7 @@ catalog, so it survives a relaunch.
 |---|---|
 | **Histogram** | Colour, Luminance or RGB Parade for the visible photo, live while you drag. See [histogram and clipping](histogram-and-clipping.md#histogram-and-clipping). |
 | **Presets** | Your presets by group: preview, apply, Amount. See [Presets](presets.md#presets). |
-| **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. |
+| **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. While picking, hold **Option** (Alt) to see the whole photo with the white balance under the pointer; Temp and Tint show those values, dimmed. Let go to go back, or click to keep it. |
 | **Light** | **Exposure** (−5 to +5 EV), **Contrast**, **Highlights**, **Shadows**, **Whites**, **Blacks** |
 | **Colour** | **Vibrance**, **Saturation**, and the **Mixer** disclosure: the [Colour Mixer](#colour-mixer-and-calibration) (Hue, Saturation and Luminance for eight colour bands). |
 | **Black & White** | The **Black & White** button (or **Photo ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |

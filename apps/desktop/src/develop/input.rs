@@ -136,6 +136,11 @@ impl ViewInput {
         self.picked.take()
     }
 
+    /// Where the pointer is over the view, `None` once it has left.
+    pub const fn hover(&self) -> Option<(f64, f64)> {
+        self.hover
+    }
+
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         self.gesture
             .set_threshold(CLICK_SLOP * f64::from(scale_factor));

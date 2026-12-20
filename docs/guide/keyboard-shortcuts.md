@@ -34,7 +34,7 @@ Develop only:
 | **Q** | Spot Removal |
 | **M** | Masks |
 | **L** | [Presets](presets.md#presets): filter, **Up**/**Down** preview, **Enter** apply, **Esc** back |
-| **W** | White balance picker (**Esc** cancels) |
+| **W** | White balance picker (**Esc** cancels; hold **Option** (Alt) to preview the white balance under the pointer) |
 | **J** | Show clipping |
 | **O** | Show the Lightroom reference beside the photo |
 | **Y** or **\\** | Before / After |

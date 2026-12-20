@@ -353,6 +353,48 @@ impl Harness {
         let path = PathBuf::from(format!("{}-{stage}.bmp", prefix.display()));
         write_bmp(&path, &self.pixels, self.size).expect("snapshot");
     }
+
+    /// Renders the window without the Develop photo's GPU texture, which
+    /// the software renderer cannot draw: queued work and timers run
+    /// first, as they may show a new frame.
+    pub(super) fn render_without_photo(&mut self) {
+        super::event_queue::drain();
+        slint::platform::update_timers_and_animations();
+        self.app.set_viewport_texture(slint::Image::default());
+        self.render();
+    }
+
+    /// Like [`Self::snapshot`], with the Develop photo, which the software
+    /// renderer cannot draw, pasted in at `origin` (physical pixels):
+    /// `frame` is its width, height and RGBA8 rows.
+    pub(super) fn snapshot_with_photo(
+        &mut self,
+        stage: &str,
+        origin: (u32, u32),
+        (width, height, rgba8): &(u32, u32, Vec<u8>),
+    ) {
+        self.wait(500);
+        self.render_without_photo();
+        let Some(prefix) = &self.snapshot_prefix else {
+            return;
+        };
+        for y in 0..*height {
+            for x in 0..*width {
+                let (to_x, to_y) = (origin.0 + x, origin.1 + y);
+                if to_x >= self.size.0 || to_y >= self.size.1 {
+                    continue;
+                }
+                let from = ((y * width + x) * 4) as usize;
+                let pixel = &mut self.pixels[(to_y * self.size.0 + to_x) as usize];
+                pixel.red = rgba8[from];
+                pixel.green = rgba8[from + 1];
+                pixel.blue = rgba8[from + 2];
+                pixel.alpha = 255;
+            }
+        }
+        let path = PathBuf::from(format!("{}-{stage}.bmp", prefix.display()));
+        write_bmp(&path, &self.pixels, self.size).expect("snapshot");
+    }
 }
 
 /// Stands in for the GPU-backed Develop view: the real [`ViewState`]

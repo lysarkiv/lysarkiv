@@ -88,8 +88,10 @@ pub(crate) fn sync_colour_modes(app: &AppWindow, edits: &EditController) {
         .iter()
         .position(|candidate| *candidate == mode)
         .unwrap_or_default();
-    app.global::<WhiteBalanceState>()
-        .set_mode_index(i32::try_from(index).unwrap_or_default());
+    let white_balance = app.global::<WhiteBalanceState>();
+    white_balance.set_mode_index(i32::try_from(index).unwrap_or_default());
+    // Temp and Tint show a held eyedropper preview's values (#381), marked.
+    white_balance.set_previewing(edits.previewing_white_balance());
     sync_black_white(app, edits);
 }
 

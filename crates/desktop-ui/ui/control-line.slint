@@ -128,6 +128,9 @@ export component ControlLine inherits HorizontalLayout {
     in property <ControlRow> control;
     // The panel has a photo to edit.
     in property <bool> enabled;
+    // Shows a value not yet set: Temp and Tint while Option previews the
+    // eyedropper's white balance (#381). Dimmed, and said so.
+    in property <bool> previewing: false;
     in property <string> option-drag;
     in property <int> latest-process;
     callback control-changed(string, float);
@@ -170,7 +173,8 @@ export component ControlLine inherits HorizontalLayout {
         accessible-label: root.control.label;
         accessible-id: "slider." + root.control.id;
         // The hover hint, for screen readers too (#143).
-        accessible-description: root.control.needs-process > 0 ? "Needs process " + root.control.needs-process + ": Update to Current Process"
+        accessible-description: root.previewing ? "Preview: the white balance under the pointer; click to set it"
+            : root.control.needs-process > 0 ? "Needs process " + root.control.needs-process + ": Update to Current Process"
             : root.control.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
             : root.control.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail"
             : root.control.preview == "falloff" ? "Option-drag (⌥, Alt) to preview the falloff"
@@ -178,6 +182,7 @@ export component ControlLine inherits HorizontalLayout {
             : root.control.preview == "noise" ? "Option-drag (⌥, Alt) to see what is smoothed"
             : root.control.preview == "local" ? "Option-drag (⌥, Alt) to see the mask" : "";
         enabled: root.enabled && root.control.enabled;
+        opacity: root.previewing ? 0.55 : 1;
         track: root.control.track;
         previewable: root.control.preview != "";
         preview-hint: root.control.preview == "mask" ? root.option-drag + " to preview the mask"
@@ -210,6 +215,7 @@ export component ControlLine inherits HorizontalLayout {
         // Sliders B (#264): muted at its default, the text colour once
         // changed.
         color: !root.control.enabled ? Palette.faint : root.control.is-default ? Palette.muted : Palette.text;
+        opacity: root.previewing ? 0.55 : 1;
         font-size: sub ? Metrics.font-sm : Metrics.font-body;
         font-weight: Metrics.weight-strong;
         horizontal-alignment: right;

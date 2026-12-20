@@ -819,6 +819,249 @@ pub(super) fn white_balance_pick_button_follows_a_pick_on_the_photo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Option held while picking previews the white balance under the pointer
+/// (#381): the photo and Temp and Tint follow the pointer, marked as a
+/// preview, with nothing recorded; releasing Option, leaving the photo or
+/// Esc shows the edit again, and a click keeps the value as one step. Runs
+/// the develop pool on a headless GPU adapter and passes without one. With
+/// `PHOTO_WORKFLOW_UI_SNAPSHOT` set it saves the window picking and
+/// previewing, and prints how long each previewed pointer move takes.
+pub(super) fn white_balance_preview_follows_the_pointer_while_option_is_held() {
+    use crate::control::widgets;
+
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+    let workspace = std::env::temp_dir().join(format!(
+        "desktop-wb-hover-preview-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
+    let capture = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT").is_some();
+    if capture {
+        ui.set_scale(2.0);
+    }
+    ui.editor.develop.start_on(compositor);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.app.global::<LibraryState>().set_active(false);
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    let draw = Harness::render_without_photo;
+    let settle = |ui: &mut Harness, stage: &str| {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !(ui.editor.develop.render_report().settled && ui.app.get_controls_enabled()) {
+            assert!(Instant::now() < deadline, "{stage}: did not settle");
+            assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
+            ui.editor.develop.pump();
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        draw(ui);
+    };
+    settle(&mut ui, "open");
+    ui.app.invoke_focus_current();
+    let app = ui.app.clone_strong();
+    let state = app.global::<WhiteBalanceState>();
+    let live = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .white_balance
+    };
+    let committed = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .white_balance
+    };
+    let marked = |ui: &Harness, id: &str| {
+        widgets::find(&ui.app, id).expect("slider").to_json()["description"]
+            .as_str()
+            .is_some_and(|description| description.starts_with("Preview"))
+    };
+    let unchanged = |ui: &Harness, steps: (usize, usize), how: &str| {
+        assert!(!state.get_previewing(), "{how}: no preview");
+        assert_eq!(live(ui), committed(ui), "{how}: the edit shows again");
+        assert_eq!(ui.steps(), steps, "{how}: nothing recorded");
+        assert!(!marked(ui, "slider.white_balance.temperature"), "{how}");
+    };
+    let viewport = widgets::find(&ui.app, "develop.viewport").expect("viewport");
+    // The ColorChecker's middle grey (in the screenshots), then two more.
+    let points = [(0.49, 0.83), (0.5, 0.5), (0.7, 0.55)].map(|(x, y)| viewport.point(x, y));
+    let move_to = |ui: &Harness, at: slint::LogicalPosition| {
+        ui.dispatch(WindowEvent::PointerMoved { position: at });
+    };
+    let alt = |ui: &Harness, down: bool| {
+        let text = Key::Alt.into();
+        ui.dispatch(if down {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+    };
+    let photo = |ui: &mut Harness, stage: &str| {
+        settle(ui, stage);
+        let frame = ui.editor.develop.read_current_frame().expect("frame");
+        let scale = ui.app.window().scale_factor();
+        let (x, y, _, _) = viewport.rect();
+        let origin = ((x * scale).round() as u32, (y * scale).round() as u32);
+        ui.snapshot_with_photo(stage, origin, &frame);
+    };
+    let before = committed(&ui);
+    let steps = ui.steps();
+
+    // Option does nothing until the picker is armed.
+    move_to(&ui, points[0]);
+    alt(&ui, true);
+    alt(&ui, false);
+    draw(&mut ui);
+    unchanged(&ui, steps, "Option without the picker");
+
+    ui.key('w');
+    assert!(state.get_picking(), "W arms the picker");
+    move_to(&ui, points[0]);
+    draw(&mut ui);
+    unchanged(&ui, steps, "picking, Option up");
+    if capture {
+        photo(&mut ui, "wb-hover-1-picking");
+    }
+
+    // Held: the white balance under the pointer, marked, nothing recorded.
+    alt(&ui, true);
+    draw(&mut ui);
+    assert!(state.get_previewing(), "Option previews");
+    let first = live(&ui);
+    assert_ne!(first, before, "the photo shows the spot's white balance");
+    assert_eq!(first.mode, WhiteBalanceMode::Custom, "as a pick sets it");
+    assert_eq!(committed(&ui), before, "the edit is kept");
+    assert_eq!(ui.steps(), steps, "a preview records nothing");
+    for id in [
+        "slider.white_balance.temperature",
+        "slider.white_balance.tint",
+    ] {
+        assert!(marked(&ui, id), "{id} is marked as a preview");
+        let value = widgets::find(&ui.app, id).expect("slider").to_json()["value"]
+            .as_f64()
+            .expect("value");
+        let shown = if id.ends_with("tint") {
+            first.tint
+        } else {
+            first.temperature_k
+        };
+        assert!(
+            (value - f64::from(shown)).abs() < 1.0,
+            "{id} shows the previewed {shown}, not {value}"
+        );
+    }
+    if capture {
+        photo(&mut ui, "wb-hover-2-previewing");
+    }
+
+    // It follows the pointer, a fresh frame per move.
+    let runs = |ui: &Harness| ui.editor.develop.render_report().stats.expect("stats").runs;
+    let runs_before = runs(&ui);
+    let mut seen = vec![first];
+    let mut times = Vec::new();
+    let (from, to) = (viewport.point(0.15, 0.3), viewport.point(0.85, 0.7));
+    for step in 0..=40 {
+        let f = step as f32 / 40.0;
+        let at =
+            slint::LogicalPosition::new(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f);
+        let started = Instant::now();
+        move_to(&ui, at);
+        let wanted = ui.editor.develop.render_report().current;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ui.editor.develop.render_report().presented != wanted {
+            assert!(Instant::now() < deadline, "move {step}: no frame");
+            ui.editor.develop.pump();
+            slint::platform::update_timers_and_animations();
+        }
+        times.push(started.elapsed());
+        ui.wait(16);
+        if live(&ui) != *seen.last().expect("seen") {
+            seen.push(live(&ui));
+        }
+    }
+    assert!(
+        seen.len() >= 3,
+        "the preview follows the pointer: {} white balances",
+        seen.len()
+    );
+    assert_eq!(ui.steps(), steps, "moving records nothing");
+    let runs_after = runs(&ui);
+    times.sort_unstable();
+    eprintln!(
+        "white balance preview: {} moves, {} white balances, {} source reruns, frame shown after median {:.1} ms, p95 {:.1} ms, max {:.1} ms",
+        times.len(),
+        seen.len(),
+        runs_after.source - runs_before.source,
+        times[times.len() / 2].as_secs_f64() * 1000.0,
+        times[times.len() * 95 / 100].as_secs_f64() * 1000.0,
+        times[times.len() - 1].as_secs_f64() * 1000.0,
+    );
+
+    // Released: the edit again, no undo step.
+    alt(&ui, false);
+    draw(&mut ui);
+    unchanged(&ui, steps, "Option released");
+    assert!(state.get_picking(), "still picking");
+    assert_eq!(committed(&ui), before);
+
+    // Leaving the photo ends it; coming back with Option held resumes it.
+    alt(&ui, true);
+    move_to(&ui, points[1]);
+    assert!(state.get_previewing());
+    ui.dispatch(WindowEvent::PointerExited);
+    draw(&mut ui);
+    unchanged(&ui, steps, "the pointer left the photo");
+    move_to(&ui, points[1]);
+    draw(&mut ui);
+    assert!(state.get_previewing(), "back over the photo");
+
+    // Esc, with Option still held, ends picking and the preview.
+    ui.press_key(Key::Escape);
+    draw(&mut ui);
+    assert!(!state.get_picking(), "Esc ends picking");
+    unchanged(&ui, steps, "Esc");
+    alt(&ui, false);
+
+    // A click while previewing keeps the value shown, as one step.
+    ui.key('w');
+    assert!(state.get_picking());
+    alt(&ui, true);
+    move_to(&ui, points[2]);
+    draw(&mut ui);
+    let shown = live(&ui);
+    assert!(state.get_previewing());
+    ui.click(points[2].x, points[2].y);
+    draw(&mut ui);
+    assert!(!state.get_picking(), "the click picks");
+    assert!(!state.get_previewing(), "and ends the preview");
+    assert_eq!(committed(&ui), shown, "the click keeps the previewed value");
+    assert_eq!(live(&ui), shown);
+    assert_eq!(ui.steps().0, steps.0 + 1, "the pick is one step");
+    assert_eq!(ui.app.get_undo_label(), "Undo White Balance Picker");
+    alt(&ui, false);
+    draw(&mut ui);
+    assert_eq!(committed(&ui), shown, "releasing after a click keeps it");
+    assert!(!marked(&ui, "slider.white_balance.temperature"));
+
+    ui.editor.develop.shutdown();
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// The control channel (#30) names widgets by id from the accessibility
 /// tree, at the rectangles the user sees, and its pointer gestures reach
 /// them like real input.
@@ -912,5 +1155,6 @@ legacy_checks!(develop_panel_checks;
     black_white_button_menu_and_filter_follow_the_photo,
     lut_section_imports_chooses_weakens_and_warns_when_missing,
     white_balance_pick_button_follows_a_pick_on_the_photo,
+    white_balance_preview_follows_the_pointer_while_option_is_held,
     control_widgets_name_and_drag_the_exposure_slider,
 );
