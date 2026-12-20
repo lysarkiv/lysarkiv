@@ -7,6 +7,7 @@ use super::*;
 use crate::control::widgets;
 use crate::develop::panel_layout;
 use crate::{PanelLayoutState, layout};
+use serde_json::{Value, json};
 
 fn launch(catalog: &Path, source: &Path) -> Harness {
     let mut ui = Harness::new(catalog, source);
@@ -200,5 +201,49 @@ fn sections_move_by_a_held_drag_hide_from_the_menu_and_survive_a_restart() {
             .join()
             .expect("relaunch");
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_hidden_section_changed_beyond_its_sliders_gets_the_note() {
+    crate::assert_test_mode();
+    let dir = std::env::temp_dir().join(format!("pwl-panel-note-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let source = dir.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+
+    let mut ui = launch(&catalog, &source);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |command: &str, params: Value| {
+        commands.execute(command, &params).expect(command);
+    };
+    let note = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.panel.hidden_changes")
+            .ok()
+            .map(|note| note.to_json().to_string())
+    };
+    run(
+        "develop.panel.show",
+        json!({ "section": "tone_curve", "shown": false }),
+    );
+    ui.render();
+    assert_eq!(note(&ui), None, "nothing changed yet");
+    // Only a point curve: no slider of Tone Curve moves.
+    run(
+        "develop.tone_curve.points",
+        json!({ "channel": "rgb", "points": "0:0,64:80,255:255" }),
+    );
+    ui.render();
+    let text = note(&ui).expect("the note");
+    assert!(text.contains("Tone Curve"), "{text}");
+    run(
+        "develop.tone_curve.points",
+        json!({ "channel": "rgb", "points": "off" }),
+    );
+    ui.render();
+    assert_eq!(note(&ui), None, "back to the straight line");
+    drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }

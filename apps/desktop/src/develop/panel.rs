@@ -81,25 +81,21 @@ pub(crate) fn sync_rows(app: &AppWindow, editor: &Editor, edits: &EditController
             editor.controls.set_row_data(index, row);
         }
     }
-    // What the photo changes beyond its sliders, for the note on hidden
+    // The registry's sections the photo changes, for the note on hidden
     // sections (#382).
-    let mut edited = Vec::new();
-    if edits.lut().id.is_some() {
-        edited.push("lut");
-    }
-    if edits.black_white_enabled() {
-        edited.push("black_white");
-    }
-    if *edits.profile() != develop_settings::ProfileAdjustments::default() {
-        edited.push(PROFILE_HEADING);
-    }
-    EDITED.with(|slot| *slot.borrow_mut() = edited);
+    let adjustments = &edits.document().live().adjustments;
+    let changed = develop_settings::Section::ALL
+        .into_iter()
+        .filter(|section| !section.is_default(adjustments))
+        .map(develop_settings::Section::id)
+        .collect();
+    CHANGED.with(|slot| *slot.borrow_mut() = changed);
     sync_sections(app, &editor.controls);
 }
 
 thread_local! {
-    /// Sections the open photo changes other than by a slider.
-    static EDITED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The ids of the registry sections the open photo changes.
+    static CHANGED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Lays the sections out again after the panel's layout changed (#382).
@@ -308,20 +304,21 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
 }
 
 /// Names the hidden sections the photo changes (#382), whose settings
-/// still apply: a slider off its default, or what [`EDITED`] holds.
+/// still apply: a registry section off its default ([`CHANGED`]), or a
+/// heading's rows off theirs (the groups under Detail and Light).
 fn publish_hidden_changes(
     app: &AppWindow,
     arrangement: &[(String, bool)],
     rows: &[ControlRow],
     run_of: &dyn Fn(&str) -> Option<(usize, usize)>,
 ) {
-    let changed: Vec<&str> = EDITED.with(|edited| {
-        let edited = edited.borrow();
+    let changed: Vec<&str> = CHANGED.with(|changed| {
+        let changed = changed.borrow();
         arrangement
             .iter()
             .filter(|(_, shown)| !*shown)
             .filter(|(id, _)| {
-                edited.contains(&id.as_str())
+                changed.contains(&id.as_str())
                     || run_of(id).is_some_and(|(first, count)| {
                         rows[first..first + count].iter().any(|row| !row.is_default)
                     })
