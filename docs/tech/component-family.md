@@ -53,7 +53,8 @@ restyles the main and Settings windows live, is saved as
   washes fade over it. A knob's position is never animated; it follows
   the pointer 1:1, and only its size and colour ease.
   `motion-expand` (175 ms, `Motion.ease-expand`) opens and shuts a
-  section, and `motion-caret` (120 ms, `ease-caret`) turns its caret.
+  section, and `motion-caret` (120 ms, `ease-caret`) turns its fold
+  marker.
   `Appearance.reduce-motion` follows the system's Reduce Motion
   (`motion::sync_appearance`, read at start, before each section toggle
   and whenever the window becomes active) and makes sections jump. The
@@ -74,16 +75,24 @@ restyles the main and Settings windows live, is saved as
   (3 px): `slider-temp-cool` to `-warm`, `slider-tint-green` to
   `-magenta`, and the mixer's `mixer-*` hues. `slider-fill` is the neutral
   fill from the default, `slider-tick` the default's mark.
-- *Sections.* `section-heading-height` (26 px), `heading-tracking`
+- *Sections.* `section-heading-height` (28 px), `heading-tracking`
   (0.6 px of letter spacing on the capitals), `section-gap` (6 px, whose
-  last pixel is the hairline) and `caret-size` (12 px). A group's
-  sub-heading (Vignetting Correction, Grain, Detail) is
-  `group-heading-height` (19 px), as are the crop and mask panels'
-  headings, which never fold.
+  last pixel is the hairline) and `fold-marker-size` (10 px). An open
+  heading is `Palette.heading-open` (the text's ink), a collapsed one the
+  darker `heading-closed`; the fold marker is `fold-marker`, lighter
+  (`fold-marker-hover`) under the pointer, and `heading-hover` is the
+  soft band across the heading's row, `heading-band-inset` (4 px) wider
+  either side (#378). The Library sidebar's section headings use the same
+  colours, marker and band. A group's sub-heading (Vignetting
+  Correction, Grain) is `group-heading-height` (19 px), as are the crop
+  and mask panels' headings, which never fold. A heading's pill button
+  (Mixer, Detail) is `pill-height` (18 px), `pill-padding` either side of
+  its label, outlined in `pill-border` and filled `pill-open` while what
+  it shows is open.
 - *Icons.* `icon-size` (16 px) in panels, toolbars and compact buttons,
   `icon-size-large` (20 px) in regular buttons, `icon-size-small` (12 px)
-  for a check, a small remove button and a badge; `caret-size`,
-  `chevron-size`, `star-size` and `dropdown-check-width` are 12 px. An
+  for a check, a small remove button and a badge; `chevron-size`,
+  `star-size` and `dropdown-check-width` are 12 px. An
   icon has no colour of its own: it is drawn in the ink of what holds it,
   a Palette role.
 - *Controls.* `button-compact` (22 px) and `button-regular` (26 px),
@@ -172,7 +181,11 @@ restyles the main and Settings windows live, is saved as
   its default and `Palette.text` once changed. The focus ring sits on the
   knob.
 - `section.slint` holds sections B: `SectionHeading` (tracked capitals and
-  a `Caret` that turns), `SectionRule` (the gap and its hairline) and
+  a `FoldMarker` that turns: a small filled triangle, or a thin chevron
+  in the style lab), `SectionHeadingRow` (a heading and what sits beside
+  it under one hover band; the heading stays the click target),
+  `HeadingPill` (a heading's Mixer or Detail), `SectionRule` (the gap and
+  its hairline) and
   `SectionBody`, whose height is its content's preferred height times an
   animated openness, clipped only while it moves; its children mount
   while it is open or still closing (`mounted`). The Develop panel lays

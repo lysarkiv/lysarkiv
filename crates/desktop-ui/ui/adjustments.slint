@@ -7,7 +7,7 @@ import { Dropdown } from "dropdown.slint";
 import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
-import { Caret, SectionBody, SectionHeading, SectionRule } from "section.slint";
+import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionRule } from "section.slint";
 import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
 import { GuidesState } from "guides.slint";
@@ -426,6 +426,7 @@ component HintedNote inherits Rectangle {
     in property <string> description;
     in property <length> hint-width: Metrics.panel-width;
     in property <string> hint-id;
+    out property <bool> hovered: touch.has-hover;
     property <bool> hint-due: false;
 
     min-width: note.preferred-width;
@@ -576,15 +577,18 @@ component HintedCheckBox inherits Rectangle {
 
 // A heading's disclosure (#172): "Detail" at the right of the Presence
 // heading (or of Effects ▸ Post-Crop Vignette's sub-heading; #189, #204)
-// shows or hides its sub-controls (`develop.section`, remembered with the
-// panels like a heading). It costs the panel no row; while closed, it is
-// lit when a control it hides is changed.
+// and "Mixer" on Colour's show or hide its sub-controls
+// (`develop.section`, remembered with the panels like a heading). A small
+// pill (#378), so a fold marker only ever means "fold this section". It
+// costs the panel no row; while closed, it is lit when a control it hides
+// is changed.
 component DisclosureToggle inherits Rectangle {
     in property <string> text;
     // What it shows, for its accessible description.
     in property <string> shows;
     in property <bool> open: false;
     in property <bool> edited: false;
+    out property <bool> hovered: pill.hovered;
     callback toggled();
 
     min-height: DevelopMetrics.group-heading-height;
@@ -598,35 +602,21 @@ component DisclosureToggle inherits Rectangle {
     accessible-action-default => { root.toggled(); }
     accessible-action-expand => { root.toggled(); }
 
-    HorizontalLayout {
-        spacing: Metrics.space-xs;
-        alignment: end;
-        Text {
+    VerticalLayout {
+        alignment: center;
+        pill := HeadingPill {
             text: root.text;
-            color: !root.open && root.edited ? Palette.value-changed
-                : touch.has-hover ? Palette.text : Palette.muted;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
+            open: root.open;
+            edited: root.edited;
+            toggled => { root.toggled(); }
         }
-        VerticalLayout {
-            alignment: center;
-            Caret {
-                open: root.open;
-                ink: !root.open && root.edited ? Palette.value-changed
-                    : touch.has-hover ? Palette.text : Palette.muted;
-            }
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggled(); }
     }
 }
 
 // A group's sub-heading within a section (#204): "Vignetting Correction"
 // under Lens, "Post-Crop Vignette" under Effects, so the lens correction
 // and the creative vignette read apart. Hovered, it says what the group
-// does. One that `opens` its group has a chevron and toggles it like a
+// does. One that `opens` its group has a fold marker and toggles it like a
 // heading's disclosure (`develop.section`); while closed it names what is
 // changed in it (`summary`, lit while `edited`). Its children sit at its
 // right (Post-Crop Vignette's Detail). GroupToggle and GroupTitle give it
@@ -670,10 +660,10 @@ component GroupHeading inherits Rectangle {
         spacing: Metrics.space-xs;
         if root.opens: VerticalLayout {
             alignment: center;
-            Caret {
+            FoldMarker {
                 open: root.open;
                 ink: !root.open && root.edited ? Palette.value-changed
-                    : root.hovered ? Palette.text : Palette.muted;
+                    : root.hovered ? Palette.fold-marker-hover : Palette.fold-marker;
             }
         }
         Text {
@@ -766,13 +756,15 @@ component ProfileSection inherits VerticalLayout {
     property <bool> expanded: !LayoutState.collapsed[ProfileState.heading];
     spacing: 0px;
     SectionRule { }
-    HorizontalLayout {
-        spacing: Metrics.space-xs;
-        SectionHeading {
+    heading-row := SectionHeadingRow {
+        lit: heading.hovered;
+        heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PROFILE";
             icon: HeadingIcons.of("profile");
             expanded: root.expanded;
+            band: false;
+            lit: heading-row.hovered;
             accessible-id: "develop.section.profile";
             toggled => { Commands.run("develop.section", "{\"section\":\"profile\"}"); }
         }
@@ -1057,15 +1049,27 @@ export component DevelopPanel inherits Rectangle {
                     for span in root.sections: VerticalLayout {
                         VerticalLayout {
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
+                            // The pointer on a heading row's note, pill or
+                            // Update (#378), each while it is there.
+                            property <bool> note-hover: false;
+                            property <bool> pill-hover: false;
+                            property <bool> update-hover: false;
                             spacing: 0px;
                             SectionRule { }
-                            HorizontalLayout {
-                                spacing: Metrics.space-xs;
-                                SectionHeading {
+                            // The heading's row (#378): one band under the
+                            // pointer across all of it.
+                            heading-row := SectionHeadingRow {
+                                lit: heading.hovered;
+                                child-hovered: (note-hover && span.heading-id == "light" && DynamicRangeState.shown)
+                                    || (pill-hover && expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading)
+                                    || (update-hover && span.offers-update);
+                                heading := SectionHeading {
                                     horizontal-stretch: 1;
                                     text: span.section;
                                     icon: HeadingIcons.of(span.heading-id);
                                     expanded: expanded;
+                                    band: false;
+                                    lit: heading-row.hovered;
                                     accessible-id: "develop.section." + span.heading-id;
                                     toggled => {
                                         Commands.run("develop.section", "{\"section\":\"" + span.heading-id + "\"}");
@@ -1101,6 +1105,10 @@ export component DevelopPanel inherits Rectangle {
                                     hint-width: root.width - 2 * Metrics.space-md;
                                     accessible-id: "develop.light.dynamic_range";
                                     hint-id: "develop.light.dynamic_range_hint";
+                                    // A child made again starts unhovered: its flag
+                                    // may be left set if it went while hovered.
+                                    init => { note-hover = false; }
+                                    changed hovered => { note-hover = self.hovered; }
                                 }
                                 // A collapsed Lens heading names what is changed in
                                 // it (#204), as the LUT's names its LUT.
@@ -1189,6 +1197,8 @@ export component DevelopPanel inherits Rectangle {
                                     open: !LayoutState.collapsed[span.hosts-disclosure];
                                     edited: span.disclosure-edited;
                                     accessible-id: "develop.section." + span.disclosure-id;
+                                    init => { pill-hover = false; }
+                                    changed hovered => { pill-hover = self.hovered; }
                                     toggled => {
                                         Commands.run("develop.section", "{\"section\":\"" + span.disclosure-id + "\"}");
                                     }
@@ -1201,6 +1211,8 @@ export component DevelopPanel inherits Rectangle {
                                         accessible-label: "Update to Current Process";
                                         accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
                                         accessible-id: "develop.update_process";
+                                        init => { update-hover = false; }
+                                        changed has-hover => { update-hover = self.has-hover; }
                                         clicked => { Commands.run("develop.update_process", ""); }
                                     }
                                 }

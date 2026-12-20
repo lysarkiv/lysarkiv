@@ -253,7 +253,10 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     assert!(shown(&ui, "slider.light.exposure"), "only its own");
     ui.click(at.x, at.y);
     ui.render();
-    assert!(shown(&ui, "slider.detail.sharpen_amount"));
+    assert_eq!(heading(&ui, "sharpening")["expanded"], true);
+    // Its rows are back, just below the fold with 28 px headings (#378).
+    scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
+    scroll_panel_home(&mut ui);
     let section = |ui: &mut Harness, params: serde_json::Value| {
         commands
             .execute("develop.section", &params)

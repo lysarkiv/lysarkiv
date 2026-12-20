@@ -11,7 +11,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, LayoutState } from "layout.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
-import { SectionBody, SectionHeading } from "section.slint";
+import { SectionBody, SectionHeading, SectionHeadingRow } from "section.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow, SettingsGroup } from "settings-sync.slint";
 
@@ -508,13 +508,18 @@ export component PresetsSection inherits VerticalLayout {
     changed focus-request => { filter.focus-filter(); }
 
     spacing: 0px;
-    HorizontalLayout {
-        spacing: Metrics.space-xs;
-        SectionHeading {
+    // The heading's row (#378): one band under the pointer across the
+    // heading, ＋ and ⋯.
+    heading-row := SectionHeadingRow {
+        lit: heading.hovered;
+        child-hovered: new-button.hovered || actions-button.hovered;
+        heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PRESETS";
             icon: HeadingIcons.of("presets");
             expanded: root.expanded;
+            band: false;
+            lit: heading-row.hovered;
             accessible-id: "develop.section.presets";
             toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
         }
@@ -531,7 +536,7 @@ export component PresetsSection inherits VerticalLayout {
             accessible-label: PresetState.summary;
             accessible-id: "preset.summary";
         }
-        HeadingButton {
+        new-button := HeadingButton {
             icon: Icons.plus;
             enabled: PresetState.available && Commands.is-enabled("develop.preset.new");
             accessible-label: "Save Current Settings as Preset";
@@ -540,7 +545,7 @@ export component PresetsSection inherits VerticalLayout {
             hint-key: "⇧⌘N";
             clicked => { Commands.run("develop.preset.new", ""); }
         }
-        HeadingButton {
+        actions-button := HeadingButton {
             icon: Icons.dots-three;
             enabled: PresetState.available;
             accessible-label: "Presets Actions";

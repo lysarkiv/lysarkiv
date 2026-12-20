@@ -8,6 +8,7 @@ import { Switch } from "../../../crates/desktop-ui/ui/toggles.slint";
 import { Caption, Group, LabData, LabState, PageTitle, VariantCard } from "lab-common.slint";
 import { LabButton, LabSwitch } from "lab-controls.slint";
 import { LabDevelopPanel, LabSection, LabSectionHeading } from "lab-section.slint";
+import { FoldMarkerStyle } from "../../../crates/desktop-ui/ui/section.slint";
 import { PanelSample } from "pages-look.slint";
 import { PhosphorIcons } from "@lab-icons";
 import { Icon } from "../../../crates/desktop-ui/ui/icon.slint";
@@ -188,10 +189,12 @@ export component IconsPage inherits VerticalLayout {
 
 component RhythmSample inherits VerticalLayout {
     in property <int> rhythm;
+    in property <FoldMarkerStyle> marker: FoldMarkerStyle.triangle;
     in property <length> panel-height;
     spacing: Metrics.space-sm;
     LabDevelopPanel {
         rhythm: root.rhythm;
+        marker: root.marker;
         variant: 0;
         height: root.panel-height;
     }
@@ -212,7 +215,7 @@ export component SectionsPage inherits VerticalLayout {
     spacing: Metrics.space-md;
     PageTitle {
         title: "Section rhythm";
-        note: "How Develop's sections sit: heading height, caret, separators. Sliders are today's (A) so only the rhythm differs. White Balance, Light and Colour open; click a heading in the live lab.";
+        note: "How Develop's sections sit: heading height, fold marker, separators. Sliders are today's (A) so only the rhythm differs. White Balance, Light and Colour open; click a heading in the live lab.";
     }
     HorizontalLayout {
         spacing: Metrics.space-md;
@@ -225,7 +228,7 @@ export component SectionsPage inherits VerticalLayout {
         VariantCard {
             letter: "B";
             title: "Roomy, hairlines";
-            note: "26 px headings in tracked capitals, a caret (down when open, right when closed), a 6 px gap and a hairline between sections.";
+            note: "The app's (#378): 28 px headings in tracked capitals, bright while open and darker grey while collapsed, a small filled triangle, a soft band under the pointer, a 6 px gap and a hairline between sections.";
             RhythmSample { rhythm: 1; panel-height: root.panel-height; }
         }
         VariantCard {
@@ -233,6 +236,12 @@ export component SectionsPage inherits VerticalLayout {
             title: "Banded";
             note: "24 px raised bands for headings, in the text colour, 6 px apart: the sections read as blocks.";
             RhythmSample { rhythm: 2; panel-height: root.panel-height; }
+        }
+        VariantCard {
+            letter: "D";
+            title: "B, thin chevron";
+            note: "B with a thin chevron (#378) in place of the triangle: the same size, quiet ink and turn.";
+            RhythmSample { rhythm: 1; marker: FoldMarkerStyle.chevron; panel-height: root.panel-height; }
         }
     }
 }

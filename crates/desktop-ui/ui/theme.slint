@@ -205,6 +205,21 @@ export global Palette {
     out property <color> switch-on: self.accent-fill;
     out property <color> switch-knob: self.text;
 
+    // Section headings (#378), in Develop and the Library sidebar: bright
+    // while open and a darker grey while collapsed, so the two read apart
+    // at a glance; a quiet fold marker, lighter under the pointer; and a
+    // soft band across the heading's row under the pointer, so the row
+    // reads as clickable.
+    out property <color> heading-open: self.text;
+    out property <color> heading-closed: self.warm ? #968b7a : #8c8c8c;
+    out property <color> fold-marker: self.faint;
+    out property <color> fold-marker-hover: self.muted;
+    out property <color> heading-hover: self.text.with-alpha(0.06);
+    // A heading's pill button (Mixer, Detail; #378): its outline, and its
+    // fill while what it shows is open.
+    out property <color> pill-border: self.border-strong;
+    out property <color> pill-open: self.pressed;
+
     // Style lab candidates (#260, for #158): the variants the style lab
     // (apps/style-lab) shows. Unused by the app until a variant is chosen
     // and rolled out; then they move to the roles above.
@@ -659,19 +674,28 @@ export global DevelopMetrics {
     out property <length> curve-grab: 8px;
     out property <float> curve-histogram-opacity: 0.35;
 
-    // The Develop panel's section headings (sections B, #264): 26 px in
-    // tracked capitals with a caret, and a 6 px gap between sections whose
-    // last pixel is a hairline; a group's sub-heading within a section
-    // (Vignetting Correction, Post-Crop Vignette, Grain), a row of its
-    // own (Lens's Profile corrections) and the crop and mask panels'
-    // headings, which never fold, stay compact. Slider rows hold a 24px
-    // slider.
-    out property <length> section-heading-height: 26px;
+    // The Develop panel's section headings (sections B, #264; #378): 28 px
+    // in tracked capitals after a fold marker, and a 6 px gap between
+    // sections whose last pixel is a hairline; a group's sub-heading
+    // within a section (Vignetting Correction, Post-Crop Vignette, Grain),
+    // a row of its own (Lens's Profile corrections) and the crop and mask
+    // panels' headings, which never fold, stay compact. Slider rows hold
+    // a 24px slider.
+    out property <length> section-heading-height: 28px;
     out property <length> section-gap: 6px;
     out property <length> heading-tracking: 0.6px;
     out property <length> group-heading-height: 19px;
-    // The heading's caret: down while open, right while closed.
-    out property <length> caret-size: 12px;
+    // The fold marker (#378): down while open, right while closed; small
+    // and quiet, so the heading's text carries it. A chevron's stroke.
+    out property <length> fold-marker-size: 10px;
+    out property <length> fold-marker-stroke: 1.25px;
+    // The hover band reaches this far past the heading's row on either
+    // side, so the marker does not sit on its edge.
+    out property <length> heading-band-inset: 4px;
+    // A heading's pill button (Mixer, Detail; #378): its height and the
+    // space either side of its label.
+    out property <length> pill-height: 18px;
+    out property <length> pill-padding: 8px;
     out property <length> control-row-height: 24px;
     // A sub-control's row (Texture ▸ Threshold, Clarity ▸ Size; #172):
     // shorter and indented beneath the control it refines, shown only
@@ -767,6 +791,9 @@ export global LabMetrics {
     // is the app's (section-heading-height and friends).
     out property <length> lab-heading-tight: 19px;
     out property <length> lab-heading-band: 24px;
+    // The caret of C and of B with a Light icon, as the app's was before
+    // #378.
+    out property <length> lab-caret-size: 12px;
     // The pointer drawn into the lab's recordings.
     out property <length> lab-pointer-width: 14px;
     // The recording's caption beside the bench's panel.

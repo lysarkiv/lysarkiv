@@ -1,10 +1,12 @@
 // The style lab's section rhythm (#260): the Develop panel's headings and
 // how sections sit, in three variants:
 //   A  today: a 19 px heading, a small triangle, sections back to back;
-//   B  roomy: a 26 px heading in tracked capitals, a caret and a hairline
-//      between sections: the app's own (section.slint), so the lab and
-//      the app cannot drift; with an icon (the icon variants) drawn here
-//      to the same tokens;
+//   B  roomy: a 28 px heading in tracked capitals, a fold marker and a
+//      hairline between sections, open headings bright and collapsed ones
+//      darker, a soft band under the pointer (#378): the app's own
+//      (section.slint), so the lab and the app cannot drift, with its small
+//      filled triangle or a thin chevron (`marker`); with an icon (the
+//      icon variants) drawn here to the same tokens;
 //   C  banded: a 24 px raised band per heading.
 // Sections open and close at once or grow (LabState.animated-expand); the
 // panel scrolls in a scroller of the lab's own, so two-finger scroll can
@@ -15,7 +17,7 @@ import { DevelopMetrics, LabMetrics, Metrics, Motion, Palette } from "../../../c
 import { LabControl, LabData, LabSectionData, LabState } from "lab-common.slint";
 import { LabIcon } from "lab-controls.slint";
 import { LabSliderRow } from "lab-slider.slint";
-import { SectionBody, SectionHeading, SectionRule } from "../../../crates/desktop-ui/ui/section.slint";
+import { FoldMarkerStyle, SectionBody, SectionHeading, SectionRule } from "../../../crates/desktop-ui/ui/section.slint";
 import { PhosphorIcons, PhosphorRegular } from "@lab-icons";
 
 export component LabSectionHeading inherits Rectangle {
@@ -28,6 +30,8 @@ export component LabSectionHeading inherits Rectangle {
     in-out property <bool> expanded: true;
     in property <bool> show-hover: false;
     in property <string> family: "";
+    // B's fold marker (#378).
+    in property <FoldMarkerStyle> marker: FoldMarkerStyle.triangle;
     callback toggled();
 
     // B is the app's heading, with a Regular icon or none (Icons B).
@@ -58,7 +62,8 @@ export component LabSectionHeading inherits Rectangle {
         icon: root.icon == "" ? "" : PhosphorIcons.path(root.icon, false);
         expanded: root.expanded;
         show-hover: root.show-hover;
-        caret-duration: LabState.chevron-duration;
+        marker: root.marker;
+        marker-duration: LabState.chevron-duration;
         toggled => { root.toggle(); }
     }
     if !root.app: HorizontalLayout {
@@ -79,11 +84,11 @@ export component LabSectionHeading inherits Rectangle {
         // renderer draws alike (the software renderer does not rotate a
         // Path).
         if root.rhythm != 0: Rectangle {
-            width: DevelopMetrics.caret-size;
+            width: LabMetrics.lab-caret-size;
             LabIcon {
                 y: (parent.height - self.height) / 2;
                 icon: PhosphorRegular.caret-down;
-                size: DevelopMetrics.caret-size;
+                size: LabMetrics.lab-caret-size;
                 ink: root.ink;
                 opacity: root.expanded ? 1 : 0;
                 animate opacity { duration: LabState.chevron-duration; easing: Motion.ease-caret; }
@@ -91,7 +96,7 @@ export component LabSectionHeading inherits Rectangle {
             LabIcon {
                 y: (parent.height - self.height) / 2;
                 icon: PhosphorRegular.caret-right;
-                size: DevelopMetrics.caret-size;
+                size: LabMetrics.lab-caret-size;
                 ink: root.ink;
                 opacity: root.expanded ? 0 : 1;
                 animate opacity { duration: LabState.chevron-duration; easing: Motion.ease-caret; }
@@ -128,6 +133,7 @@ export component LabSectionHeading inherits Rectangle {
 // (B's: the app's SectionRule and SectionBody).
 export component LabSection inherits VerticalLayout {
     in property <int> rhythm: 0;
+    in property <FoldMarkerStyle> marker: FoldMarkerStyle.triangle;
     in property <int> variant: 0;
     in property <LabSectionData> section;
     in property <bool> first: false;
@@ -149,6 +155,7 @@ export component LabSection inherits VerticalLayout {
     if root.rhythm == 1 && !root.first: SectionRule { }
     heading := LabSectionHeading {
         rhythm: root.rhythm;
+        marker: root.marker;
         text: root.section.title;
         icon: root.icons ? root.section.icon : "";
         icon-light: root.icon-light;
@@ -235,6 +242,7 @@ export component LabScroller inherits Rectangle {
 // rhythm and slider variant, Metrics.panel-width wide.
 export component LabDevelopPanel inherits Rectangle {
     in property <int> rhythm: 0;
+    in property <FoldMarkerStyle> marker: FoldMarkerStyle.triangle;
     in property <int> variant: 0;
     in property <bool> icons: false;
     in property <bool> icon-light: false;
@@ -282,6 +290,7 @@ export component LabDevelopPanel inherits Rectangle {
                 spacing: 0px;
                 for section[index] in LabData.sections: LabSection {
                     rhythm: root.rhythm;
+                    marker: root.marker;
                     variant: root.variant;
                     section: section;
                     first: index == 0;
