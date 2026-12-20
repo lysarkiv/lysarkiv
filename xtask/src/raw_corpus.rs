@@ -910,6 +910,20 @@ fn mirrors(options: &[String], variable: Option<&str>, manifest: &[String]) -> V
         .collect()
 }
 
+/// Resolve a pinned reference photo through the same cache and mirrors as the corpus check.
+pub fn reference_file(sha256: &str, offline: bool) -> Result<PathBuf, Box<dyn Error>> {
+    let (files, manifest_mirrors) = read_manifest(Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    let file = files
+        .iter()
+        .find(|file| file.sha256 == sha256)
+        .ok_or_else(|| format!("RAW corpus has no entry for {sha256}"))?;
+    let cache = default_cache()?;
+    let variable = std::env::var(SOURCE_VARIABLE).ok();
+    let mirrors = mirrors(&[], variable.as_deref(), &manifest_mirrors);
+    fetch(file, &cache, &mirrors, offline)?
+        .ok_or_else(|| format!("{} is not in the RAW corpus cache (offline)", file.name()).into())
+}
+
 /// The paths in an `--also` list; a relative one is relative to the list.
 fn read_also(list: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let text = fs::read_to_string(list).map_err(|error| format!("{}: {error}", list.display()))?;
