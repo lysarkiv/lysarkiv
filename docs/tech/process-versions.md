@@ -133,7 +133,8 @@ cargo run --release --locked -p xtask -- look-drift 17 18 > look-drift.json
 
 The report compares full-size 8-bit sRGB renders from the CPU export path,
 before JPEG encoding. It uses the K10D, X-Pro2 and GFX 50R fixtures and the
-SHA-256-pinned XF10 from the RAW corpus. Each photo is rendered at defaults
+SHA-256-pinned XF10 from the RAW corpus, plus a modified copy of the
+X-Pro2 (below). Each photo is rendered at defaults
 and with the same typical edits under both processes: exposure +0.5 EV,
 contrast +15, highlights −25, shadows +20, saturation +10 and vignette −15.
 The report gives byte equality, mean and maximum CIEDE2000 (ΔE00), and

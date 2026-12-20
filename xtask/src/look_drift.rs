@@ -143,7 +143,7 @@ fn input_path(
     input: Input,
     fixtures: &Path,
     offline: bool,
-) -> Result<(PathBuf, Option<tempfile::TempDir>), Box<dyn Error>> {
+) -> Result<(PathBuf, Option<Scratch>), Box<dyn Error>> {
     match input {
         Input::Fixture(file) => Ok((fixtures.join(file), None)),
         Input::Corpus(sha256) => Ok((raw_corpus::reference_file(sha256, offline)?, None)),
@@ -151,13 +151,31 @@ fn input_path(
             let mut bytes = fs::read(fixtures.join(X_PRO2))?;
             raw_loader::set_raw_exposure_bias(&mut bytes, -2.72)
                 .ok_or("X-Pro2 fixture has no writable RAW exposure bias tag")?;
-            let scratch = tempfile::Builder::new()
-                .prefix("pwl-look-drift-")
-                .tempdir()?;
-            let path = scratch.path().join("x-pro2-synthetic-exposure-bias.raf");
+            let scratch = Scratch::new()?;
+            let path = scratch.0.join("x-pro2-synthetic-exposure-bias.raf");
             fs::write(&path, bytes)?;
             Ok((path, Some(scratch)))
         }
+    }
+}
+
+/// A temporary folder for a modified fixture copy, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("pwl-look-drift-{}", std::process::id()));
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
