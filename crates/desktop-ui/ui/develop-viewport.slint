@@ -268,7 +268,7 @@ export component DevelopViewport inherits Rectangle {
                 // The photo's menu (#385): the press made its side of a
                 // comparison the active one.
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                    PhotoMenuState.open("stage", root.pane, true,
+                    PhotoMenuState.open("stage", root.pane,
                         self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
                 if (root.cropping) {

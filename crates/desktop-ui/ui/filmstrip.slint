@@ -149,7 +149,7 @@ component StripTile inherits Rectangle {
         // opens it.
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                PhotoMenuState.open("strip", root.tile.index, root.tile.current,
+                PhotoMenuState.open("strip", root.tile.index,
                     self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }

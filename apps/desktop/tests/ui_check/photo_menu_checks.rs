@@ -41,11 +41,14 @@ fn menu_open(ui: &Harness) -> bool {
 /// filmstrip and Compare opens the photo's menu for it (selecting it first
 /// when the commands do not already apply to it), and Copy File Path and
 /// Copy File Name put the right text on the (test) clipboard.
-#[test]
-fn right_click_opens_the_photo_menu_in_every_view() {
-    crate::assert_test_mode();
-    let fixtures = three_fixtures();
-    let workspace = std::env::temp_dir().join(format!("desktop-photo-menu-{}", std::process::id()));
+/// A window on a disposable catalog of `folder`'s three photos, in the
+/// grid.
+fn photo_menu_library(
+    name: &str,
+    folder: &Path,
+) -> (Harness, Rc<RefCell<LibraryController>>, PathBuf) {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-photo-menu-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -57,9 +60,16 @@ fn right_click_opens_the_photo_menu_in_every_view() {
     let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     browse::install_callbacks(&ui.app, &library, &ui.editor);
-    library.borrow_mut().open_folder(&fixtures).expect("open");
+    library.borrow_mut().open_folder(folder).expect("open");
     browse::show_grid(&ui.app, &library);
     wait_for_grid(&mut ui, &library, 3);
+    (ui, library, workspace)
+}
+
+#[test]
+fn right_click_opens_the_photo_menu_in_every_view() {
+    crate::assert_test_mode();
+    let (mut ui, library, workspace) = photo_menu_library("views", &three_fixtures());
     let app = ui.app.clone_strong();
     let commands = Rc::clone(&ui.editor.commands);
     let ids = grid_ids(&library);
@@ -171,6 +181,33 @@ fn right_click_opens_the_photo_menu_in_every_view() {
     choose(&mut ui, "Copy File Path");
     assert_eq!(clipboard(&app), path(1).display().to_string());
 
+    // The native menu's modal loop takes the right button's release; the
+    // release the menu then sends frees the stage's grab, so the next
+    // click goes where it lands. Slint's own menu stands in for it here,
+    // closed before the release.
+    let at = widgets::find(&app, "develop.viewport")
+        .expect("viewport")
+        .point(0.5, 0.5);
+    ui.dispatch(WindowEvent::PointerMoved { position: at });
+    ui.dispatch(WindowEvent::PointerPressed {
+        position: at,
+        button: PointerEventButton::Right,
+    });
+    ui.render();
+    assert!(menu_open(&ui));
+    i_slint_core::window::WindowInner::from_pub(app.window()).close_all_popups();
+    crate::photo_menu::release_press(&app, at.x, at.y);
+    ui.wait(20);
+    ui.render();
+    click_id(&mut ui, "filmstrip.0");
+    assert_eq!(
+        open(&ui),
+        Some(ids[0].clone()),
+        "the click reached the filmstrip"
+    );
+    click_id(&mut ui, "filmstrip.1");
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+
     // The filmstrip: another photo opens first.
     right_click(&mut ui, "filmstrip.2");
     assert!(menu_open(&ui));
@@ -198,6 +235,95 @@ fn right_click_opens_the_photo_menu_in_every_view() {
     choose(&mut ui, "Copy File Name");
     assert_eq!(clipboard(&app), name(0));
 
+    // The filmstrip in Compare: a compared photo's side becomes the active
+    // one, and the sides stay where they are.
+    let pair = |ui: &Harness| (open(ui), ui.editor.candidate());
+    let sides = (Some(ids[0].clone()), Some(ids[1].clone()));
+    assert_eq!(pair(&ui), sides);
+    right_click(&mut ui, "filmstrip.1");
+    assert!(menu_open(&ui));
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 1);
+    assert_eq!(pair(&ui), sides, "no swap");
+    choose(&mut ui, "Copy File Name");
+    assert_eq!(clipboard(&app), name(1));
+    right_click(&mut ui, "filmstrip.0");
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 0);
+    assert_eq!(pair(&ui), sides, "no swap");
+    choose(&mut ui, "Copy File Name");
+    assert_eq!(clipboard(&app), name(0));
+    // A third photo comes in as the select, and its side becomes active.
+    right_click(&mut ui, "compare.candidate");
+    choose(&mut ui, "Copy File Name");
+    right_click(&mut ui, "filmstrip.2");
+    assert!(menu_open(&ui));
+    assert_eq!(pair(&ui), (Some(ids[2].clone()), Some(ids[1].clone())));
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 0);
+    choose(&mut ui, "Copy File Name");
+    assert_eq!(clipboard(&app), name(2));
+
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A filmstrip photo that cannot open (its file is gone) opens no menu:
+/// the status line says why, and nothing applies to the open photo.
+#[test]
+fn a_photo_that_cannot_open_gets_no_menu() {
+    crate::assert_test_mode();
+    let folder = std::env::temp_dir().join(format!(
+        "desktop-photo-menu-originals-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("folder");
+    for entry in std::fs::read_dir(three_fixtures()).expect("fixtures") {
+        let entry = entry.expect("fixture");
+        place_fixture(&entry.path(), &folder.join(entry.file_name())).expect("place");
+    }
+    let folder = folder.canonicalize().expect("folder");
+    let (mut ui, library, workspace) = photo_menu_library("missing", &folder);
+    let app = ui.app.clone_strong();
+    let ids = grid_ids(&library);
+    let gone = library.borrow().photo(&ids[2]).expect("photo").path.clone();
+    std::fs::remove_file(&gone).expect("remove");
+    ui.editor
+        .commands
+        .execute(
+            "library.open_folder",
+            &serde_json::json!({ "path": folder.display().to_string() }),
+        )
+        .expect("rescan");
+    wait_for(&mut ui, &library, "the photo missing", |_, library| {
+        library
+            .photo(&ids[2])
+            .is_some_and(|photo| LibraryController::develop_blocker(photo).is_some())
+    });
+    let sequence = library.borrow().sequence();
+    let missing = sequence.position(&ids[2]).expect("listed");
+    assert!(!sequence.get(missing).expect("entry").developable);
+    let first = (0..3)
+        .find(|index| sequence.get(*index).is_some_and(|entry| entry.developable))
+        .expect("a photo that opens");
+    let first_id = sequence.get(first).expect("entry").id.clone();
+
+    library.borrow_mut().select_id(&first_id);
+    ui.key('d');
+    ui.render();
+    let open = |ui: &Harness| ui.editor.edits.borrow().photo_id().cloned();
+    assert_eq!(open(&ui), Some(first_id.clone()));
+    right_click(&mut ui, &format!("filmstrip.{missing}"));
+    assert!(!menu_open(&ui), "no menu for another photo");
+    assert_eq!(open(&ui), Some(first_id.clone()));
+    assert!(
+        app.get_status_label().contains("missing"),
+        "{}",
+        app.get_status_label()
+    );
+    // Its own photo still gets one.
+    right_click(&mut ui, &format!("filmstrip.{first}"));
+    assert!(menu_open(&ui));
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -375,8 +375,9 @@ pub fn open_strip_photo(
         app.set_status_label(blocker.as_str().into());
         return Err(blocker);
     }
-    step_to_index(app, library, editor, index);
-    Ok(())
+    step_to_index(app, library, editor, index).inspect_err(|error| {
+        app.set_status_label(error.as_str().into());
+    })
 }
 
 /// Undoes (or with `redo`, redoes) the Library's last step: culling, or
@@ -557,7 +558,10 @@ pub(crate) fn show_selected(
     // An open stack's cell opens its own version (#320 step 3).
     let index = library.borrow().selected_index();
     match index {
-        Some(index) => step_to_index(app, library, editor, index),
+        // The blocker above says why a photo cannot open.
+        Some(index) => {
+            let _ = step_to_index(app, library, editor, index);
+        }
         None => step_to(app, library, editor, &photo.id),
     }
 }
@@ -731,7 +735,7 @@ pub(crate) fn step(
             (0..from).rev().find(|&index| entries[index].developable)
         };
         if let Some(index) = next {
-            step_to_index(app, library, editor, index);
+            let _ = step_to_index(app, library, editor, index);
         }
         return;
     }
@@ -782,23 +786,28 @@ pub fn step_to(
     let Some(index) = index else {
         return;
     };
-    step_to_index(app, library, editor, index);
+    let _ = step_to_index(app, library, editor, index);
 }
 
 /// [`step_to`] the sequence's entry at `index`: an open stack's cell opens
 /// its own version (#320 step 3), any other its photo's current one.
+/// Says why when the entry is gone or cannot open (missing, or going to
+/// the Trash), and opens nothing.
 pub fn step_to_index(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
     index: usize,
-) {
+) -> Result<(), String> {
     let sequence = library.borrow().sequence();
     let Some(entry) = sequence.get(index) else {
-        return;
+        return Err("that photo is no longer in the Library".to_owned());
     };
     if !entry.developable {
-        return;
+        return Err(format!(
+            "{} cannot open: it is missing or going to the Trash",
+            entry.path.file_name().unwrap_or_default().to_string_lossy()
+        ));
     }
     let target = &entry.id;
     let current = match &entry.version {
@@ -815,7 +824,7 @@ pub fn step_to_index(
             .is_some_and(|version| version.id == candidate.id)
         {
             crate::compare::swap(app, library, editor);
-            return;
+            return Ok(());
         }
         library
             .borrow_mut()
@@ -827,7 +836,7 @@ pub fn step_to_index(
         develop(app, library, editor, &entry.path, around);
         // Keep the candidate beside the new photo.
         crate::compare::bring_in_version(library, editor, candidate);
-        return;
+        return Ok(());
     }
     library
         .borrow_mut()
@@ -838,6 +847,7 @@ pub fn step_to_index(
     around.set_thumbnail(library.borrow_mut().thumbnail(target));
     around.offline = entry.offline.then(|| target.clone());
     develop(app, library, editor, &entry.path, around);
+    Ok(())
 }
 
 /// Opens the photo open in the Loupe or Develop again when its original

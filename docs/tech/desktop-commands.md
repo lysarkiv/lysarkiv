@@ -36,7 +36,11 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   (`src/photo_menu.rs`) makes that photo the one the commands apply to, as
   a click would, bumps `Commands.revision` so the items' `enabled` is
   fresh, and shows one `ContextMenuArea` at the window's origin (native on
-  macOS, Slint's own in the headless checks). `photo.copy_path` and
+  macOS, Slint's own in the headless checks). When the photo cannot
+  become the target (a missing photo, say) no menu opens. The native
+  menu's modal loop takes the right button's release, so after it closes
+  Rust sends the window a right release (on the next event loop turn) to
+  end the photo TouchArea's grab. `photo.copy_path` and
   `photo.copy_name` write the clipboard through Slint's platform
   (`src/clipboard.rs`); the checks' headless platform keeps the text
   itself, so a check never touches the real clipboard.

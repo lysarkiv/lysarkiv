@@ -174,7 +174,7 @@ component SurveyCell inherits Rectangle {
         // The photo's menu (#385); another photo becomes active first.
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                PhotoMenuState.open("survey", root.tile.index, root.tile.active,
+                PhotoMenuState.open("survey", root.tile.index,
                     self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }

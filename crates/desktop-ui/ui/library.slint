@@ -290,7 +290,7 @@ component Tile inherits Rectangle {
             // The photo's menu (#385); a photo outside the selection is
             // selected first, as in Finder.
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                PhotoMenuState.open("grid", root.tile.index, root.tile.selected,
+                PhotoMenuState.open("grid", root.tile.index,
                     self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }

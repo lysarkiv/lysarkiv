@@ -11,11 +11,11 @@ import { RemovePhotosState } from "remove-photos.slint";
 
 export global PhotoMenuState {
     // A right-press on a photo in `view` ("grid", "strip", "survey" or
-    // "stage"): its tile's index (the pane on the stage), whether the
-    // commands already apply to it, and where, in window coordinates.
-    // Rust makes the photo the one the commands apply to, as a click
-    // would, then shows the menu there.
-    callback open(string, int, bool, length, length);
+    // "stage"): its tile's index (the pane on the stage), and where, in
+    // window coordinates. Rust makes the photo the one the commands apply
+    // to, as a click would, then shows the menu there (or, when it cannot,
+    // none: the status line says why).
+    callback open(string, int, length, length);
 }
 
 // One per window, at its origin, so a point in the window is a point in
