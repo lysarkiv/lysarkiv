@@ -161,6 +161,8 @@ fn presence_on_older_process(
 
     client.call("ui.click", json!({ "id": BUTTON }))?;
     show_panel_row(client, &format!("slider.{SIZE}"))?;
+    // Update's row is gone, so move the pointer off whatever took its place.
+    client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
     let updated = client.screenshot("03-presence-process-updated")?;
     check(
         updated["inspect"]["process_version"] == latest
