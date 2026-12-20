@@ -21,8 +21,15 @@ panel and the filmstrip.
   **Lavender** and **Pink**, each with its own dark text for buttons drawn
   in it. To use your own, type a colour as `#rrggbb` in the field below
   the swatches and press **Return**; a colour too dark to read on the
-  dark panels is refused with a note saying so. The accent changes at
-  once in every window. It never changes the photo's surround, the
+  dark panels is refused with a note saying so. Or press **Pick…** to
+  choose one by eye: drag in the square for saturation and brightness
+  and along the strip below it for hue (or use the arrow keys, with
+  **Shift** for bigger steps). The app shows the colour as you pick, on
+  a sample button and selection and everywhere else; a colour too dark
+  to read is lightened, keeping its hue, with a note saying so. **Use**
+  (or **Return**) keeps it; **Cancel**, **Esc** or closing Settings goes
+  back to the accent you had. The accent changes at once in every
+  window. It never changes the photo's surround, the
   Develop and Loupe backgrounds, the pick, reject and star marks or the
   colour labels, so nothing that judges the photo moves with it.
 - **Larger Text**, in the same section, sets the app's text one step

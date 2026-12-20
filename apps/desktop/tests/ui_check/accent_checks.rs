@@ -289,3 +289,236 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
     drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn click_settings_at(id: &str, fx: f32, fy: f32) {
+    preferences::with_window(|window| {
+        window.window().take_snapshot().expect("render Settings");
+        let at = widgets::find(window, id).expect("setting").point(fx, fy);
+        for (_, event) in widgets::click(at, PointerEventButton::Left) {
+            window.window().dispatch_event(event);
+        }
+    })
+    .expect("Settings");
+}
+
+fn drag_settings(id: &str, from: (f32, f32), to: (f32, f32)) {
+    preferences::with_window(|window| {
+        window.window().take_snapshot().expect("render Settings");
+        let widget = widgets::find(window, id).expect("setting");
+        let (from, to) = (widget.point(from.0, from.1), widget.point(to.0, to.1));
+        for (_, event) in widgets::drag(from, to, PointerEventButton::Left) {
+            window.window().dispatch_event(event);
+        }
+    })
+    .expect("Settings");
+}
+
+fn press_settings_key(key: slint::platform::Key) {
+    preferences::with_window(|window| {
+        let text: slint::SharedString = key.into();
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    })
+    .expect("Settings");
+}
+
+#[test]
+fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
+    use crate::preferences::accent_picker::{from_hsv, readable, to_hsv};
+    let dir = std::env::temp_dir().join(format!("pwl-accent-pick-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let path = catalog.with_extension("preferences");
+    let saved = || std::fs::read_to_string(&path).unwrap_or_default();
+    let mut ui = Harness::start(&catalog);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.render();
+    let accent = |ui: &Harness| rgb(ui.app.global::<Palette>().get_accent());
+    let settings_accent =
+        || preferences::with_window(|window| rgb(window.global::<Palette>().get_accent())).unwrap();
+    let picking = || preferences::inspect()["picking"] == json!(true);
+    let state = || {
+        preferences::with_window(|window| {
+            let state = window.global::<PreferencesState>();
+            (
+                [
+                    state.get_pick_hue(),
+                    state.get_pick_saturation(),
+                    state.get_pick_value(),
+                ],
+                state.get_pick_colour().to_string(),
+                state.get_pick_note().to_string(),
+            )
+        })
+        .unwrap()
+    };
+    let wanted = || {
+        let ([hue, saturation, value], _, _) = state();
+        from_hsv(hue, saturation, value)
+    };
+    let lime = rgb(ui.app.global::<Palette>().get_accent_lime());
+
+    ui.editor
+        .commands
+        .execute("app.settings", &json!({}))
+        .unwrap();
+    size_settings();
+    click_setting("settings.accent.lime");
+    let before = saved();
+    assert!(before.contains("appearance.accent=lime\n"), "{before}");
+
+    // At Launch's buttons stay at the top of their card when the picker
+    // makes Appearance taller.
+    let launch_top = || {
+        preferences::with_window(|window| {
+            window.window().take_snapshot().expect("render Settings");
+            widgets::find(window, "settings.catalog.last")
+                .unwrap()
+                .rect()
+                .1
+        })
+        .unwrap()
+    };
+    let closed_top = launch_top();
+
+    // It opens on the accent shown, with the square ready for arrow keys.
+    click_setting("settings.accent.pick");
+    assert_eq!(launch_top(), closed_top, "At Launch stays at the top");
+    assert!(picking());
+    assert_eq!(wanted(), lime);
+    assert_eq!(accent(&ui), lime);
+    press_settings_key(slint::platform::Key::DownArrow);
+    let ([_, _, value], _, _) = state();
+    assert!((value - (to_hsv(lime)[2] - 0.01)).abs() < 1e-4, "{value}");
+
+    for theme in Theme::ALL {
+        ui.editor
+            .commands
+            .execute("appearance.theme", &json!({ "name": theme.name() }))
+            .unwrap();
+        assert!(picking(), "a theme change keeps picking");
+        // The hue strip's middle is cyan; then the square's upper right.
+        click_settings_at("settings.accent.pick.hue", 0.5, 0.5);
+        click_settings_at("settings.accent.pick.square", 0.6, 0.1);
+        let ([hue, saturation, value], colour, note) = state();
+        assert!((hue - 180.0).abs() < 2.0, "{hue}");
+        assert!((saturation - 0.6).abs() < 0.02 && (value - 0.9).abs() < 0.02);
+        let picked = wanted();
+        assert_eq!(colour, appearance::hex(picked));
+        assert!(note.is_empty(), "{note}");
+        ui.render();
+        assert_eq!(accent(&ui), picked, "{theme:?}: the main window, live");
+        assert_eq!(settings_accent(), picked, "{theme:?}: and Settings");
+        assert_eq!(
+            preferences::with_window(|window| rgb(window.global::<Palette>().get_accent_fill()))
+                .unwrap(),
+            picked,
+            "{theme:?}: buttons"
+        );
+        if theme == Theme::Warm {
+            assert_eq!(rgb(ui.app.global::<Palette>().get_selected()), picked);
+        }
+        assert!(
+            saved().contains("appearance.accent=lime\n"),
+            "not saved while picking"
+        );
+        snapshot_settings(&format!("accent-pick-{}", theme.name()));
+    }
+
+    // Arrow keys: the square, then the hue strip.
+    let ([hue, _, value], _, _) = state();
+    press_settings_key(slint::platform::Key::UpArrow);
+    assert!(state().0[2] > value);
+    click_settings_at("settings.accent.pick.hue", 0.5, 0.5);
+    press_settings_key(slint::platform::Key::RightArrow);
+    assert!((state().0[0] - (hue + 1.0)).abs() < 0.5, "{:?}", state().0);
+    assert_eq!(accent(&ui), wanted());
+
+    // Too dark: lightened in its hue, with a note saying why. Dragging
+    // below the square is brightness 0, black in any hue; the picker's
+    // hue still holds.
+    drag_settings("settings.accent.pick.square", (0.9, 0.5), (0.9, 1.4));
+    let ([hue, saturation, value], _, _) = state();
+    assert_eq!(value, 0.0);
+    assert_eq!(wanted(), [0, 0, 0]);
+    let shown = accent(&ui);
+    assert_eq!(shown, readable(hue, saturation, value));
+    assert!(luminance(shown) >= MIN_CUSTOM_LUMINANCE);
+    assert!(
+        (to_hsv(shown)[0] - hue).abs() < 3.0,
+        "{shown:?} lost hue {hue}"
+    );
+    let (_, colour, note) = state();
+    assert_eq!(colour, appearance::hex(shown));
+    assert!(note.contains("too dark"), "{note}");
+    preferences::with_window(|window| {
+        window.window().take_snapshot().expect("render Settings");
+        assert!(widgets::find(window, "settings.accent.pick.note").is_ok());
+    });
+    snapshot_settings("accent-pick-dark");
+
+    // Cancel goes back to lime everywhere and saves nothing.
+    click_setting("settings.accent.pick.cancel");
+    assert!(!picking());
+    assert_eq!(accent(&ui), lime);
+    assert_eq!(settings_accent(), lime);
+    assert_eq!(preferences::inspect()["accent"], "lime");
+    assert!(saved().contains("appearance.accent=lime\n"));
+
+    // So does Escape.
+    click_setting("settings.accent.pick");
+    click_settings_at("settings.accent.pick.square", 0.5, 0.2);
+    assert_ne!(accent(&ui), lime);
+    press_settings_key(slint::platform::Key::Escape);
+    assert!(!picking());
+    assert_eq!(accent(&ui), lime);
+    assert_eq!(
+        preferences::inspect()["visible"],
+        json!(true),
+        "Escape closes the picker, not Settings"
+    );
+
+    // Use saves it, app-wide.
+    click_setting("settings.accent.pick");
+    click_settings_at("settings.accent.pick.hue", 0.9, 0.5);
+    click_settings_at("settings.accent.pick.square", 0.5, 0.1);
+    let chosen = wanted();
+    click_setting("settings.accent.pick.use");
+    assert!(!picking());
+    assert_eq!(accent(&ui), chosen);
+    assert_eq!(settings_accent(), chosen);
+    let name = appearance::hex(chosen);
+    assert_eq!(preferences::inspect()["accent"], name.as_str());
+    assert!(saved().contains(&format!("appearance.accent={name}\n")));
+
+    // Closing Settings while picking goes back too.
+    click_setting("settings.accent.pick");
+    click_settings_at("settings.accent.pick.hue", 0.1, 0.5);
+    assert_ne!(accent(&ui), chosen);
+    ui.editor
+        .commands
+        .execute("app.settings", &json!({"shown":false}))
+        .unwrap();
+    assert_eq!(accent(&ui), chosen);
+    assert!(!picking());
+
+    // And a swatch chosen while picking ends it.
+    ui.editor
+        .commands
+        .execute("app.settings", &json!({}))
+        .unwrap();
+    size_settings();
+    click_setting("settings.accent.pick");
+    click_settings_at("settings.accent.pick.hue", 0.1, 0.5);
+    click_setting("settings.accent.lime");
+    assert!(!picking());
+    assert_eq!(accent(&ui), lime);
+    assert!(saved().contains("appearance.accent=lime\n"));
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
