@@ -881,8 +881,7 @@ impl LibraryController {
             ));
         }
         if let (Some(folder), false) = (&folder, check) {
-            self.open_sync_review(folder)?;
-            return Ok(String::new());
+            return self.sync_folder(folder);
         }
         if let Some(index) = &self.index {
             index.check_in_background(volume, folder);
@@ -892,6 +891,31 @@ impl LibraryController {
         let notice = format!("Checking {name}");
         self.folders.sync_notice = Some((volume, notice.clone()));
         Ok(notice)
+    }
+
+    /// Sync Folder… on `folder`, a path (#399): the Import review on it
+    /// and its subfolders. It needs no FOLDERS row, so a folder none of
+    /// whose photos the catalog has yet can be synced too. A folder on a
+    /// volume that is not online, or one that cannot be read, is refused.
+    pub fn sync_folder(&mut self, folder: &Path) -> Result<String, String> {
+        if self.index.is_none() {
+            return Err("the Library is unavailable".to_owned());
+        }
+        if let Some((volume, _)) = self.place_of(folder)
+            && let Some(node) = self.folders.tree.volume(volume)
+            && node.volume.state != VolumeState::Online
+        {
+            return Err(format!(
+                "{} is {}",
+                self.volume_name(volume),
+                state_badge(node.volume.state)
+            ));
+        }
+        if !folder.is_dir() {
+            return Err(format!("{} cannot be read", folder.display()));
+        }
+        self.open_sync_review(folder)?;
+        Ok(String::new())
     }
 
     /// The place `folder` (a path) or `volume` names, or the current

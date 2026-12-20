@@ -1,7 +1,7 @@
 //! Library roots, folders, scans, photos, capture metadata, the preview-cache
 //! index, and culling state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use photo_metadata::{
@@ -790,6 +790,11 @@ impl Library {
         let mut exclusions = (skip_excluded && crate::imports::any_excluded(&transaction)?)
             .then(crate::imports::ExclusionCache::default);
         let mut new = 0_u64;
+        let moved = if known_only {
+            moved_here(&transaction, files)?
+        } else {
+            HashSet::new()
+        };
         for file in files {
             let text = utf8(&file.path)?;
             let parent = file
@@ -811,7 +816,9 @@ impl Library {
                     .file(&join_relative(&located.relative, name)),
                 None => false,
             };
-            if (excluded || known_only) && photo_at(&transaction, &file.path)?.is_none() {
+            if (excluded || (known_only && !moved.contains(&file.path)))
+                && photo_at(&transaction, &file.path)?.is_none()
+            {
                 if !excluded {
                     new += 1;
                 }
@@ -1492,6 +1499,67 @@ impl Library {
         transaction.commit()?;
         Ok(())
     }
+}
+
+/// The uncatalogued files among `files` that may be catalogued photos
+/// moved here (#399): a check registers these, so they get a fingerprint
+/// and the move is proposed, and leaves every other new file alone. A
+/// file qualifies by name and size against a fingerprinted photo that is
+/// missing, or that its online volume no longer holds.
+fn moved_here(
+    transaction: &Transaction<'_>,
+    files: &[SourceFile],
+) -> Result<HashSet<PathBuf>, CatalogError> {
+    let mut unknown: HashMap<(&str, i64), Vec<&Path>> = HashMap::new();
+    for file in files {
+        if photo_at(transaction, &file.path)?.is_some() {
+            continue;
+        }
+        let Ok(size) = i64::try_from(file.identity.byte_size) else {
+            continue;
+        };
+        unknown
+            .entry((file_name_text(&file.path), size))
+            .or_default()
+            .push(&file.path);
+    }
+    let mut moved = HashSet::new();
+    let names: Vec<&str> = {
+        let mut names: Vec<&str> = unknown.keys().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    };
+    for chunk in names.chunks(500) {
+        let mut sql = "SELECT p.file_name, p.byte_size, p.source_path, p.availability
+             FROM photos p
+             JOIN folders f ON f.id = p.folder_id
+             JOIN volumes v ON v.id = f.volume_id
+             WHERE p.fingerprint IS NOT NULL
+               AND (p.availability = 'missing'
+                    OR (p.availability = 'online' AND v.state = 'online'))
+               AND p.file_name IN ("
+            .to_owned();
+        push_placeholders(&mut sql, 0, chunk.len());
+        let mut statement = transaction.prepare(&sql)?;
+        let twins: Vec<(String, i64, String, String)> = statement
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (name, size, source, availability) in twins {
+            let Some(paths) = unknown.get(&(name.as_str(), size)) else {
+                continue;
+            };
+            let gone = availability == Availability::Missing.as_str()
+                || std::fs::symlink_metadata(&source)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+            if gone {
+                moved.extend(paths.iter().map(|path| path.to_path_buf()));
+            }
+        }
+    }
+    Ok(moved)
 }
 
 fn push_placeholders(sql: &mut String, existing: usize, count: usize) {

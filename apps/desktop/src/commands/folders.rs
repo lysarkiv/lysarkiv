@@ -59,7 +59,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.folder.sync",
             "Sync Folder…",
             "Sync Folder… (#399): shows the Import review on a folder (`folder`, a path, or \
-             the source's) and its subfolders, in Add; its new photos come in only once \
+             the source's; catalogued or not) and its subfolders, in Add; its new photos come in only once \
              Import is clicked. A volume (`volume`, or the source's), or a folder with \
              `check`, is checked in the background instead: its catalogued photos show as \
              changed, missing or back, and nothing is added. The walk waits while a folder \
@@ -89,11 +89,25 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             state.get_place_source()
         }),
         context.run(|app, library, _, params| {
+            let check = params.bool("check").unwrap_or(false);
+            // The review goes by path: a folder with nothing catalogued yet
+            // has no FOLDERS row.
+            let folder = match params.text("folder") {
+                Some(folder) => Some(PathBuf::from(folder)),
+                None if params.integer("volume").is_none() => match library.borrow().source() {
+                    Some(Source::Folder(folder)) => Some(folder.clone()),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !check && let Some(folder) = folder {
+                let outcome = library.borrow_mut().sync_folder(&folder);
+                return super::collections::finish(app, library, outcome);
+            }
             let place = library.borrow().place_for(
                 params.text("folder").map(Path::new),
                 params.integer("volume").map(VolumeId::from_catalog),
             )?;
-            let check = params.bool("check").unwrap_or(false);
             let outcome = library.borrow_mut().synchronize(place, check);
             super::collections::finish(app, library, outcome)
         }),

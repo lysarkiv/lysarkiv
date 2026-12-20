@@ -41,7 +41,12 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   `Library::register_known` registers only the files the catalog has, so
   changed and missing photos are still found while new files are only
   counted (`ScanProgress::uncatalogued`, *N new photos not in the
-  catalog*). The folder is not filed, so it never becomes a catalogued
+  catalog*). The one exception keeps moved detection working: a new file
+  with the same name and size as a fingerprinted photo that is missing,
+  or whose file is gone from an online volume, is registered
+  (`moved_here`), so it is fingerprinted and `detect_found` /
+  `detect_missing` propose the move. If the user dismisses that move, the
+  file stays catalogued where it is. The folder is not filed, so it never becomes a catalogued
   folder. A folder above the added ones (Pictures, This Mac) gets
   `Catalog`: no walk at all (`cancel_and_forget` drops the previous
   scan's late events), the catalog's rows, and a background check of the
@@ -54,7 +59,9 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   (`Add` or `AddExplicitly`).
 - **What counts as a deliberate sync (#399).** Only Import, Sync Folder…
   (`library.folder.sync` on a folder: the Import sheet in Add, subfolders
-  on, through `open_sync_review`; nothing comes in before Import) and
+  on, through `sync_folder` and `open_sync_review`; it goes by path, so a
+  folder with no FOLDERS row yet works too; nothing comes in before
+  Import) and
   `library.folder.add` (scripts) add photos. A volume's *Check Photos*,
   `library.folder.sync` with `check`, a parent folder's click and a
   volume coming online queue `IndexService::check_in_background`, which

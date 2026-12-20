@@ -306,3 +306,37 @@ fn a_check_counts_new_photos_and_notices_missing_ones_without_adding() {
     assert!(service.wait_synced(WAIT));
     assert_eq!(all(&library).len(), 3);
 }
+
+#[test]
+fn a_check_proposes_a_move_but_adds_no_new_photo() {
+    let workspace = Workspace::new("check-move");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+    let all = |library: &Library| library.all_photos(&PhotoFilter::default()).expect("photos");
+    let moved = all(&library)
+        .into_iter()
+        .find(|photo| photo.path == rome.join(FIXTURES[0]))
+        .expect("catalogued");
+
+    // One photo moves into a new subfolder; an unrelated one is new.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::create_dir_all(rome.join("Day 1")).expect("folder");
+    fs::rename(rome.join(FIXTURES[0]), rome.join("Day 1").join(FIXTURES[0])).expect("move");
+    fs::copy(fixtures.join(FIXTURES[2]), rome.join("new.pef")).expect("copy");
+
+    let (_, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!((uncatalogued, outcome), (1, ScanOutcome::Completed));
+    assert!(
+        all(&library)
+            .iter()
+            .all(|photo| photo.path != rome.join("new.pef")),
+        "the new photo is not added"
+    );
+    let proposals = library.move_proposals().expect("proposals");
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].photos, vec![moved.id]);
+    assert_eq!(proposals[0].to, rome.join("Day 1"));
+}

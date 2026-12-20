@@ -3,7 +3,9 @@
 //! catalogued below it and adds nothing; an added folder is checked, its
 //! new photos counted, and Sync Folder… adds them only through the import
 //! review; with "Add new photos automatically when opening added folders"
-//! on, opening the added folder adds them.
+//! on, opening the added folder adds them. Sync Folder… works on a folder
+//! with nothing catalogued yet, and a photo moved inside an added folder
+//! is proposed as a move when the folder is opened.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
-use super::Harness;
+use super::{Harness, click_id};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
 use crate::{LibraryState, PreferencesState, install_library};
@@ -212,9 +214,56 @@ fn opening_folders_adds_nothing_unless_synced_or_chosen() {
     });
     assert_eq!(all_count(&library.borrow()), "3");
     widgets::find(&app, "library.folder.sync").unwrap_or_else(|error| panic!("{error}"));
+    // Clicking it opens the review on Empty, though FOLDERS has no row
+    // for it yet.
+    click_id(&mut ui, "library.folder.sync");
+    wait_until(&mut ui, &library, "Empty's review", |library| {
+        let sheet = &library.inspect_import()["sheet"];
+        sheet["open"] == true && sheet["listing"] == false && sheet["read"] == 1
+    });
+    let sheet = library.borrow().inspect_import()["sheet"].clone();
+    assert_eq!(sheet["source"], empty.display().to_string(), "{sheet:#}");
+    assert_eq!(
+        (sheet["mode"].clone(), sheet["checked"].clone()),
+        (json!("add"), json!(1))
+    );
+    run("library.import.cancel", json!({})).expect("close the review");
+    assert_eq!(all_count(&library.borrow()), "3", "nothing added");
 
     run("library.folder.auto_add", json!({})).expect("toggle off");
     assert!(!app.global::<PreferencesState>().get_auto_add_folders());
+
+    // A photo moved inside the added folder is proposed as a move when the
+    // folder is opened; a new photo beside it is still not added.
+    link(&added.join("first.raf"), &added.join("Day 1/first.raf"));
+    std::fs::remove_file(added.join("first.raf")).expect("move first.raf");
+    link(
+        &fixtures.join("pentax-k10d-iso100.pef"),
+        &added.join("fourth.pef"),
+    );
+    run("library.source", json!({ "kind": "folder", "path": added })).expect("show 2026 again");
+    wait_until(&mut ui, &library, "the move proposed", |library| {
+        library.inspect_relink()["move_candidates"]
+            .as_array()
+            .is_some_and(|moves| moves.len() == 1)
+    });
+    assert_eq!(opened(&library), "check");
+    assert_eq!(library.borrow().inspect_folders()["uncatalogued"], 1);
+    let proposal = library.borrow().inspect_relink()["move_candidates"][0].clone();
+    assert_eq!(proposal["photos"], 1, "{proposal}");
+    assert_eq!(
+        proposal["to_path"],
+        added.join("Day 1").display().to_string(),
+        "{proposal}"
+    );
+    let photos = catalog_sqlite::Library::open(&catalog)
+        .expect("catalog")
+        .all_photos(&Default::default())
+        .expect("photos");
+    assert!(
+        photos.iter().all(|photo| photo.file_name != "fourth.pef"),
+        "fourth.pef is not added"
+    );
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }

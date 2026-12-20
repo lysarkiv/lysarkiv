@@ -48,7 +48,9 @@ catalogued ones becomes their parent. **+** on the heading opens
   Clicking never adds photos. In a folder you added (with Import, or by
   opening it by path) the catalogued photos are checked, so moved or
   deleted files show as missing, and the status line says how many new
-  photos are not in the catalog yet. A folder above the ones you added,
+  photos are not in the catalog yet. A photo moved to another place in
+  the folder is offered as a move (see *Missing photos and relinking*
+  below). A folder above the ones you added,
   such as *Pictures* or *This Mac*, is not read at all; the added folders
   inside it are checked in the background. An empty folder says *No
   photos from this folder in the catalog*, with **Import Photos…** and
@@ -60,7 +62,8 @@ catalogued ones becomes their parent. **+** on the heading opens
 - **Sync Folder…** on a folder's right-click menu (or **Library ▸ Sync
   Folder…**) looks for new photos in the folder and below it, and shows
   them in the [Import Photos…](opening-photos.md#importing-photos) review,
-  ready to add in place. Nothing is added until you click **Import**.
+  ready to add in place. Nothing is added until you click **Import**. It
+  works on any folder, also one with no photos in the catalog yet.
 - **Check Photos** on a volume's right-click menu reads its catalogued
   folders again in the background: removed photos are marked missing,
   and nothing is added.
