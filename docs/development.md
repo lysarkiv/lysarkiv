@@ -37,6 +37,10 @@ The desktop has three Rust compilation boundaries:
   icon generator and build script. Its generated code is compiled once per
   profile and dependency feature set, then reused by the app and tests.
   Rust-only app changes do not rerun the Slint compiler or rebuild this crate.
+  It is the largest compile: rustc needs about 0.13–0.15 GB per MB of
+  generated code. `generated_ui_checks` fails when the generated module
+  passes its size or `if`/`for` body limit; its comment lists what makes the
+  code grow (#338).
 - `apps/desktop/src/lib.rs` holds the app logic and its private unit tests.
   `src/main.rs` only calls the library entry point. The library's unit-test
   build does not include another copy of the generated UI.

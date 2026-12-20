@@ -26,4 +26,19 @@ fn main() {
         .with_library_paths([("icons".to_string(), generated)].into());
     slint_build::compile_with_config("ui/app-window.slint", config)
         .expect("Slint UI compilation failed");
+
+    // The generated module's size and its number of `if`/`for` bodies, for
+    // the generated-UI size check (#338): rustc's memory for this crate
+    // grows with them.
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("out dir"));
+    let generated = fs::read_to_string(out.join("app-window.rs")).expect("generated UI");
+    fs::write(
+        out.join("generated-ui.rs"),
+        format!(
+            "GeneratedUi {{ bytes: {}, bodies: {} }}",
+            generated.len(),
+            generated.matches("struct InnerComponent_").count()
+        ),
+    )
+    .expect("generated UI size");
 }

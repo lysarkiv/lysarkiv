@@ -76,6 +76,7 @@ mod fake_mounts;
 mod flag_toggle_checks;
 mod folder_checks;
 mod folder_sync_checks;
+mod generated_ui_checks;
 mod grid_return_checks;
 mod help_checks;
 mod icon_checks;
