@@ -100,7 +100,7 @@ like process 6.
 #### Look stability (#199)
 
 How much a new process may change how photos look depends on the
-project's stage. Part of #199; the look-drift tooling is still to come.
+project's stage.
 
 - **Until alpha (now).** A process may change the look when that makes the
   rendering better. It stays opt-in per photo through **Update to Current
@@ -108,8 +108,8 @@ project's stage. Part of #199; the look-drift tooling is still to come.
 - **From alpha on:**
   - **Neutral at defaults.** A new process renders photos that use none of
     its new controls identically to the previous process: byte-identical
-    where possible, otherwise within a stated tolerance (for example a mean
-    ΔE00 below 0.5 and a maximum below 2 on the reference set). Process 10
+    where possible, otherwise with a mean ΔE00 below 0.5 and a maximum
+    below 2 for each photo on the reference set. Process 10
     at Amount 0 rendering process 9's bytes is the model.
   - **New looks are opt-in.** Improvements that change the look become new
     controls, or new defaults for new imports only, never silent changes
@@ -121,10 +121,41 @@ project's stage. Part of #199; the look-drift tooling is still to come.
     Develop section switches (#383, settings schema 28) leave the process
     alone: old edits load with every section on, and an off section
     renders with that section's defaults under the photo's own process.
-  - **Before/after preview.** Update to Current Process shows a before/after
-    preview and lists what changes.
-- **Tooling (later, approaching alpha).** A look-drift report renders a
-  fixed reference set (K10D, X-Pro2, GFX 50R and XF10, at defaults and with
-  typical edits) under the old and the new process and reports ΔE per
-  photo. It runs in CI, or in verify-on-studio, for any change that bumps
-  the process.
+  - **Before/after preview (planned).** Update to Current Process will show
+    a before/after preview and list what changes.
+
+Run the look-drift report on the proposed code for any PR that bumps the
+process. Pass the old and new process numbers, for example:
+
+```sh
+cargo run --release --locked -p xtask -- look-drift 17 18 > look-drift.json
+```
+
+The report compares full-size 8-bit sRGB renders from the CPU export path,
+before JPEG encoding. It uses the K10D, X-Pro2 and GFX 50R fixtures and the
+SHA-256-pinned XF10 from the RAW corpus, plus a modified copy of the
+X-Pro2 (below). Each photo is rendered at defaults
+and with the same typical edits under both processes: exposure +0.5 EV,
+contrast +15, highlights −25, shadows +20, saturation +10 and vignette −15.
+The report gives byte equality, mean and maximum CIEDE2000 (ΔE00), and
+whether both limits are met, for each photo and recipe. Different image
+sizes are an error, not resized for comparison.
+
+There is also a temporary copy of the X-Pro2 fixture with its RAW exposure
+bias set to −2.72 EV, as in the exposure-bias demo. This exercises V18's
+brightening with a +2 EV correction. The unmodified RAFs select DR 100%
+and do not trigger that correction. Zero drift on those files shows only
+that those captures stayed unchanged; it does not mean V18 is neutral.
+The set covers Bayer and X-Trans RAWs and these two edit recipes. It does
+not cover every process change or setting: for example, it has no LinearRaw
+DNG for the ProRAW changes or Canon CRW for the ISO change.
+
+JSON goes to stdout and progress goes to stderr, so verify-on-studio can
+save the report or read its numbers. Being outside the limits is reported
+but does not fail the command; a missing input or render error does.
+Both processes run in the same checkout. This measures what happens when
+a photo is updated, not whether an old process changed between revisions.
+Use `--only K10D` or `--only 'X-Pro2 (synthetic bias)'` for a smaller run.
+The XF10 uses the [RAW corpus cache](../development.md) and its download sources;
+use `--offline` to require the cached copy. No catalog is opened or
+rendered images saved.

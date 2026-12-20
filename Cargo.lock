@@ -6917,6 +6917,7 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "raw-loader",
+ "render-core",
  "serde_json",
  "sha2",
 ]
