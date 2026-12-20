@@ -792,11 +792,12 @@ export component DevelopPanel inherits Rectangle {
     callback redo();
 
     // L (`develop.preset.focus`) scrolls the Presets section into view,
-    // wherever it is (#382).
+    // wherever it is (#382), keeping the list's top padding above it: at
+    // the top when it comes first, as before.
     property <int> preset-focus: PresetState.focus-request;
     property <length> presets-y: 0px;
     changed preset-focus => {
-        controls-scroll.viewport-y = -min(root.presets-y,
+        controls-scroll.viewport-y = -min(max(0px, root.presets-y - Metrics.space-xs),
             max(0px, controls-scroll.viewport-height - controls-scroll.visible-height));
     }
 
