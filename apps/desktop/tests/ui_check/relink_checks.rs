@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use super::{HEIGHT, Harness, WIDTH, click_id};
+use crate::commands::CommandError;
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
 use crate::{CollectionState, LibraryState, install_library};
@@ -91,6 +92,34 @@ fn row_index(library: &LibraryController, key: &str) -> i32 {
         .position(|row| row["key"] == key)
         .unwrap_or_else(|| panic!("no row {key}"));
     i32::try_from(index).expect("index")
+}
+
+/// Sync Folder… on `folder` (#399), then Import in its review: its new
+/// photos come in.
+fn sync_new(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    run: &dyn Fn(&str, Value) -> Result<(), CommandError>,
+    folder: &Path,
+) {
+    let shown = library.borrow().inspect_collections()["source"].clone();
+    run("library.folder.sync", json!({ "folder": folder })).expect("Sync Folder…");
+    wait_until(ui, library, "the review", |library| {
+        let report = library.inspect_import();
+        report["sheet"]["open"] == true && report["sheet"]["listing"] == false
+    });
+    run("library.import.start", json!({})).expect("Import");
+    wait_until(ui, library, "the import", |library| {
+        library.inspect_import()["running"].is_null()
+    });
+    // The import shows Previous Import; go back to the folder shown before.
+    if shown["kind"] == "folder" {
+        run(
+            "library.source",
+            json!({ "kind": "folder", "path": shown["path"] }),
+        )
+        .expect("back to the folder");
+    }
 }
 
 /// No walk running and nothing being indexed.
@@ -232,13 +261,18 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     std::fs::create_dir_all(workspace.join("Trash")).expect("Trash");
     std::fs::rename(&rome, workspace.join("Trash/Rome")).expect("trash Rome");
 
-    // The share's next scan registers the copies as new photos; the local
-    // folder's finds Rome gone. A move is proposed, never applied.
-    run("library.folder.sync", json!({ "folder": nas })).expect("sync the share");
+    // Sync Folder… on the share brings the copies in as new photos once
+    // its review is confirmed; checking the local folder finds Rome gone.
+    // A move is proposed, never applied.
+    sync_new(&mut ui, &library, &run, &nas);
     wait_until(&mut ui, &library, "the copies registered", |library| {
         settled(library) && all_count(library) == "9"
     });
-    run("library.folder.sync", json!({ "folder": pictures })).expect("sync Pictures");
+    run(
+        "library.folder.sync",
+        json!({ "folder": pictures, "check": true }),
+    )
+    .expect("check Pictures");
     wait_until(&mut ui, &library, "Rome missing and a move", |library| {
         settled(library)
             && library.inspect_relink()["missing"] == 3
@@ -457,7 +491,11 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     let elsewhere = workspace.join("elsewhere/Oslo trip");
     rsync(&oslo, &elsewhere);
     std::fs::rename(&oslo, workspace.join("Trash/Oslo")).expect("trash Oslo");
-    run("library.folder.sync", json!({ "folder": pictures })).expect("sync Pictures");
+    run(
+        "library.folder.sync",
+        json!({ "folder": pictures, "check": true }),
+    )
+    .expect("check Pictures");
     wait_until(&mut ui, &library, "Oslo missing", |library| {
         settled(library) && library.inspect_relink()["missing"] == 1
     });
@@ -485,12 +523,16 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
         &fixtures.join("pentax-k10d-iso100.pef"),
         &pictures.join("2022/gone.pef"),
     );
-    run("library.folder.sync", json!({ "folder": pictures })).expect("sync");
+    sync_new(&mut ui, &library, &run, &pictures);
     wait_until(&mut ui, &library, "gone.pef registered", |library| {
         settled(library) && all_count(library) == "7"
     });
     std::fs::remove_file(pictures.join("2022/gone.pef")).expect("delete");
-    run("library.folder.sync", json!({ "folder": pictures })).expect("sync");
+    run(
+        "library.folder.sync",
+        json!({ "folder": pictures, "check": true }),
+    )
+    .expect("check");
     wait_until(&mut ui, &library, "gone.pef missing", |library| {
         settled(library) && library.inspect_relink()["missing"] == 1
     });

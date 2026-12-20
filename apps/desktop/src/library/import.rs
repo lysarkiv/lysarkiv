@@ -607,6 +607,23 @@ impl LibraryController {
         Ok(())
     }
 
+    /// Sync Folder… (#399): the sheet on `folder` and its subfolders, in
+    /// Add, for this time only. The photos the catalog has show as already
+    /// in it; the new ones come in only when Import is clicked.
+    pub fn open_sync_review(&mut self, folder: &Path) -> Result<(), String> {
+        self.open_import(None)?;
+        if let Some(sheet) = self.importing.sheet.as_mut() {
+            sheet.subfolders = true;
+        }
+        self.choose_import_source(folder)?;
+        if let Some(sheet) = self.importing.sheet.as_mut() {
+            sheet.mode = ImportMode::Add;
+            sheet.mode_chosen = true;
+        }
+        self.update_ui();
+        Ok(())
+    }
+
     /// The import sources used before, newest first.
     fn recent_places(&self) -> Vec<Place> {
         let Ok(catalog) = &self.catalog else {

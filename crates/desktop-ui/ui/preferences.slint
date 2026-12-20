@@ -9,6 +9,8 @@ import { SidecarSettings } from "sidecar-settings.slint";
 
 export global PreferencesState {
     in-out property <bool> launch-import: false;
+    // Settings ▸ Folders (#399): opening an added folder adds its new photos.
+    in-out property <bool> auto-add-folders: false;
     // The custom accent as `#rrggbb` while it is chosen, else empty (#94),
     // and why a typed one was refused.
     in property <string> custom-accent;
@@ -525,6 +527,27 @@ export component SettingsWindow inherits Window {
                     title: "This catalog";
                     SidecarSettings {
                         run(id, params) => { root.run(id, params); }
+                    }
+                }
+                // Opening folders in FOLDERS (#399).
+                Section {
+                    title: "Folders";
+                    Text {
+                        text: "Clicking a folder shows the photos already in the catalog. New photos come in with Import or Sync Folder…, unless this is on.";
+                        color: Palette.muted;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Add new photos automatically when opening added folders";
+                            accessible-id: "settings.folders.auto-add";
+                            focusable: true;
+                            compact: false;
+                            checkable: true;
+                            checked: PreferencesState.auto-add-folders;
+                            clicked => { root.run("library.folder.auto_add", PreferencesState.auto-add-folders ? "{\"enabled\":false}" : "{\"enabled\":true}"); }
+                        }
                     }
                 }
             }

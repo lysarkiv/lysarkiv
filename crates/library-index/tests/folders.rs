@@ -240,3 +240,69 @@ fn a_folder_that_holds_catalogued_folders_becomes_their_parent() {
         "Rome's photos are kept, not duplicated"
     );
 }
+
+/// Runs a check (#399) to its end: its progress and outcome, and whether it
+/// delivered a snapshot.
+fn check(service: &mut IndexService, folder: &Path) -> (bool, u64, ScanOutcome) {
+    let generation = service.check(folder);
+    let mut snapshot = false;
+    loop {
+        match service.next_event(WAIT).expect("check event") {
+            IndexEvent::Snapshot { generation: of, .. } if of == generation => snapshot = true,
+            IndexEvent::Finished {
+                generation: of,
+                outcome,
+                progress,
+                ..
+            } if of == generation => return (snapshot, progress.uncatalogued, outcome),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_check_counts_new_photos_and_notices_missing_ones_without_adding() {
+    let workspace = Workspace::new("check");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+    let all = |library: &Library| library.all_photos(&PhotoFilter::default()).expect("photos");
+    assert_eq!(all(&library).len(), 2);
+
+    // A parent that is not catalogued is not filed by a check.
+    let (snapshot, _, outcome) = check(&mut service, &workspace.root());
+    assert_eq!((snapshot, outcome), (false, ScanOutcome::Completed));
+    assert_eq!(library.catalogued_folders().expect("folders").len(), 1);
+    assert_eq!(all(&library).len(), 2);
+
+    // A new photo in Rome is counted, not added; a deleted one is missing.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::copy(fixtures.join(FIXTURES[2]), rome.join("new.pef")).expect("copy");
+    let gone = rome.join(FIXTURES[0]);
+    fs::remove_file(&gone).expect("delete");
+    let (snapshot, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!(
+        (snapshot, uncatalogued, outcome),
+        (true, 1, ScanOutcome::Completed)
+    );
+    let photos = all(&library);
+    assert_eq!(photos.len(), 2, "nothing added");
+    let missing = photos
+        .iter()
+        .find(|photo| photo.path == gone)
+        .expect("gone");
+    assert_eq!(missing.availability, Availability::Missing);
+
+    // A background check adds nothing either; a sync does.
+    let volume = library.catalogued_folders().expect("folders")[0]
+        .root
+        .volume;
+    service.check_in_background(volume, Some(rome.clone()));
+    assert!(service.wait_synced(WAIT));
+    assert_eq!(all(&library).len(), 2);
+    service.sync(volume, Some(rome.clone()));
+    assert!(service.wait_synced(WAIT));
+    assert_eq!(all(&library).len(), 3);
+}

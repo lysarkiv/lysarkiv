@@ -724,7 +724,20 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        self.register_files(scan, files, true)
+        Ok(self.register_files(scan, files, true, false)?.0)
+    }
+
+    /// [`Library::register`] for the files the catalog already has: a
+    /// folder opened to show what is catalogued (#399) checks its photos
+    /// but adds none. Files the catalog lacks are left alone (no photo,
+    /// no folder row); the count returned is how many of them an Add
+    /// import did not leave out, so are new.
+    pub fn register_known(
+        &mut self,
+        scan: ScanId,
+        files: &[SourceFile],
+    ) -> Result<(Vec<Registered>, u64), CatalogError> {
+        self.register_files(scan, files, true, true)
     }
 
     /// Deletes the photos among `ids` that `scan` itself just created and
@@ -759,7 +772,7 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        self.register_files(scan, files, false)
+        Ok(self.register_files(scan, files, false, false)?.0)
     }
 
     fn register_files(
@@ -767,7 +780,8 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
         skip_excluded: bool,
-    ) -> Result<Vec<Registered>, CatalogError> {
+        known_only: bool,
+    ) -> Result<(Vec<Registered>, u64), CatalogError> {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
         let root = scan_root(&transaction, scan)?;
@@ -775,6 +789,7 @@ impl Library {
         let mut registered = Vec::with_capacity(files.len());
         let mut exclusions = (skip_excluded && crate::imports::any_excluded(&transaction)?)
             .then(crate::imports::ExclusionCache::default);
+        let mut new = 0_u64;
         for file in files {
             let text = utf8(&file.path)?;
             let parent = file
@@ -790,12 +805,16 @@ impl Library {
                 None => locate_or_create(&transaction, parent, true)?,
             };
             let name = file_name_text(&file.path);
-            if let Some(cache) = exclusions.as_mut()
-                && cache
+            let excluded = match exclusions.as_mut() {
+                Some(cache) => cache
                     .get(&transaction, located.volume)?
-                    .file(&join_relative(&located.relative, name))
-                && photo_at(&transaction, &file.path)?.is_none()
-            {
+                    .file(&join_relative(&located.relative, name)),
+                None => false,
+            };
+            if (excluded || known_only) && photo_at(&transaction, &file.path)?.is_none() {
+                if !excluded {
+                    new += 1;
+                }
                 continue;
             }
             let folder = folder_row(&transaction, &mut folders, &located)?;
@@ -900,7 +919,7 @@ impl Library {
             });
         }
         transaction.commit()?;
-        Ok(result)
+        Ok((result, new))
     }
 
     /// Applies indexing results in one transaction and returns the photos

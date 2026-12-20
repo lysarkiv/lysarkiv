@@ -56,7 +56,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.scroll",
-        "{id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does.",
+        "{id, dx, dy, x?, y?, window?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does; `window: \"settings\"` scrolls the Settings window.",
     ),
     (
         "ui.inspect",

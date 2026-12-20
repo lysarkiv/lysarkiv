@@ -669,6 +669,65 @@ impl LibraryController {
             .ok()
     }
 
+    /// Whether `folder` was added: a catalogued folder or one inside one
+    /// (#399). A folder only holding catalogued folders, like Pictures
+    /// above an added Pictures/2026, was not. From the catalog alone.
+    pub(super) fn is_added_folder(&self, folder: &Path) -> bool {
+        let (Some((volume, relative)), Ok(catalog)) = (self.place_of(folder), &self.catalog) else {
+            return false;
+        };
+        catalog
+            .root_holding(volume, &relative)
+            .inspect_err(|error| {
+                eprintln!("library: could not read the catalogued folders: {error}")
+            })
+            .is_ok_and(|holding| holding.is_some())
+    }
+
+    /// The rest of opening a folder above the added ones (#399): its rows
+    /// are the catalog's (`open_folder_as` read them) and nothing walks it,
+    /// so nothing is added. The outermost catalogued folders below it are
+    /// checked in the background, as a volume coming back is.
+    pub(super) fn show_catalogued_below(&mut self, folder: &Path) {
+        self.status = ScanStatus::Finished {
+            outcome: ScanOutcome::Completed,
+            message: None,
+        };
+        self.progress.walk_complete = true;
+        let place = self.place_of(folder);
+        self.root_volume = place.as_ref().map(|(volume, _)| *volume);
+        let Some((volume, relative)) = place else {
+            return;
+        };
+        let online = self
+            .folders
+            .tree
+            .volume(volume)
+            .is_some_and(|node| node.volume.state == VolumeState::Online);
+        let (Some(index), Ok(catalog), true) = (&self.index, &self.catalog, online) else {
+            return;
+        };
+        let below: Vec<CataloguedFolder> = catalog
+            .catalogued_folders()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|held| held.root.volume == volume && relative_within(&held.relative, &relative))
+            .collect();
+        let outermost = below.iter().filter(|held| {
+            !below.iter().any(|other| {
+                other.relative != held.relative && relative_within(&held.relative, &other.relative)
+            })
+        });
+        let mut checking = false;
+        for held in outermost {
+            index.check_in_background(volume, Some(held.root.path.clone()));
+            checking = true;
+        }
+        if checking {
+            self.folders.syncing.insert(volume);
+        }
+    }
+
     /// Drops the photos of subfolders when a folder shows without them.
     pub(super) fn scoped(&self, mut photos: Vec<LibraryPhoto>) -> Vec<LibraryPhoto> {
         if let Some(Source::Folder(folder)) = &self.source
@@ -785,10 +844,15 @@ impl LibraryController {
         self.update_ui();
     }
 
-    /// `library.folder.sync`: synchronises a volume's catalogued folders,
-    /// or one folder, in the background now.
-    pub fn synchronize(&mut self, place: Place) -> Result<String, String> {
-        let index = self.index.as_ref().ok_or("the Library is unavailable")?;
+    /// `library.folder.sync`. A folder's Sync Folder… (#399) shows the
+    /// Import review on it and its subfolders, so its new photos come in
+    /// only once Import is clicked. A volume's Check Photos, or a folder
+    /// with `check`, checks the catalogued photos in the background now
+    /// (changed, missing, back) and adds none.
+    pub fn synchronize(&mut self, place: Place, check: bool) -> Result<String, String> {
+        if self.index.is_none() {
+            return Err("the Library is unavailable".to_owned());
+        }
         let (volume, folder, name) =
             match &place {
                 Place::Volume(volume) => {
@@ -816,10 +880,16 @@ impl LibraryController {
                 state_badge(state)
             ));
         }
-        index.sync(volume, folder);
+        if let (Some(folder), false) = (&folder, check) {
+            self.open_sync_review(folder)?;
+            return Ok(String::new());
+        }
+        if let Some(index) = &self.index {
+            index.check_in_background(volume, folder);
+        }
         self.folders.syncing.insert(volume);
         self.update_ui();
-        let notice = format!("Synchronising {name}");
+        let notice = format!("Checking {name}");
         self.folders.sync_notice = Some((volume, notice.clone()));
         Ok(notice)
     }
@@ -1062,8 +1132,9 @@ impl LibraryController {
         true
     }
 
-    /// Volumes that came online with catalogued folders are synchronised
-    /// in the background (decision 4).
+    /// Volumes that came online with catalogued folders are checked in the
+    /// background (decision 4): their catalogued photos show as back or
+    /// missing, and nothing new is added (#399).
     pub(super) fn synchronise_came_online(&mut self, came_online: &[VolumeId]) {
         let Some(index) = self.index.as_ref() else {
             return;
@@ -1071,10 +1142,10 @@ impl LibraryController {
         for volume in came_online {
             if self.folders.tree.volume(*volume).is_some() {
                 eprintln!(
-                    "library: {} came online; synchronising its folders",
+                    "library: {} came online; checking its folders",
                     self.volume_name(*volume)
                 );
-                index.sync(*volume, None);
+                index.check_in_background(*volume, None);
                 self.folders.syncing.insert(*volume);
             }
         }
@@ -1179,6 +1250,15 @@ impl LibraryController {
                 "subfolders": self.folders.subfolders,
                 "tree_ms": self.folders.built_in.as_secs_f64() * 1000.0,
             },
+            // How the folder source was opened (#399): add, add_explicitly,
+            // check or catalog; null for other sources.
+            "opened": self.folder_mode().map(|mode| match mode {
+                super::FolderMode::Add => "add",
+                super::FolderMode::AddExplicitly => "add_explicitly",
+                super::FolderMode::Check => "check",
+                super::FolderMode::Catalog => "catalog",
+            }),
+            "uncatalogued": self.progress.uncatalogued,
             "scans": scans,
         })
     }

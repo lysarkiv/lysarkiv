@@ -86,7 +86,7 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   before starts unchecked and is marked *Left out before* (the line above
   counts them too); check it to add it now. What you
   leave out stays out of the catalog, also when the folder is shown
-  again from FOLDERS, synchronised or its card is connected again; the
+  again from FOLDERS, checked or its card is connected again; the
   status line then says, for example, *12 photos left out by an earlier
   import*. With **Include Subfolders** off, so do the photos in its
   subfolders until you import them, unless a subfolder already has

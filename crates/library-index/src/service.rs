@@ -45,6 +45,15 @@
 //! priority, logging each photo with the import. It reports through
 //! [`IndexEvent::Import`], is not cancelled by a scan, and proves nothing
 //! missing.
+//!
+//! A *check* ([`IndexService::check`] in the foreground,
+//! [`IndexService::check_in_background`] behind it, #399) walks a folder
+//! as a scan does but adds nothing: the photos the catalog has there are
+//! checked (changed, missing, back), and the files it lacks are only
+//! counted ([`ScanProgress::uncatalogued`]). Showing a folder in the
+//! sidebar and a volume coming back are checks; photos come in through an
+//! import, a deliberate [`IndexService::sync`], or a scan of a folder the
+//! person opened by path.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -157,6 +166,9 @@ pub struct ScanProgress {
     pub walk_complete: bool,
     /// Files found that an Add import left out, so not catalogued.
     pub left_out: u64,
+    /// Files a check found that the catalog does not have (and no import
+    /// left out): new photos that Sync Folder… would offer.
+    pub uncatalogued: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -164,7 +176,9 @@ pub enum IndexEvent {
     /// The catalog's rows under the scanned folder (and its subfolders),
     /// in path order, before the walk. Replaces whatever the consumer was
     /// showing. Every scan starts with one, except one whose catalog cannot
-    /// be opened, which sends only `Finished(Failed)`.
+    /// be opened, which sends only `Finished(Failed)`, and a check of a
+    /// folder no catalogued folder holds, which sends only
+    /// `Finished(Completed)`.
     Snapshot {
         generation: ScanGeneration,
         /// The catalogued folder holding the scanned folder.
@@ -263,6 +277,12 @@ pub struct VolumeSync {
 struct SyncRequest {
     folder: Option<PathBuf>,
     queued_ms: i64,
+    /// Catalogues new files ([`IndexService::sync`]); otherwise a check.
+    adds: bool,
+    /// Walks even if a later scan covered the folder: a folder
+    /// [`IndexService::add_folder`] just filed, which a check (#399) may
+    /// cover without adding its photos.
+    always: bool,
 }
 
 #[derive(Default)]
@@ -443,16 +463,25 @@ impl IndexService {
     /// Cancels any running scan and starts scanning `root`, leaving out
     /// what an Add import left out there.
     pub fn scan(&mut self, root: &Path) -> ScanGeneration {
-        self.scan_target(root, false)
+        self.scan_target(root, PathScan::Add { explicit: false })
     }
 
     /// As [`Self::scan`], for a folder opened explicitly (by path or
     /// picked): what an Add import left out there comes in after all.
     pub fn scan_explicitly(&mut self, root: &Path) -> ScanGeneration {
-        self.scan_target(root, true)
+        self.scan_target(root, PathScan::Add { explicit: true })
     }
 
-    fn scan_target(&mut self, root: &Path, explicit: bool) -> ScanGeneration {
+    /// As [`Self::scan`], but adds nothing (#399): the photos the catalog
+    /// has at or below `root` are checked, files it lacks are counted in
+    /// [`ScanProgress::uncatalogued`], and `root` is not filed (it does not
+    /// become a catalogued folder). A folder no catalogued folder holds is
+    /// not walked at all.
+    pub fn check(&mut self, root: &Path) -> ScanGeneration {
+        self.scan_target(root, PathScan::Check)
+    }
+
+    fn scan_target(&mut self, root: &Path, mode: PathScan) -> ScanGeneration {
         self.cancel();
         self.threads.retain(|thread| !thread.is_finished());
         let generation = ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
@@ -463,7 +492,7 @@ impl IndexService {
             generation,
             target: Target::Path {
                 path: root.to_path_buf(),
-                explicit,
+                mode,
             },
             config: self.config.clone(),
             cancel: Arc::clone(&cancel),
@@ -498,6 +527,15 @@ impl IndexService {
             active.cancel.store(true, Ordering::Release);
             active.queue.close();
         }
+    }
+
+    /// Cancels the running scan and delivers none of its events still to
+    /// come, its `Finished(Cancelled)` included: what shows next is not a
+    /// scan. Work already done stays recorded.
+    pub fn cancel_and_forget(&mut self) {
+        self.cancel();
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.current.store(generation, Ordering::Release);
     }
 
     /// The generation whose events are delivered.
@@ -553,12 +591,19 @@ impl IndexService {
     }
 
     /// Synchronises `volume`'s catalogued folders (or only `folder`, a
-    /// catalogued folder or a folder inside one) in the background: after
-    /// what is queued for the volume, paused while a foreground scan runs.
-    /// A request already waiting is not queued twice, and one whose folder
-    /// a scan finished after it was asked for is skipped. Returns at once.
+    /// catalogued folder or a folder inside one) in the background,
+    /// cataloguing new files: after what is queued for the volume, paused
+    /// while a foreground scan runs. A request already waiting is not
+    /// queued twice, and one whose folder a scan finished after it was
+    /// asked for is skipped. Returns at once.
     pub fn sync(&self, volume: VolumeId, folder: Option<PathBuf>) {
-        self.sync_handle().sync(volume, folder);
+        self.sync_handle().sync(volume, folder, true, false);
+    }
+
+    /// As [`Self::sync`], but a check (#399): adds nothing, so only the
+    /// photos the catalog has are checked.
+    pub fn check_in_background(&self, volume: VolumeId, folder: Option<PathBuf>) {
+        self.sync_handle().sync(volume, folder, false, false);
     }
 
     fn sync_handle(&self) -> SyncHandle {
@@ -626,7 +671,7 @@ impl IndexService {
                     notify();
                 }
                 if let Some((volume, folder)) = result {
-                    handle.sync(volume, Some(folder));
+                    handle.sync(volume, Some(folder), true, true);
                 }
             })
             .expect("spawn library add thread");
@@ -799,27 +844,31 @@ struct SyncHandle {
 }
 
 impl SyncHandle {
-    /// Synchronises `volume`'s catalogued folders (or only `folder`, a
-    /// catalogued folder or a folder inside one) in the background: after
-    /// what is queued for the volume, paused while a foreground scan runs.
-    /// A request already waiting is not queued twice, and one whose folder
-    /// a scan finished after it was asked for is skipped. Returns at once.
-    fn sync(&self, volume: VolumeId, folder: Option<PathBuf>) {
+    /// See [`IndexService::sync`] (`adds`) and
+    /// [`IndexService::check_in_background`]. A check waiting for the same
+    /// folder becomes a sync rather than queueing both.
+    fn sync(&self, volume: VolumeId, folder: Option<PathBuf>, adds: bool, always: bool) {
         if self.background.stop.load(Ordering::Acquire) {
             return;
         }
         let request = SyncRequest {
             folder,
             queued_ms: now_ms(),
+            adds,
+            always,
         };
         let mut queues = self.background.queues.lock().expect("sync queues");
         let queue = queues.entry(volume).or_default();
-        if !queue
+        match queue
             .pending
-            .iter()
-            .any(|pending| pending.folder == request.folder)
+            .iter_mut()
+            .find(|pending| pending.folder == request.folder)
         {
-            queue.pending.push_back(request);
+            Some(pending) => {
+                pending.adds |= request.adds;
+                pending.always |= request.always;
+            }
+            None => queue.pending.push_back(request),
         }
         if queue.served {
             return;
@@ -900,11 +949,12 @@ impl SyncRunner {
                 if background.stop.load(Ordering::Acquire) {
                     break;
                 }
-                let covered = library
-                    .last_scan_covering(self.volume, &relative)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|started| started >= request.queued_ms);
+                let covered = !request.always
+                    && library
+                        .last_scan_covering(self.volume, &relative)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|started| started >= request.queued_ms);
                 if covered {
                     continue;
                 }
@@ -921,6 +971,7 @@ impl SyncRunner {
                         root,
                         relative,
                         folder,
+                        adds: request.adds,
                     },
                     config: IndexConfig {
                         workers: BACKGROUND_WORKERS,
@@ -996,13 +1047,14 @@ fn now_ms() -> i64 {
 enum Target {
     Path {
         path: PathBuf,
-        /// Lets in what an Add import left out there.
-        explicit: bool,
+        mode: PathScan,
     },
     Folder {
         root: LibraryRoot,
         relative: String,
         folder: PathBuf,
+        /// Catalogues new files; otherwise a check.
+        adds: bool,
     },
     Import {
         import: PhotoImportId,
@@ -1014,6 +1066,15 @@ enum Target {
         choice: Option<ImportChoice>,
         adopt_file_culling: bool,
     },
+}
+
+/// What a foreground scan of a path does with the files it finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathScan {
+    /// Catalogues them; `explicit` lets in what an Add import left out.
+    Add { explicit: bool },
+    /// Checks the catalogued ones and adds nothing (#399).
+    Check,
 }
 
 /// Where a scan's files come from.
@@ -1175,6 +1236,22 @@ fn file_folder(
         }
         None => held(library, None, reachable),
     }
+}
+
+/// The catalogued folder holding `path` (resolved), and where `path` is in
+/// it, from the catalog alone: a check files nothing.
+fn held_folder(library: &Library, path: &Path) -> Result<Option<Filed>, CatalogError> {
+    let Some((volume, relative)) = library.locate(path)? else {
+        return Ok(None);
+    };
+    Ok(library
+        .root_holding(volume, &relative)?
+        .map(|holding| Filed {
+            root: holding.root,
+            relative,
+            folder: path.to_path_buf(),
+            undecided: None,
+        }))
 }
 
 struct Job {
@@ -1374,6 +1451,15 @@ impl ScanContext {
         }
     }
 
+    /// Whether the walk catalogues new files: not a check (#399).
+    fn adds(&self) -> bool {
+        match self.target {
+            Target::Path { mode, .. } => mode != PathScan::Check,
+            Target::Folder { adds, .. } => adds,
+            Target::Import { .. } => true,
+        }
+    }
+
     fn run(self) {
         let mut progress = ScanProgress::default();
         let mut scan_id = None;
@@ -1406,7 +1492,25 @@ impl ScanContext {
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
         let (filed, reach) = match &self.target {
-            Target::Path { path, explicit } => {
+            Target::Path {
+                path,
+                mode: PathScan::Check,
+            } => {
+                let (path, reach) = resolve(path);
+                match held_folder(library, &path)? {
+                    Some(filed) => (filed, reach),
+                    // Not inside a catalogued folder: nothing of it to
+                    // check, and nothing is added.
+                    None => {
+                        progress.walk_complete = true;
+                        return Ok((ScanOutcome::Completed, None));
+                    }
+                }
+            }
+            Target::Path {
+                path,
+                mode: PathScan::Add { explicit },
+            } => {
                 let (path, reach) = resolve(path);
                 let filed = file_folder(&self.config, library, &path, reach)?;
                 if *explicit && reach == Reach::Reachable && filed.undecided.is_none() {
@@ -1427,6 +1531,7 @@ impl ScanContext {
                 root,
                 relative,
                 folder,
+                ..
             } => {
                 self.emit(IndexEvent::Background {
                     generation: self.generation,
@@ -1652,9 +1757,15 @@ impl ScanContext {
             progress.discovered += files.len() as u64;
             let registered = match &files_from {
                 Files::Walk(_) => {
-                    let mut registered = library.register(scan, &files)?;
-                    // Only what an Add import left out is not registered.
-                    progress.left_out += (files.len() - registered.len()) as u64;
+                    let (mut registered, new) = if self.adds() {
+                        (library.register(scan, &files)?, 0)
+                    } else {
+                        library.register_known(scan, &files)?
+                    };
+                    // Besides new files a check leaves alone, only what an
+                    // Add import left out is not registered.
+                    progress.uncatalogued += new;
+                    progress.left_out += files.len() as u64 - registered.len() as u64 - new;
                     // A file listed before Move to Trash took it, and
                     // registered after its photo was removed, came back as a
                     // new photo; the file is gone by now, so drop that row.

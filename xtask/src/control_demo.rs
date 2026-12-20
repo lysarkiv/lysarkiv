@@ -1363,6 +1363,10 @@ mod tests {
             Ok(Some("import".to_owned()))
         );
         assert_eq!(
+            parse(&["--only", "folder-sync"]).map(|options| options.only),
+            Ok(Some("folder-sync".to_owned()))
+        );
+        assert_eq!(
             parse(&["--only", "lightroom-offline"]).map(|options| options.only),
             Ok(Some("lightroom-offline".to_owned()))
         );
