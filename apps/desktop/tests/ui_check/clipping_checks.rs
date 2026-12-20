@@ -154,7 +154,11 @@ pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
         std::env::temp_dir().join(format!("desktop-histogram-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
-    let ui = Harness::start(&workspace.join("catalog.sqlite3"));
+    let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
+    let capture = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT").is_some();
+    if capture {
+        ui.set_scale(2.0);
+    }
     ui.editor.develop.start_on(compositor);
     install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
     ui.app.global::<LibraryState>().set_active(false);
@@ -174,13 +178,47 @@ pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    // No `ui.render()`: the software renderer cannot draw the GPU frame.
     settle(&ui, "open");
     let app = ui.app.clone_strong();
     let state = app.global::<HistogramState>();
     assert!(state.get_ready(), "the panel draws the histogram");
     let before = ui.editor.develop.histogram().expect("histogram");
     assert!(before.histogram.pixels() > 0);
+    if capture {
+        // The software renderer draws the panel, not the GPU photo texture.
+        app.set_viewport_texture(slint::Image::default());
+        layout::install(
+            &ui.app,
+            &ui.editor.commands,
+            Some(&workspace.join("catalog.sqlite3")),
+            || {},
+        );
+        let commands = Rc::clone(&ui.editor.commands);
+        for theme in crate::appearance::Theme::ALL {
+            commands
+                .execute(
+                    "appearance.theme",
+                    &serde_json::json!({"name": theme.name()}),
+                )
+                .unwrap();
+            for mode in ["colour", "luminance", "parade"] {
+                commands
+                    .execute("develop.histogram_type", &serde_json::json!({"type": mode}))
+                    .unwrap();
+                ui.snapshot(&format!("{}-{mode}", theme.name()));
+            }
+        }
+        commands
+            .execute("appearance.theme", &serde_json::json!({"name":"graphite"}))
+            .unwrap();
+        commands
+            .execute(
+                "develop.histogram_type",
+                &serde_json::json!({"type":"colour"}),
+            )
+            .unwrap();
+        ui.render();
+    }
     let runs = |ui: &Harness| ui.editor.develop.render_report().stats.expect("stats").runs;
     let start = runs(&ui);
 
@@ -189,6 +227,7 @@ pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
     let from = slider.point(0.5, 0.5);
     ui.press(from.x, from.y);
     let mut serials = Vec::new();
+    let mut drag_times = Vec::new();
     let mut x = from.x;
     while ui.live_exposure() < 3.0 {
         assert!(
@@ -198,18 +237,36 @@ pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
         );
         x += 4.0;
         ui.wait(16);
+        let start = Instant::now();
         ui.dispatch(WindowEvent::PointerMoved {
             position: LogicalPosition::new(x, from.y),
         });
         slint::platform::update_timers_and_animations();
         ui.editor.develop.pump();
+        let first = start.elapsed();
         std::thread::sleep(Duration::from_millis(4));
+        let start = Instant::now();
         ui.editor.develop.pump();
+        if capture {
+            app.set_viewport_texture(slint::Image::default());
+            ui.render();
+            drag_times.push((first + start.elapsed()).as_micros());
+        }
         if let Some(frame) = ui.editor.develop.histogram() {
             serials.push(frame.serial);
         }
     }
     let during = runs(&ui);
+    if capture {
+        drag_times.sort_unstable();
+        eprintln!(
+            "Retina drag with offscreen painting: {} steps, median {} us, p95 {} us, {} histogram runs",
+            drag_times.len(),
+            drag_times[drag_times.len() / 2],
+            drag_times[drag_times.len() * 95 / 100],
+            during.histogram - start.histogram,
+        );
+    }
     ui.release(x, from.y);
     serials.dedup();
     assert!(

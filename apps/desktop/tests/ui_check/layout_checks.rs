@@ -102,6 +102,7 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         for id in [
             "develop.section.presets",
             "preset.empty",
+            "develop.histogram.mode",
             "develop.histogram.highlights",
             "develop.histogram.shadows",
             "slider.light.contrast",
@@ -109,8 +110,10 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             assert!(bottom(&ui, id) <= filmstrip_top, "{id} shows");
         }
         // The scrolling content's sides, beneath the panel's title bar.
-        let (panel_left, content_top, panel_width, _) = rect(&ui, "develop.section.histogram");
-        let panel_right = panel_left + panel_width;
+        let (panel_left, content_top, heading_width, _) = rect(&ui, "develop.section.histogram");
+        let (selector_left, _, selector_width, _) = rect(&ui, "develop.histogram.mode");
+        assert!(panel_left + heading_width <= selector_left + 0.5);
+        let panel_right = selector_left + selector_width;
         // What the panel shows now stays between its sides, a label
         // before its slider.
         let fits = |ui: &Harness, at: &str| {
@@ -243,18 +246,18 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     };
     assert_eq!(heading(&ui, "sharpening")["expanded"], true);
     assert_eq!(heading(&ui, "sharpening")["role"], "button");
-    let at = widgets::find(&ui.app, "develop.section.sharpening")
-        .expect("heading")
-        .point(0.5, 0.5);
+    let at = scroll_panel_to(&mut ui, "develop.section.sharpening").point(0.5, 0.5);
     ui.click(at.x, at.y);
     ui.render();
     assert_eq!(heading(&ui, "sharpening")["expanded"], false);
     assert!(!shown(&ui, "slider.detail.sharpen_amount"));
+    scroll_panel_home(&mut ui);
     assert!(shown(&ui, "slider.light.exposure"), "only its own");
+    let at = scroll_panel_to(&mut ui, "develop.section.sharpening").point(0.5, 0.5);
     ui.click(at.x, at.y);
     ui.render();
     assert_eq!(heading(&ui, "sharpening")["expanded"], true);
-    // Its rows are back, just below the fold with 28 px headings (#378).
+    // Its rows are back and can be reached by scrolling.
     scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     scroll_panel_home(&mut ui);
     let section = |ui: &mut Harness, params: serde_json::Value| {

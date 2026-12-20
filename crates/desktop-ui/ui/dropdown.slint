@@ -108,6 +108,7 @@ export component Dropdown inherits Rectangle {
     in property <bool> focusable: false;
     // 22 px like a compact Button; regular (26 px) beside a dialog's fields.
     in property <bool> compact: true;
+    out property <bool> hovered: touch.has-hover;
     // A list wider than the button, right-aligned with it; by default as
     // wide.
     in property <length> popup-width: 0px;

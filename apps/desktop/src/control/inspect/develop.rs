@@ -63,6 +63,7 @@ pub(in crate::control) fn add(
             ),
             // The Develop panel's histogram of the frame on screen and the
             // clipping overlay (#144).
+            "histogram_type": app.global::<crate::HistogramState>().get_mode().as_str(),
             "histogram": crate::develop::histogram::report(
                 host.editor.develop.histogram().as_ref(),
             ),

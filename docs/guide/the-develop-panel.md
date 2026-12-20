@@ -22,7 +22,7 @@ catalog, so it survives a relaunch.
 
 | Section | Controls |
 |---|---|
-| **Histogram** | Red, green, blue and luminance of what the view shows, live while you drag. See [clipping](histogram-and-clipping.md#histogram-and-clipping). |
+| **Histogram** | Colour, Luminance or RGB Parade for the visible photo, live while you drag. See [histogram and clipping](histogram-and-clipping.md#histogram-and-clipping). |
 | **Presets** | Your presets by group: preview, apply, Amount. See [Presets](presets.md#presets). |
 | **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. |
 | **Light** | **Exposure** (−5 to +5 EV), **Contrast**, **Highlights**, **Shadows**, **Whites**, **Blacks** |

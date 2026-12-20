@@ -238,17 +238,14 @@ export global Palette {
     out property <color> lab-pointer: #ffffff;
     out property <color> lab-pointer-outline: #000000;
 
-    // The Develop panel's histogram (#144), drawn by Rust
-    // (src/develop/histogram.rs): the red, green and blue areas, added
-    // together where two overlap, grey where all three do, and the
-    // luminance line. The same in both themes, so a theme change need not
-    // redraw it.
-    out property <color> histogram-background: self.raised;
-    out property <color> histogram-red: #be0000c8;
-    out property <color> histogram-green: #00be00c8;
-    out property <color> histogram-blue: #0000bec8;
-    out property <color> histogram-all-channels: #aaaaaae6;
-    out property <color> histogram-luminance: #ebebeb;
+    // The histogram's curves use the same inks in both themes (#380).
+    out property <color> histogram-background: self.background;
+    out property <color> histogram-grid: self.border.with-alpha(0.6);
+    out property <color> histogram-red: #db676e9c;
+    out property <color> histogram-green: #6fba839c;
+    out property <color> histogram-blue: #6e9ae09c;
+    out property <color> histogram-all-channels: #c4c8c4c4;
+    out property <color> histogram-luminance: #c0c3c8bc;
     // Its clipping triangles, lit in the clipping channels' colours added
     // together (white when all three clip). The viewport's clipping overlay
     // (clipping.wgsl) uses the same pure red, green and blue.
@@ -281,7 +278,7 @@ export global Palette {
     // The Tone Curve editor (#248): its grid and straight-line reference,
     // the curve, its points (the grabbed one in the accent) and the
     // channel curves' colours. The histogram behind it is dimmed.
-    out property <color> curve-background: self.histogram-background;
+    out property <color> curve-background: self.raised;
     out property <color> curve-grid: self.border;
     out property <color> curve-reference: self.faint;
     out property <color> curve-line: self.text;
@@ -648,10 +645,8 @@ export global DevelopMetrics {
     // How long the pointer rests on a preset before the photo previews it.
     out property <duration> preset-hover-delay: 150ms;
 
-    // The Develop panel's histogram (#144): short, so on a 13" screen only
-    // the last sections scroll beneath it (#106). Rust draws it at its
-    // own resolution and the panel stretches it.
-    out property <length> histogram-height: 64px;
+    // Short enough that the first sections still fit on a 13" screen.
+    out property <length> histogram-height: 86px;
     // A clipping triangle's hover and click box, the triangle inside it,
     // and the box's distance from the histogram's corner.
     out property <length> clipping-target-size: 16px;

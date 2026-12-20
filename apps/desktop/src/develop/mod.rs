@@ -1447,7 +1447,7 @@ impl DevelopController {
         let state = app.global::<HistogramState>();
         let Some(frame) = latest else {
             state.set_ready(false);
-            state.set_image(slint::Image::default());
+            state.set_paths(crate::HistogramPaths::default());
             state.set_summary("".into());
             state.set_highlights_clipped(false);
             state.set_shadows_clipped(false);
@@ -1457,8 +1457,8 @@ impl DevelopController {
         };
         let counts = &frame.histogram;
         let pixels = counts.pixels();
-        let colours = histogram::Colours::of(&app.global::<Palette>());
-        state.set_image(slint::Image::from_rgba8(histogram::draw(counts, &colours)));
+        let colours = histogram::clipping_colours(&app.global::<Palette>());
+        state.set_paths(histogram::paths(counts));
         state.set_ready(true);
         let colour = |pixel: slint::Rgba8Pixel| {
             slint::Color::from_argb_u8(pixel.a, pixel.r, pixel.g, pixel.b)

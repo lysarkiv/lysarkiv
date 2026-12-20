@@ -26,6 +26,46 @@ fn snapshot_settings(theme: &str) {
 }
 
 #[test]
+fn histogram_type_uses_the_header_selector_and_is_remembered_across_catalogs() {
+    let dir = std::env::temp_dir().join(format!("pwl-histogram-type-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = dir.join("one.sqlite3");
+    let source = dir.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.render();
+
+    let selector = "develop.histogram.mode";
+    let shown = |app: &AppWindow| widgets::find(app, selector).unwrap().to_json()["value"].clone();
+    assert_eq!(shown(&ui.app), "Colour");
+    for (old, mode, label) in [
+        ("colour", "luminance", "Luminance"),
+        ("luminance", "parade", "RGB Parade"),
+    ] {
+        click_widget(&mut ui, selector);
+        assert!(widget_checked(&ui, &format!("{selector}.{old}")));
+        click_widget(&mut ui, &format!("{selector}.{mode}"));
+        assert_eq!(shown(&ui.app), label);
+    }
+    assert!(
+        std::fs::read_to_string(catalog.with_extension("preferences"))
+            .unwrap()
+            .contains("develop.histogram_type=parade\n")
+    );
+
+    let reopened = AppWindow::new().unwrap();
+    let registry = commands::registry();
+    layout::install(&reopened, &registry, Some(&dir.join("two.sqlite3")), || {});
+    assert_eq!(
+        reopened.global::<HistogramState>().get_mode().as_str(),
+        "parade"
+    );
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn settings_window_controls_apply_live_and_menus_separate_photo_and_view() {
     let dir = std::env::temp_dir().join(format!("pwl-settings-window-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

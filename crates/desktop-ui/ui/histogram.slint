@@ -1,0 +1,185 @@
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+
+export struct HistogramPaths {
+    red: string,
+    green: string,
+    blue: string,
+    overlap: string,
+    luminance: string,
+}
+
+export global HistogramState {
+    in property <HistogramPaths> paths;
+    in property <string> mode: "colour";
+    in property <bool> ready: false;
+    in property <string> summary;
+    in property <bool> highlights-clipped: false;
+    in property <color> highlights-color: Palette.clipping-unlit;
+    in property <string> highlights-label: "Highlight clipping";
+    in property <bool> shadows-clipped: false;
+    in property <color> shadows-color: Palette.clipping-unlit;
+    in property <string> shadows-label: "Shadow clipping";
+    in property <bool> show-highlights: false;
+    in property <bool> show-shadows: false;
+    in-out property <bool> overlay-checked: false;
+    callback hover(string, bool);
+}
+
+component Area inherits Rectangle {
+    in property <string> commands;
+    in property <color> ink;
+    in property <bool> outline: false;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 255;
+        viewbox-height: 1000;
+        fit: fill;
+        commands: root.commands;
+        fill: root.outline ? transparent : root.ink;
+        stroke: root.outline ? root.ink : transparent;
+        stroke-width: root.outline ? 1px : 0px;
+    }
+}
+
+// The Tone Curve uses the same RGB backdrop regardless of the
+// histogram panel's selected view, so dark-to-light still spans the plot.
+export component HistogramCurves inherits Rectangle {
+    in property <bool> tone-curve: false;
+    property <string> mode: root.tone-curve ? "colour" : HistogramState.mode;
+    property <HistogramPaths> paths: HistogramState.paths;
+
+    if root.mode == "colour": Rectangle {
+        Area { commands: root.paths.red; ink: Palette.histogram-red; }
+        Area { commands: root.paths.green; ink: Palette.histogram-green; }
+        Area { commands: root.paths.blue; ink: Palette.histogram-blue; }
+        Area { commands: root.paths.overlap; ink: Palette.histogram-all-channels; }
+        if root.tone-curve: Area {
+            commands: root.paths.luminance;
+            ink: Palette.histogram-luminance;
+            outline: true;
+        }
+    }
+    if root.mode == "luminance": Area {
+        commands: root.paths.luminance;
+        ink: Palette.histogram-luminance;
+    }
+    if root.mode == "parade": HorizontalLayout {
+        spacing: Metrics.space-xs;
+        for channel[index] in ["R", "G", "B"]: Rectangle {
+            horizontal-stretch: 1;
+            property <color> ink: index == 0 ? Palette.histogram-red
+                : index == 1 ? Palette.histogram-green : Palette.histogram-blue;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: Metrics.divider-width;
+                height: parent.height;
+                background: Palette.histogram-grid;
+            }
+            Area {
+                y: Metrics.font-sm + Metrics.space-xs;
+                height: parent.height - self.y;
+                commands: index == 0 ? root.paths.red
+                    : index == 1 ? root.paths.green : root.paths.blue;
+                ink: parent.ink;
+            }
+            Text {
+                width: parent.width;
+                y: 0px;
+                text: channel;
+                color: Palette.muted;
+                horizontal-alignment: center;
+                font-size: Metrics.font-sm;
+            }
+        }
+    }
+}
+
+component ClippingTriangle inherits Rectangle {
+    in property <bool> right: false;
+    property <bool> clipped: root.right ? HistogramState.highlights-clipped : HistogramState.shadows-clipped;
+    property <color> lit: root.right ? HistogramState.highlights-color : HistogramState.shadows-color;
+    property <bool> on: root.right ? HistogramState.show-highlights : HistogramState.show-shadows;
+    property <string> side: root.right ? "highlights" : "shadows";
+
+    function toggle() {
+        Commands.run("view.clipping", "{\"side\":\"" + root.side + "\"}");
+    }
+
+    width: DevelopMetrics.clipping-target-size;
+    height: DevelopMetrics.clipping-target-size;
+    border-radius: Metrics.radius-sm;
+    border-width: root.on ? Metrics.outline-width : 0px;
+    border-color: Palette.clipping-shown;
+    background: touch.has-hover || root.on ? Palette.raised : Palette.histogram-background.with-alpha(0.75);
+    accessible-role: button;
+    accessible-label: root.right ? HistogramState.highlights-label : HistogramState.shadows-label;
+    accessible-description: root.right ? "Shows blown highlights in red (click toggles; hover shows)"
+        : "Shows crushed shadows in blue (click toggles; hover shows)";
+    accessible-id: "develop.histogram." + root.side;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggle(); }
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: DevelopMetrics.clipping-triangle-size;
+        height: DevelopMetrics.clipping-triangle-size;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: root.clipped ? root.lit : Palette.clipping-unlit;
+        stroke-width: 1px;
+        fill: root.clipped ? root.lit.with-alpha(0.6) : transparent;
+        commands: "M 5 1 L 9 8.5 L 1 8.5 Z";
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+        changed has-hover => { HistogramState.hover(root.side, self.has-hover); }
+    }
+}
+
+export component HistogramPlot inherits Rectangle {
+    property <length> inset: Metrics.space-xs;
+
+    height: DevelopMetrics.histogram-height;
+    background: Palette.histogram-background;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.divider-width;
+    border-color: Palette.histogram-grid;
+    drop-shadow-blur: 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: #0003;
+
+    Rectangle {
+        x: root.inset;
+        y: root.inset;
+        width: parent.width - 2 * root.inset;
+        height: parent.height - 2 * root.inset;
+        for zone in [0.25, 0.5, 0.75]: Rectangle {
+            visible: HistogramState.mode != "parade";
+            x: zone * parent.width;
+            width: Metrics.divider-width;
+            height: parent.height;
+            background: Palette.histogram-grid;
+        }
+        HistogramCurves {
+            visible: HistogramState.ready;
+            accessible-role: image;
+            accessible-label: "Histogram";
+            accessible-description: HistogramState.summary;
+            accessible-id: "develop.histogram";
+        }
+    }
+    ClippingTriangle {
+        x: DevelopMetrics.clipping-target-margin;
+        y: DevelopMetrics.clipping-target-margin;
+    }
+    ClippingTriangle {
+        x: parent.width - self.width - DevelopMetrics.clipping-target-margin;
+        y: DevelopMetrics.clipping-target-margin;
+        right: true;
+    }
+}

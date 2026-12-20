@@ -1,59 +1,59 @@
 //! The Develop panel's histogram and clipping indicators (#144).
 //!
 //! The counts come from the presented viewport frame (see
-//! [`preview_service::develop::DevelopView::histogram`]); this module draws
-//! them as a small image and words the clipping triangles.
+//! [`preview_service::develop::DevelopView::histogram`]); this module makes
+//! the plot outlines and words the clipping triangles.
+
+use std::fmt::Write;
 
 use preview_service::develop::FrameHistogram;
 use serde_json::{Value, json};
-use slint::{Rgba8Pixel, SharedPixelBuffer};
+use slint::{Rgba8Pixel, SharedString};
 use viewport_renderer::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 
-use crate::Palette;
+use crate::{HistogramPaths, Palette};
 
-/// The drawn histogram's size: one column per display code. The panel
-/// stretches it to its width.
-pub const IMAGE_WIDTH: u32 = HISTOGRAM_BINS as u32;
-pub const IMAGE_HEIGHT: u32 = 64;
-
-/// The histogram's and the clipping triangles' colours: Palette's
-/// `histogram-*` and `clipping-*` entries in theme.slint.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Colours {
-    /// The red, green and blue areas.
-    pub channels: [Rgba8Pixel; 3],
-    /// Where all three areas overlap.
-    pub all_channels: Rgba8Pixel,
-    pub luminance: Rgba8Pixel,
-    /// A lit triangle's red, green and blue.
-    pub clipping: [Rgba8Pixel; 3],
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Colour,
+    Luminance,
+    Parade,
 }
 
-impl Colours {
-    pub fn of(palette: &Palette<'_>) -> Self {
-        let pixel = |colour: slint::Color| Rgba8Pixel {
-            r: colour.red(),
-            g: colour.green(),
-            b: colour.blue(),
-            a: colour.alpha(),
-        };
-        Self {
-            channels: [
-                palette.get_histogram_red(),
-                palette.get_histogram_green(),
-                palette.get_histogram_blue(),
-            ]
-            .map(pixel),
-            all_channels: pixel(palette.get_histogram_all_channels()),
-            luminance: pixel(palette.get_histogram_luminance()),
-            clipping: [
-                palette.get_clipping_red(),
-                palette.get_clipping_green(),
-                palette.get_clipping_blue(),
-            ]
-            .map(pixel),
+impl Mode {
+    pub const NAMES: [&str; 3] = ["colour", "luminance", "parade"];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "colour" => Some(Self::Colour),
+            "luminance" => Some(Self::Luminance),
+            "parade" => Some(Self::Parade),
+            _ => None,
         }
     }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Colour => "colour",
+            Self::Luminance => "luminance",
+            Self::Parade => "parade",
+        }
+    }
+}
+
+pub fn clipping_colours(palette: &Palette<'_>) -> [Rgba8Pixel; 3] {
+    [
+        palette.get_clipping_red(),
+        palette.get_clipping_green(),
+        palette.get_clipping_blue(),
+    ]
+    .map(|colour| Rgba8Pixel {
+        r: colour.red(),
+        g: colour.green(),
+        b: colour.blue(),
+        a: colour.alpha(),
+    })
 }
 
 /// `colours` added together, per component and saturating; the most
@@ -69,44 +69,63 @@ fn added(colours: impl IntoIterator<Item = Rgba8Pixel>) -> Rgba8Pixel {
         })
 }
 
-/// `histogram` drawn as overlapping red, green and blue areas (grey where
-/// all three overlap, the two colours added where two do) under a
-/// luminance line, in `colours`. The tallest code other than the two
-/// clipping codes fills the height, so a spike of clipped pixels does not
-/// flatten the rest; the clipping triangles report those.
-pub fn draw(histogram: &Histogram, colours: &Colours) -> SharedPixelBuffer<Rgba8Pixel> {
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(IMAGE_WIDTH, IMAGE_HEIGHT);
-    let channels = histogram.channels();
-    let interior = 1..HISTOGRAM_BINS - 1;
-    let peak = channels
-        .iter()
-        .flat_map(|counts| counts[interior.clone()].iter())
-        .copied()
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let height = |count: u32| -> u32 {
-        let scaled = u64::from(count) * u64::from(IMAGE_HEIGHT) / u64::from(peak);
-        u32::try_from(scaled.min(u64::from(IMAGE_HEIGHT))).unwrap_or(IMAGE_HEIGHT)
-    };
-    let pixels = buffer.make_mut_slice();
-    for bin in 0..HISTOGRAM_BINS {
-        let heights = channels.map(|counts| height(counts[bin]));
-        let x = bin as u32;
-        for row in 0..IMAGE_HEIGHT {
-            // Rows count down from the top; heights up from the bottom.
-            let level = IMAGE_HEIGHT - row;
-            let covered = [0, 1, 2].map(|channel| heights[channel] >= level);
-            pixels[(row * IMAGE_WIDTH + x) as usize] = if heights[3] == level {
-                colours.luminance
-            } else if covered == [true; 3] {
-                colours.all_channels
-            } else {
-                added((0..3).filter(|&c| covered[c]).map(|c| colours.channels[c]))
-            };
+const LAST: usize = HISTOGRAM_BINS - 1;
+const BASE: u16 = 1000;
+const TOP: u16 = 60;
+type Counts = [f32; HISTOGRAM_BINS];
+
+fn smooth(bins: &[u32; HISTOGRAM_BINS]) -> Counts {
+    // Keep the clipping spikes at the edges instead of smoothing them
+    // into the neighbouring tones.
+    let mut padded = [0.0; HISTOGRAM_BINS + 4];
+    for (sample, &count) in padded[3..LAST + 2].iter_mut().zip(&bins[1..LAST]) {
+        *sample = count as f32;
+    }
+    let mut result = [0.0; HISTOGRAM_BINS];
+    for (sample, window) in result.iter_mut().zip(padded.windows(5)) {
+        *sample = window[0] + 4.0 * window[1] + 6.0 * window[2] + 4.0 * window[3] + window[4];
+    }
+    result[0] = 16.0 * bins[0] as f32;
+    result[LAST] = 16.0 * bins[LAST] as f32;
+    result
+}
+
+fn peak(counts: &Counts) -> f32 {
+    counts[1..LAST].iter().copied().fold(1.0, f32::max)
+}
+
+fn levels(counts: &Counts, peak: f32) -> [u16; HISTOGRAM_BINS] {
+    let scale = f32::from(BASE - TOP) / peak;
+    counts.map(|count| BASE - (count * scale).min(f32::from(BASE - TOP)).round() as u16)
+}
+
+// SVG path in a 255 × 1000 viewbox. Keep only the ends of flat runs.
+fn area(levels: [u16; HISTOGRAM_BINS]) -> SharedString {
+    let mut path = String::with_capacity(2048);
+    write!(path, "M0 {BASE}V{}L", levels[0]).expect("write to string");
+    for x in 1..LAST {
+        if levels[x - 1] != levels[x] || levels[x] != levels[x + 1] {
+            write!(path, "{x} {} ", levels[x]).expect("write to string");
         }
     }
-    buffer
+    write!(path, "{LAST} {}V{BASE}Z", levels[LAST]).expect("write to string");
+    path.into()
+}
+
+pub fn paths(histogram: &Histogram) -> HistogramPaths {
+    let [red, green, blue, luminance] = histogram.channels().map(smooth);
+    let rgb_peak = peak(&red).max(peak(&green)).max(peak(&blue));
+    let [red, green, blue] = [&red, &green, &blue].map(|counts| levels(counts, rgb_peak));
+    // Y grows downwards: the lowest of the three curves bounds their
+    // shared area. A pale fill there keeps neutral tones neutral.
+    let overlap = std::array::from_fn(|i| red[i].max(green[i]).max(blue[i]));
+    HistogramPaths {
+        red: area(red),
+        green: area(green),
+        blue: area(blue),
+        overlap: area(overlap),
+        luminance: area(levels(&luminance, peak(&luminance))),
+    }
 }
 
 /// One clipping triangle: whether any channel clips on its side, the
@@ -120,12 +139,17 @@ pub struct Indicator {
 }
 
 /// The indicator for `counts` (red, green, blue pixels at the clipping
-/// code) of `pixels`, lit in `colours.clipping`: `side` is "Highlight" or
+/// code) of `pixels`, lit in `colours`: `side` is "Highlight" or
 /// "Shadow".
-pub fn indicator(side: &str, counts: [u32; 3], pixels: u64, colours: &Colours) -> Indicator {
+pub fn indicator(
+    side: &str,
+    counts: [u32; 3],
+    pixels: u64,
+    colours: &[Rgba8Pixel; 3],
+) -> Indicator {
     const NAMES: [&str; 3] = ["red", "green", "blue"];
     let clipping: Vec<usize> = (0..3).filter(|&channel| counts[channel] > 0).collect();
-    let colour = added(clipping.iter().map(|&channel| colours.clipping[channel]));
+    let colour = added(clipping.iter().map(|&channel| colours[channel]));
     let label = if clipping.is_empty() {
         format!("{side} clipping: none")
     } else {
@@ -243,21 +267,11 @@ pub fn report(frame: Option<&FrameHistogram>) -> Value {
 mod tests {
     use super::*;
 
-    /// theme.slint's values.
-    const COLOURS: Colours = Colours {
-        channels: [
-            Rgba8Pixel::new(190, 0, 0, 200),
-            Rgba8Pixel::new(0, 190, 0, 200),
-            Rgba8Pixel::new(0, 0, 190, 200),
-        ],
-        all_channels: Rgba8Pixel::new(170, 170, 170, 230),
-        luminance: Rgba8Pixel::new(235, 235, 235, 255),
-        clipping: [
-            Rgba8Pixel::new(255, 0, 0, 255),
-            Rgba8Pixel::new(0, 255, 0, 255),
-            Rgba8Pixel::new(0, 0, 255, 255),
-        ],
-    };
+    const COLOURS: [Rgba8Pixel; 3] = [
+        Rgba8Pixel::new(255, 0, 0, 255),
+        Rgba8Pixel::new(0, 255, 0, 255),
+        Rgba8Pixel::new(0, 0, 255, 255),
+    ];
 
     #[test]
     fn toggles_switch_a_side_or_both() {
@@ -292,29 +306,20 @@ mod tests {
     }
 
     #[test]
-    fn the_drawing_scales_to_the_tallest_unclipped_code() {
+    fn curves_smooth_interior_tones_and_share_the_rgb_scale_without_clipping() {
         let mut histogram = Histogram::default();
-        for _ in 0..10 {
-            histogram.add([128, 128, 128]);
-        }
-        for _ in 0..1000 {
-            histogram.add([255, 255, 255]);
-        }
-        histogram.add([64, 0, 0]);
-        histogram.add([0, 64, 0]);
-        let buffer = draw(&histogram, &COLOURS);
-        let pixels = buffer.as_slice();
-        let at = |x: u32, row: u32| pixels[(row * IMAGE_WIDTH + x) as usize];
-        // Code 128 fills the column in all three channels, under the
-        // luminance line at the top.
-        assert_eq!(at(128, 0), COLOURS.luminance);
-        assert_eq!(at(128, 1), COLOURS.all_channels);
-        assert_eq!(at(128, IMAGE_HEIGHT - 1), COLOURS.all_channels);
-        // Code 64 in red and green, a tenth of the height: the two
-        // channels' colours added.
-        assert_eq!(at(64, IMAGE_HEIGHT - 1), Rgba8Pixel::new(190, 190, 0, 200));
-        assert_eq!(at(64, 0).a, 0);
-        assert_eq!(coarse(&histogram.red, 16)[15], 1000);
-        assert_eq!(coarse(&histogram.red, 16).len(), 16);
+        histogram.red[64] = 100;
+        histogram.green[64] = 50;
+        histogram.luminance[128] = 5;
+        histogram.red[0] = u32::MAX;
+        histogram.red[LAST] = u32::MAX;
+
+        let paths = paths(&histogram);
+        assert!(paths.red.contains("62 843 63 373 64 60 65 373 66 843"));
+        assert!(paths.red.starts_with("M0 1000V60L1 1000"));
+        assert!(paths.red.ends_with("254 1000 255 60V1000Z"));
+        assert!(paths.green.contains("64 530"));
+        assert_eq!(paths.blue, paths.overlap);
+        assert!(paths.luminance.contains("128 60"));
     }
 }
