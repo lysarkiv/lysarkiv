@@ -183,7 +183,7 @@ restyles the main and Settings windows live, is saved as
 - `section.slint` holds sections B: `SectionHeading` (tracked capitals and
   a `FoldMarker` that turns: a small filled triangle, or a thin chevron
   in the style lab), `SectionHeadingRow` (a heading and what sits beside
-  it under one hover band, a click beside the heading toggling it too),
+  it under one hover band; the heading stays the click target),
   `HeadingPill` (a heading's Mixer or Detail), `SectionRule` (the gap and
   its hairline) and
   `SectionBody`, whose height is its content's preferred height times an

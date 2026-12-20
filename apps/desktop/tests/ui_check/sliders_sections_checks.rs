@@ -411,5 +411,39 @@ fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
     ui.click(left + marker / 2.0, top + height / 2.0);
     ui.render();
     assert!(!expanded(&ui), "and one on its marker folds it");
+    snapshot_headings(&mut ui);
     let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The headings for the PR's screenshots (PHOTO_WORKFLOW_UI_SNAPSHOT):
+/// White Balance and Light folded so more headings show, Colour (with its
+/// Mixer) and Presence (with its Detail) open, the pointer on Colour's
+/// row, in both themes.
+fn snapshot_headings(ui: &mut Harness) {
+    let commands = Rc::clone(&ui.editor.commands);
+    for (section, expanded) in [
+        ("white_balance", false),
+        ("light", false),
+        ("color", true),
+        ("presence", true),
+    ] {
+        commands
+            .execute(
+                "develop.section",
+                &json!({ "section": section, "expanded": expanded }),
+            )
+            .expect(section);
+    }
+    ui.render();
+    let at = widgets::find(&ui.app, "develop.section.color")
+        .expect("Colour")
+        .point(0.6, 0.5);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(at.x, at.y),
+    });
+    for theme in [Theme::Graphite, Theme::Warm] {
+        appearance::apply(&ui.app, theme);
+        ui.snapshot(&format!("headings-{}", theme.name()));
+    }
+    appearance::apply(&ui.app, Theme::Graphite);
 }

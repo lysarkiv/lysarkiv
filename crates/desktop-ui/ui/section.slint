@@ -142,12 +142,12 @@ export component SectionHeading inherits Rectangle {
 // A heading's row (#378): a SectionHeading (`band: false`, `lit` from
 // `hovered`) and what sits beside it (a collapsed section's summary, its
 // buttons), in a row under one soft band while the pointer is over any of
-// it. A click on the row away from its buttons toggles, as one on the
-// heading does.
+// it. The heading, which takes the row's spare width, is the click target;
+// the row only tracks the pointer, so every click lands on an accessible
+// control.
 export component SectionHeadingRow inherits Rectangle {
     // The pointer is over the heading itself.
     in property <bool> lit: false;
-    callback toggled();
     out property <bool> hovered: touch.has-hover || root.lit;
 
     HeadingBand {
@@ -156,10 +156,7 @@ export component SectionHeadingRow inherits Rectangle {
         height: parent.height;
         shown: root.hovered;
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggled(); }
-    }
+    touch := TouchArea { }
     HorizontalLayout {
         spacing: Metrics.space-xs;
         @children

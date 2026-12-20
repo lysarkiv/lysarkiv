@@ -756,7 +756,6 @@ component ProfileSection inherits VerticalLayout {
     SectionRule { }
     heading-row := SectionHeadingRow {
         lit: heading.hovered;
-        toggled => { Commands.run("develop.section", "{\"section\":\"profile\"}"); }
         heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PROFILE";
@@ -1051,12 +1050,9 @@ export component DevelopPanel inherits Rectangle {
                             spacing: 0px;
                             SectionRule { }
                             // The heading's row (#378): one band under the
-                            // pointer, and a click beside the heading toggles.
+                            // pointer across all of it.
                             heading-row := SectionHeadingRow {
                                 lit: heading.hovered;
-                                toggled => {
-                                    Commands.run("develop.section", "{\"section\":\"" + span.heading-id + "\"}");
-                                }
                                 heading := SectionHeading {
                                     horizontal-stretch: 1;
                                     text: span.section;

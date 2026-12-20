@@ -508,11 +508,10 @@ export component PresetsSection inherits VerticalLayout {
     changed focus-request => { filter.focus-filter(); }
 
     spacing: 0px;
-    // The heading's row (#378): one band under the pointer; ＋ and ⋯ take
-    // their own clicks.
+    // The heading's row (#378): one band under the pointer across the
+    // heading, ＋ and ⋯.
     heading-row := SectionHeadingRow {
         lit: heading.hovered;
-        toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
         heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PRESETS";
