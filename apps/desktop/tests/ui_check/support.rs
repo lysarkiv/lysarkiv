@@ -45,9 +45,23 @@ struct HeadlessPlatform {
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
     created: Cell<bool>,
+    /// The clipboard's text (#385): a check never touches the user's.
+    clipboard: RefCell<Option<String>>,
 }
 
 impl Platform for HeadlessPlatform {
+    fn set_clipboard_text(&self, text: &str, clipboard: slint::platform::Clipboard) {
+        if clipboard == slint::platform::Clipboard::DefaultClipboard {
+            *self.clipboard.borrow_mut() = Some(text.to_owned());
+        }
+    }
+
+    fn clipboard_text(&self, clipboard: slint::platform::Clipboard) -> Option<String> {
+        (clipboard == slint::platform::Clipboard::DefaultClipboard)
+            .then(|| self.clipboard.borrow().clone())
+            .flatten()
+    }
+
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
         super::event_queue::proxy()
     }
@@ -135,6 +149,7 @@ impl Harness {
             window: window.clone(),
             clock: clock.clone(),
             created: Cell::new(false),
+            clipboard: RefCell::new(None),
         }))
         .expect("headless platform");
         window.set_size(PhysicalSize::new(WIDTH, HEIGHT));

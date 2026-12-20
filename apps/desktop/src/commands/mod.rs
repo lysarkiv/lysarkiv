@@ -24,6 +24,7 @@ pub mod keywords;
 pub mod library;
 pub mod lightroom;
 pub mod output;
+mod photo;
 pub mod previews;
 mod registry;
 pub mod relink;
@@ -481,6 +482,8 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + Z", "edit.undo", ""),
     key("menu", "Control + Shift + Z", "edit.redo", ""),
     key("menu", "Control + A", "library.select_all", ""),
+    key("menu", "Control + Alt + C", "photo.copy_path", ""),
+    key("menu", "Control + Alt + Shift + C", "photo.copy_name", ""),
     key("menu", "Control + \"'\"", "library.versions.new", ""),
     key(
         "menu",

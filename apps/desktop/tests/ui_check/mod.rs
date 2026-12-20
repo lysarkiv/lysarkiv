@@ -93,6 +93,7 @@ mod metadata_checks;
 mod noise_reduction_checks;
 mod offline_checks;
 mod pane_limit_checks;
+mod photo_menu_checks;
 mod picker_checks;
 mod preferences_checks;
 mod preset_checks;

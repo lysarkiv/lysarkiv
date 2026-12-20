@@ -16,6 +16,7 @@ import { ColourMixerState, WhiteBalanceState } from "adjustments.slint";
 import { ToneCurveState } from "tone-curve.slint";
 import { Commands } from "commands.slint";
 import { InfoOverlay } from "info-overlay.slint";
+import { PhotoMenuState } from "photo-menu.slint";
 
 export global DevelopInput {
     // Published by Rust after every composition.
@@ -263,6 +264,12 @@ export component DevelopViewport inherits Rectangle {
                 if (event.kind == PointerEventKind.down) {
                     DevelopInput.pane-pressed(root.pane);
                     root.pressed();
+                }
+                // The photo's menu (#385): the press made its side of a
+                // comparison the active one.
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    PhotoMenuState.open("stage", root.pane, true,
+                        self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
                 if (root.cropping) {
                     if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {

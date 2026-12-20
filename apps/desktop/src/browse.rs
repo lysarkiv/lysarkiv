@@ -48,6 +48,7 @@ pub fn install_callbacks(
     crate::info_overlay::install(app, &editor.commands);
     crate::commands::collections::install(&editor.commands, app, library, editor, layout);
     crate::commands::keywords::install(app, library);
+    crate::photo_menu::install(app, library, editor);
 
     let controller = Rc::downgrade(library);
     editor.set_framing_listener(move |version, settings, mosaic| {

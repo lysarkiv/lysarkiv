@@ -13,6 +13,7 @@ import { InfoPanel } from "info.slint";
 import { LibrarySidebar, TargetBadge } from "collections.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { MoveBanner, RelinkState } from "relink.slint";
+import { PhotoMenuState } from "photo-menu.slint";
 
 export enum TileState {
     pending,
@@ -285,6 +286,12 @@ component Tile inherits Rectangle {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                 root.press-extend = event.modifiers.shift;
                 root.press-toggle = event.modifiers.control || event.modifiers.meta;
+            }
+            // The photo's menu (#385); a photo outside the selection is
+            // selected first, as in Finder.
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                PhotoMenuState.open("grid", root.tile.index, root.tile.selected,
+                    self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
         clicked => { root.clicked(root.tile.index, root.press-extend, root.press-toggle); }
