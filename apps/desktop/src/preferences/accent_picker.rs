@@ -86,12 +86,13 @@ pub(super) fn install(app: &AppWindow, window: &SettingsWindow) {
 /// Shows the picker's colour, lightened if needed, live.
 fn pick(app: &AppWindow, settings: &SettingsWindow) {
     let state = settings.global::<PreferencesState>();
-    let wanted = from_hsv(
+    let (hue, saturation, value) = (
         state.get_pick_hue(),
         state.get_pick_saturation(),
         state.get_pick_value(),
     );
-    let rgb = readable(wanted);
+    let wanted = from_hsv(hue, saturation, value);
+    let rgb = readable(hue, saturation, value);
     PICK.set(Some(rgb));
     show(app, Accent::Custom(rgb));
     state.set_pick_colour(hex(rgb).into());
@@ -143,14 +144,17 @@ pub fn to_hsv(rgb: [u8; 3]) -> [f32; 3] {
     [hue, saturation, max]
 }
 
-/// `rgb`, or the nearest colour of its hue light enough for a custom
-/// accent ([`MIN_CUSTOM_LUMINANCE`]): brighter first, then paler.
-pub fn readable(rgb: [u8; 3]) -> [u8; 3] {
+/// The colour of `hue`, `saturation` and `value`, or the nearest one of
+/// that hue light enough for a custom accent ([`MIN_CUSTOM_LUMINANCE`]):
+/// brighter first, then paler. It works from the picker's own values, not
+/// a rounded colour, so a near-black pick keeps its hue.
+pub fn readable(hue: f32, saturation: f32, value: f32) -> [u8; 3] {
     let reads = |rgb: [u8; 3]| luminance(rgb) >= MIN_CUSTOM_LUMINANCE;
+    let (saturation, value) = (saturation.clamp(0.0, 1.0), value.clamp(0.0, 1.0));
+    let rgb = from_hsv(hue, saturation, value);
     if reads(rgb) {
         return rgb;
     }
-    let [hue, saturation, value] = to_hsv(rgb);
     // The least `t` in [0, 1] that reads, given that 1 does.
     let least = |colour: &dyn Fn(f32) -> [u8; 3]| {
         let (mut low, mut high) = (0.0f32, 1.0f32);
@@ -191,9 +195,11 @@ mod tests {
         assert_eq!(from_hsv(-120.0, 1.0, 1.0), [0x00, 0x00, 0xff]);
 
         let light = [0xff, 0xc0, 0xa0];
-        assert_eq!(readable(light), light);
+        let [h, s, v] = to_hsv(light);
+        assert_eq!(readable(h, s, v), light);
         for dark in [[0x20, 0x20, 0x20], [0x40, 0x10, 0x10], [0x00, 0x00, 0xff]] {
-            let lifted = readable(dark);
+            let [h, s, v] = to_hsv(dark);
+            let lifted = readable(h, s, v);
             assert!(Accent::parse(&hex(lifted)).is_ok(), "{}", hex(lifted));
             let (hue, lifted_hue) = (to_hsv(dark)[0], to_hsv(lifted)[0]);
             assert!((hue - lifted_hue).abs() < 3.0, "{dark:?} → {lifted:?}");
@@ -206,8 +212,28 @@ mod tests {
             );
         }
         // Pure blue is too dark even at full brightness: it gets paler.
-        let blue = readable([0x00, 0x00, 0xff]);
+        let blue = readable(240.0, 1.0, 1.0);
         assert_eq!(blue[2], 0xff);
         assert!(blue[0] > 0 && blue[0] == blue[1], "{blue:?}");
+    }
+
+    #[test]
+    fn a_near_black_pick_keeps_its_hue() {
+        // At brightness 0 every hue is black, and just above it rounding
+        // moves the hue (H30 S1 V0.01 is #030100, hue 20): the lightened
+        // colour still follows the picker's hue.
+        for hue in [0.0, 30.0, 95.0, 180.0, 270.0, 330.0] {
+            for value in [0.0, 0.01, 0.03] {
+                let lifted = readable(hue, 1.0, value);
+                assert!(luminance(lifted) >= MIN_CUSTOM_LUMINANCE, "{lifted:?}");
+                let [lifted_hue, saturation, _] = to_hsv(lifted);
+                let off = (lifted_hue - hue).rem_euclid(360.0);
+                assert!(off.min(360.0 - off) < 3.0, "H{hue} V{value} → {lifted:?}");
+                assert!(saturation > 0.2, "H{hue} V{value} → {lifted:?}");
+            }
+        }
+        // A grey pick stays grey.
+        let grey = readable(30.0, 0.0, 0.0);
+        assert!(grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");
     }
 }

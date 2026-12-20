@@ -301,6 +301,18 @@ fn click_settings_at(id: &str, fx: f32, fy: f32) {
     .expect("Settings");
 }
 
+fn drag_settings(id: &str, from: (f32, f32), to: (f32, f32)) {
+    preferences::with_window(|window| {
+        window.window().take_snapshot().expect("render Settings");
+        let widget = widgets::find(window, id).expect("setting");
+        let (from, to) = (widget.point(from.0, from.1), widget.point(to.0, to.1));
+        for (_, event) in widgets::drag(from, to, PointerEventButton::Left) {
+            window.window().dispatch_event(event);
+        }
+    })
+    .expect("Settings");
+}
+
 fn press_settings_key(key: slint::platform::Key) {
     preferences::with_window(|window| {
         let text: slint::SharedString = key.into();
@@ -412,14 +424,20 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
     assert!((state().0[0] - (hue + 1.0)).abs() < 0.5, "{:?}", state().0);
     assert_eq!(accent(&ui), wanted());
 
-    // Too dark: lightened in its hue, with a note saying why.
-    click_settings_at("settings.accent.pick.square", 0.9, 0.97);
-    let dark = wanted();
+    // Too dark: lightened in its hue, with a note saying why. Dragging
+    // below the square is brightness 0, black in any hue; the picker's
+    // hue still holds.
+    drag_settings("settings.accent.pick.square", (0.9, 0.5), (0.9, 1.4));
+    let ([hue, saturation, value], _, _) = state();
+    assert_eq!(value, 0.0);
+    assert_eq!(wanted(), [0, 0, 0]);
     let shown = accent(&ui);
-    assert!(luminance(dark) < MIN_CUSTOM_LUMINANCE);
-    assert_eq!(shown, readable(dark));
+    assert_eq!(shown, readable(hue, saturation, value));
     assert!(luminance(shown) >= MIN_CUSTOM_LUMINANCE);
-    assert!((to_hsv(shown)[0] - to_hsv(dark)[0]).abs() < 3.0);
+    assert!(
+        (to_hsv(shown)[0] - hue).abs() < 3.0,
+        "{shown:?} lost hue {hue}"
+    );
     let (_, colour, note) = state();
     assert_eq!(colour, appearance::hex(shown));
     assert!(note.contains("too dark"), "{note}");
