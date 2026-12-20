@@ -498,11 +498,18 @@ component PresetFilter inherits Rectangle {
 
 // The Presets section (#188): its heading (＋ saves the photo's settings
 // as a preset, ⋯ imports or shows the folder), the filter, the groups and
-// their presets, and the Amount of the preset just applied.
+// their presets, and the Amount of the preset just applied. Its heading
+// heading's drag and menu are the Develop panel's (#382).
 export component PresetsSection inherits VerticalLayout {
     in property <bool> enabled;
     in property <string> option-drag;
     in property <int> latest-process;
+    in property <bool> dragging;
+    callback drag-started();
+    callback dragged(length);
+    callback drag-ended();
+    callback step(int);
+    callback context-menu(length, length);
     property <bool> expanded: !LayoutState.collapsed[PresetState.heading];
     property <int> focus-request: PresetState.focus-request;
     changed focus-request => { filter.focus-filter(); }
@@ -511,6 +518,7 @@ export component PresetsSection inherits VerticalLayout {
     // The heading's row (#378): one band under the pointer across the
     // heading, ＋ and ⋯.
     heading-row := SectionHeadingRow {
+        dragging: root.dragging;
         lit: heading.hovered;
         child-hovered: new-button.hovered || actions-button.hovered;
         heading := SectionHeading {
@@ -521,7 +529,13 @@ export component PresetsSection inherits VerticalLayout {
             band: false;
             lit: heading-row.hovered;
             accessible-id: "develop.section.presets";
+            movable: true;
+            drag-started => { root.drag-started(); }
+            dragged(y) => { root.dragged(y); }
+            drag-ended => { root.drag-ended(); }
+            step(by) => { root.step(by); }
             toggled => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
+            context-menu(x, y) => { root.context-menu(x, y); }
         }
         // Collapsed, the heading names the preset just applied (#188).
         if !root.expanded && PresetState.summary != "": Text {

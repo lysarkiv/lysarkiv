@@ -48,7 +48,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
     (
         "ui.drag",
-        "{id, dx, dy, button?, x?, y?, release?}: drags from a widget by dx, dy logical px; with release false the button stays down, for a screenshot mid-drag, until ui.release.",
+        "{id, dx, dy, button?, x?, y?, release?, hold_ms?}: drags from a widget by dx, dy logical px, after holding still for hold_ms; with release false the button stays down, for a screenshot mid-drag, until ui.release.",
     ),
     (
         "ui.release",

@@ -13,10 +13,13 @@ use slint::winit_030::WinitWindowAccessor;
 use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::develop::histogram;
+use crate::develop::panel_layout::{self, PanelLayout};
 use crate::info_overlay::{self, LINES};
 use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState, SettingsWindow};
 
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
+const PANEL_ORDER: &str = "develop.panel.order";
+const PANEL_HIDDEN: &str = "develop.panel.hidden";
 
 pub mod accent_picker;
 pub(crate) mod native_menu;
@@ -62,6 +65,8 @@ fn known_key(key: &str) -> bool {
             | "appearance.accent"
             | "appearance.text"
             | HISTOGRAM_TYPE
+            | PANEL_ORDER
+            | PANEL_HIDDEN
             | "launch"
             | "overlay.show"
             | "overlay.size"
@@ -89,6 +94,8 @@ struct Preferences {
     overlay_briefly: bool,
     /// The overlay's size (#344).
     overlay_size: info_overlay::Size,
+    /// The Develop panel's section order and hidden sections (#382).
+    panel: PanelLayout,
     version: u32,
     preserved: Vec<String>,
 }
@@ -104,6 +111,7 @@ impl Default for Preferences {
             overlay: info_overlay::default_templates(),
             overlay_briefly: true,
             overlay_size: info_overlay::Size::default(),
+            panel: PanelLayout::default(),
             version: 1,
             preserved: Vec::new(),
         }
@@ -136,6 +144,7 @@ impl Preferences {
             version,
             ..Self::default()
         };
+        let mut panel = (String::new(), String::new());
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let Some((key, value)) = line.split_once('=') else {
                 if version > 1 {
@@ -185,6 +194,8 @@ impl Preferences {
                     prefs.launch_import = false;
                     prefs.preserved.push(line.to_owned());
                 }
+                (PANEL_ORDER, ids) => panel.0 = ids.to_owned(),
+                (PANEL_HIDDEN, ids) => panel.1 = ids.to_owned(),
                 ("overlay.show", "briefly") => prefs.overlay_briefly = true,
                 ("overlay.show", "always") => prefs.overlay_briefly = false,
                 ("overlay.show", _) => {
@@ -204,6 +215,7 @@ impl Preferences {
                 },
             }
         }
+        prefs.panel = PanelLayout::parse(&panel.0, &panel.1);
         Ok(prefs)
     }
 
@@ -240,6 +252,16 @@ impl Preferences {
             .map(|(key, set, line)| (key, self.overlay[set][line].as_str()))
             .collect();
         let accent = self.accent.name();
+        // The panel's layout only while it differs from the default.
+        let panel = [
+            (PANEL_ORDER, self.panel.order_text()),
+            (PANEL_HIDDEN, self.panel.hidden_text()),
+        ];
+        let panel: Vec<(&str, &str)> = panel
+            .iter()
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(key, ids)| (*key, ids.as_str()))
+            .collect();
         for (key, value) in [
             ("appearance", self.theme.name()),
             ("appearance.accent", accent.as_str()),
@@ -268,6 +290,7 @@ impl Preferences {
         ]
         .into_iter()
         .chain(templates.iter().map(|(key, value)| (key.as_str(), *value)))
+        .chain(panel.iter().copied())
         {
             if !self.preserved.iter().any(|line| {
                 line.split_once('=')
@@ -327,6 +350,7 @@ impl Preferences {
         info_overlay::set_size(app, self.overlay_size);
         app.global::<HistogramState>()
             .set_mode(self.histogram_type.name().into());
+        panel_layout::publish(app, &self.panel);
         with_window(|window| self.apply_window(window));
     }
 
@@ -495,6 +519,104 @@ impl Drop for Controller {
     }
 }
 
+/// The Develop panel's layout commands (#382): show or hide a section,
+/// move one, and reset them, remembered app-wide.
+fn register_panel_layout(
+    app: &AppWindow,
+    registry: &Registry,
+    controller: &Rc<RefCell<Controller>>,
+) {
+    panel_layout::install_menu(app);
+    let ids: Vec<String> = panel_layout::sections()
+        .into_iter()
+        .map(|section| section.id)
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let section = || {
+        ParamSpec::required(
+            "section",
+            ParamKind::choice(&ids),
+            "The section: presets, a control section (light, color, lens…) or profile.",
+        )
+    };
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.panel.show",
+            "Show Section",
+            "Shows or hides a Develop panel section (the menu a right-click on a heading \
+             opens; toggles without `shown`). Only the panel changes: a hidden section's \
+             settings still apply. Remembered app-wide.",
+        )
+        .param(section())
+        .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown.")),
+        || true,
+        move |_, params| {
+            let id = params.text("section").unwrap_or_default().to_owned();
+            if let Some(app) = weak.upgrade() {
+                let mut handler = handler.borrow_mut();
+                let shown = params
+                    .bool("shown")
+                    .unwrap_or_else(|| !handler.preferences.panel.shown(&id));
+                handler.change(&app, PANEL_HIDDEN, |prefs| {
+                    prefs.panel.set_shown(&id, shown);
+                })?;
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.panel.move",
+            "Move Section",
+            "Moves a Develop panel section to place `to` among the sections shown (0 is \
+             first; past the end, last), as dragging its heading's grip does. Only the panel \
+             changes, not the processing order. Remembered app-wide.",
+        )
+        .param(section())
+        .param(ParamSpec::required(
+            "to",
+            ParamKind::Integer {
+                min: 0,
+                max: i64::from(u16::MAX),
+            },
+            "The place among the sections shown.",
+        )),
+        || true,
+        move |_, params| {
+            let id = params.text("section").unwrap_or_default().to_owned();
+            let to = params
+                .integer("to")
+                .and_then(|to| usize::try_from(to).ok())
+                .unwrap_or_default();
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, PANEL_ORDER, |prefs| {
+                    prefs.panel.move_to(&id, to);
+                })?;
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.panel.reset",
+            "Reset Panel Layout",
+            "Puts the Develop panel's sections back in their default order, every one shown.",
+        ),
+        || true,
+        move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, PANEL_ORDER, |prefs| {
+                    prefs.panel.reset();
+                })?;
+            }
+            Ok(())
+        },
+    );
+}
+
 pub fn install(
     app: &AppWindow,
     registry: &Registry,
@@ -551,6 +673,7 @@ pub fn install(
             Ok(())
         },
     );
+    register_panel_layout(app, registry, &controller);
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
         CommandSpec::new("app.settings", "Settings…", "Open app-wide preferences.")

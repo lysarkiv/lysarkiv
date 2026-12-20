@@ -1020,6 +1020,8 @@ pub fn inspect(app: &AppWindow) -> Value {
             .filter(|(_, collapsed)| *collapsed)
             .map(|(heading, _)| heading.id)
             .collect::<Vec<_>>(),
+        // The Develop panel's sections in order, and those hidden (#382).
+        "panel": crate::develop::panel_layout::inspect(app),
         "panes": panes,
     })
 }

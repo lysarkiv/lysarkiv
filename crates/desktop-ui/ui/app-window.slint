@@ -58,10 +58,11 @@ import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
 import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
 import { PhotoMenu, PhotoMenuState } from "photo-menu.slint";
+import { PanelLayoutState, PanelSection, SectionMenu } from "section-menu.slint";
 
 export { HistogramPaths } from "histogram.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PanelLayoutState, PanelSection, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Photo Workflow Lab";
@@ -151,6 +152,11 @@ export component AppWindow inherits Window {
     // Rust has made that photo the one the commands apply to.
     public function show-photo-menu(x: length, y: length) {
         photo-menu.show(x, y);
+    }
+
+    // A right-press on a Develop panel heading or the panel (#382).
+    public function show-section-menu(x: length, y: length) {
+        section-menu.show(x, y);
     }
 
     public function focus-current() {
@@ -1288,6 +1294,13 @@ export component AppWindow inherits Window {
     }
 
     photo-menu := PhotoMenu {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+    }
+
+    section-menu := SectionMenu {
         x: 0px;
         y: 0px;
         width: root.width;

@@ -120,6 +120,8 @@ export struct SectionSpan {
     disclosure-text: string,
     disclosure-description: string,
     rows: [ControlRow],
+    // The first section shown (#382), which has no hairline above it.
+    leading: bool,
 }
 
 // One control's line: its label (double-click resets), slider and value.

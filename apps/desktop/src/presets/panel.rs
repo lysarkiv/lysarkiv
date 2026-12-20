@@ -695,6 +695,20 @@ impl Live {
         if !self.app.global::<LayoutState>().get_side_panel() {
             let _ = self.run("view.side_panel", &json!({"shown": true}));
         }
+        // A hidden Presets section (#382) shows again; its filter takes
+        // the keys once it is made.
+        let hidden = self
+            .app
+            .global::<crate::PanelLayoutState>()
+            .get_sections()
+            .iter()
+            .any(|section| section.id == crate::edits::PRESETS_HEADING && !section.shown);
+        if hidden {
+            let _ = self.run(
+                "develop.panel.show",
+                &json!({"section": crate::edits::PRESETS_HEADING, "shown": true}),
+            );
+        }
         let collapsed = !section_expanded(&self.app);
         if collapsed {
             let _ = self.run(
@@ -707,7 +721,16 @@ impl Live {
             panel.focus_request = panel.focus_request.wrapping_add(1);
             panel.focus_request
         });
-        self.app.global::<PresetState>().set_focus_request(request);
+        if hidden {
+            let weak = self.app.as_weak();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.global::<PresetState>().set_focus_request(request);
+                }
+            });
+        } else {
+            self.app.global::<PresetState>().set_focus_request(request);
+        }
     }
 
     fn set_filter(&self, text: &str) {

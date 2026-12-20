@@ -11,6 +11,18 @@ never covers a slider's value (the Crop & Straighten and Info panels do the
 same). Scroll with the wheel or trackpad anywhere over the panel, drag the
 bar, or click the gutter to jump.
 
+**Arranging the panel.** Hold a section heading for a moment, then drag
+it up or down to move the section; a line shows where it will go, and the
+panel scrolls when you drag near its top or bottom. A quick click still
+only collapses or expands it, so a slip while editing never moves a
+section. Right-click a heading (or the panel itself) for a list of the
+sections: click one to show or hide it, or choose **Reset Panel Layout**
+to put them all back in their usual order. Only the panel changes: the
+order the settings apply in and the photo stay the same, and a hidden
+section's settings still apply. When a hidden section has changes on the
+photo, a note under the histogram names it. The histogram stays at the
+top. The layout is kept app-wide, in the preferences.
+
 **Sliders.** Drag a slider and release it: the photo updates while you
 drag, and the release is one undo step. Double-click a slider or its label
 to reset it. The knob grows under the pointer and follows it exactly; a
