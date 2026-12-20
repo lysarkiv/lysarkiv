@@ -19,6 +19,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     }
     check(found, "the Library has the seeded process 7 photo")?;
     client.execute("library.open", json!({}))?;
+    let was_open = widget(client, "develop.section.noise_reduction")?["expanded"] == true;
     client.execute(
         "develop.section",
         json!({ "section": "noise_reduction", "expanded": true }),
@@ -56,7 +57,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     )?;
     client.execute(
         "develop.section",
-        json!({ "section": "noise_reduction", "expanded": false }),
+        json!({ "section": "noise_reduction", "expanded": was_open }),
     )?;
     Ok(())
 }
