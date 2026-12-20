@@ -1594,7 +1594,9 @@ impl DevelopSettings {
                 supported: SETTINGS_SCHEMA_VERSION,
             });
         }
-        if found < 1 {
+        // 27 is reserved for #368. Its documents may hold fields this build
+        // would drop on save, so they are refused rather than read.
+        if found < 1 || found == 27 {
             return Err(SettingsError::UnsupportedSchema(found));
         }
         // Forward migrations run here, one schema step at a time on the JSON
@@ -1677,7 +1679,7 @@ impl DevelopSettings {
         if found <= 25 {
             value = migrate_25_to_26(value);
         }
-        if found <= 27 {
+        if found <= 26 {
             value["schema_version"] = 28.into();
         }
         let document: DocumentIn = serde_json::from_value(value)
@@ -3813,6 +3815,10 @@ mod tests {
         assert!(matches!(
             DevelopSettings::decode(r#"{"schema_version":0}"#),
             Err(SettingsError::UnsupportedSchema(0))
+        ));
+        assert!(matches!(
+            DevelopSettings::decode(r#"{"schema_version":27,"process_version":18}"#),
+            Err(SettingsError::UnsupportedSchema(27))
         ));
         assert!(matches!(
             DevelopSettings::decode(r#"{"schema_version":1,"process_version":19}"#),
