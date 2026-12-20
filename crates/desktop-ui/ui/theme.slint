@@ -691,6 +691,13 @@ export global DevelopMetrics {
     // space either side of its label.
     out property <length> pill-height: 18px;
     out property <length> pill-padding: 8px;
+    // Moving a section (#382): how long its heading is held before a drag
+    // moves it, and the line that shows where it will go.
+    out property <duration> section-hold: 350ms;
+    out property <length> drop-line-height: 2px;
+    // How close to the list's top or bottom edge a dragged section
+    // scrolls it.
+    out property <length> drag-scroll-edge: 28px;
     out property <length> control-row-height: 24px;
     // A sub-control's row (Texture ▸ Threshold, Clarity ▸ Size; #172):
     // shorter and indented beneath the control it refines, shown only

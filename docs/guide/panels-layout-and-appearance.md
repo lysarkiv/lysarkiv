@@ -50,8 +50,10 @@ panel and the filmstrip.
   name or `#rrggbb`; `overlay.info1.line1` to
   `overlay.info2.line3` keep changed overlay lines, `overlay.show` is
   `briefly` or `always`, `overlay.size` is `small`, `medium` or
-  `large`, and `develop.histogram_type` is `colour`, `luminance` or
-  `parade`). On the first launch without that file, the
+  `large`, `develop.histogram_type` is `colour`, `luminance` or
+  `parade`, and `develop.panel.order` and `develop.panel.hidden` list the
+  Develop panel's sections in a changed order and those hidden; see
+  [The develop panel](the-develop-panel.md#the-develop-panel)). On the first launch without that file, the
   current catalog's old appearance, text-size and launch choices are adopted
   once. Later catalogs cannot override them. Layout files keep panel layout
   only; old preference lines are harmless and disappear when layout is saved.

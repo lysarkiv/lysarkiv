@@ -270,7 +270,7 @@ See [Inspecting app state](control-inspect.md) for field details.
 | `ui.widgets` | {role?, contains?, window?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists main-window interactive elements without a role or label. window: settings selects the Settings window. |
 | `ui.click` | {id, button?, x?, y?, count?, window?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5). window: settings clicks once in the Settings window. |
 | `ui.hover` | {id, x?, y?}: moves the pointer over a widget. |
-| `ui.drag` | {id, dx, dy, button?, x?, y?, release?}: drags from a widget by dx, dy logical px; with release false the button stays down, for a screenshot mid-drag, until ui.release. |
+| `ui.drag` | {id, dx, dy, button?, x?, y?, release?, hold_ms?}: drags from a widget by dx, dy logical px, after holding still for hold_ms; with release false the button stays down, for a screenshot mid-drag, until ui.release. |
 | `ui.release` | {id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag. |
 | `ui.scroll` | {id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does. |
 | `ui.inspect` | Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state. |

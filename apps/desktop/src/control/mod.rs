@@ -542,6 +542,13 @@ impl Host {
                             from.y + offset("dy")?,
                         );
                         let mut gesture = widgets::drag(from, to, button);
+                        // Held still first (`hold_ms`): a Develop heading
+                        // moves its section only after a hold (#382).
+                        if let Some(hold) = params.get("hold_ms").and_then(Value::as_u64)
+                            && let Some((delay, _)) = gesture.get_mut(2)
+                        {
+                            *delay += std::time::Duration::from_millis(hold);
+                        }
                         if params.get("release").and_then(Value::as_bool) == Some(false) {
                             gesture.pop_back();
                         }

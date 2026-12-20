@@ -10,6 +10,7 @@ import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
 import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionRule } from "section.slint";
 import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
+import { PanelLayoutState } from "section-menu.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
 import { ToneCurveEditor, ToneCurveState } from "tone-curve.slint";
@@ -687,13 +688,20 @@ component LensProfileCheck inherits HintedCheckBox {
 }
 
 // The Profile section (#254): its heading (naming the photo's profile
-// while collapsed) and, expanded, the profile menu.
+// while collapsed) and, expanded, the profile menu. Its heading's drag
+// and menu are the panel's (#382).
 component ProfileSection inherits VerticalLayout {
     in property <bool> enabled;
+    in property <bool> dragging;
+    callback drag-started();
+    callback dragged(length);
+    callback drag-ended();
+    callback step(int);
+    callback context-menu(length, length);
     property <bool> expanded: !LayoutState.collapsed[ProfileState.heading];
     spacing: 0px;
-    SectionRule { }
     heading-row := SectionHeadingRow {
+        dragging: root.dragging;
         lit: heading.hovered;
         heading := SectionHeading {
             horizontal-stretch: 1;
@@ -703,7 +711,13 @@ component ProfileSection inherits VerticalLayout {
             band: false;
             lit: heading-row.hovered;
             accessible-id: "develop.section.profile";
+            movable: true;
+            drag-started => { root.drag-started(); }
+            dragged(y) => { root.dragged(y); }
+            drag-ended => { root.drag-ended(); }
+            step(by) => { root.step(by); }
             toggled => { Commands.run("develop.section", "{\"section\":\"profile\"}"); }
+            context-menu(x, y) => { root.context-menu(x, y); }
         }
         if !root.expanded && ProfileState.has-profile: Text {
             horizontal-stretch: 1;
@@ -777,9 +791,48 @@ export component DevelopPanel inherits Rectangle {
     callback undo();
     callback redo();
 
-    // L (`develop.preset.focus`) scrolls the Presets section into view.
+    // L (`develop.preset.focus`) scrolls the Presets section into view,
+    // wherever it is (#382), keeping the list's top padding above it: at
+    // the top when it comes first, as before.
     property <int> preset-focus: PresetState.focus-request;
-    changed preset-focus => { controls-scroll.viewport-y = 0px; }
+    property <length> presets-y: 0px;
+    changed preset-focus => {
+        controls-scroll.viewport-y = -min(max(0px, root.presets-y - Metrics.space-xs),
+            max(0px, controls-scroll.viewport-height - controls-scroll.visible-height));
+    }
+
+    // A section's drag by its heading (#382): which section, its
+    // place, the pointer's y in the list's view and in the list, and where
+    // the section would land (a place among those shown).
+    property <string> drag-section: "";
+    property <int> drag-place: 0;
+    property <length> drag-view-y: 0px;
+    property <length> drag-y: root.drag-view-y - controls-scroll.viewport-y;
+    property <int> drop-index: 0;
+    property <bool> drop-shown: root.drag-section != ""
+        && root.drop-index != root.drag-place && root.drop-index != root.drag-place + 1;
+
+    function start-drag(id: string, place: int) {
+        root.drag-place = place;
+        root.drop-index = place;
+        root.drag-section = id;
+    }
+    function drag-to(y: length) {
+        root.drag-view-y = y - controls-scroll.absolute-position.y;
+    }
+    function end-drag() {
+        if (root.drop-shown) {
+            root.move-section(root.drag-section,
+                root.drop-index > root.drag-place ? root.drop-index - 1 : root.drop-index);
+        }
+        root.drag-section = "";
+    }
+    // Moves section `id` to place `to` among those shown.
+    function move-section(id: string, to: int) {
+        if (to >= 0) {
+            Commands.run("develop.panel.move", "{\"section\":\"" + id + "\",\"to\":" + to + "}");
+        }
+    }
 
     preferred-width: Metrics.panel-width;
     background: Palette.panel;
@@ -895,6 +948,25 @@ export component DevelopPanel inherits Rectangle {
             // they come back as they were (scrolled, collapsed).
             Rectangle {
                 visible: !root.cropping && !root.masking;
+                // A right-press on the panel itself, away from its
+                // controls, opens the section menu too (#382).
+                // To a screen reader it is the menu's button.
+                Rectangle {
+                    accessible-role: button;
+                    accessible-label: "Panel Layout";
+                    accessible-description: "Shows or hides the Develop panel's sections, or resets their layout";
+                    accessible-id: "develop.panel.layout";
+                    accessible-action-default => {
+                        PanelLayoutState.open-menu(self.absolute-position.x + Metrics.space-md, self.absolute-position.y + Metrics.space-md);
+                    }
+                    TouchArea {
+                        pointer-event(event) => {
+                            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                                PanelLayoutState.open-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+                }
                 VerticalLayout {
                 // The histogram of the viewport frame (#144), above the controls so
                 // it stays in view while they scroll. Its heading is the panel's
@@ -917,6 +989,7 @@ export component DevelopPanel inherits Rectangle {
                             lit: histogram-heading.hovered;
                             accessible-id: "develop.section.histogram";
                             toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
+                            context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -952,6 +1025,20 @@ export component DevelopPanel inherits Rectangle {
 
                 // Scrolls when the window is too short for every control
                 // (#56), its bar in a gutter beside them (#204).
+                // A dragged section near the list's top or bottom edge
+                // scrolls it (#382).
+                Timer {
+                    interval: 16ms;
+                    running: root.drag-section != ""
+                        && (root.drag-view-y < DevelopMetrics.drag-scroll-edge
+                            || root.drag-view-y > controls-scroll.visible-height - DevelopMetrics.drag-scroll-edge);
+                    triggered => {
+                        controls-scroll.viewport-y = max(
+                            min(0px, controls-scroll.visible-height - controls-scroll.viewport-height),
+                            min(0px, controls-scroll.viewport-y
+                                + (root.drag-view-y < DevelopMetrics.drag-scroll-edge ? 1 : -1) * Metrics.space-sm));
+                    }
+                }
                 controls-scroll := PanelScrollView {
                     vertical-stretch: 1;
                   VerticalLayout {
@@ -961,20 +1048,66 @@ export component DevelopPanel inherits Rectangle {
                     padding-bottom: Metrics.space-md;
                     spacing: 0px;
 
-                    // Presets (#188), first under the histogram: one place
-                    // to move (and to change) if the section moves.
-                    PresetsSection {
-                        enabled: root.enabled;
-                        option-drag: root.option-drag;
-                        latest-process: root.latest-process;
+                    // Hidden sections still apply their settings (#382): a
+                    // note names those with changes on this photo.
+                    if PanelLayoutState.hidden-changes != "": Text {
+                        text: "Hidden with changes: " + PanelLayoutState.hidden-changes;
+                        color: Palette.value-changed;
+                        font-size: Metrics.font-sm;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-description: "Right-click a heading to show hidden sections";
+                        accessible-id: "develop.panel.hidden_changes";
                     }
 
-                    // One section per heading (sections B, #264): a hairline
-                    // in a gap, the heading, and its rows, one line per
-                    // control (label, slider, value; #106), which grow open
-                    // and shrink shut as one.
-                    for span in root.sections: VerticalLayout {
+                    // One section per heading (sections B, #264), in the
+                    // order chosen and without those hidden (#382): a
+                    // hairline in a gap, the heading, and its rows, one line
+                    // per control (label, slider, value; #106), which grow
+                    // open and shrink shut as one. Presets (#188) and the
+                    // camera Profile (#254) are sections of their own.
+                    for span[place] in root.sections: item := Rectangle {
+                        // A dragged section lands before this one, or after
+                        // it from its lower half.
+                        property <bool> over: root.drag-section != ""
+                            && root.drag-y >= self.y && root.drag-y < self.y + self.height;
+                        property <int> vote: !self.over ? -1 : root.drag-y < self.y + self.height / 2 ? place : place + 1;
+                        changed vote => {
+                            if (self.vote >= 0) {
+                                root.drop-index = self.vote;
+                            }
+                        }
+                        // Where L scrolls to (`develop.preset.focus`).
+                        property <length> presets-top: span.heading-id == "presets" ? self.y : -1px;
+                        changed presets-top => {
+                            if (self.presets-top >= 0px) {
+                                root.presets-y = self.presets-top;
+                            }
+                        }
                         VerticalLayout {
+                        spacing: 0px;
+                        if !span.leading: SectionRule { }
+                        if span.heading-id == "presets": PresetsSection {
+                            enabled: root.enabled;
+                            option-drag: root.option-drag;
+                            latest-process: root.latest-process;
+                            dragging: root.drag-section == span.heading-id;
+                            drag-started => { root.start-drag(span.heading-id, place); }
+                            dragged(y) => { root.drag-to(y); }
+                            drag-ended => { root.end-drag(); }
+                            step(by) => { root.move-section(span.heading-id, place + by); }
+                            context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
+                        }
+                        if span.heading-id == "profile": ProfileSection {
+                            enabled: root.enabled;
+                            dragging: root.drag-section == span.heading-id;
+                            drag-started => { root.start-drag(span.heading-id, place); }
+                            dragged(y) => { root.drag-to(y); }
+                            drag-ended => { root.end-drag(); }
+                            step(by) => { root.move-section(span.heading-id, place + by); }
+                            context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
+                        }
+                        if span.count > 0: VerticalLayout {
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
                             // The pointer on a heading row's note, pill or
                             // Update (#378), each while it is there.
@@ -982,10 +1115,10 @@ export component DevelopPanel inherits Rectangle {
                             property <bool> pill-hover: false;
                             property <bool> update-hover: false;
                             spacing: 0px;
-                            SectionRule { }
                             // The heading's row (#378): one band under the
                             // pointer across all of it.
                             heading-row := SectionHeadingRow {
+                                dragging: root.drag-section == span.heading-id;
                                 lit: heading.hovered;
                                 child-hovered: (note-hover && span.heading-id == "light" && DynamicRangeState.shown)
                                     || (pill-hover && expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading)
@@ -998,9 +1131,15 @@ export component DevelopPanel inherits Rectangle {
                                     band: false;
                                     lit: heading-row.hovered;
                                     accessible-id: "develop.section." + span.heading-id;
+                                    movable: true;
+                                    drag-started => { root.start-drag(span.heading-id, place); }
+                                    dragged(y) => { root.drag-to(y); }
+                                    drag-ended => { root.end-drag(); }
+                                    step(by) => { root.move-section(span.heading-id, place + by); }
                                     toggled => {
                                         Commands.run("develop.section", "{\"section\":\"" + span.heading-id + "\"}");
                                     }
+                                    context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
                                 }
                                 // A collapsed LUT heading names the photo's LUT (#81).
                                 if !expanded && span.head-id == "lut.strength" && LutState.has-lut: Text {
@@ -1423,13 +1562,17 @@ export component DevelopPanel inherits Rectangle {
                                 }
                             }
                         }
-                    }
-
-                    // The camera profile (#254), last and collapsed at first,
-                    // where Lightroom 6's Camera Calibration panel held it,
-                    // so the 13" panel keeps its fit.
-                    ProfileSection {
-                        enabled: root.enabled;
+                        }
+                        // Where the dragged section would land.
+                        if root.drop-shown && (root.drop-index == place
+                            || (root.drop-index == place + 1 && place == root.sections.length - 1)): Rectangle {
+                            x: 0px;
+                            width: parent.width;
+                            height: DevelopMetrics.drop-line-height;
+                            y: root.drop-index != place ? parent.height - self.height
+                                : span.leading ? 0px : DevelopMetrics.section-gap - self.height;
+                            background: Palette.accent;
+                        }
                     }
 
                     Rectangle { height: Metrics.space-sm; }
@@ -1441,7 +1584,7 @@ export component DevelopPanel inherits Rectangle {
                     }
                     Rectangle { height: Metrics.space-xs; }
                     Text {
-                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Luminance noise reduction, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail, smoothing or falloff. In the Colour Mixer a swatch shows its band; H, S and L one slider of every band; the target tool changes the colour you drag on.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Luminance noise reduction, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail, smoothing or falloff. In the Colour Mixer a swatch shows its band; H, S and L one slider of every band; the target tool changes the colour you drag on. Hold a heading, then drag, to move its section; right-click a heading to show or hide sections.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                         color: Palette.faint;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;

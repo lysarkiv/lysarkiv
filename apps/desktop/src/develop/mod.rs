@@ -27,6 +27,7 @@ pub(crate) mod corrections;
 pub mod histogram;
 pub mod input;
 pub(crate) mod panel;
+pub mod panel_layout;
 pub(crate) mod session_zoom;
 pub mod standins;
 

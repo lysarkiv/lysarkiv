@@ -1,0 +1,53 @@
+// The Develop panel's own layout (#382): which sections show, in what
+// order, and the menu a right-click on a heading or the panel opens to
+// show or hide each one and to reset the layout. Kept app-wide by Rust
+// (apps/desktop/src/develop/panel_layout.rs).
+import { Commands } from "commands.slint";
+
+// A section the panel lists, for the menu.
+export struct PanelSection {
+    id: string,
+    label: string,
+    shown: bool,
+}
+
+export global PanelLayoutState {
+    // Every section in the panel's order, hidden ones included.
+    in property <[PanelSection]> sections;
+    // The layout differs from the default: Reset Panel Layout can run.
+    in property <bool> custom;
+    // The hidden sections with changes on this photo, as a note ("" for
+    // none): their settings still apply.
+    in property <string> hidden-changes;
+    // A right-press on a heading or the panel, at `x`, `y` in the window:
+    // Rust shows the menu there.
+    callback open-menu(length, length);
+}
+
+// One per window, at its origin, like the photo's menu (photo-menu.slint):
+// a point in the window is a point in the menu's area.
+export component SectionMenu {
+    public function show(x: length, y: length) {
+        area.show({ x: x, y: y });
+    }
+
+    area := ContextMenuArea {
+        enabled: false;
+        Menu {
+            for section in PanelLayoutState.sections: MenuItem {
+                title: section.label;
+                checkable: true;
+                checked: section.shown;
+                activated => {
+                    Commands.run("develop.panel.show", "{\"section\":\"" + section.id + "\",\"shown\":" + (section.shown ? "false" : "true") + "}");
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Reset Panel Layout";
+                enabled: PanelLayoutState.custom;
+                activated => { Commands.run("develop.panel.reset", ""); }
+            }
+        }
+    }
+}

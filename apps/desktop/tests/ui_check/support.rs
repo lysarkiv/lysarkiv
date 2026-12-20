@@ -549,6 +549,12 @@ pub(super) fn scroll_panel_to(ui: &mut Harness, id: &str) -> crate::control::wid
             ui.render();
         }
     }
+    // It scrolls down only: start from the top when the widget is not in
+    // view, as it may be above (the panel's length varies, #382).
+    ui.render();
+    if widgets::find(&ui.app, id).is_err() {
+        scroll_panel_home(ui);
+    }
     let mut last = None;
     for _ in 0..40 {
         // Let any scroll animation settle before reading where it is.

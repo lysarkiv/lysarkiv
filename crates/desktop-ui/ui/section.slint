@@ -82,6 +82,26 @@ export component SectionHeading inherits Rectangle {
     // The pointer is elsewhere on its row.
     in property <bool> lit: false;
     callback toggled();
+    // A right-press on it, at `x`, `y` in the window (#382): the Develop
+    // panel's section menu.
+    callback context-menu(length, length);
+    // A movable heading (#382) moves its section when held still for a
+    // moment, then dragged up or down; a click still only folds it, so
+    // editing never moves a section by a slip. Increment and decrement
+    // move it a place too.
+    in property <bool> movable: false;
+    callback drag-started();
+    // The pointer's y in the window.
+    callback dragged(length);
+    callback drag-ended();
+    // One place down (1) or up (-1).
+    callback step(int);
+    // Held long enough: a drag now moves the section.
+    property <bool> lifted: false;
+    property <bool> drifted: false;
+    property <bool> moving: false;
+    // This press moved the section: its release does not fold it.
+    property <bool> carried: false;
     out property <bool> hovered: touch.has-hover || root.show-hover;
     property <bool> active: root.hovered || root.lit;
     property <color> ink: root.expanded ? Palette.heading-open
@@ -95,6 +115,8 @@ export component SectionHeading inherits Rectangle {
     accessible-expanded: root.expanded;
     accessible-action-default => { root.toggled(); }
     accessible-action-expand => { root.toggled(); }
+    accessible-action-increment => { if (root.movable) { root.step(1); } }
+    accessible-action-decrement => { if (root.movable) { root.step(-1); } }
 
     if root.band: HeadingBand {
         x: -DevelopMetrics.heading-band-inset;
@@ -133,9 +155,53 @@ export component SectionHeading inherits Rectangle {
             overflow: elide;
         }
     }
+    // The hold before a drag can move the section.
+    Timer {
+        interval: DevelopMetrics.section-hold;
+        running: root.movable && touch.pressed && !root.lifted && !root.drifted;
+        triggered => { root.lifted = true; }
+    }
     touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggled(); }
+        mouse-cursor: root.moving ? MouseCursor.grabbing : root.lifted && self.pressed ? MouseCursor.grab : MouseCursor.pointer;
+        clicked => {
+            if (!root.carried) {
+                root.toggled();
+            }
+        }
+        moved => {
+            if (!self.pressed) {
+                return;
+            }
+            if (!root.lifted) {
+                // Moving first is no hold.
+                if (abs(self.mouse-y - self.pressed-y) > 4px || abs(self.mouse-x - self.pressed-x) > 4px) {
+                    root.drifted = true;
+                }
+                return;
+            }
+            if (!root.moving) {
+                root.moving = true;
+                root.carried = true;
+                root.drag-started();
+            }
+            root.dragged(self.absolute-position.y + self.mouse-y);
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.context-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.lifted = false;
+                root.drifted = false;
+                root.carried = false;
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                if (root.moving) {
+                    root.moving = false;
+                    root.drag-ended();
+                }
+            }
+        }
     }
 }
 
@@ -150,13 +216,15 @@ export component SectionHeadingRow inherits Rectangle {
     // The pointer is over the heading itself, or a button or pill beside it.
     in property <bool> lit: false;
     in property <bool> child-hovered: false;
+    // Its section is being dragged (#382).
+    in property <bool> dragging: false;
     out property <bool> hovered: touch.has-hover || root.lit || root.child-hovered;
 
     HeadingBand {
         x: -DevelopMetrics.heading-band-inset;
         width: parent.width + 2 * DevelopMetrics.heading-band-inset;
         height: parent.height;
-        shown: root.hovered;
+        shown: root.hovered || root.dragging;
     }
     touch := TouchArea { }
     HorizontalLayout {
