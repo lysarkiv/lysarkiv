@@ -140,12 +140,21 @@ The report gives byte equality, mean and maximum CIEDE2000 (ΔE00), and
 whether both limits are met, for each photo and recipe. Different image
 sizes are an error, not resized for comparison.
 
+There is also a temporary copy of the X-Pro2 fixture with its RAW exposure
+bias set to −2.72 EV, as in the exposure-bias demo. This exercises V18's
+brightening with a +2 EV correction. The unmodified RAFs select DR 100%
+and do not trigger that correction. Zero drift on those files shows only
+that those captures stayed unchanged; it does not mean V18 is neutral.
+The set covers Bayer and X-Trans RAWs and these two edit recipes. It does
+not cover every process change or setting: for example, it has no LinearRaw
+DNG for the ProRAW changes or Canon CRW for the ISO change.
+
 JSON goes to stdout and progress goes to stderr, so verify-on-studio can
 save the report or read its numbers. Being outside the limits is reported
 but does not fail the command; a missing input or render error does.
 Both processes run in the same checkout. This measures what happens when
 a photo is updated, not whether an old process changed between revisions.
-Use `--only K10D` (or another camera name) for a smaller run. The XF10 uses
-the [RAW corpus cache](../development.md) and its download sources;
+Use `--only K10D` or `--only 'X-Pro2 (synthetic bias)'` for a smaller run.
+The XF10 uses the [RAW corpus cache](../development.md) and its download sources;
 use `--offline` to require the cached copy. No catalog is opened or
 rendered images saved.

@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -15,14 +16,13 @@ use crate::raw_corpus;
 enum Input {
     Fixture(&'static str),
     Corpus(&'static str),
+    SyntheticBias,
 }
 
-const REFERENCE: [(&str, Input); 4] = [
+const X_PRO2: &str = "fujifilm-x-pro2-iso500-compressed.raf";
+const REFERENCE: [(&str, Input); 5] = [
     ("K10D", Input::Fixture("pentax-k10d-iso100.pef")),
-    (
-        "X-Pro2",
-        Input::Fixture("fujifilm-x-pro2-iso500-compressed.raf"),
-    ),
+    ("X-Pro2", Input::Fixture(X_PRO2)),
     (
         "GFX 50R",
         Input::Fixture("fujifilm-gfx-50r-iso100-compressed.raf"),
@@ -31,6 +31,7 @@ const REFERENCE: [(&str, Input); 4] = [
         "XF10",
         Input::Corpus("0486676fdbbdc7f3f4c63cd45aa76581cbc1316f4c9baef8781bced0fbc137db"),
     ),
+    ("X-Pro2 (synthetic bias)", Input::SyntheticBias),
 ];
 const MEAN_LIMIT: f64 = 0.5;
 const MAX_LIMIT: f64 = 2.0;
@@ -57,10 +58,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case(camera))
     {
-        return Err(format!(
-            "unknown reference camera `{camera}`; use K10D, X-Pro2, GFX 50R or XF10"
-        )
-        .into());
+        let names = REFERENCE.map(|(name, _)| name).join(", ");
+        return Err(format!("unknown reference case `{camera}`; use one of: {names}").into());
     }
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
     let control = RenderControl {
@@ -75,7 +74,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
         {
             continue;
         }
-        let path =
+        let (path, _scratch) =
             input_path(input, &fixtures, offline).map_err(|error| format!("{camera}: {error}"))?;
         for (recipe, edited) in [("defaults", false), ("typical", true)] {
             eprintln!("look-drift: {camera}, {recipe}");
@@ -140,10 +139,25 @@ fn process(arg: Option<String>, name: &str) -> Result<ProcessVersion, String> {
         .ok_or_else(|| format!("unknown {name} process `{arg}`"))
 }
 
-fn input_path(input: Input, fixtures: &Path, offline: bool) -> Result<PathBuf, Box<dyn Error>> {
+fn input_path(
+    input: Input,
+    fixtures: &Path,
+    offline: bool,
+) -> Result<(PathBuf, Option<tempfile::TempDir>), Box<dyn Error>> {
     match input {
-        Input::Fixture(file) => Ok(fixtures.join(file)),
-        Input::Corpus(sha256) => raw_corpus::reference_file(sha256, offline),
+        Input::Fixture(file) => Ok((fixtures.join(file), None)),
+        Input::Corpus(sha256) => Ok((raw_corpus::reference_file(sha256, offline)?, None)),
+        Input::SyntheticBias => {
+            let mut bytes = fs::read(fixtures.join(X_PRO2))?;
+            raw_loader::set_raw_exposure_bias(&mut bytes, -2.72)
+                .ok_or("X-Pro2 fixture has no writable RAW exposure bias tag")?;
+            let scratch = tempfile::Builder::new()
+                .prefix("pwl-look-drift-")
+                .tempdir()?;
+            let path = scratch.path().join("x-pro2-synthetic-exposure-bias.raf");
+            fs::write(&path, bytes)?;
+            Ok((path, Some(scratch)))
+        }
     }
 }
 

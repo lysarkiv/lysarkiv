@@ -6920,6 +6920,7 @@ dependencies = [
  "render-core",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

@@ -113,10 +113,11 @@ Commands:
       path contains TEXT, --offline uses the cache alone. Prints a line per
       file and writes a JSON summary to target/raw-corpus/summary.json (or
       --out FILE). Runs from a release build.
-  look-drift OLD NEW [--only CAMERA] [--offline]
-      Compare two process numbers on the K10D, X-Pro2, GFX 50R and XF10
-      at defaults and with typical edits. Prints byte equality and mean
-      and max CIEDE2000 as JSON. Use a release build for full-size renders:
+  look-drift OLD NEW [--only CASE] [--offline]
+      Compare two process numbers on the K10D, X-Pro2, GFX 50R, XF10 and
+      an X-Pro2 with synthetic bias at defaults and with typical edits.
+      Prints byte equality and mean and max CIEDE2000 as JSON. Use a
+      release build for full-size renders:
       cargo run --release --locked -p xtask -- look-drift OLD NEW
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
