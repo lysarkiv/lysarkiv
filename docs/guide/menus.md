@@ -20,7 +20,9 @@ grid photo outside the selection selects it alone first, as in Finder;
 right-clicking one inside the selection keeps the whole selection. In the
 filmstrip the photo opens first (in Compare, a compared photo's side just
 becomes the active one), in Survey it becomes the active photo, and in
-Compare its side becomes the active one. A photo that cannot open, such as
+Compare its side becomes the active one. In an open stack each version
+counts on its own: right-clicking another version selects or opens that
+version. A photo that cannot open, such as
 a missing one, gets no menu; the status line says why.
 
 The menu has **Copy File Path**, **Copy File Name**, **Show in Finder**,

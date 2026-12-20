@@ -1,6 +1,6 @@
 //! The menu a right-click on a photo opens (#385). The photo becomes the
 //! one the commands apply to, as a click would make it, unless they apply
-//! to it already: a grid tile outside the selection is selected alone (as
+//! to it already (to that exact version, in an open stack): a grid tile outside the selection is selected alone (as
 //! in Finder; one inside keeps the whole selection), a filmstrip photo
 //! opens (or, in Compare, its side becomes the active one), a survey photo
 //! becomes active, and the press on a side of a comparison has already
@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use catalog_sqlite::PhotoId;
+use catalog_sqlite::{PhotoId, Version, VersionId};
 use i_slint_core::window::WindowInner;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition};
@@ -65,18 +65,22 @@ pub fn open(
     let Ok(index) = usize::try_from(index) else {
         return false;
     };
-    let photo = match view {
-        "survey" => library.borrow().survey_photos().get(index).cloned(),
+    let look = match view {
+        "survey" => library
+            .borrow()
+            .survey_photos()
+            .get(index)
+            .map(|photo| (photo.clone(), None)),
         _ => library
             .borrow()
             .sequence()
             .get(index)
-            .map(|entry| entry.id.clone()),
+            .map(|entry| (entry.id.clone(), entry.version.clone())),
     };
-    let Some(photo) = photo else {
+    let Some(look) = look else {
         return false;
     };
-    if targeted(app, library, editor, &photo) {
+    if targeted(app, library, editor, view, index, &look) {
         return true;
     }
     let made = match view {
@@ -84,8 +88,8 @@ pub fn open(
             library.borrow_mut().click(index, false, false);
             Ok(())
         }
-        // A compared photo's side becomes the active one, without a swap.
-        "strip" if compared_side(editor, &photo).is_some() => Ok(()),
+        // A compared look's side becomes the active one, without a swap.
+        "strip" if compared_side(editor, &look).is_some() => Ok(()),
         "strip" => browse::open_strip_photo(app, library, editor, index),
         "survey" => editor
             .commands
@@ -97,35 +101,67 @@ pub fn open(
         eprintln!("photo-workflow warning: {error}");
         return false;
     }
-    if let Some(side) = compared_side(editor, &photo) {
+    if view == "strip"
+        && let Some(side) = compared_side(editor, &look)
+    {
         crate::compare::switch_side(editor, Some(side));
     }
     refresh(app);
-    targeted(app, library, editor, &photo)
+    targeted(app, library, editor, view, index, &look)
 }
 
+/// A photo as one cell shows it: with the exact version of an open
+/// stack's (or a collection's) cell, `None` for the photo shown once.
+type Look = (PhotoId, Option<VersionId>);
+
+/// Whether the commands apply to `look`, the cell at `index` of `view`.
+/// Versions count: another version of the same photo is another target.
 fn targeted(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
-    photo: &PhotoId,
+    view: &str,
+    index: usize,
+    look: &Look,
 ) -> bool {
-    b_photos(app, library, editor).contains(photo)
+    match view {
+        "grid" => library.borrow().cell_selected(index),
+        "strip" => match compared_side(editor, look) {
+            Some(side) => editor.develop.active_pane() == side,
+            None => editor
+                .edits
+                .borrow()
+                .version()
+                .is_some_and(|version| shows(look, version)),
+        },
+        _ => b_photos(app, library, editor).contains(&look.0),
+    }
 }
 
-/// The side of the comparison showing `photo`: 0 the select, 1 the
-/// candidate.
-fn compared_side(editor: &Editor, photo: &PhotoId) -> Option<usize> {
+/// Whether `look` shows `version`: a cell shown once shows its photo's
+/// version open in Develop, as the filmstrip marks it.
+fn shows((photo, cell): &Look, version: &Version) -> bool {
+    version.photo == *photo && cell.as_ref().is_none_or(|cell| *cell == version.id)
+}
+
+/// The side of the comparison showing `look`: 0 the select, 1 the
+/// candidate. In Compare Versions both sides are the same photo, so a
+/// cell's exact version decides.
+fn compared_side(editor: &Editor, look: &Look) -> Option<usize> {
     if !editor.comparing() {
         return None;
     }
-    if editor.edits.borrow().photo_id() == Some(photo) {
-        Some(0)
-    } else if editor.candidate().as_ref() == Some(photo) {
-        Some(1)
-    } else {
-        None
-    }
+    let select = editor.edits.borrow().version().cloned();
+    let sides = [select, editor.candidate_version()];
+    let exact = |side: &Option<Version>| {
+        side.as_ref()
+            .is_some_and(|version| look.1.as_ref() == Some(&version.id))
+    };
+    sides.iter().position(exact).or_else(|| {
+        sides
+            .iter()
+            .position(|side| side.as_ref().is_some_and(|version| shows(look, version)))
+    })
 }
 
 /// The items' `enabled` bindings depend on the revision only.

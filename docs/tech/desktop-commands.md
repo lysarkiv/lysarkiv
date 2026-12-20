@@ -34,7 +34,8 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
 - **The photo menu runs the same commands** (#385). A right-click on a
   photo calls `PhotoMenuState.open` (`ui/photo-menu.slint`); Rust
   (`src/photo_menu.rs`) makes that photo the one the commands apply to, as
-  a click would, bumps `Commands.revision` so the items' `enabled` is
+  a click would (comparing the exact version, so another version of the
+  same photo in an open stack is another target), bumps `Commands.revision` so the items' `enabled` is
   fresh, and shows one `ContextMenuArea` at the window's origin (native on
   macOS, Slint's own in the headless checks). When the photo cannot
   become the target (a missing photo, say) no menu opens. The native

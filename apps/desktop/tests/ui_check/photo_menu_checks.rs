@@ -327,3 +327,84 @@ fn a_photo_that_cannot_open_gets_no_menu() {
     let _ = std::fs::remove_dir_all(&workspace);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// In an open stack, another version of the same photo is another target:
+/// right-clicking it selects it in the grid, opens it from the filmstrip,
+/// and in Compare Versions makes its side the active one.
+#[test]
+fn another_version_of_the_photo_is_another_target() {
+    crate::assert_test_mode();
+    let (mut ui, library, workspace) = photo_menu_library("versions", &three_fixtures());
+    let app = ui.app.clone_strong();
+    let photo = grid_ids(&library).remove(0);
+    library.borrow_mut().select_id(&photo);
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let original = catalog.current_version(&photo).expect("original");
+    ui.editor
+        .commands
+        .execute("library.versions.new", &serde_json::json!({"name": "Warm"}))
+        .expect("new version");
+    let warm = catalog.versions(&photo).expect("versions")[1].id.clone();
+    browse::show_grid(&ui.app, &library);
+    ui.key('s');
+    ui.render();
+    let cells = |library: &RefCell<LibraryController>| library.borrow().selected_open_versions();
+
+    // The grid: with the original selected, the Warm cell is selected.
+    library.borrow_mut().click(0, false, false);
+    assert_eq!(cells(&library), std::slice::from_ref(&original));
+    right_click(&mut ui, "grid.1");
+    assert!(menu_open(&ui));
+    assert_eq!(cells(&library), std::slice::from_ref(&warm));
+    ui.press_key(Key::Escape);
+    ui.render();
+
+    // The filmstrip: with the original open, Warm opens.
+    library.borrow_mut().click(0, false, false);
+    ui.key('d');
+    ui.render();
+    let developed = |ui: &Harness| ui.editor.edits.borrow().version().map(|v| v.id.clone());
+    assert_eq!(developed(&ui), Some(original.clone()));
+    right_click(&mut ui, "filmstrip.1");
+    assert!(menu_open(&ui));
+    assert_eq!(developed(&ui), Some(warm.clone()));
+    ui.press_key(Key::Escape);
+    ui.render();
+
+    // Compare Versions: each version's side becomes the active one.
+    ui.key('g');
+    ui.render();
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    library.borrow_mut().click(0, false, false);
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    ui.key('c');
+    ui.render();
+    assert!(app.global::<CompareState>().get_active());
+    let sides = |ui: &Harness| {
+        (
+            developed(ui),
+            ui.app
+                .global::<CompareState>()
+                .get_candidate_name()
+                .ends_with(" (Warm)"),
+        )
+    };
+    let compared = (Some(original.clone()), true);
+    assert_eq!(sides(&ui), compared);
+    right_click(&mut ui, "compare.select");
+    choose(&mut ui, "Copy File Name");
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 0);
+    right_click(&mut ui, "filmstrip.1");
+    assert!(menu_open(&ui));
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 1);
+    assert_eq!(sides(&ui), compared, "no swap");
+    choose(&mut ui, "Copy File Name");
+    right_click(&mut ui, "filmstrip.0");
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 0);
+    assert_eq!(sides(&ui), compared, "no swap");
+    choose(&mut ui, "Copy File Name");
+
+    drop((ui, catalog));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
