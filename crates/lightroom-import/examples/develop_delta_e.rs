@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use develop_settings::DevelopSettings;
+use develop_settings::{Adjustments, DevelopSettings};
 use lightroom_import::delta_e::delta_e;
 use lightroom_import::previews::{Previews, extract, previews_beside};
 use lightroom_import::{Catalog, DevelopReader, DevelopSummary, REFERENCE_LONG_EDGE, sentence};

@@ -218,9 +218,12 @@ export component SectionSwitch inherits Rectangle {
     in property <bool> enabled: true;
     out property <bool> hovered: touch.has-hover;
 
-    function toggle() {
+    // Option-click solos the section.
+    property <bool> solo-press;
+
+    function toggle(solo: bool) {
         if root.enabled {
-            Commands.run("develop.toggle_section", "{\"section\":\"" + root.section-id + "\"}");
+            Commands.run(solo ? "develop.solo_section" : "develop.toggle_section", "{\"section\":\"" + root.section-id + "\"}");
         }
     }
 
@@ -232,7 +235,7 @@ export component SectionSwitch inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-checkable: true;
     accessible-checked: root.on;
-    accessible-action-default => { root.toggle(); }
+    accessible-action-default => { root.toggle(false); }
 
     Rectangle {
         width: 22px;
@@ -254,7 +257,7 @@ export component SectionSwitch inherits Rectangle {
         enabled: root.enabled;
         key-released(event) => {
             if event.text == " " || event.text == Key.Return {
-                root.toggle();
+                root.toggle(false);
                 return accept;
             }
             reject
@@ -263,7 +266,12 @@ export component SectionSwitch inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.toggle(); }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.solo-press = event.modifiers.alt;
+            }
+        }
+        clicked => { root.toggle(root.solo-press); }
     }
 }
 

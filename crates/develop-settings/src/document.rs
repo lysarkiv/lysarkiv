@@ -255,6 +255,25 @@ impl EditDocument {
         self.commit(format!("Turn {action} {}", switch.label()))
     }
 
+    /// Option-click on a switch: turns `switch` on and every other section
+    /// off. When it is already the only section on, turns them all back on.
+    pub fn solo_section(&mut self, switch: crate::SectionSwitch) -> bool {
+        self.live = self.committed.clone();
+        let adjustments = &mut self.live.adjustments;
+        let label = if adjustments.is_solo(switch) {
+            for other in crate::SectionSwitch::ALL {
+                adjustments.set_section_enabled(other, true);
+            }
+            "Turn on All Sections".to_owned()
+        } else {
+            for other in crate::SectionSwitch::ALL {
+                adjustments.set_section_enabled(other, other == switch);
+            }
+            format!("Solo {}", switch.label())
+        };
+        self.commit(label)
+    }
+
     /// Resets every control in a section as one step, keeping the process.
     /// Resetting Crop & Rotate drops the guides too (#136); resetting one
     /// of its sliders keeps them.

@@ -217,6 +217,8 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   be `all`; without `expanded` it toggles, and `all` expands only when
   every heading is collapsed). The switch (`develop.switch.<section>`) instead runs
   `develop.toggle_section {section}`: one undoable edit for the photo.
+  Option-click runs `develop.solo_section {section}` instead: that section
+  on and every other off, or all back on when it is already the only one on.
   It does not collapse, hide or reorder the section.
   Collapsed headings are remembered with the
   panels (`develop.collapsed=` in `CATALOG_PATH.layout`) and listed by

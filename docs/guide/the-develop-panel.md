@@ -31,7 +31,9 @@ defaults. The heading and controls dim, but keep their values. Click
 again to bring back the effect, or use **Undo**. The setting is saved per
 photo, travels with that section when you copy, paste or sync settings,
 and applies to previews and exports. Turning off **Colour** also turns
-off its **Mixer**; **Transform** does not remove your crop.
+off its **Mixer**; **Transform** does not remove your crop. Option-click
+(Alt-click) a switch to turn that section on and all the others off;
+Option-click it again to turn them all back on.
 
 **Sliders.** Drag a slider and release it: the photo updates while you
 drag, and the release is one undo step. Double-click a slider or its label
