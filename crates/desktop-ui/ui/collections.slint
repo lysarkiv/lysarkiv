@@ -322,6 +322,9 @@ component SidebarRowView inherits Rectangle {
                 ink: root.entry.current ? Palette.on-selected : root.entry.dimmed ? Palette.muted : Palette.text;
             }
             if root.entry.expandable: TouchArea {
+                // Made again (a recycled row), it starts unhovered: the
+                // flag may be left set if it went while hovered.
+                init => { root.marker-hover = false; }
                 changed has-hover => { root.marker-hover = self.has-hover; }
                 clicked => { CollectionState.expand(root.index, !root.entry.expanded); }
             }
@@ -456,6 +459,7 @@ component SidebarRowView inherits Rectangle {
                 ink: find-touch.has-hover ? Palette.text : Palette.muted;
             }
             find-touch := TouchArea {
+                init => { root.find-hover = false; }
                 changed has-hover => { root.find-hover = self.has-hover; }
                 clicked => { CollectionState.row-action(root.index, "filter-keywords"); }
             }
@@ -476,6 +480,7 @@ component SidebarRowView inherits Rectangle {
                 ink: add-touch.has-hover ? Palette.text : Palette.muted;
             }
             add-touch := TouchArea {
+                init => { root.add-hover = false; }
                 changed has-hover => { root.add-hover = self.has-hover; }
                 clicked => { root.add(); }
             }

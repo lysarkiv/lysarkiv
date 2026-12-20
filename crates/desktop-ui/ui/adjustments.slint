@@ -1105,6 +1105,9 @@ export component DevelopPanel inherits Rectangle {
                                     hint-width: root.width - 2 * Metrics.space-md;
                                     accessible-id: "develop.light.dynamic_range";
                                     hint-id: "develop.light.dynamic_range_hint";
+                                    // A child made again starts unhovered: its flag
+                                    // may be left set if it went while hovered.
+                                    init => { note-hover = false; }
                                     changed hovered => { note-hover = self.hovered; }
                                 }
                                 // A collapsed Lens heading names what is changed in
@@ -1194,6 +1197,7 @@ export component DevelopPanel inherits Rectangle {
                                     open: !LayoutState.collapsed[span.hosts-disclosure];
                                     edited: span.disclosure-edited;
                                     accessible-id: "develop.section." + span.disclosure-id;
+                                    init => { pill-hover = false; }
                                     changed hovered => { pill-hover = self.hovered; }
                                     toggled => {
                                         Commands.run("develop.section", "{\"section\":\"" + span.disclosure-id + "\"}");
@@ -1207,6 +1211,7 @@ export component DevelopPanel inherits Rectangle {
                                         accessible-label: "Update to Current Process";
                                         accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
                                         accessible-id: "develop.update_process";
+                                        init => { update-hover = false; }
                                         changed has-hover => { update-hover = self.has-hover; }
                                         clicked => { Commands.run("develop.update_process", ""); }
                                     }

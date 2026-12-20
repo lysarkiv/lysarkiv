@@ -414,21 +414,33 @@ fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
     assert!(!expanded(&ui), "and one on its marker folds it");
 
     // A button or pill on a heading's row takes the pointer from the row,
-    // and reports it: over Presets' ⋯ and Colour's Mixer the band stays.
+    // and reports it: over Presets' ＋ and ⋯ and Colour's Mixer the band
+    // stays.
     commands
         .execute(
             "develop.section",
             &json!({ "section": "color", "expanded": true }),
         )
         .expect("colour");
-    // With no presets folder ⋯ is disabled and lets the pointer through;
-    // as with one, it takes it. (＋ also needs a photo the save command
-    // accepts; it is the same HeadingButton.)
+    // Disabled, ＋ and ⋯ let the pointer through, so they would not show
+    // the band's loss. With the presets commands installed, a presets
+    // folder and a photo whose controls are live (`develop.preset.new`
+    // runs), they take it.
+    let library = super::test_library(
+        &ui,
+        crate::library::LibraryPaths {
+            catalog: workspace.join("catalog.sqlite3"),
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    crate::presets::install(&ui.app, &library, &ui.editor);
+    ui.app.set_controls_enabled(true);
     ui.app.global::<crate::PresetState>().set_available(true);
     ui.render();
     let mixer = widgets::find(&ui.app, "develop.section.color_mixer").expect("Mixer");
     assert_eq!(mixer.to_json()["label"], "Mixer", "{}", mixer.to_json());
     for (heading, child) in [
+        ("develop.section.presets", "preset.new"),
         ("develop.section.presets", "preset.actions"),
         ("develop.section.color", "develop.section.color_mixer"),
     ] {
@@ -457,7 +469,58 @@ fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
             "over {child}, {heading}'s band stays: {rest:?}, then {lit:?}"
         );
     }
+
+    // A child that goes while hovered leaves no band behind: Colour folded
+    // by command under the pointer on its Mixer and opened again. The new
+    // Mixer has not seen the pointer yet, so the band waits for it to move.
+    let colour = |expanded: bool| {
+        commands
+            .execute(
+                "develop.section",
+                &json!({ "section": "color", "expanded": expanded }),
+            )
+            .expect("colour");
+    };
+    let (left, top, _, height) = widgets::find(&ui.app, "develop.section.color")
+        .expect("Colour")
+        .rect();
+    let probe = (physical(left - inset / 2.0), physical(top + height / 2.0));
+    let mixer = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.section.color_mixer")
+            .expect("Mixer")
+            .point(0.5, 0.5)
+    };
+    let at = mixer(&ui);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(at.x, at.y),
+    });
+    settle(&mut ui);
+    let lit = ui.pixel(probe.0, probe.1);
+    colour(false);
+    settle(&mut ui);
+    let rest = ui.pixel(probe.0, probe.1);
+    assert_ne!(lit, rest, "folding Colour takes its Mixer and its band");
+    colour(true);
+    settle(&mut ui);
+    assert_eq!(
+        ui.pixel(probe.0, probe.1),
+        rest,
+        "Colour's band stays dark once its Mixer is made again"
+    );
+    let at = mixer(&ui);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(at.x, at.y + 1.0),
+    });
+    settle(&mut ui);
+    assert_eq!(
+        ui.pixel(probe.0, probe.1),
+        lit,
+        "and lights again under the pointer"
+    );
     snapshot_headings(&mut ui);
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
