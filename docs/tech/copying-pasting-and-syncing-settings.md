@@ -72,8 +72,8 @@ in the same step.
   tone curve, 5: RAF vignetting, 6: default sharpening and chroma noise
   reduction), which is why it is never automatic. Controls the photo's
   process does not run are greyed out (`ControlSpec::applies_to`); their
-  section heading then says "Needs process N" (`ControlSpec::minimum_process`)
-  with an Update button (`develop.update_process`) that runs the command, and
+  section then says "Needs process N" (`ControlSpec::minimum_process`) below
+  its heading. The first offers Update (`develop.update_process`), and
   the Develop title shows "Process N" ("Process 2 of 6" when older).
   `ui.inspect` reports `process_version` (the open photo's in Develop, the
   grid's current photo's in the Library) and `latest_process`.

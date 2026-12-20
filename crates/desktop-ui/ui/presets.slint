@@ -11,7 +11,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, HoverHint, LayoutState } from "layout.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
-import { SectionBody, SectionHeading, SectionHeadingRow } from "section.slint";
+import { SectionBody, SectionHeading, SectionHeadingRow, SectionNote } from "section.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { GroupRow, SettingsGroup } from "settings-sync.slint";
 
@@ -511,6 +511,7 @@ export component PresetsSection inherits VerticalLayout {
     callback step(int);
     callback context-menu(length, length);
     property <bool> expanded: !LayoutState.collapsed[PresetState.heading];
+    property <bool> summary-hover: false;
     property <int> focus-request: PresetState.focus-request;
     changed focus-request => { filter.focus-filter(); }
 
@@ -520,7 +521,8 @@ export component PresetsSection inherits VerticalLayout {
     heading-row := SectionHeadingRow {
         dragging: root.dragging;
         lit: heading.hovered;
-        child-hovered: new-button.hovered || actions-button.hovered;
+        child-hovered: new-button.hovered || actions-button.hovered
+            || (!root.expanded && PresetState.summary != "" && root.summary-hover);
         heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PRESETS";
@@ -538,17 +540,13 @@ export component PresetsSection inherits VerticalLayout {
             context-menu(x, y) => { root.context-menu(x, y); }
         }
         // Collapsed, the heading names the preset just applied (#188).
-        if !root.expanded && PresetState.summary != "": Text {
-            horizontal-stretch: 1;
+        if !root.expanded && PresetState.summary != "": SectionNote {
             text: PresetState.summary;
-            color: Palette.muted;
-            font-size: Metrics.font-sm;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: text;
-            accessible-label: PresetState.summary;
+            hint-width: heading-row.width - new-button.width - actions-button.width - 2 * Metrics.space-xs;
             accessible-id: "preset.summary";
+            hint-id: "preset.summary_hint";
+            init => { root.summary-hover = false; }
+            changed hovered => { root.summary-hover = self.hovered; }
         }
         new-button := HeadingButton {
             icon: Icons.plus;

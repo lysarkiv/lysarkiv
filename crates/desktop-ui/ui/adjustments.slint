@@ -7,7 +7,7 @@ import { Dropdown } from "dropdown.slint";
 import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
-import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionRule } from "section.slint";
+import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionNote, SectionRule } from "section.slint";
 import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
 import { PanelLayoutState } from "section-menu.slint";
@@ -293,6 +293,8 @@ export global LutState {
     in property <[string]> names: ["None"];
     in property <[string]> ids: ["none"];
     in-out property <int> index: 0;
+    in property <string> name-prefix;
+    in property <string> name-suffix;
     // Input encodings: labels, command ids and the photo's.
     in property <[string]> inputs: [];
     in property <[string]> input-ids: [];
@@ -354,67 +356,6 @@ export global DynamicRangeState {
     in property <string> description: "";
     // Whether the photo's process applies the baseline.
     in property <bool> applied: false;
-}
-
-// A short read-only note in a heading row whose explanation shows above
-// it after a moment's hover, as wide as `hint-width` and right-aligned
-// with the note.
-component HintedNote inherits Rectangle {
-    in property <string> text;
-    in property <string> description;
-    in property <length> hint-width: Metrics.panel-width;
-    in property <string> hint-id;
-    out property <bool> hovered: touch.has-hover;
-    property <bool> hint-due: false;
-
-    min-width: note.preferred-width;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
-    accessible-description: root.description;
-
-    note := Text {
-        width: parent.width;
-        text: root.text;
-        color: Palette.muted;
-        font-size: Metrics.font-sm;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    touch := TouchArea {
-        changed has-hover => {
-            if (!self.has-hover) {
-                root.hint-due = false;
-            }
-        }
-    }
-    Timer {
-        interval: 400ms;
-        running: root.description != "" && touch.has-hover && !root.hint-due;
-        triggered => { root.hint-due = true; }
-    }
-    if root.hint-due && touch.has-hover: Rectangle {
-        width: root.hint-width;
-        x: root.width - self.width;
-        height: hint-text.preferred-height + 2 * Metrics.space-xs;
-        y: -self.height - Metrics.hint-offset;
-        border-radius: Metrics.radius-sm;
-        background: Palette.raised;
-        border-width: Metrics.outline-width;
-        border-color: Palette.border;
-        accessible-role: AccessibleRole.text;
-        accessible-label: root.description;
-        accessible-id: root.hint-id;
-        hint-text := Text {
-            x: Metrics.space-sm;
-            y: Metrics.space-xs;
-            width: parent.width - 2 * Metrics.space-sm;
-            text: root.description;
-            color: Palette.text;
-            font-size: Metrics.font-sm;
-            wrap: word-wrap;
-        }
-    }
 }
 
 // A themed checkbox with a hover hint that explains why it is disabled.
@@ -699,10 +640,12 @@ component ProfileSection inherits VerticalLayout {
     callback step(int);
     callback context-menu(length, length);
     property <bool> expanded: !LayoutState.collapsed[ProfileState.heading];
+    property <bool> summary-hover: false;
     spacing: 0px;
     heading-row := SectionHeadingRow {
         dragging: root.dragging;
         lit: heading.hovered;
+        child-hovered: !root.expanded && ProfileState.has-profile && root.summary-hover;
         heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PROFILE";
@@ -719,17 +662,15 @@ component ProfileSection inherits VerticalLayout {
             toggled => { Commands.run("develop.section", "{\"section\":\"profile\"}"); }
             context-menu(x, y) => { root.context-menu(x, y); }
         }
-        if !root.expanded && ProfileState.has-profile: Text {
-            horizontal-stretch: 1;
+        if !root.expanded && ProfileState.has-profile: SectionNote {
             text: ProfileState.missing ? "Missing" : ProfileState.summary;
-            color: ProfileState.missing ? Palette.danger : Palette.muted;
-            font-size: Metrics.font-sm;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: text;
+            ink: ProfileState.missing ? Palette.danger : Palette.muted;
+            description: ProfileState.missing ? "Missing: " + ProfileState.summary : "";
             accessible-label: ProfileState.missing ? "Missing: " + ProfileState.summary : ProfileState.summary;
             accessible-id: "develop.profile.summary";
+            hint-id: "develop.profile.summary_hint";
+            init => { root.summary-hover = false; }
+            changed hovered => { root.summary-hover = self.hovered; }
         }
     }
     body := SectionBody {
@@ -1109,20 +1050,27 @@ export component DevelopPanel inherits Rectangle {
                         }
                         if span.count > 0: VerticalLayout {
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
-                            // The pointer on a heading row's note, pill or
-                            // Update (#378), each while it is there.
+                            property <bool> dynamic-range: span.heading-id == "light" && DynamicRangeState.shown;
+                            property <bool> lut-summary: !expanded && span.heading-id == "lut" && LutState.has-lut;
+                            property <string> summary: expanded ? "" :
+                                span.heading-id == "lens" ? LensState.summary :
+                                span.heading-id == "noise_reduction" ? NoiseReductionState.summary :
+                                span.heading-id == "calibration" ? ColourMixerState.calibration-summary :
+                                span.heading-id == "color_grading" ? ColourGradingState.summary :
+                                span.heading-id == "tone_curve" ? ToneCurveState.summary :
+                                span.heading-id == "effects" ? VignetteState.summary : "";
+                            property <bool> show-note: dynamic-range || lut-summary || summary != "";
+                            property <bool> show-pill: expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading;
+                            // A child may be removed while hovered.
                             property <bool> note-hover: false;
                             property <bool> pill-hover: false;
-                            property <bool> update-hover: false;
                             spacing: 0px;
                             // The heading's row (#378): one band under the
                             // pointer across all of it.
                             heading-row := SectionHeadingRow {
                                 dragging: root.drag-section == span.heading-id;
                                 lit: heading.hovered;
-                                child-hovered: (note-hover && span.heading-id == "light" && DynamicRangeState.shown)
-                                    || (pill-hover && expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading)
-                                    || (update-hover && span.offers-update);
+                                child-hovered: (note-hover && show-note) || (pill-hover && show-pill);
                                 heading := SectionHeading {
                                     horizontal-stretch: 1;
                                     text: span.section;
@@ -1141,123 +1089,24 @@ export component DevelopPanel inherits Rectangle {
                                     }
                                     context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
                                 }
-                                // A collapsed LUT heading names the photo's LUT (#81).
-                                if !expanded && span.head-id == "lut.strength" && LutState.has-lut: Text {
-                                    horizontal-stretch: 1;
-                                    text: LutState.missing ? "Missing" : LutState.names[LutState.index];
-                                    color: LutState.missing ? Palette.danger : Palette.muted;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                                // A heading the photo's process disables (Sharpening
-                                // and Presence before process 6) says so; the first
-                                // such heading offers the update (#140).
-                                if span.needs-process > 0: Text {
-                                    text: "Needs process " + span.needs-process;
-                                    color: Palette.muted;
-                                    font-size: Metrics.font-sm;
-                                    vertical-alignment: center;
-                                }
-                                // The Light heading notes the camera's dynamic range
-                                // setting and the baseline it adds (#174), costing the
-                                // panel no row, collapsed or not.
-                                if span.heading-id == "light" && DynamicRangeState.shown: HintedNote {
-                                    horizontal-stretch: 1;
-                                    height: DevelopMetrics.section-heading-height;
-                                    text: DynamicRangeState.text;
-                                    description: DynamicRangeState.description;
+                                if show-note: SectionNote {
+                                    text: dynamic-range ? DynamicRangeState.text :
+                                        lut-summary ? (LutState.missing ? "Missing" : LutState.names[LutState.index]) : summary;
+                                    description: dynamic-range ? DynamicRangeState.description :
+                                        lut-summary && LutState.missing ? "Missing: " + LutState.names[LutState.index] : "";
+                                    prefix: lut-summary && !LutState.missing ? LutState.name-prefix : "";
+                                    suffix: lut-summary && !LutState.missing ? LutState.name-suffix : "";
+                                    ink: dynamic-range ? Palette.muted :
+                                        lut-summary ? (LutState.missing ? Palette.danger : Palette.muted) : Palette.value-changed;
                                     hint-width: root.width - 2 * Metrics.space-md;
-                                    accessible-id: "develop.light.dynamic_range";
-                                    hint-id: "develop.light.dynamic_range_hint";
-                                    // A child made again starts unhovered: its flag
-                                    // may be left set if it went while hovered.
+                                    accessible-id: dynamic-range ? "develop.light.dynamic_range" : "develop." + span.heading-id + ".summary";
+                                    hint-id: dynamic-range ? "develop.light.dynamic_range_hint" : "develop." + span.heading-id + ".summary_hint";
                                     init => { note-hover = false; }
                                     changed hovered => { note-hover = self.hovered; }
                                 }
-                                // A collapsed Lens heading names what is changed in
-                                // it (#204), as the LUT's names its LUT.
-                                if !expanded && span.heading-id == "lens" && LensState.summary != "": Text {
-                                    horizontal-stretch: 1;
-                                    text: LensState.summary;
-                                    color: Palette.value-changed;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: text;
-                                    accessible-id: "develop.lens.summary";
-                                }
-                                // A collapsed Noise Reduction heading names what
-                                // is changed (#321).
-                                if !expanded && span.heading-id == "noise_reduction" && NoiseReductionState.summary != "": Text {
-                                    horizontal-stretch: 1;
-                                    text: NoiseReductionState.summary;
-                                    color: Palette.value-changed;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: text;
-                                    accessible-id: "develop.noise_reduction.summary";
-                                }
-                                // A collapsed Calibration heading names the
-                                // primaries changed (#249).
-                                if !expanded && span.head-id == "calibration.shadows_tint" && ColourMixerState.calibration-summary != "": Text {
-                                    horizontal-stretch: 1;
-                                    text: ColourMixerState.calibration-summary;
-                                    color: Palette.value-changed;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: text;
-                                    accessible-id: "develop.calibration.summary";
-                                }
-                                // A collapsed Colour Grading heading names its
-                                // tinted ranges (#267).
-                                if !expanded && span.head-id == "color_grading.shadow_hue" && ColourGradingState.summary != "": Text {
-                                    horizontal-stretch: 1;
-                                    text: ColourGradingState.summary;
-                                    color: Palette.value-changed;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: text;
-                                    accessible-id: "develop.color_grading.summary";
-                                }
-                                // A collapsed Tone Curve heading names its edited
-                                // curves (#248).
-                                if !expanded && span.head-id == "tone_curve.highlights" && ToneCurveState.summary != "": Text {
-                                    horizontal-stretch: 1;
-                                    text: ToneCurveState.summary;
-                                    color: Palette.value-changed;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: text;
-                                    accessible-id: "develop.tone_curve.summary";
-                                }
-                                // A collapsed Effects heading names a changed vignette
-                                // (#189), a painted one's style (#197) and the grain
-                                // (#265).
-                                if !expanded && span.head-id == "effects.vignette" && VignetteState.summary != "": Text {
-                                    horizontal-stretch: 1;
-                                    text: VignetteState.summary;
-                                    color: Palette.value-changed;
-                                    font-size: Metrics.font-sm;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    accessible-role: text;
-                                    accessible-id: "develop.effects.summary";
-                                }
                                 // Presence's Detail: Texture ▸ Threshold and Clarity ▸
                                 // Size (#172), on the heading so it costs no head.
-                                if expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading: DisclosureToggle {
+                                if show-pill: DisclosureToggle {
                                     text: span.disclosure-text;
                                     shows: span.disclosure-description;
                                     open: !LayoutState.collapsed[span.hosts-disclosure];
@@ -1269,16 +1118,28 @@ export component DevelopPanel inherits Rectangle {
                                         Commands.run("develop.section", "{\"section\":\"" + span.disclosure-id + "\"}");
                                     }
                                 }
+                            }
+                            // Keep the process requirement and action available when folded.
+                            if span.needs-process > 0: HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                padding-bottom: Metrics.space-xs;
+                                SectionNote {
+                                    horizontal-stretch: 1;
+                                    align-right: false;
+                                    text: "Needs process " + span.needs-process;
+                                    hint-width: root.width - 2 * Metrics.space-md;
+                                    accessible-id: "develop." + span.heading-id + ".process_notice";
+                                    hint-id: "develop." + span.heading-id + ".process_notice_hint";
+                                }
                                 if span.offers-update: VerticalLayout {
                                     alignment: center;
                                     Button {
                                         text: "Update";
+                                        focusable: true;
                                         enabled: root.enabled;
                                         accessible-label: "Update to Current Process";
                                         accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
                                         accessible-id: "develop.update_process";
-                                        init => { update-hover = false; }
-                                        changed has-hover => { update-hover = self.has-hover; }
                                         clicked => { Commands.run("develop.update_process", ""); }
                                     }
                                 }
@@ -1529,6 +1390,7 @@ export component DevelopPanel inherits Rectangle {
                                             && (line.heading-id != "lut" || LutState.has-lut)
                                             && (line.heading-id != "tone_curve" || ToneCurveState.channel == 0)
                                             && line.disclosure < 0: ControlLine {
+                                            fit-label: true;
                                             control: line;
                                             enabled: root.enabled;
                                             previewing: WhiteBalanceState.previewing
@@ -1547,6 +1409,7 @@ export component DevelopPanel inherits Rectangle {
                                             && line.disclosure >= 0 && !line.hidden: sub := SectionBody {
                                             open: !LayoutState.collapsed[line.disclosure];
                                             if sub.mounted: ControlLine {
+                                                fit-label: true;
                                                 control: line;
                                                 enabled: root.enabled;
                                                 previewing: WhiteBalanceState.previewing
