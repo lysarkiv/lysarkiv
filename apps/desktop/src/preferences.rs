@@ -18,6 +18,7 @@ use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState, S
 
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 
+pub mod accent_picker;
 pub(crate) mod native_menu;
 
 thread_local! {
@@ -318,7 +319,7 @@ impl Preferences {
 
     fn apply(&self, app: &AppWindow) {
         appearance::apply(app, self.theme);
-        self.accent.show(&app.global::<Appearance>());
+        accent_picker::shown(self.accent).show(&app.global::<Appearance>());
         appearance::apply_text_size(app, self.larger_text);
         app.global::<PreferencesState>()
             .set_launch_import(self.launch_import);
@@ -333,7 +334,7 @@ impl Preferences {
         window
             .global::<Appearance>()
             .set_theme(self.theme.to_slint());
-        self.accent.show(&window.global::<Appearance>());
+        accent_picker::shown(self.accent).show(&window.global::<Appearance>());
         window
             .global::<Appearance>()
             .set_larger_text(self.larger_text);
@@ -343,6 +344,7 @@ impl Preferences {
             _ => Default::default(),
         });
         state.set_accent_problem(Default::default());
+        state.set_picking(accent_picker::picking());
         state.set_launch_import(self.launch_import);
         state.set_overlay_briefly(self.overlay_briefly);
         state.set_overlay_size(self.overlay_size.to_slint());
@@ -442,13 +444,25 @@ impl Controller {
                             .collect();
                     slint::ModelRc::new(slint::VecModel::from(lines))
                 });
-            let weak = window.as_weak();
+            accent_picker::install(app, &window);
+            let (weak, settings) = (app.as_weak(), window.as_weak());
             window.on_dismiss(move || {
-                if let Some(window) = weak.upgrade()
+                if let Some(app) = weak.upgrade() {
+                    accent_picker::cancel(&app);
+                }
+                if let Some(window) = settings.upgrade()
                     && let Err(error) = window.hide()
                 {
                     eprintln!("settings: cannot close window: {error}");
                 }
+            });
+            // Closing Settings while picking shows the saved accent again.
+            let weak = app.as_weak();
+            window.window().on_close_requested(move || {
+                if let Some(app) = weak.upgrade() {
+                    accent_picker::cancel(&app);
+                }
+                slint::CloseRequestResponse::HideWindow
             });
             WINDOW.with(|slot| *slot.borrow_mut() = Some(window.as_weak()));
             self.window = Some(window);
@@ -550,6 +564,7 @@ pub fn install(
         move |_, params| {
             if let Some(app) = weak.upgrade() {
                 if params.bool("shown") == Some(false) {
+                    accent_picker::cancel(&app);
                     if let Some(window) = handler.borrow().window.as_ref() {
                         window.hide().map_err(|error| error.to_string())?;
                     }
@@ -605,6 +620,8 @@ pub fn install(
         move |_, params| {
             let accent = Accent::parse(params.text("name").unwrap_or_default())?;
             if let Some(app) = weak.upgrade() {
+                // Any choice ends picking.
+                accent_picker::cancel(&app);
                 handler
                     .borrow_mut()
                     .change(&app, "appearance.accent", |prefs| prefs.accent = accent)?;
@@ -769,6 +786,7 @@ pub fn inspect() -> serde_json::Value {
                 crate::Theme::Graphite => "graphite", crate::Theme::Warm => "warm",
             },
             "accent": Accent::of(&window.global::<Appearance>()).name(),
+            "picking": window.global::<PreferencesState>().get_picking(),
             "larger_text": window.global::<Appearance>().get_larger_text(),
             "launch_import": window.global::<PreferencesState>().get_launch_import(),
             "info_overlay": {

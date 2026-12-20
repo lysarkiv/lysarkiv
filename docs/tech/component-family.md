@@ -25,7 +25,13 @@ A custom `#rrggbb` must have a relative luminance of at least
 `appearance::MIN_CUSTOM_LUMINANCE` (0.31): 4.5:1 or better on the
 lightest surface of either theme (`Palette.hover`), and
 `on-accent-custom` reads on it at 6:1 or better. Settings refuses a
-darker one with a note (`PreferencesState.accent-problem`). The checks in
+darker one with a note (`PreferencesState.accent-problem`). Its picker
+(#386, `ui/accent-picker.slint`, `preferences/accent_picker.rs`) shows
+the colour under it live in every window without saving it, lightening
+one below the floor in its own hue (brighter first, then paler) and
+saying so (`PreferencesState.pick-note`); Use saves it through
+`appearance.accent`, and Cancel, Escape, closing Settings or choosing a
+swatch shows the saved accent again. The checks in
 `tests/ui_check/accent_checks.rs` hold every swatch to 4.5:1 on all four
 surfaces of both themes (7:1 for its on-accent text), check that the
 neutral and semantic roles never change, and that a swatch click

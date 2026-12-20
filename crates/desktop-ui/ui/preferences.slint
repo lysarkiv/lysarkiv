@@ -1,5 +1,6 @@
 import { Button, DialogKeys } from "button.slint";
 import { Field } from "field.slint";
+import { AccentPicker } from "accent-picker.slint";
 import { CatalogLaunch } from "catalogs.slint";
 import { Accent, Appearance, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
 import { OverlaySize, OverlayStyle } from "info-overlay.slint";
@@ -12,6 +13,19 @@ export global PreferencesState {
     // and why a typed one was refused.
     in property <string> custom-accent;
     in property <string> accent-problem;
+    // The accent picker (#386): open, its hue (degrees), saturation and
+    // brightness (0 to 1), the colour it shows (`#rrggbb`) and why that
+    // was lightened. Rust shows the colour live and saves it on Use.
+    in property <bool> picking;
+    in-out property <float> pick-hue;
+    in-out property <float> pick-saturation;
+    in-out property <float> pick-value;
+    in property <string> pick-colour;
+    in property <string> pick-note;
+    callback pick-started();
+    callback picked();
+    // Use (true) or Cancel (false).
+    callback pick-finished(bool);
     // The info overlay's sets (#317): Info 1's and Info 2's three line
     // templates, and whether it shows briefly or always.
     in property <[string]> info1: ["", "", ""];
@@ -274,6 +288,7 @@ export component SettingsWindow inherits Window {
                                     : Appearance.accent == Accent.aqua ? "Aqua"
                                     : Appearance.accent == Accent.lavender ? "Lavender"
                                     : Appearance.accent == Accent.pink ? "Pink"
+                                    : PreferencesState.picking ? "Picking " + PreferencesState.pick-colour
                                     : "Custom " + PreferencesState.custom-accent;
                                 color: Palette.muted;
                                 font-size: Metrics.font-sm;
@@ -336,18 +351,45 @@ export component SettingsWindow inherits Window {
                                 accessible-id: "settings.accent.pink";
                                 choose => { root.run("appearance.accent", "{\"name\":\"pink\"}"); }
                             }
-                            if Appearance.accent == Accent.custom: AccentSwatch {
+                            if Appearance.accent == Accent.custom && !PreferencesState.picking: AccentSwatch {
                                 accent: Accent.custom;
                                 colour: Appearance.custom-accent;
                                 name: "Custom " + PreferencesState.custom-accent;
                                 accessible-id: "settings.accent.custom";
                             }
                         }
-                        AccentField {
-                            value: PreferencesState.custom-accent;
-                            accessible-label: "Custom accent colour";
-                            accessible-id: "settings.accent.custom-field";
-                            commit(text) => { root.accent-committed(text); }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AccentField {
+                                horizontal-stretch: 1;
+                                value: PreferencesState.custom-accent;
+                                accessible-label: "Custom accent colour";
+                                accessible-id: "settings.accent.custom-field";
+                                commit(text) => { root.accent-committed(text); }
+                            }
+                            // Our own picker (#386), which previews live.
+                            Button {
+                                text: "Pick…";
+                                accessible-label: "Pick accent colour";
+                                accessible-id: "settings.accent.pick";
+                                focusable: true;
+                                compact: false;
+                                enabled: !PreferencesState.picking;
+                                clicked => { PreferencesState.pick-started(); }
+                            }
+                        }
+                        if PreferencesState.picking: AccentPicker {
+                            hue <=> PreferencesState.pick-hue;
+                            saturation <=> PreferencesState.pick-saturation;
+                            value <=> PreferencesState.pick-value;
+                            colour: PreferencesState.pick-colour;
+                            note: PreferencesState.pick-note;
+                            changed => { PreferencesState.picked(); }
+                            finished(keep) => {
+                                PreferencesState.pick-finished(keep);
+                                // Its controls go with it: keep Escape working.
+                                keys.focus();
+                            }
                         }
                         if PreferencesState.accent-problem != "": Text {
                             text: PreferencesState.accent-problem;
