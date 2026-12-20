@@ -212,6 +212,7 @@ registry! {
         nef: ("nef", None, ["nef", "export-profiles"]);
         tiers: ("tiers", None, ["tiers"]);
         noise_reduction: ("noise_reduction", None, ["noise-reduction"]);
+        develop_spacing: ("develop_spacing", Outdated, ["develop-spacing"]);
         process: ("03 process", Outdated, ["process"]);
         compare: ("06 compare", Pair, []);
         loupe: ("11 loupe", Pair, ["survey-folder"]);

@@ -135,6 +135,7 @@ export component ControlLine inherits HorizontalLayout {
     in property <bool> previewing: false;
     in property <string> option-drag;
     in property <int> latest-process;
+    in property <bool> fit-label: false;
     callback control-changed(string, float);
     callback control-released(string);
     callback control-reset(string);
@@ -145,7 +146,8 @@ export component ControlLine inherits HorizontalLayout {
     spacing: Metrics.space-sm;
     Text {
         // Indented, so the sliders still line up.
-        width: DevelopMetrics.control-label-width - (sub ? DevelopMetrics.sub-control-indent : 0px);
+        width: max(root.fit-label ? self.preferred-width : 0px,
+            DevelopMetrics.control-label-width - (sub ? DevelopMetrics.sub-control-indent : 0px));
         text: root.control.short-label;
         color: root.control.enabled ? (sub ? Palette.muted : Palette.text) : Palette.faint;
         font-size: sub ? Metrics.font-sm : Metrics.font-body;

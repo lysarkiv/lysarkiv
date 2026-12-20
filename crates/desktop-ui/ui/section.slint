@@ -108,6 +108,7 @@ export component SectionHeading inherits Rectangle {
         : root.active ? Palette.muted : Palette.heading-closed;
 
     height: DevelopMetrics.section-heading-height;
+    min-width: root.movable ? title-layout.preferred-width + DevelopMetrics.section-switch-room : 0px;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.expanded ? "Collapse" : "Expand";
@@ -124,7 +125,7 @@ export component SectionHeading inherits Rectangle {
         height: parent.height;
         shown: root.active;
     }
-    HorizontalLayout {
+    title-layout := HorizontalLayout {
         spacing: Metrics.space-sm;
         alignment: start;
         VerticalLayout {
@@ -201,6 +202,95 @@ export component SectionHeading inherits Rectangle {
                     root.drag-ended();
                 }
             }
+        }
+    }
+}
+
+// Notes give up space before the heading or its buttons do.
+export component SectionNote inherits Rectangle {
+    in property <string> text;
+    in property <string> description;
+    in property <string> prefix;
+    in property <string> suffix;
+    in property <color> ink: Palette.muted;
+    in property <bool> align-right: true;
+    in property <length> hint-width: Metrics.panel-width;
+    in property <string> hint-id;
+    out property <bool> hovered: touch.has-hover;
+    property <bool> hint-due: false;
+    property <bool> shortened: full.preferred-width > root.width;
+    property <bool> middle: root.shortened && root.suffix != ""
+        && root.width >= tail.preferred-width + 2 * Metrics.font-sm;
+    property <string> hint: root.description != "" ? root.description : root.shortened ? root.text : "";
+
+    min-width: 0px;
+    preferred-width: full.preferred-width;
+    horizontal-stretch: 0;
+    height: DevelopMetrics.section-heading-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.description;
+
+    full := Text {
+        accessible-role: none;
+        width: parent.width;
+        text: root.text;
+        color: root.ink;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: root.align-right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+        vertical-alignment: center;
+        overflow: elide;
+        visible: !root.middle;
+    }
+    if root.middle: Text {
+        accessible-role: none;
+        width: parent.width - tail.preferred-width;
+        text: root.prefix;
+        color: root.ink;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    tail := Text {
+        accessible-role: none;
+        x: parent.width - self.width;
+        width: self.preferred-width;
+        text: root.suffix;
+        color: root.ink;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+        visible: root.middle;
+    }
+    touch := TouchArea {
+        changed has-hover => { if (!self.has-hover) { root.hint-due = false; } }
+    }
+    Timer {
+        interval: 400ms;
+        running: root.hint != "" && touch.has-hover && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover && root.hint != "": Rectangle {
+        width: root.hint-width;
+        x: root.align-right ? root.width - self.width : 0px;
+        height: hint-text.preferred-height + 2 * Metrics.space-xs;
+        y: -self.height - Metrics.hint-offset;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        border-width: Metrics.outline-width;
+        border-color: Palette.border;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.hint;
+        accessible-id: root.hint-id;
+        hint-text := Text {
+            accessible-role: none;
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            width: parent.width - 2 * Metrics.space-sm;
+            text: root.hint;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: root.description != "" ? TextWrap.word-wrap : TextWrap.char-wrap;
         }
     }
 }

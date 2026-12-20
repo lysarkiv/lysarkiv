@@ -221,9 +221,10 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   heading too (`presets`, under the histogram), and its closed preset
   groups are kept as `presets.collapsed=`. Undo and Redo sit in the panel's
   title bar, so they never scroll away, beside a small "Process N" label
-  (`develop.process`; "Process 2 of 6" on an older process). A heading
+  (`develop.process`; "Process 2 of 6" on an older process). A section
   whose controls the photo's process does not run shows "Needs process N"
-  and an Update button (`develop.update_process`, #140). The Light heading
+  below its heading. The first offers Update (`develop.update_process`, #140).
+  The Light heading
   notes a Fujifilm photo's as-shot dynamic range on its right
   (`develop.light.dynamic_range`, #174). At 1440x891 every control fits
   above the filmstrip with all headings expanded (checked by

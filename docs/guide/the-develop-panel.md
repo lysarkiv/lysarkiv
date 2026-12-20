@@ -217,8 +217,10 @@ ranges with the sliders.
 **Process versions.** A photo is rendered by the process version it was
 edited under, so an improvement to the rendering never changes an edited
 photo by itself. A photo from an older process shows "Process 2 of 13" in
-the panel header, and controls it lacks say "Needs process N" with an
-**Update** button. **Photo ▸ Update to Current Process** (or that
+the panel header. Sections with controls it can't use show "Needs process N"
+below their names, with an **Update** button at the first such section.
+Hover over a shortened summary or notice to read the full text.
+**Photo ▸ Update to Current Process** (or that
 button) moves the photo, or every selected photo in the Library, to the
 current process, keeping every adjustment, as one undo step. The look may
 change, so this is never done silently. See

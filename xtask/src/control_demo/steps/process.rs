@@ -74,7 +74,7 @@ pub(in crate::control_demo) fn seed_outdated(
 /// Presence's Detail before process 9 (#172): the photo with Texture and
 /// Clarity under process 7 opens with Texture ▸ Threshold and Clarity ▸
 /// Size greyed out beneath its live Texture and Clarity and one Update
-/// button, on the Noise Reduction heading below, which needs process 17
+/// button, below the Noise Reduction heading, which needs process 17
 /// (#321) (`03-presence-process-7.png`); a Threshold
 /// and Size stored under process 7 leave its export byte-identical, and
 /// Update enables them and changes the export (the noise gate and Lee
@@ -138,6 +138,7 @@ fn presence_on_older_process(
             && !enabled(client, SIZE)?,
         "process 7 greys out Threshold and Size, not Texture and Clarity",
     )?;
+    show_panel_row(client, BUTTON)?;
     let buttons = widgets(client, BUTTON)?;
     check(
         buttons.len() == 1 && buttons[0]["label"] == "Update to Current Process",
@@ -159,6 +160,9 @@ fn presence_on_older_process(
     client.execute("edit.undo", json!({}))?;
 
     client.call("ui.click", json!({ "id": BUTTON }))?;
+    show_panel_row(client, &format!("slider.{SIZE}"))?;
+    // Update's row is gone, so move the pointer off whatever took its place.
+    client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
     let updated = client.screenshot("03-presence-process-updated")?;
     check(
         updated["inspect"]["process_version"] == latest
@@ -236,7 +240,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     let button = widget(client, BUTTON)?;
     check(
         button["role"] == "button" && button["label"] == "Update to Current Process",
-        &format!("the Sharpening heading has an Update button: {button}"),
+        &format!("Sharpening has an Update button: {button}"),
     )?;
     client.check_labelled("Develop on process 2")?;
     let controls = inspect["controls"].clone();
@@ -336,7 +340,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
 
 /// Shows the grid, from Develop or the Loupe; `--only process` starts
 /// there already, where `view.grid` is disabled.
-fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
+pub(super) fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
     if client.call("ui.inspect", json!({}))?["mode"] != "library" {
         client.execute("view.grid", json!({}))?;
     }

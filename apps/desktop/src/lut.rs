@@ -250,6 +250,14 @@ pub fn sync(app: &AppWindow, edits: &EditController, library: &LutLibrary) {
     }
     set_strings(&state.get_names(), &names, |model| state.set_names(model));
     set_strings(&state.get_ids(), &ids, |model| state.set_ids(model));
+    let name = names[index].as_str();
+    let (prefix, suffix) = name
+        .char_indices()
+        .rev()
+        .nth(5)
+        .map_or((name, ""), |(split, _)| name.split_at(split));
+    state.set_name_prefix(prefix.into());
+    state.set_name_suffix(suffix.into());
     state.set_index(i32::try_from(index).unwrap_or_default());
     let inputs: Vec<SharedString> = LutInput::ALL
         .iter()
