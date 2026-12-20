@@ -372,8 +372,23 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
     let before = saved();
     assert!(before.contains("appearance.accent=lime\n"), "{before}");
 
+    // At Launch's buttons stay at the top of their card when the picker
+    // makes Appearance taller.
+    let launch_top = || {
+        preferences::with_window(|window| {
+            window.window().take_snapshot().expect("render Settings");
+            widgets::find(window, "settings.catalog.last")
+                .unwrap()
+                .rect()
+                .1
+        })
+        .unwrap()
+    };
+    let closed_top = launch_top();
+
     // It opens on the accent shown, with the square ready for arrow keys.
     click_setting("settings.accent.pick");
+    assert_eq!(launch_top(), closed_top, "At Launch stays at the top");
     assert!(picking());
     assert_eq!(wanted(), lime);
     assert_eq!(accent(&ui), lime);

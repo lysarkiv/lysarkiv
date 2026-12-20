@@ -413,6 +413,7 @@ export component SettingsWindow inherits Window {
                         horizontal-stretch: 1;
                         title: "At Launch";
                         CatalogLaunch {
+                            vertical-stretch: 0;
                             run(id, params) => { root.run(id, params); }
                         }
                         Button {
@@ -433,6 +434,9 @@ export component SettingsWindow inherits Window {
                             checked: PreferencesState.launch-import;
                             clicked => { root.run("app.at_launch", "{\"open\":\"import\"}"); }
                         }
+                        // Takes the height Appearance adds (more with the
+                        // accent picker open), so the buttons stay at the top.
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
                 // What I shows over the Loupe's and Develop's photo (#317).
