@@ -87,13 +87,13 @@ fn develop_noise_title_and_slider_labels_fit_with_process_notice() {
     let heading_id = "develop.section.noise_reduction";
     let notice_id = "develop.noise_reduction.process_notice";
     let update_id = "develop.update_process";
-    let appearance = ui.app.global::<Appearance>();
     for (width, larger, theme) in [
         (1, false, Theme::Graphite),
         (1, true, Theme::Warm),
         (360, false, Theme::Warm),
         (360, true, Theme::Graphite),
     ] {
+        let appearance = ui.app.global::<Appearance>();
         appearance.set_larger_text(larger);
         appearance.set_theme(theme);
         run(

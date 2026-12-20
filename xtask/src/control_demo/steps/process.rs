@@ -338,7 +338,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
 
 /// Shows the grid, from Develop or the Loupe; `--only process` starts
 /// there already, where `view.grid` is disabled.
-fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
+pub(super) fn to_grid(client: &mut Client) -> Result<(), Box<dyn Error>> {
     if client.call("ui.inspect", json!({}))?["mode"] != "library" {
         client.execute("view.grid", json!({}))?;
     }

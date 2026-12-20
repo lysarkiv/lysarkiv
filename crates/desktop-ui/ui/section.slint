@@ -232,6 +232,7 @@ export component SectionNote inherits Rectangle {
     accessible-description: root.description;
 
     full := Text {
+        accessible-role: none;
         width: parent.width;
         text: root.text;
         color: root.ink;
@@ -242,6 +243,7 @@ export component SectionNote inherits Rectangle {
         visible: !root.middle;
     }
     if root.middle: Text {
+        accessible-role: none;
         width: parent.width - tail.preferred-width;
         text: root.prefix;
         color: root.ink;
@@ -251,6 +253,7 @@ export component SectionNote inherits Rectangle {
         overflow: elide;
     }
     tail := Text {
+        accessible-role: none;
         x: parent.width - self.width;
         width: self.preferred-width;
         text: root.suffix;
@@ -280,6 +283,7 @@ export component SectionNote inherits Rectangle {
         accessible-label: root.hint;
         accessible-id: root.hint-id;
         hint-text := Text {
+            accessible-role: none;
             x: Metrics.space-sm;
             y: Metrics.space-xs;
             width: parent.width - 2 * Metrics.space-sm;
