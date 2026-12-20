@@ -508,8 +508,10 @@ pub(crate) fn tell(app: &AppWindow, library: &RefCell<LibraryController>, messag
     }
 }
 
-/// Shows `folder` in the grid, scanning it. `explicit` (a folder the user
-/// named, not one clicked in FOLDERS) lets in what an Add import left out.
+/// Shows `folder` in the grid. `explicit` (a folder the user named, not
+/// one clicked in FOLDERS) scans it, cataloguing its new photos and what
+/// an Add import left out; otherwise only what the catalog has shows, and
+/// is checked (#399).
 pub(crate) fn open_folder(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
@@ -519,7 +521,7 @@ pub(crate) fn open_folder(
     let opened = if explicit {
         library.borrow_mut().open_folder_explicitly(folder)
     } else {
-        library.borrow_mut().open_folder(folder)
+        library.borrow_mut().browse_folder(folder)
     };
     if let Err(error) = opened {
         eprintln!("photo-workflow warning: {error}");

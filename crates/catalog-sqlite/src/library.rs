@@ -1,7 +1,7 @@
 //! Library roots, folders, scans, photos, capture metadata, the preview-cache
 //! index, and culling state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use photo_metadata::{
@@ -724,7 +724,23 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        self.register_files(scan, files, true)
+        Ok(self.register_files(scan, files, true, None)?.0)
+    }
+
+    /// [`Library::register`] for the files the catalog already has: a
+    /// folder opened to show what is catalogued (#399) checks its photos
+    /// but adds none. Files the catalog lacks are left alone (no photo,
+    /// no folder row); the count returned is how many of them an Add
+    /// import did not leave out, so are new. The exception is `moved`:
+    /// files the caller matched to a gone photo (see
+    /// [`Library::gone_twins`]), registered so the move is proposed.
+    pub fn register_known(
+        &mut self,
+        scan: ScanId,
+        files: &[SourceFile],
+        moved: &HashSet<PathBuf>,
+    ) -> Result<(Vec<Registered>, u64), CatalogError> {
+        self.register_files(scan, files, true, Some(moved))
     }
 
     /// Deletes the photos among `ids` that `scan` itself just created and
@@ -759,7 +775,7 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        self.register_files(scan, files, false)
+        Ok(self.register_files(scan, files, false, None)?.0)
     }
 
     fn register_files(
@@ -767,7 +783,8 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
         skip_excluded: bool,
-    ) -> Result<Vec<Registered>, CatalogError> {
+        known_only: Option<&HashSet<PathBuf>>,
+    ) -> Result<(Vec<Registered>, u64), CatalogError> {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
         let root = scan_root(&transaction, scan)?;
@@ -775,6 +792,7 @@ impl Library {
         let mut registered = Vec::with_capacity(files.len());
         let mut exclusions = (skip_excluded && crate::imports::any_excluded(&transaction)?)
             .then(crate::imports::ExclusionCache::default);
+        let mut new = 0_u64;
         for file in files {
             let text = utf8(&file.path)?;
             let parent = file
@@ -790,12 +808,18 @@ impl Library {
                 None => locate_or_create(&transaction, parent, true)?,
             };
             let name = file_name_text(&file.path);
-            if let Some(cache) = exclusions.as_mut()
-                && cache
+            let excluded = match exclusions.as_mut() {
+                Some(cache) => cache
                     .get(&transaction, located.volume)?
-                    .file(&join_relative(&located.relative, name))
+                    .file(&join_relative(&located.relative, name)),
+                None => false,
+            };
+            if (excluded || known_only.is_some_and(|moved| !moved.contains(&file.path)))
                 && photo_at(&transaction, &file.path)?.is_none()
             {
+                if !excluded {
+                    new += 1;
+                }
                 continue;
             }
             let folder = folder_row(&transaction, &mut folders, &located)?;
@@ -900,7 +924,7 @@ impl Library {
             });
         }
         transaction.commit()?;
-        Ok(result)
+        Ok((result, new))
     }
 
     /// Applies indexing results in one transaction and returns the photos

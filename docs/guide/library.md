@@ -44,24 +44,42 @@ inside one already catalogued is shown inside it; a folder added around
 catalogued ones becomes their parent. **+** on the heading opens
 [Import Photos…](opening-photos.md#importing-photos), which adds folders to the catalog.
 
-- Click a folder to show it; it is scanned again for new and removed
-  photos. Click a volume to see every catalogued photo on it, straight from
-  the catalog.
+- Click a folder to show the photos the catalog has in it and below it.
+  Clicking never adds photos. In a folder you added (with Import, or by
+  opening it by path) the catalogued photos are checked, so moved or
+  deleted files show as missing, and the status line says how many new
+  photos are not in the catalog yet. A photo moved to another place in
+  the folder is offered as a move (see *Missing photos and relinking*
+  below). A folder above the ones you added,
+  such as *Pictures* or *This Mac*, is not read at all; the added folders
+  inside it are checked in the background. An empty folder says *No
+  photos from this folder in the catalog*, with **Import Photos…** and
+  **Sync Folder…**. Click a volume to see every catalogued photo on it,
+  straight from the catalog.
 - **Library ▸ Include Subfolders** (also **Subfolders** in the header)
   decides whether a folder shows its subfolders' photos too. It is on
   until you turn it off, for as long as the app runs.
-- **Library ▸ Synchronize Folder** (or **Synchronize** on a row's
-  right-click menu) reads a folder, or every catalogued folder of a
-  volume, again in the background: new photos are added and removed ones
-  marked missing.
-- When a disk or share connects, its catalogued folders are synchronised
-  in the background. Background reading is slow on purpose and waits
-  while you open a folder; three dots turn on the volume's row while it
-  runs (they stand still with **Reduce Motion**).
+- **Sync Folder…** on a folder's right-click menu (or **Library ▸ Sync
+  Folder…**) looks for new photos in the folder and below it, and shows
+  them in the [Import Photos…](opening-photos.md#importing-photos) review,
+  ready to add in place. Nothing is added until you click **Import**. It
+  works on any folder, also one with no photos in the catalog yet.
+- **Check Photos** on a volume's right-click menu reads its catalogued
+  folders again in the background: removed photos are marked missing,
+  and nothing is added.
+- When a disk or share connects, its catalogued folders are checked the
+  same way in the background. Background reading is slow on purpose and
+  waits while you open a folder; three dots turn on the volume's row
+  while it runs (they stand still with **Reduce Motion**).
+- **Settings ▸ Folders ▸ Add new photos automatically when opening added
+  folders** (off at first) makes clicking a folder you added bring its new
+  photos in straight away, as earlier versions did. A folder above the
+  added ones still adds nothing.
 - An unplugged disk or share stays in the list, dimmed and marked
   *offline*; a folder no longer found is marked *missing folder*. Its
   right-click menu has **Connect** for a share, **Show in Finder**,
-  **Synchronize**, **Include Subfolders** and, on a volume, **Rename…**
+  **Sync Folder…** (on a volume, **Check Photos**), **Include
+  Subfolders** and, on a volume, **Rename…**
   (the name this app shows; the disk keeps its own).
 - Click the source's name in the header to find its row in the sidebar.
 
@@ -75,9 +93,10 @@ its place in the catalog, so its flags, ratings, edits, keywords,
 collections and cached previews follow it. Nothing on disk is changed.
 
 The usual case is moving a folder to a NAS. Copy it to the share (in the
-Finder or with `rsync`), put the local copy in the Trash, and let both be
-scanned: the share when it connects or you synchronise it, the local
-folder when you open or synchronise it. The Library then notices that the
+Finder or with `rsync`), put the local copy in the Trash, bring the
+share's copies in with **Sync Folder…** on the share's folder, and let the
+local folder be checked (it is when you click it, or when you choose
+**Check Photos** on its volume). The Library then notices that the
 missing photos and the share's new copies are the same files, and a
 banner above the grid asks *"Rome moved to NAS ▸ 2024 ▸ Rome? 214 missing
 photos match."* (The status line says *1 move to review*, also from
@@ -124,7 +143,7 @@ memberships. The files stay on disk. The confirmation says what would be
 lost. A folder's or volume's right-click menu removes it with everything
 below it; Missing Photos' menu has **Remove All from Catalog…**. A removed
 photo whose file is still there stays out of the catalog when its folder is
-synchronised or opened again; to bring it back as a new photo, check it in
+checked or opened again, and starts unchecked in Sync Folder…; to bring it back as a new photo, check it in
 **File ▸ Import Photos…**, where it is marked *Left out before*. Relinking and removing are each one undo
 step; **Edit ▸ Undo** restores a removal while the app is open.
 

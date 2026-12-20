@@ -580,7 +580,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: "Synchronize Folder";
+                title: "Sync Folder…";
                 enabled: Commands.is-enabled("library.folder.sync");
                 activated => { Commands.run("library.folder.sync", ""); }
             }

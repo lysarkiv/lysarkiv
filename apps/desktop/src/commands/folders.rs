@@ -1,6 +1,6 @@
 //! Folders and volumes (#227 step 2): `library.folder.add` (catalogues a
 //! folder; scripts and checks use it, the menus import, #305),
-//! `library.folder.sync` (Library ▸ Synchronize Folder) and the actions on
+//! `library.folder.sync` (Library ▸ Sync Folder…, #399) and the actions on
 //! FOLDERS' rows in the Library sidebar.
 
 use std::cell::RefCell;
@@ -57,10 +57,13 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.folder.sync",
-            "Synchronize Folder",
-            "Synchronises a catalogued folder (`folder`, a path) or every catalogued folder of \
-             a volume (`volume`) in the background now, or without either the source's \
-             folder or volume. The walk waits while a folder is being opened.",
+            "Sync Folder…",
+            "Sync Folder… (#399): shows the Import review on a folder (`folder`, a path, or \
+             the source's; catalogued or not) and its subfolders, in Add; its new photos come in only once \
+             Import is clicked. A volume (`volume`, or the source's), or a folder with \
+             `check`, is checked in the background instead: its catalogued photos show as \
+             changed, missing or back, and nothing is added. The walk waits while a folder \
+             is being opened.",
         )
         .menu("Library")
         .param(ParamSpec::optional(
@@ -75,24 +78,44 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 max: i64::MAX,
             },
             "The volume's id.",
+        ))
+        .param(ParamSpec::optional(
+            "check",
+            ParamKind::Bool,
+            "Check the folder in the background instead of reviewing its new photos.",
         )),
         context.when(|app| {
             let state = app.global::<crate::LibraryState>();
             state.get_place_source()
         }),
         context.run(|app, library, _, params| {
+            let check = params.bool("check").unwrap_or(false);
+            // The review goes by path: a folder with nothing catalogued yet
+            // has no FOLDERS row.
+            let folder = match params.text("folder") {
+                Some(folder) => Some(PathBuf::from(folder)),
+                None if params.integer("volume").is_none() => match library.borrow().source() {
+                    Some(Source::Folder(folder)) => Some(folder.clone()),
+                    _ => None,
+                },
+                None => None,
+            };
+            if !check && let Some(folder) = folder {
+                let outcome = library.borrow_mut().sync_folder(&folder);
+                return super::collections::finish(app, library, outcome);
+            }
             let place = library.borrow().place_for(
                 params.text("folder").map(Path::new),
                 params.integer("volume").map(VolumeId::from_catalog),
             )?;
-            let outcome = library.borrow_mut().synchronize(place);
+            let outcome = library.borrow_mut().synchronize(place, check);
             super::collections::finish(app, library, outcome)
         }),
     );
 }
 
-/// A FOLDERS row's menu item: Connect, Show in Finder, Synchronize,
-/// Include Subfolders, Rename…, Available Offline or Not Offline. `None` when row `index` is not a volume
+/// A FOLDERS row's menu item: Connect, Show in Finder, Sync Folder… (or a
+/// volume's Check Photos), Include Subfolders, Rename…, Available Offline or Not Offline. `None` when row `index` is not a volume
 /// or folder.
 pub fn row_action(
     app: &AppWindow,
@@ -117,7 +140,7 @@ pub fn row_action(
             .place_path(&place)
             .ok_or_else(|| "no such folder".to_owned())
             .and_then(|path| show_in_finder(&path, matches!(place, Place::Volume(_)))),
-        "sync" => library.borrow_mut().synchronize(place),
+        "sync" => library.borrow_mut().synchronize(place, false),
         "subfolders" => {
             let on = !library.borrow().include_subfolders();
             library.borrow_mut().set_include_subfolders(on);

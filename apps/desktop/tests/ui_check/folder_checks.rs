@@ -2,7 +2,7 @@
 //! catalogued folder grouped by volume with counts that include
 //! subfolders, Include Subfolders, adding a folder (`library.folder.add`) with nesting,
 //! revealing the source's row, a volume's own name, offline greying and
-//! the background synchronisation when a volume connects. The scheduler's
+//! the background check when a volume connects, which adds nothing (#399). The scheduler's
 //! own logic is checked in `library-index`'s tests.
 
 use std::cell::RefCell;
@@ -262,19 +262,25 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
         canonical(&photos).display().to_string()
     );
 
-    // Synchronize Folder on the source's volume walks in the background
-    // and finds a photo added meanwhile.
+    // Adding photos walks it in the background, adding; let that end
+    // first, or it would take in the copy below.
+    wait_until(&mut ui, &library, "the add's walk to end", |library| {
+        library.inspect_folders()["scans"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+            && volume_busy(library, &volume_key) == Some(false)
+    });
+
+    // Check Photos on the source's volume walks in the background and
+    // adds nothing (#399): a photo copied in meanwhile stays out.
     link(
         &fixtures.join("pentax-k10d-iso100.pef"),
         &oslo.join("k10d copy.pef"),
     );
     assert!(commands.is_enabled("library.folder.sync"));
-    run("library.folder.sync", json!({})).expect("sync");
-    assert!(state.get_status_label().contains("Synchronising This Mac"));
+    run("library.folder.sync", json!({})).expect("check");
+    assert!(state.get_status_label().contains("Checking This Mac"));
     assert_eq!(volume_busy(&library.borrow(), &volume_key), Some(true));
-    wait_until(&mut ui, &library, "the new photo", |library| {
-        folder_row(library, "Oslo").is_some_and(|row| row["count"] == "2")
-    });
     // The volume's spinner stops after the walk.
     wait_until(&mut ui, &library, "the walk to end", |library| {
         library.inspect_folders()["scans"]
@@ -282,8 +288,12 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
             .is_some_and(Vec::is_empty)
             && volume_busy(library, &volume_key) == Some(false)
     });
+    assert_eq!(
+        folder_row(&library.borrow(), "Oslo").expect("Oslo")["count"],
+        "1"
+    );
     assert!(
-        !state.get_status_label().contains("Synchronising"),
+        !state.get_status_label().contains("Checking"),
         "{}",
         state.get_status_label()
     );
@@ -315,7 +325,8 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
     wait_until(&mut ui, &library, "This Mac again", named("This Mac"));
 
     // Unplugged, the volume and its folders dim and say offline; when it
-    // comes back its folders are synchronised in the background.
+    // comes back its folders are checked in the background, adding
+    // nothing.
     let statuses = |state: VolumeState| {
         let mut statuses = library.borrow().volume_statuses().to_vec();
         for status in &mut statuses {
@@ -357,9 +368,7 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
             came_online: vec![volume],
             went_offline: Vec::new(),
         }]);
-    wait_until(&mut ui, &library, "the sync on connecting", |library| {
-        folder_row(library, "Oslo").is_some_and(|row| row["count"] == "3")
-    });
+    assert_eq!(volume_busy(&library.borrow(), &volume_key), Some(true));
 
     // Every row fits a 13" window beside the grid. (The software
     // renderer's buffer stays the harness's size, so this reads the layout
@@ -371,10 +380,14 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
             && rows(library).iter().all(|row| row["busy"] == false)
             && rows(library)
                 .iter()
-                .any(|row| row["key"] == "all" && row["count"] == "5")
+                .any(|row| row["key"] == "all" && row["count"] == "3")
     });
+    assert_eq!(
+        folder_row(&library.borrow(), "Oslo").expect("Oslo")["count"],
+        "1"
+    );
     assert!(
-        !state.get_status_label().contains("Synchronising"),
+        !state.get_status_label().contains("Checking"),
         "{}",
         state.get_status_label()
     );

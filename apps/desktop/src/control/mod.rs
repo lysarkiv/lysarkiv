@@ -486,13 +486,21 @@ impl Host {
             "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" | "ui.release" => {
                 let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
                 if text("window") == Some("settings") {
-                    if method != "ui.click" {
+                    if !matches!(method, "ui.click" | "ui.scroll") {
                         return Err(format!("{method} cannot reach the Settings window"));
                     }
                     return crate::preferences::with_window(|window| {
                         let widget = widgets::find(window, id)?;
                         let at = widget.point(fraction("x"), fraction("y"));
-                        for (_, event) in widgets::click(at, widgets::button(text("button"))?) {
+                        let events = if method == "ui.scroll" {
+                            let offset = |name: &str| {
+                                params.get(name).and_then(Value::as_f64).unwrap_or(0.0) as f32
+                            };
+                            widgets::scroll(at, offset("dx"), offset("dy"))
+                        } else {
+                            widgets::click(at, widgets::button(text("button"))?)
+                        };
+                        for (_, event) in events {
                             window.window().dispatch_event(event);
                         }
                         Ok(Answer::Now(json!({

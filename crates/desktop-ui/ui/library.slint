@@ -664,6 +664,7 @@ component EmptyState inherits Rectangle {
         }
         if !LibraryState.filter.active || !LibraryState.has-source: HorizontalLayout {
             alignment: center;
+            spacing: Metrics.space-sm;
             Button {
                 focusable: true;
                 compact: false;
@@ -671,6 +672,14 @@ component EmptyState inherits Rectangle {
                 kind: ButtonKind.primary;
                 accessible-id: "library.import";
                 clicked => { Commands.run("library.import.open", ""); }
+            }
+            // A folder shows only what the catalog has (#399).
+            if LibraryState.folder-source && !LibraryState.filter.active: Button {
+                focusable: true;
+                compact: false;
+                text: "Sync Folder…";
+                accessible-id: "library.folder.sync";
+                clicked => { Commands.run("library.folder.sync", ""); }
             }
         }
         if LibraryState.filter.active && LibraryState.has-source: HorizontalLayout {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter, ScanOutcome};
+use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter, ScanOutcome, SourceFile};
 use library_index::{IndexConfig, IndexEvent, IndexService, SyncChange};
 
 const FIXTURES: [&str; 3] = [
@@ -239,4 +239,234 @@ fn a_folder_that_holds_catalogued_folders_becomes_their_parent() {
         3,
         "Rome's photos are kept, not duplicated"
     );
+}
+
+/// Runs a check (#399) to its end: its progress and outcome, and whether it
+/// delivered a snapshot.
+fn check(service: &mut IndexService, folder: &Path) -> (bool, u64, ScanOutcome) {
+    let generation = service.check(folder);
+    let mut snapshot = false;
+    loop {
+        match service.next_event(WAIT).expect("check event") {
+            IndexEvent::Snapshot { generation: of, .. } if of == generation => snapshot = true,
+            IndexEvent::Finished {
+                generation: of,
+                outcome,
+                progress,
+                ..
+            } if of == generation => return (snapshot, progress.uncatalogued, outcome),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_check_counts_new_photos_and_notices_missing_ones_without_adding() {
+    let workspace = Workspace::new("check");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+    let all = |library: &Library| library.all_photos(&PhotoFilter::default()).expect("photos");
+    assert_eq!(all(&library).len(), 2);
+
+    // A parent that is not catalogued is not filed by a check.
+    let (snapshot, _, outcome) = check(&mut service, &workspace.root());
+    assert_eq!((snapshot, outcome), (false, ScanOutcome::Completed));
+    assert_eq!(library.catalogued_folders().expect("folders").len(), 1);
+    assert_eq!(all(&library).len(), 2);
+
+    // A new photo in Rome is counted, not added; a deleted one is missing.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::copy(fixtures.join(FIXTURES[2]), rome.join("new.pef")).expect("copy");
+    let gone = rome.join(FIXTURES[0]);
+    fs::remove_file(&gone).expect("delete");
+    let (snapshot, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!(
+        (snapshot, uncatalogued, outcome),
+        (true, 1, ScanOutcome::Completed)
+    );
+    let photos = all(&library);
+    assert_eq!(photos.len(), 2, "nothing added");
+    let missing = photos
+        .iter()
+        .find(|photo| photo.path == gone)
+        .expect("gone");
+    assert_eq!(missing.availability, Availability::Missing);
+
+    // A background check adds nothing either; a sync does.
+    let volume = library.catalogued_folders().expect("folders")[0]
+        .root
+        .volume;
+    service.check_in_background(volume, Some(rome.clone()));
+    assert!(service.wait_synced(WAIT));
+    assert_eq!(all(&library).len(), 2);
+    service.sync(volume, Some(rome.clone()));
+    assert!(service.wait_synced(WAIT));
+    assert_eq!(all(&library).len(), 3);
+}
+
+#[test]
+fn a_check_proposes_a_move_but_adds_no_new_photo() {
+    let workspace = Workspace::new("check-move");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+    let all = |library: &Library| library.all_photos(&PhotoFilter::default()).expect("photos");
+    let moved = all(&library)
+        .into_iter()
+        .find(|photo| photo.path == rome.join(FIXTURES[0]))
+        .expect("catalogued");
+
+    // One photo moves into a new subfolder; an unrelated one is new.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    fs::create_dir_all(rome.join("Day 1")).expect("folder");
+    fs::rename(rome.join(FIXTURES[0]), rome.join("Day 1").join(FIXTURES[0])).expect("move");
+    fs::copy(fixtures.join(FIXTURES[2]), rome.join("new.pef")).expect("copy");
+
+    let (_, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!((uncatalogued, outcome), (1, ScanOutcome::Completed));
+    assert!(
+        all(&library)
+            .iter()
+            .all(|photo| photo.path != rome.join("new.pef")),
+        "the new photo is not added"
+    );
+    let proposals = library.move_proposals().expect("proposals");
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].photos, vec![moved.id]);
+    assert_eq!(proposals[0].to, rome.join("Day 1"));
+}
+
+/// A copy of `from` at `to` with the same size but other content: one
+/// byte near the start flipped, so the head-and-tail fingerprint differs.
+fn altered_copy(from: &Path, to: &Path) {
+    let mut bytes = fs::read(from).expect("read");
+    bytes[1000] ^= 0xff;
+    fs::create_dir_all(to.parent().expect("parent")).expect("folder");
+    fs::write(to, bytes).expect("write");
+}
+
+#[test]
+fn a_check_leaves_a_different_photo_with_a_missing_ones_name_and_size_out() {
+    let workspace = Workspace::new("check-lookalike");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+
+    // The photo is gone; another file with its name and size turns up.
+    let original = rome.join(FIXTURES[0]);
+    let lookalike = rome.join("Other").join(FIXTURES[0]);
+    altered_copy(&original, &lookalike);
+    fs::remove_file(&original).expect("delete");
+
+    let (_, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!((uncatalogued, outcome), (1, ScanOutcome::Completed));
+    let photos = library.all_photos(&PhotoFilter::default()).expect("photos");
+    assert_eq!(photos.len(), 2, "nothing added");
+    assert!(photos.iter().all(|photo| photo.path != lookalike));
+    assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_check_catalogues_only_one_true_match_for_a_moved_photo() {
+    let workspace = Workspace::new("check-copies");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+    let original = rome.join(FIXTURES[0]);
+    let id = library
+        .all_photos(&PhotoFilter::default())
+        .expect("photos")
+        .into_iter()
+        .find(|photo| photo.path == original)
+        .expect("catalogued")
+        .id;
+
+    // Moved to A, with an identical backup in B and a lookalike in C.
+    let (a, b, c) = (
+        rome.join("A").join(FIXTURES[0]),
+        rome.join("B").join(FIXTURES[0]),
+        rome.join("C").join(FIXTURES[0]),
+    );
+    altered_copy(&original, &c);
+    fs::create_dir_all(b.parent().expect("parent")).expect("folder");
+    fs::copy(&original, &b).expect("backup");
+    fs::create_dir_all(a.parent().expect("parent")).expect("folder");
+    fs::rename(&original, &a).expect("move");
+
+    // Checked twice: the second check must not claim the backup either.
+    for _ in 0..2 {
+        let (_, uncatalogued, outcome) = check(&mut service, &rome);
+        assert_eq!((uncatalogued, outcome), (2, ScanOutcome::Completed));
+        let catalogued: Vec<PathBuf> = library
+            .all_photos(&PhotoFilter::default())
+            .expect("photos")
+            .into_iter()
+            .map(|photo| photo.path)
+            .filter(|path| [&a, &b, &c].contains(&path))
+            .collect();
+        assert_eq!(catalogued, vec![a.clone()]);
+        let proposals = library.move_proposals().expect("proposals");
+        assert_eq!(proposals.len(), 1, "{proposals:?}");
+        assert_eq!(proposals[0].photos, vec![id.clone()]);
+        assert_eq!(proposals[0].to, rome.join("A"));
+    }
+}
+
+#[test]
+fn an_unrelated_photo_with_the_same_name_and_size_does_not_block_a_move() {
+    let workspace = Workspace::new("check-unrelated");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    let original = rome.join(FIXTURES[0]);
+    scan(&mut service, &rome);
+    let mut library = workspace.library();
+    let id = library
+        .all_photos(&PhotoFilter::default())
+        .expect("photos")
+        .into_iter()
+        .find(|photo| photo.path == original)
+        .expect("catalogued")
+        .id;
+
+    // Another photo with the same name and size is catalogued but not
+    // indexed yet (no fingerprint), as one registered by a scan still
+    // running would be.
+    let lookalike = rome.join("Other").join(FIXTURES[0]);
+    altered_copy(&original, &lookalike);
+    let root = library.catalogued_folders().expect("folders")[0].root.id;
+    let registering = library.begin_scan(root).expect("scan");
+    let metadata = fs::metadata(&lookalike).expect("metadata");
+    library
+        .register(
+            registering,
+            &[SourceFile {
+                path: lookalike.clone(),
+                identity: library_index::file_identity(&metadata),
+            }],
+        )
+        .expect("register");
+    library
+        .finish_scan(registering, ScanOutcome::Cancelled)
+        .expect("finish");
+
+    // The photo moves; the lookalike does not stop the move being found.
+    let moved = rome.join("Day 1").join(FIXTURES[0]);
+    fs::create_dir_all(moved.parent().expect("parent")).expect("folder");
+    fs::rename(&original, &moved).expect("move");
+    let (_, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!((uncatalogued, outcome), (0, ScanOutcome::Completed));
+    let proposals = library.move_proposals().expect("proposals");
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].photos, vec![id]);
+    assert_eq!(proposals[0].to, rome.join("Day 1"));
 }

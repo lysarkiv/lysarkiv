@@ -172,6 +172,7 @@ registry! {
         relink: ("relink", None, ["relink"]);
         import: ("import", None, ["import"]);
         import_copy: ("import copy", None, ["import"]);
+        folder_sync: ("folder sync", None, ["folder-sync"]);
         develop_open: ("open", Develop, ["panels"]);
         panels: ("panels", Develop, ["panels"]);
         panes: ("panes", Develop, []);

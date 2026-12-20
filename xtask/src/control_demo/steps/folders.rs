@@ -8,7 +8,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 /// FOLDERS (#227 step 2): the opened folder under its volume; Add Folder
 /// to Catalog… catalogues a folder with a subfolder in the background
 /// without changing the source; its counts include the subfolder's;
-/// Include Subfolders, Synchronize Folder, the volume as a source and the
+/// Include Subfolders, a background check, the volume as a source and the
 /// header's label finding the row. The demo's own copies, never the
 /// fixtures, are added.
 fn folders(
@@ -147,10 +147,10 @@ fn folders(
         "the header's label finds Trip's row",
     )?;
 
-    // Synchronize Folder walks Trip again in the background.
-    client.execute("library.folder.sync", json!({}))?;
-    let (_, took) = wait(client, "the synchronisation", &|library| idle(library))?;
-    eprintln!("Synchronize Folder: Trip walked in {took} ms");
+    // A check walks Trip again in the background, adding nothing (#399).
+    client.execute("library.folder.sync", json!({ "check": true }))?;
+    let (_, took) = wait(client, "the check", &|library| idle(library))?;
+    eprintln!("Check: Trip walked in {took} ms");
 
     // The volume shows every photo on it, from the catalog.
     let volume = shot["inspect"]["library"]["folders"]["volumes"]

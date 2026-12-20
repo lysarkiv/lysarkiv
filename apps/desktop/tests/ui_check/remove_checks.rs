@@ -235,16 +235,18 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     );
     let catalog = Library::open(&catalog_path).expect("catalog");
     assert!(catalog.photo(&ids[0]).expect("read").is_none());
-    // Synchronising the folder does not bring them back: their files are
-    // kept out of scans until the removal is undone.
-    run("library.folder.sync", json!({ "folder": shoot })).expect("sync");
-    assert!(status().contains("Synchronising"), "{}", status());
-    wait_until(&mut ui, &library, "the sync", |library| {
-        library.is_idle()
-            && library.inspect_folders()["scans"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
+    // Sync Folder… does not bring them back (#399): its review offers
+    // their files unchecked, as left out before, until the removal is
+    // undone.
+    run("library.folder.sync", json!({ "folder": shoot })).expect("Sync Folder…");
+    wait_until(&mut ui, &library, "the review", |library| {
+        let report = library.inspect_import();
+        report["sheet"]["open"] == true && report["sheet"]["listing"] == false
     });
+    let review = library.borrow().inspect_import();
+    assert_eq!(review["sheet"]["left_out_before"], 3, "{review:#}");
+    assert_eq!(review["sheet"]["checked"], 0, "{review:#}");
+    run("library.import.cancel", json!({})).expect("close the review");
     assert_eq!(names(&library), ["d.pef"]);
     // Nor does opening the folder again, which lets in only what an
     // import left out.

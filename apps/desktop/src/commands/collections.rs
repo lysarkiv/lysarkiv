@@ -161,7 +161,8 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              photo of its collections), `keyword` (by `id`: the photos with it or a keyword \
              below it), `volume` (by `id`: every photo on it, from the \
              catalog) or `folder` (by `path`, or by the catalog `id` in `ui.inspect`'s \
-             `folders`; scanned while it shows). `subfolders` turns Library ▸ \
+             `folders`: what the catalog has there, checked while it shows and added to only \
+             as Settings ▸ Folders says, #399). `subfolders` turns Library ▸ \
              Include Subfolders on or off for the session (alone, it applies to the source \
              shown). The filter is kept per source for the session.",
         )
