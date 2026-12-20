@@ -262,6 +262,15 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
         canonical(&photos).display().to_string()
     );
 
+    // Adding photos walks it in the background, adding; let that end
+    // first, or it would take in the copy below.
+    wait_until(&mut ui, &library, "the add's walk to end", |library| {
+        library.inspect_folders()["scans"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+            && volume_busy(library, &volume_key) == Some(false)
+    });
+
     // Check Photos on the source's volume walks in the background and
     // adds nothing (#399): a photo copied in meanwhile stays out.
     link(

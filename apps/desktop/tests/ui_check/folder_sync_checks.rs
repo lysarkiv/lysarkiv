@@ -234,7 +234,13 @@ fn opening_folders_adds_nothing_unless_synced_or_chosen() {
     assert!(!app.global::<PreferencesState>().get_auto_add_folders());
 
     // A photo moved inside the added folder is proposed as a move when the
-    // folder is opened; a new photo beside it is still not added.
+    // folder is opened; a new photo beside it is still not added. The
+    // background checks the Pictures clicks queued end first.
+    wait_until(&mut ui, &library, "the background checks", |library| {
+        library.inspect_folders()["scans"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    });
     link(&added.join("first.raf"), &added.join("Day 1/first.raf"));
     std::fs::remove_file(added.join("first.raf")).expect("move first.raf");
     link(

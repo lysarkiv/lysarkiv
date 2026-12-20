@@ -170,9 +170,27 @@ fn relink(
     let trash = dir.join("relink").join("Trash");
     fs::create_dir_all(&trash)?;
     fs::rename(&rome, trash.join("Rome"))?;
+    // Sync Folder… on the share (#399) reviews the copies; Import adds them.
     client.execute("library.folder.sync", json!({ "folder": archive_text }))?;
-    wait(client, "the share's scan", &|library| idle(library))?;
-    client.execute("library.folder.sync", json!({ "folder": pictures }))?;
+    wait(client, "the share's review", &|library| {
+        library["import"]["sheet"]["open"] == true && library["import"]["sheet"]["listing"] == false
+    })?;
+    client.execute("library.import.start", json!({}))?;
+    wait(client, "the share's import", &|library| {
+        library["import"]["running"].is_null() && idle(library)
+    })?;
+    client.execute("library.import.dismiss", json!({}))?;
+    // The import showed Previous Import; back to Pictures, then check it:
+    // it finds Rome gone and adds nothing.
+    client.execute(
+        "library.source",
+        json!({ "kind": "folder", "path": pictures }),
+    )?;
+    wait(client, "Pictures shown", &|library| idle(library))?;
+    client.execute(
+        "library.folder.sync",
+        json!({ "folder": pictures, "check": true }),
+    )?;
     let (library, took) = wait(client, "the detected move", &|library| {
         idle(library)
             && library["move_candidates"]
