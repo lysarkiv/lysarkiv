@@ -65,6 +65,7 @@ mod crop_checks;
 mod culling_checks;
 mod develop_panel_checks;
 mod develop_spacing_checks;
+mod develop_switch_checks;
 mod develop_view_checks;
 mod dropdown_checks;
 mod effects_checks;

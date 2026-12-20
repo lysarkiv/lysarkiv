@@ -537,7 +537,7 @@ fn make((store, standins): Stores<'_>, job: &Job, cancel: &AtomicBool) -> Outcom
         Some((Err(error), _)) => {
             let geometry = match &job.source {
                 Source::Embedded { geometry, .. } => *geometry,
-                Source::Developed { settings, .. } => settings.adjustments.geometry,
+                Source::Developed { settings, .. } => settings.adjustments.for_render().geometry,
             };
             match load_standin_from(standins, &job.path, geometry, standin_edge(job.bucket)) {
                 StandinResult::Ready(standin) => Some((
@@ -1105,8 +1105,9 @@ impl LibraryController {
             },
             _ => {
                 let settings = settings.cloned().unwrap_or_default();
+                let geometry = settings.adjustments.for_render().geometry;
                 Source::Embedded {
-                    geometry: settings.adjustments.geometry,
+                    geometry,
                     settings,
                     fingerprint: photo.fingerprint.clone(),
                 }

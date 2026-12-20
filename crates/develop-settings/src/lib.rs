@@ -23,6 +23,7 @@ pub mod luts;
 mod masks;
 pub mod presets;
 mod registry;
+mod section_switch;
 mod settings;
 mod tone_curve;
 mod transfer;
@@ -41,6 +42,7 @@ pub use masks::{
     mask_control,
 };
 pub use registry::{CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in};
+pub use section_switch::SectionSwitch;
 pub use settings::{
     Adjustments, BlackWhiteAdjustments, ColorAdjustments, DetailAdjustments, DevelopSettings,
     EffectsAdjustments, LensAdjustments, LightAdjustments, LutAdjustments, ProfileAdjustments,

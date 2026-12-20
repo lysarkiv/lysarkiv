@@ -301,7 +301,13 @@ impl DevelopSummary {
         }
         summary.edited = match adjusted {
             Some(adjusted) => adjusted,
-            None => summary.crop || summary.straighten || summary.masks > 0 || summary.spots > 0,
+            None => {
+                summary.crop
+                    || summary.straighten
+                    || summary.masks > 0
+                    || summary.spots > 0
+                    || !adjustments.disabled_sections.is_empty()
+            }
         };
         summary
     }
@@ -572,7 +578,7 @@ impl DevelopScan {
                     scan.unreadable += 1;
                     return;
                 };
-                let adjustments = conversion.preset.apply_to(&Adjustments::default());
+                let adjustments = conversion.photo_adjustments();
                 let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
                 let not_carried = summary
                     .not_carried
@@ -818,7 +824,7 @@ mod tests {
             adjusted: None,
         };
         let conversion = develop.convert(None).expect("converts");
-        let adjustments = conversion.preset.apply_to(&Adjustments::default());
+        let adjustments = conversion.photo_adjustments();
         let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
         assert!(
             summary.edited,
@@ -844,7 +850,7 @@ mod tests {
         for (adjusted, edited) in [(None, false), (Some(false), false), (Some(true), true)] {
             let develop = develop(adjusted);
             let conversion = develop.convert(None).expect("converts");
-            let adjustments = conversion.preset.apply_to(&Adjustments::default());
+            let adjustments = conversion.photo_adjustments();
             assert_eq!(
                 DevelopSummary::of(&conversion, &adjustments, develop.adjusted).edited,
                 edited,

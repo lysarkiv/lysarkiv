@@ -20,10 +20,18 @@ sections: click one to show or hide it, or choose **Reset Panel Layout**
 to show them all in their usual order. **Histogram** is first in the
 checklist. You can hide it, but you can't move it: it stays above the
 scrolling controls when shown. Only the panel changes: the
-order the settings apply in and the photo stay the same, and a hidden
-section's settings still apply. When a hidden section has changes on the
+order the settings apply in and the photo stay the same, and hiding an
+adjustment section does not turn it off. When a hidden section has changes on the
 photo, a note above the scrolling controls names it. The layout is kept
 app-wide, in the preferences.
+
+**Comparing with a section off.** Click the switch at the right end of an
+adjustment heading to see the photo as if that section were at its
+defaults. The heading and controls dim, but keep their values. Click
+again to bring back the effect, or use **Undo**. The setting is saved per
+photo, travels with that section when you copy, paste or sync settings,
+and applies to previews and exports. Turning off **Colour** also turns
+off its **Mixer**; **Transform** does not remove your crop.
 
 **Sliders.** Drag a slider and release it: the photo updates while you
 drag, and the release is one undo step. Double-click a slider or its label

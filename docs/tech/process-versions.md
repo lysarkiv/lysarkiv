@@ -118,6 +118,9 @@ project's stage. Part of #199; the look-drift tooling is still to come.
     final pass, the vignette) may not silently change how existing
     settings render. When their meaning changes, the settings schema
     migrates old values to the old behaviour.
+    Develop section switches (#383, settings schema 28) leave the process
+    alone: old edits load with every section on, and an off section
+    renders with that section's defaults under the photo's own process.
   - **Before/after preview.** Update to Current Process shows a before/after
     preview and lists what changes.
 - **Tooling (later, approaching alpha).** A look-drift report renders a

@@ -27,6 +27,11 @@ process version**: a transfer never moves a photo to another process, and
 the values are interpreted under the target's process. A target whose
 settings would not change records nothing.
 
+Each chosen section carries its switch state as well as its values.
+**Detail** copies Sharpening, Presence and Noise Reduction together, and
+**Crop & Rotate** carries Transform. **Colour** and **Colour Mixer** share
+one switch, so choosing either copies that switch.
+
 Guided perspective's guides (#136) never travel: they describe what one
 photo shows, so copy, paste, sync and presets carry only the values they
 solved (Vertical, Horizontal and the straighten angle, with Crop & Rotate).

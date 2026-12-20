@@ -326,7 +326,7 @@ impl Looks {
     ) -> Option<Look> {
         let entry = photo.thumbnail.clone()?;
         let geometry = settings
-            .map(|settings| settings.adjustments.geometry)
+            .map(|settings| settings.adjustments.for_render().geometry)
             .unwrap_or_default();
         let frame = Frame::of(photo, geometry);
         Some(Look::Embedded { entry, frame })

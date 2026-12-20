@@ -127,8 +127,9 @@ fn colour_grading_shows_one_range_and_names_the_tinted_ones() {
             let (left, _, width, _) = widgets::find(&ui.app, id).expect(id).rect();
             left + width
         };
+        // The heading row ends with the section's switch (#383).
         assert!(
-            right("develop.color_grading.range.global") <= right("develop.section.color_grading"),
+            right("develop.color_grading.range.global") <= right("develop.switch.color_grading"),
             "the range bar fits the panel (larger text: {larger})"
         );
         ui.snapshot(&format!("grading-larger-{larger}"));

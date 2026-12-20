@@ -7,7 +7,7 @@ import { Dropdown } from "dropdown.slint";
 import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
-import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionNote, SectionRule } from "section.slint";
+import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionNote, SectionRule, SectionSwitch } from "section.slint";
 import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
 import { PanelLayoutState } from "section-menu.slint";
@@ -633,6 +633,7 @@ component LensProfileCheck inherits HintedCheckBox {
 // and menu are the panel's (#382).
 component ProfileSection inherits VerticalLayout {
     in property <bool> enabled;
+    in property <bool> switched-off;
     in property <bool> dragging;
     callback drag-started();
     callback dragged(length);
@@ -645,12 +646,14 @@ component ProfileSection inherits VerticalLayout {
     heading-row := SectionHeadingRow {
         dragging: root.dragging;
         lit: heading.hovered;
-        child-hovered: !root.expanded && ProfileState.has-profile && root.summary-hover;
+        child-hovered: profile-switch.hovered || (!root.expanded && ProfileState.has-profile && root.summary-hover);
         heading := SectionHeading {
             horizontal-stretch: 1;
             text: "PROFILE";
             icon: HeadingIcons.of("profile");
             expanded: root.expanded;
+            has-switch: true;
+            switched-off: root.switched-off;
             band: false;
             lit: heading-row.hovered;
             accessible-id: "develop.section.profile";
@@ -671,9 +674,16 @@ component ProfileSection inherits VerticalLayout {
             init => { root.summary-hover = false; }
             changed hovered => { root.summary-hover = self.hovered; }
         }
+        profile-switch := SectionSwitch {
+            section-id: "profile";
+            section-label: "Profile";
+            enabled: root.enabled;
+            on: !root.switched-off;
+        }
     }
     body := SectionBody {
         open: root.expanded;
+        dimmed: root.switched-off;
         if body.mounted: HorizontalLayout {
             spacing: Metrics.space-sm;
             padding-bottom: Metrics.space-xs;
@@ -713,6 +723,7 @@ export component DevelopPanel inherits Rectangle {
     in property <[ControlRow]> controls;
     // Its headings' rows, one span each (sections B, #264).
     in property <[SectionSpan]> sections;
+    in property <[bool]> sections-off;
     property <string> option-drag: Platform.os == OperatingSystemType.macos ? "⌥-drag" : "Alt-drag";
     in property <bool> enabled: false;
     in property <bool> can-undo: false;
@@ -1040,6 +1051,7 @@ export component DevelopPanel inherits Rectangle {
                         }
                         if span.heading-id == "profile": ProfileSection {
                             enabled: root.enabled;
+                            switched-off: root.sections-off[span.heading];
                             dragging: root.drag-section == span.heading-id;
                             drag-started => { root.start-drag(span.heading-id, place); }
                             dragged(y) => { root.drag-to(y); }
@@ -1049,6 +1061,7 @@ export component DevelopPanel inherits Rectangle {
                         }
                         if span.count > 0: VerticalLayout {
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
+                            property <bool> switched-off: root.sections-off[span.heading];
                             property <bool> dynamic-range: span.heading-id == "light" && DynamicRangeState.shown;
                             property <bool> lut-summary: !expanded && span.heading-id == "lut" && LutState.has-lut;
                             property <string> summary: expanded ? "" :
@@ -1069,12 +1082,14 @@ export component DevelopPanel inherits Rectangle {
                             heading-row := SectionHeadingRow {
                                 dragging: root.drag-section == span.heading-id;
                                 lit: heading.hovered;
-                                child-hovered: (note-hover && show-note) || (pill-hover && show-pill);
+                                child-hovered: section-switch.hovered || (note-hover && show-note) || (pill-hover && show-pill);
                                 heading := SectionHeading {
                                     horizontal-stretch: 1;
-                                    text: span.section;
+                                    text: span.section.to-uppercase();
                                     icon: HeadingIcons.of(span.heading-id);
                                     expanded: expanded;
+                                    has-switch: true;
+                                    switched-off: switched-off;
                                     band: false;
                                     lit: heading-row.hovered;
                                     accessible-id: "develop.section." + span.heading-id;
@@ -1095,9 +1110,10 @@ export component DevelopPanel inherits Rectangle {
                                         lut-summary && LutState.missing ? "Missing: " + LutState.names[LutState.index] : "";
                                     prefix: lut-summary && !LutState.missing ? LutState.name-prefix : "";
                                     suffix: lut-summary && !LutState.missing ? LutState.name-suffix : "";
-                                    ink: dynamic-range ? Palette.muted :
+                                    ink: switched-off || dynamic-range ? Palette.muted :
                                         lut-summary ? (LutState.missing ? Palette.danger : Palette.muted) : Palette.value-changed;
-                                    hint-width: root.width - 2 * Metrics.space-md;
+                                    // Ends at the note, left of the section's switch.
+                                    hint-width: root.width - 2 * Metrics.space-md - DevelopMetrics.section-switch-room;
                                     accessible-id: dynamic-range ? "develop.light.dynamic_range" : "develop." + span.heading-id + ".summary";
                                     hint-id: dynamic-range ? "develop.light.dynamic_range_hint" : "develop." + span.heading-id + ".summary_hint";
                                     init => { note-hover = false; }
@@ -1116,6 +1132,12 @@ export component DevelopPanel inherits Rectangle {
                                     toggled => {
                                         Commands.run("develop.section", "{\"section\":\"" + span.disclosure-id + "\"}");
                                     }
+                                }
+                                section-switch := SectionSwitch {
+                                    section-id: span.heading-id;
+                                    section-label: span.section;
+                                    enabled: root.enabled;
+                                    on: !switched-off;
                                 }
                             }
                             // Keep the process requirement and action available when folded.
@@ -1145,6 +1167,7 @@ export component DevelopPanel inherits Rectangle {
                             }
                             body := SectionBody {
                                 open: expanded;
+                                dimmed: switched-off;
                                 if body.mounted: VerticalLayout {
                                     for line in span.rows: VerticalLayout {
                                         spacing: 0px;

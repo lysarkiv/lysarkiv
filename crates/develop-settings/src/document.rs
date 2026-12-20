@@ -247,6 +247,14 @@ impl EditDocument {
         self.commit(format!("Reset {}", control.label))
     }
 
+    pub fn toggle_section(&mut self, switch: crate::SectionSwitch) -> bool {
+        self.live = self.committed.clone();
+        let enabled = !self.live.adjustments.section_enabled(switch);
+        self.live.adjustments.set_section_enabled(switch, enabled);
+        let action = if enabled { "on" } else { "off" };
+        self.commit(format!("Turn {action} {}", switch.label()))
+    }
+
     /// Resets every control in a section as one step, keeping the process.
     /// Resetting Crop & Rotate drops the guides too (#136); resetting one
     /// of its sliders keeps them.
@@ -379,7 +387,7 @@ impl EditDocument {
         DevelopSettings {
             process_version: self.committed.process_version,
             adjustments: Adjustments {
-                geometry: self.live.adjustments.geometry,
+                geometry: self.live.adjustments.for_render().geometry,
                 ..Adjustments::default()
             },
             guides: PerspectiveGuides::default(),
@@ -737,6 +745,7 @@ pub(crate) mod tests {
         // The Tone Curve's splits and points (#248); the loop above set
         // its region amounts.
         crate::tone_curve::tests::shape_like_preset(&mut adjustments.tone_curve);
+        adjustments.set_section_enabled(crate::SectionSwitch::ToneCurve, false);
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments,

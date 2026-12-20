@@ -24,6 +24,48 @@ const PEF: &str = "pentax-k10d-iso100.pef";
 const EDGE: u32 = 160;
 
 #[test]
+fn develop_switch_export_matches_default_pixels_and_restores_the_edit() {
+    use develop_settings::SectionSwitch;
+
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("develop-switch");
+    let options = options(ExportSize::LongEdge(EDGE));
+    let capture = |settings: &DevelopSettings, name: &str| {
+        let request = RenderRequest {
+            long_edge: Some(EDGE),
+            ..RenderRequest::for_settings(settings).unwrap()
+        };
+        (
+            render(&source, &request).unwrap().rgb,
+            std::fs::read(export_ok(
+                &source,
+                request.edits,
+                &options,
+                &folder.join(name),
+            ))
+            .unwrap(),
+        )
+    };
+    let neutral = capture(&DevelopSettings::default(), "neutral.jpg");
+    let mut edits = DevelopSettings::default();
+    edits.adjustments.tone_curve.shadows = -60.0;
+    edits.adjustments.tone_curve.darks = -55.0;
+    let on = capture(&edits, "on.jpg");
+    assert_ne!(on.0, neutral.0);
+    assert_ne!(on.1, neutral.1);
+
+    edits
+        .adjustments
+        .set_section_enabled(SectionSwitch::ToneCurve, false);
+    assert_eq!(capture(&edits, "off.jpg"), neutral);
+    edits
+        .adjustments
+        .set_section_enabled(SectionSwitch::ToneCurve, true);
+    assert_eq!(capture(&edits, "restored.jpg"), on);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn jpeg_metadata_privacy_modes_round_trip() {
     let Some(fixture) = fixture(PEF) else { return };
     let folder = scratch("xmp-gps");

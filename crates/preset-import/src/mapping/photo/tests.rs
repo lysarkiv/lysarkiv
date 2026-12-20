@@ -19,7 +19,7 @@ fn settings(fields: &str) -> LightroomSettings {
 
 fn photo(fields: &str, frame: PhotoFrame) -> (Conversion, Adjustments) {
     let conversion = convert_photo("Photo", &settings(fields), &frame);
-    let adjustments = conversion.preset.apply_to(&Adjustments::default());
+    let adjustments = conversion.photo_adjustments();
     (conversion, adjustments)
 }
 
@@ -560,8 +560,8 @@ fn fields_skipped_for_one_reason_give_one_report_line() {
     let (conversion, _) = photo(
         "PerspectiveUpright = 2, UprightVersion = 151388160, UprightCenterMode = 0, \
          UprightFocalMode = 0, UprightTransformCount = 6, UprightFourSegments_0 = \"x\", \
-         AutoLateralCA = 1, EnableSplitToning = false, SplitToningShadowHue = 30, \
-         SplitToningHighlightHue = 60",
+         AutoLateralCA = 1, EnableColorAdjustments = false, HueAdjustmentRed = 30, \
+         SaturationAdjustmentRed = 60",
         LANDSCAPE,
     );
     let mut lines: Vec<String> = conversion.fields.iter().filter_map(not_carried).collect();
@@ -571,9 +571,29 @@ fn fields_skipped_for_one_reason_give_one_report_line() {
         [
             "Lightroom's Upright and Transform; level it with Geometry here",
             "Lightroom's chromatic aberration removal; PWL has Defringe",
-            "Split Toning / Colour Grading (turned off in Lightroom)",
+            "HSL / Colour (turned off in Lightroom)",
         ]
     );
+}
+
+#[test]
+fn a_photo_preserves_disabled_tone_curve_values() {
+    let (conversion, mut adjustments) = photo(
+        "EnableToneCurve = false, ToneCurvePV2012 = { 0, 0, 128, 150, 255, 255 }, \
+         ParametricShadows = -20, Exposure2012 = 0.5",
+        LANDSCAPE,
+    );
+    assert!(matches!(
+        outcome(&conversion, "EnableToneCurve"),
+        Outcome::Mapped { .. }
+    ));
+    assert_eq!(adjustments.tone_curve.point[1], [128.0, 150.0]);
+    assert_eq!(adjustments.tone_curve.shadows, -20.0);
+    assert!(!adjustments.section_enabled(SectionSwitch::ToneCurve));
+    assert!(adjustments.for_render().tone_curve.is_default());
+    assert_eq!(adjustments.for_render().light.exposure_ev, 0.5);
+    adjustments.set_section_enabled(SectionSwitch::ToneCurve, true);
+    assert_eq!(adjustments.for_render().tone_curve.point[1], [128.0, 150.0]);
 }
 
 #[test]
@@ -594,4 +614,63 @@ fn the_preset_path_still_skips_per_photo_fields() {
     let adjustments = preset.preset.apply_to(&Adjustments::default());
     assert_eq!(adjustments.geometry.crop, None);
     assert!(adjustments.spots.is_empty());
+}
+
+#[test]
+fn each_lightroom_switch_turns_off_exactly_its_sections() {
+    use SectionSwitch::*;
+    let cases: &[(&str, &[SectionSwitch])] = &[
+        ("EnableCalibration", &[Calibration]),
+        ("EnableDetail", &[Sharpening, NoiseReduction]),
+        ("EnableEffects", &[Effects]),
+        ("EnableLensCorrections", &[Lens]),
+        ("EnableSplitToning", &[ColorGrading]),
+        ("EnableToneCurve", &[ToneCurve]),
+        ("EnableTransform", &[Transform]),
+        // Only part of this app's Colour section, so nothing turns off.
+        ("EnableColorAdjustments", &[]),
+        ("EnableGrayscaleMix", &[]),
+    ];
+    for &(flag, expected) in cases {
+        let (_, adjustments) = photo(&format!("{flag} = false"), LANDSCAPE);
+        let off: Vec<_> = SectionSwitch::ALL
+            .into_iter()
+            .filter(|&switch| !adjustments.section_enabled(switch))
+            .collect();
+        assert_eq!(off, expected, "{flag} = false");
+        let (_, adjustments) = photo(&format!("{flag} = true"), LANDSCAPE);
+        assert!(
+            SectionSwitch::ALL
+                .into_iter()
+                .all(|switch| adjustments.section_enabled(switch)),
+            "{flag} = true"
+        );
+    }
+}
+
+#[test]
+fn detail_and_lens_switches_keep_their_values() {
+    let (conversion, adjustments) = photo(
+        "EnableDetail = false, Sharpness = 60, LuminanceSmoothing = 30, Clarity2012 = 25, \
+         EnableLensCorrections = false, LensProfileEnable = 1, LensManualDistortionAmount = 10",
+        LANDSCAPE,
+    );
+    assert_eq!(adjustments.detail.sharpen_amount, 60.0);
+    assert_eq!(adjustments.detail.noise_luminance, 30.0);
+    assert!(adjustments.geometry.profile_corrections);
+    assert_ne!(adjustments.geometry.distortion, 0.0);
+    assert!(adjustments.section_enabled(SectionSwitch::Presence));
+    let defaults = Adjustments::default();
+    let render = adjustments.for_render();
+    assert_eq!(render.detail.sharpen_amount, defaults.detail.sharpen_amount);
+    assert_eq!(
+        render.detail.noise_luminance,
+        defaults.detail.noise_luminance
+    );
+    assert_eq!(render.detail.clarity, 25.0);
+    assert_eq!(render.geometry.distortion, defaults.geometry.distortion);
+    assert!(matches!(
+        outcome(&conversion, "EnableDetail"),
+        Outcome::Mapped { to } if to == "Sharpening and Noise Reduction off"
+    ));
 }

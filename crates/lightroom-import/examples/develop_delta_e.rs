@@ -63,7 +63,7 @@ fn main() {
         let Ok(conversion) = develop.convert(exif) else {
             continue;
         };
-        let adjustments = conversion.preset.apply_to(&Adjustments::default());
+        let adjustments = conversion.photo_adjustments();
         let summary = DevelopSummary::of(&conversion, &adjustments, develop.adjusted);
         let Ok(Some(entry)) = previews.entry(image.id) else {
             continue;

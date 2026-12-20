@@ -798,7 +798,7 @@ impl Editor {
         let geometry = catalog
             .committed_version_settings(&version.id)
             .ok()?
-            .map(|settings| settings.adjustments.geometry)
+            .map(|settings| settings.adjustments.for_render().geometry)
             .unwrap_or_default();
         Some((version.id, geometry))
     }

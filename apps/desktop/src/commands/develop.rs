@@ -5,7 +5,9 @@
 use std::rc::{Rc, Weak};
 
 use develop_pyramid::{AspectPreset, CustomAspect};
-use develop_settings::{BlackWhiteFilter, CONTROLS, ControlId, LutInput, WhiteBalanceMode};
+use develop_settings::{
+    BlackWhiteFilter, CONTROLS, ControlId, LutInput, SectionSwitch, WhiteBalanceMode,
+};
 use image_domain::{Geometry, VignetteStyle};
 use serde_json::Value;
 use slint::ComponentHandle;
@@ -107,6 +109,34 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         ));
     }
     registry.register(set, when(app, editing), on_editor(editor, set_controls));
+
+    registry.register(
+        CommandSpec::new(
+            "develop.toggle_section",
+            "Toggle Develop Section",
+            "Turns a section on or off for this photo without clearing its settings.",
+        )
+        .param(ParamSpec::required(
+            "section",
+            ParamKind::Choice(
+                SectionSwitch::ALL
+                    .map(|switch| switch.id().to_owned())
+                    .into(),
+            ),
+            "Develop section id.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let switch = params
+                .text("section")
+                .and_then(SectionSwitch::from_id)
+                .ok_or("Unknown Develop section")?;
+            editor.finish_crop();
+            let change = editor.edits.borrow_mut().toggle_section(switch);
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
 
     registry.register(
         CommandSpec::new(
