@@ -89,6 +89,23 @@ fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     ui.render();
     let summary = scroll_panel_to(&mut ui, "develop.profile.summary").to_json();
     assert_eq!(summary["label"], "PWL Synthetic", "{summary}");
+    assert!(
+        summary.get("description").is_none_or(|text| text == ""),
+        "{summary}"
+    );
+
+    // A missing profile says so once: "Missing" as the label, the name only
+    // in the description (#398).
+    ui.app.global::<ProfileState>().set_missing(true);
+    ui.render();
+    let missing = scroll_panel_to(&mut ui, "develop.profile.summary").to_json();
+    assert_eq!(missing["label"], "Missing", "{missing}");
+    assert_eq!(
+        missing["description"], "Missing: PWL Synthetic",
+        "{missing}"
+    );
+    ui.app.global::<ProfileState>().set_missing(false);
+    ui.render();
 
     // None from the menu's parameters takes it away again.
     let state = ui.app.global::<ProfileState>();

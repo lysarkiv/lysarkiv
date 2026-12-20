@@ -666,7 +666,6 @@ component ProfileSection inherits VerticalLayout {
             text: ProfileState.missing ? "Missing" : ProfileState.summary;
             ink: ProfileState.missing ? Palette.danger : Palette.muted;
             description: ProfileState.missing ? "Missing: " + ProfileState.summary : "";
-            accessible-label: ProfileState.missing ? "Missing: " + ProfileState.summary : ProfileState.summary;
             accessible-id: "develop.profile.summary";
             hint-id: "develop.profile.summary_hint";
             init => { root.summary-hover = false; }
