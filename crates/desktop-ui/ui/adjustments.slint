@@ -1112,7 +1112,8 @@ export component DevelopPanel inherits Rectangle {
                                     suffix: lut-summary && !LutState.missing ? LutState.name-suffix : "";
                                     ink: switched-off || dynamic-range ? Palette.muted :
                                         lut-summary ? (LutState.missing ? Palette.danger : Palette.muted) : Palette.value-changed;
-                                    hint-width: root.width - 2 * Metrics.space-md;
+                                    // Ends at the note, left of the section's switch.
+                                    hint-width: root.width - 2 * Metrics.space-md - DevelopMetrics.section-switch-room;
                                     accessible-id: dynamic-range ? "develop.light.dynamic_range" : "develop." + span.heading-id + ".summary";
                                     hint-id: dynamic-range ? "develop.light.dynamic_range_hint" : "develop." + span.heading-id + ".summary_hint";
                                     init => { note-hover = false; }
