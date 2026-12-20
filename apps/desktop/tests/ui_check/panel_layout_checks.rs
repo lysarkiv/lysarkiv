@@ -205,6 +205,90 @@ fn sections_move_by_a_held_drag_hide_from_the_menu_and_survive_a_restart() {
 }
 
 #[test]
+fn histogram_hides_from_the_checklist_survives_restart_and_returns_on_reset() {
+    crate::assert_test_mode();
+    let dir = std::env::temp_dir().join(format!("pwl-panel-histogram-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let source = dir.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+
+    let mut ui = launch(&catalog, &source);
+    let histogram_id = "develop.section.histogram";
+    ui.editor
+        .commands
+        .execute("develop.histogram_type", &json!({"type": "parade"}))
+        .unwrap();
+    let at = heading_point(&ui, "histogram", 0.5);
+    ui.click(at.x, at.y);
+    ui.wait(1_000);
+    ui.render();
+    let shown_top = heading_point(&ui, "presets", 0.0).y;
+
+    right_click(&mut ui, at);
+    let (at, checked) = popup_item(&ui, "Histogram").expect("Histogram");
+    let (presets, _) = popup_item(&ui, "Presets").expect("Presets");
+    assert!(
+        checked && at.y < presets.y,
+        "Histogram is first and checked"
+    );
+    ui.click(at.x, at.y);
+    ui.render();
+    assert!(widgets::find(&ui.app, histogram_id).is_err());
+    assert!(heading_point(&ui, "presets", 0.0).y < shown_top);
+    assert!(widgets::find(&ui.app, "develop.panel.hidden_changes").is_err());
+    assert!(
+        std::fs::read_to_string(catalog.with_extension("preferences"))
+            .unwrap()
+            .contains("develop.panel.hidden=histogram\n")
+    );
+
+    ui.key('j');
+    assert_eq!(
+        ui.editor.develop.clipping(),
+        viewport_renderer::ClippingOverlay::BOTH
+    );
+    let (at, checked) = menu_item(&mut ui, "View", "Show Clipping  (J)");
+    assert!(checked);
+    ui.click(at.x, at.y);
+    assert!(ui.editor.develop.clipping().is_off());
+    drop(ui);
+
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut ui = launch(&catalog, &source);
+                assert!(widgets::find(&ui.app, histogram_id).is_err());
+                assert!(!choose(&mut ui, "presets", "Histogram"));
+                let heading = widgets::find(&ui.app, histogram_id).expect("Histogram is shown");
+                assert_eq!(heading.to_json()["expanded"], false);
+                assert_eq!(
+                    ui.app.global::<HistogramState>().get_mode().as_str(),
+                    "parade"
+                );
+                assert!(choose(&mut ui, "presets", "Histogram"));
+                choose(&mut ui, "presets", "Reset Panel Layout");
+                assert!(widgets::find(&ui.app, histogram_id).is_ok());
+                assert!(
+                    !std::fs::read_to_string(catalog.with_extension("preferences"))
+                        .unwrap()
+                        .contains("develop.panel.hidden")
+                );
+            })
+            .join()
+            .expect("relaunch");
+        scope
+            .spawn(|| {
+                let ui = launch(&catalog, &source);
+                assert!(widgets::find(&ui.app, histogram_id).is_ok());
+            })
+            .join()
+            .expect("relaunch after reset");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_hidden_section_changed_beyond_its_sliders_gets_the_note() {
     crate::assert_test_mode();
     let dir = std::env::temp_dir().join(format!("pwl-panel-note-{}", std::process::id()));

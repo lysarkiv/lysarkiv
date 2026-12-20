@@ -910,8 +910,8 @@ export component DevelopPanel inherits Rectangle {
                 VerticalLayout {
                 // The histogram of the viewport frame (#144), above the controls so
                 // it stays in view while they scroll. Its heading is the panel's
-                // first (LayoutState.collapsed[0]); collapsed, nothing is counted.
-                VerticalLayout {
+                // first (LayoutState.collapsed[0]); hidden or collapsed, nothing is counted.
+                if PanelLayoutState.histogram-shown: VerticalLayout {
                     property <bool> expanded: !LayoutState.collapsed[0];
                     padding-left: Metrics.space-md;
                     padding-right: Metrics.space-md;

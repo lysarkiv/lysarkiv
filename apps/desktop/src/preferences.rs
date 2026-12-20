@@ -551,13 +551,9 @@ fn register_panel_layout(
         .map(|section| section.id)
         .collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let section = || {
-        ParamSpec::required(
-            "section",
-            ParamKind::choice(&ids),
-            "The section: presets, a control section (light, color, lens…) or profile.",
-        )
-    };
+    let checklist: Vec<_> = std::iter::once(panel_layout::HISTOGRAM)
+        .chain(ids.iter().copied())
+        .collect();
     let (weak, handler) = (app.as_weak(), Rc::clone(controller));
     registry.register(
         CommandSpec::new(
@@ -567,7 +563,11 @@ fn register_panel_layout(
              opens; toggles without `shown`). Only the panel changes: a hidden section's \
              settings still apply. Remembered app-wide.",
         )
-        .param(section())
+        .param(ParamSpec::required(
+            "section",
+            ParamKind::choice(&checklist),
+            "The histogram, presets, a control section (light, color, lens…) or profile.",
+        ))
         .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown.")),
         || true,
         move |_, params| {
@@ -593,7 +593,11 @@ fn register_panel_layout(
              first; past the end, last), as dragging its heading's grip does. Only the panel \
              changes, not the processing order. Remembered app-wide.",
         )
-        .param(section())
+        .param(ParamSpec::required(
+            "section",
+            ParamKind::choice(&ids),
+            "Presets, a control section (light, color, lens…) or profile.",
+        ))
         .param(ParamSpec::required(
             "to",
             ParamKind::Integer {

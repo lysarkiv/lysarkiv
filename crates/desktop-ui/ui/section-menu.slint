@@ -14,6 +14,7 @@ export struct PanelSection {
 export global PanelLayoutState {
     // Every section in the panel's order, hidden ones included.
     in property <[PanelSection]> sections;
+    in property <bool> histogram-shown: true;
     // The layout differs from the default: Reset Panel Layout can run.
     in property <bool> custom;
     // The hidden sections with changes on this photo, as a note ("" for
@@ -34,6 +35,14 @@ export component SectionMenu {
     area := ContextMenuArea {
         enabled: false;
         Menu {
+            MenuItem {
+                title: "Histogram";
+                checkable: true;
+                checked: PanelLayoutState.histogram-shown;
+                activated => {
+                    Commands.run("develop.panel.show", "{\"section\":\"histogram\"}");
+                }
+            }
             for section in PanelLayoutState.sections: MenuItem {
                 title: section.label;
                 checkable: true;

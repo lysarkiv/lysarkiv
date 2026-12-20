@@ -17,11 +17,13 @@ panel scrolls when you drag near its top or bottom. A quick click still
 only collapses or expands it, so a slip while editing never moves a
 section. Right-click a heading (or the panel itself) for a list of the
 sections: click one to show or hide it, or choose **Reset Panel Layout**
-to put them all back in their usual order. Only the panel changes: the
+to show them all in their usual order. **Histogram** is first in the
+checklist. You can hide it, but you can't move it: it stays above the
+scrolling controls when shown. Only the panel changes: the
 order the settings apply in and the photo stay the same, and a hidden
 section's settings still apply. When a hidden section has changes on the
-photo, a note under the histogram names it. The histogram stays at the
-top. The layout is kept app-wide, in the preferences.
+photo, a note above the scrolling controls names it. The layout is kept
+app-wide, in the preferences.
 
 **Sliders.** Drag a slider and release it: the photo updates while you
 drag, and the release is one undo step. Double-click a slider or its label
