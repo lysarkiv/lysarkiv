@@ -13,8 +13,9 @@ import { PresetState, PresetsSection } from "presets.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
 import { ToneCurveEditor, ToneCurveState } from "tone-curve.slint";
+import { HistogramPlot, HistogramState } from "histogram.slint";
 
-export { ControlRow, SectionSpan }
+export { ControlRow, HistogramState, SectionSpan }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
 // "off", "mask" (the edge mask) or "detail" (the detail Sharpening, Texture
@@ -24,75 +25,6 @@ export global DetailPreview {
     // View ▸ Show Sharpening Mask's check mark, set with `mode`. Two-way
     // for the same reason as Before / After's (#111).
     in-out property <bool> mask-checked: false;
-}
-
-// The Develop panel's histogram of the viewport frame and its clipping
-// indicators (#144), and the viewport's clipping overlay (`view.clipping`,
-// J). Rust draws `image` and words the triangles.
-export global HistogramState {
-    in property <image> image;
-    // A histogram of the frame on screen is drawn.
-    in property <bool> ready: false;
-    // Means and clipping in words, for the accessibility tree.
-    in property <string> summary: "";
-    in property <bool> highlights-clipped: false;
-    in property <color> highlights-color: Palette.clipping-unlit;
-    in property <string> highlights-label: "Highlight clipping";
-    in property <bool> shadows-clipped: false;
-    in property <color> shadows-color: Palette.clipping-unlit;
-    in property <string> shadows-label: "Shadow clipping";
-    // Which sides the overlay shows (J or a click; or a hover meanwhile).
-    in property <bool> show-highlights: false;
-    in property <bool> show-shadows: false;
-    // View ▸ Show Clipping's check mark: two-way like the other checks.
-    in-out property <bool> overlay-checked: false;
-    // The pointer entered (true) or left (false) the "highlights" or
-    // "shadows" triangle: the viewport shows that side meanwhile.
-    callback hover(string, bool);
-}
-
-// A clipping indicator in a corner of the histogram (#144): lit in the
-// colour of the clipping channels (white when all three clip). A click
-// toggles that side of the overlay; hovering shows it meanwhile.
-component ClippingTriangle inherits Rectangle {
-    in property <bool> right: false;
-    in property <bool> clipped: false;
-    in property <color> lit: Palette.clipping-unlit;
-    in property <bool> on: false;
-    in property <string> label;
-    callback toggle();
-    callback hovered(bool);
-
-    width: DevelopMetrics.clipping-target-size;
-    height: DevelopMetrics.clipping-target-size;
-    border-radius: Metrics.radius-sm;
-    border-width: root.on ? Metrics.outline-width : 0px;
-    border-color: Palette.clipping-shown;
-    background: touch.has-hover ? Palette.raised : transparent;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-description: root.right ? "Shows blown highlights in red (click toggles; hover shows)"
-        : "Shows crushed shadows in blue (click toggles; hover shows)";
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-action-default => { root.toggle(); }
-
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: DevelopMetrics.clipping-triangle-size;
-        height: DevelopMetrics.clipping-triangle-size;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        fill: root.clipped ? root.lit : Palette.clipping-unlit;
-        // Pointing into the corner it sits in.
-        commands: root.right ? "M 0 0 L 10 0 L 10 10 Z" : "M 0 0 L 10 0 L 0 10 Z";
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggle(); }
-        changed has-hover => { root.hovered(self.has-hover); }
-    }
 }
 
 // The White Balance section's mode menu and eyedropper (#59). The
@@ -968,58 +900,48 @@ export component DevelopPanel inherits Rectangle {
                     padding-right: Metrics.space-md;
                     padding-top: Metrics.space-xs;
                     spacing: 0px;
-                    SectionHeading {
-                        text: "HISTOGRAM";
-                        icon: HeadingIcons.of("histogram");
-                        expanded: expanded;
-                        accessible-id: "develop.section.histogram";
-                        toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
+                    histogram-heading := SectionHeadingRow {
+                        lit: histogram-title.hovered;
+                        child-hovered: histogram-mode.hovered;
+                        histogram-title := SectionHeading {
+                            horizontal-stretch: 1;
+                            text: "HISTOGRAM";
+                            icon: HeadingIcons.of("histogram");
+                            expanded: expanded;
+                            band: false;
+                            lit: histogram-heading.hovered;
+                            accessible-id: "develop.section.histogram";
+                            toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            histogram-mode := Dropdown {
+                                width: 112px;
+                                height: DevelopMetrics.pill-height;
+                                background: transparent;
+                                border-radius: self.height / 2;
+                                border-color: Palette.pill-border;
+                                focusable: true;
+                                id-prefix: "develop.histogram.mode";
+                                accessible-label: "Histogram Type";
+                                accessible-id: "develop.histogram.mode";
+                                items: [
+                                    { id: "colour", label: "Colour", removable: false },
+                                    { id: "luminance", label: "Luminance", removable: false },
+                                    { id: "parade", label: "RGB Parade", removable: false },
+                                ];
+                                current: HistogramState.mode == "luminance" ? "Luminance"
+                                    : HistogramState.mode == "parade" ? "RGB Parade" : "Colour";
+                                selected(item) => {
+                                    Commands.run("develop.histogram_type", "{\"type\":\"" + item.id + "\"}");
+                                }
+                            }
+                        }
                     }
-                    // Short (DevelopMetrics.histogram-height); collapsed, every control
-                    // fits on a 13" screen (#106).
                     histogram := SectionBody {
                         open: expanded;
                         if histogram.mounted: Rectangle { height: Metrics.space-xs; }
-                        if histogram.mounted: Rectangle {
-                            height: DevelopMetrics.histogram-height;
-                            background: Palette.histogram-background;
-                            border-radius: Metrics.radius-sm;
-                            Image {
-                                width: parent.width;
-                                height: parent.height;
-                                source: HistogramState.image;
-                                image-fit: fill;
-                                visible: HistogramState.ready;
-                                accessible-role: image;
-                                accessible-label: "Histogram";
-                                accessible-description: HistogramState.summary;
-                                accessible-id: "develop.histogram";
-                            }
-                            ClippingTriangle {
-                                x: DevelopMetrics.clipping-target-margin;
-                                y: DevelopMetrics.clipping-target-margin;
-                                right: false;
-                                clipped: HistogramState.shadows-clipped;
-                                lit: HistogramState.shadows-color;
-                                on: HistogramState.show-shadows;
-                                label: HistogramState.shadows-label;
-                                accessible-id: "develop.histogram.shadows";
-                                toggle => { Commands.run("view.clipping", "{\"side\":\"shadows\"}"); }
-                                hovered(on) => { HistogramState.hover("shadows", on); }
-                            }
-                            ClippingTriangle {
-                                x: parent.width - self.width - DevelopMetrics.clipping-target-margin;
-                                y: DevelopMetrics.clipping-target-margin;
-                                right: true;
-                                clipped: HistogramState.highlights-clipped;
-                                lit: HistogramState.highlights-color;
-                                on: HistogramState.show-highlights;
-                                label: HistogramState.highlights-label;
-                                accessible-id: "develop.histogram.highlights";
-                                toggle => { Commands.run("view.clipping", "{\"side\":\"highlights\"}"); }
-                                hovered(on) => { HistogramState.hover("highlights", on); }
-                            }
-                        }
+                        if histogram.mounted: HistogramPlot { }
                     }
                 }
 
@@ -1264,8 +1186,6 @@ export component DevelopPanel inherits Rectangle {
                                         // curve's amounts.
                                         if line.id == "tone_curve.highlights": ToneCurveEditor {
                                             enabled: root.enabled;
-                                            histogram: HistogramState.image;
-                                            histogram-ready: HistogramState.ready;
                                         }
                                         if line.id == "color_grading.shadow_hue": GradingBar {
                                             enabled: root.enabled;

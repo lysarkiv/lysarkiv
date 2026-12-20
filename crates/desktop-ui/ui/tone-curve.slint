@@ -10,6 +10,7 @@ import { DevelopMetrics, LibraryMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { HintAlign } from "layout.slint";
 import { Button, ButtonKind } from "button.slint";
+import { HistogramCurves, HistogramState } from "histogram.slint";
 
 // A point of the shown curve, in curve units (0 to 255).
 export struct CurvePoint {
@@ -123,8 +124,6 @@ component ChannelTab inherits Rectangle {
 
 export component ToneCurveEditor inherits VerticalLayout {
     in property <bool> enabled: true;
-    in property <image> histogram;
-    in property <bool> histogram-ready: false;
 
     spacing: Metrics.space-xs;
     padding-bottom: Metrics.space-xs;
@@ -241,15 +240,14 @@ export component ToneCurveEditor inherits VerticalLayout {
         property <length> region-left: self.inset + self.edge(self.shown-region) / 100 * self.inner-width;
         property <length> region-width: (self.edge(self.shown-region + 1) - self.edge(self.shown-region)) / 100 * self.inner-width;
 
-        Image {
+        HistogramCurves {
             x: plot.inset;
             y: plot.inset;
             width: plot.inner-width;
             height: plot.inner-height;
-            source: root.histogram;
-            image-fit: fill;
+            tone-curve: true;
             opacity: DevelopMetrics.curve-histogram-opacity;
-            visible: root.histogram-ready;
+            visible: HistogramState.ready;
             accessible-role: none;
         }
         // The parametric region shown, shaded between its splits.

@@ -12,8 +12,11 @@ use slint::winit_030::WinitWindowAccessor;
 
 use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
+use crate::develop::histogram;
 use crate::info_overlay::{self, LINES};
-use crate::{AppWindow, Appearance, Commands, PreferencesState, SettingsWindow};
+use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState, SettingsWindow};
+
+const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 
 pub(crate) mod native_menu;
 
@@ -57,6 +60,7 @@ fn known_key(key: &str) -> bool {
         "appearance"
             | "appearance.accent"
             | "appearance.text"
+            | HISTOGRAM_TYPE
             | "launch"
             | "overlay.show"
             | "overlay.size"
@@ -76,6 +80,7 @@ struct Preferences {
     accent: Accent,
     larger_text: bool,
     launch_import: bool,
+    histogram_type: histogram::Mode,
     /// Info 1's and Info 2's lines (#317).
     overlay: [[String; LINES]; 2],
     /// Whether the overlay shows briefly when the photo changes, or
@@ -94,6 +99,7 @@ impl Default for Preferences {
             accent: Accent::default(),
             larger_text: false,
             launch_import: false,
+            histogram_type: histogram::Mode::default(),
             overlay: info_overlay::default_templates(),
             overlay_briefly: true,
             overlay_size: info_overlay::Size::default(),
@@ -152,6 +158,13 @@ impl Preferences {
                 ("appearance.text", "larger") => prefs.larger_text = true,
                 ("launch", "reopen") => prefs.launch_import = false,
                 ("launch", "import") => prefs.launch_import = true,
+                (HISTOGRAM_TYPE, name) => match histogram::Mode::parse(name) {
+                    Some(mode) => prefs.histogram_type = mode,
+                    None => {
+                        prefs.histogram_type = histogram::Mode::default();
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 ("appearance.text", _) => {
                     prefs.larger_text = false;
                     prefs.preserved.push(line.to_owned());
@@ -239,6 +252,7 @@ impl Preferences {
                 },
             ),
             ("overlay.size", self.overlay_size.name()),
+            (HISTOGRAM_TYPE, self.histogram_type.name()),
         ]
         .into_iter()
         .chain(templates.iter().map(|(key, value)| (key.as_str(), *value)))
@@ -299,6 +313,8 @@ impl Preferences {
             .set_launch_import(self.launch_import);
         info_overlay::set_templates(app, &self.overlay, self.overlay_briefly);
         info_overlay::set_size(app, self.overlay_size);
+        app.global::<HistogramState>()
+            .set_mode(self.histogram_type.name().into());
         with_window(|window| self.apply_window(window));
     }
 
@@ -490,6 +506,32 @@ pub fn install(
         path,
         window: None,
     }));
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            HISTOGRAM_TYPE,
+            "Histogram Type",
+            "Choose Colour, Luminance or RGB Parade, remembered app-wide.",
+        )
+        .param(ParamSpec::required(
+            "type",
+            ParamKind::choice(&histogram::Mode::NAMES),
+            "The histogram type.",
+        )),
+        || true,
+        move |_, params| {
+            let mode = params
+                .text("type")
+                .and_then(histogram::Mode::parse)
+                .ok_or("Unknown histogram type")?;
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, HISTOGRAM_TYPE, |prefs| {
+                    prefs.histogram_type = mode;
+                })?;
+            }
+            Ok(())
+        },
+    );
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
         CommandSpec::new("app.settings", "Settings…", "Open app-wide preferences.")

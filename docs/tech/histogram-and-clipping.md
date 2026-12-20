@@ -1,8 +1,9 @@
 ### Histogram and clipping (#144)
 
 The Develop panel opens with a **Histogram** section (heading id
-`histogram`, collapsible like the others): red, green and blue drawn
-additively with the luminance as a line, and two clipping triangles, shadows
+`histogram`, collapsible like the others). The header selector offers
+Colour (the default RGB overlay), Luminance, and RGB Parade (side-by-side
+channels on a shared scale). The clipping triangles stay put: shadows
 at the left and highlights at the right. **J** (develop scope), **View ▸
 Show Clipping** and a click on a triangle turn on a clipping overlay in the
 viewport.
@@ -45,8 +46,7 @@ viewport.
   side, in the colour of the clipped channels (white when all three); their
   labels give the share per channel ("Highlight clipping: red 5.00 %, …").
 - **Colours and sizes.** They are design tokens in `theme.slint` (#150):
-  Palette's `histogram-*` and `clipping-*` colours, which Rust reads to
-  draw the histogram image and light the triangles, and Metrics'
+  Palette's `histogram-*` and `clipping-*` colours, and DevelopMetrics'
   `histogram-height` and `clipping-*` sizes. The overlay shader's pure
   red, green and blue match `clipping-red`, `clipping-green` and
   `clipping-blue`.
@@ -58,17 +58,18 @@ viewport.
   them. The histogram reads the clean frame, so the overlay never changes
   it. It is a viewport display mode like `view.detail_preview`: render-core
   never sees it, so exports are always the photo.
-- **Commands.** `view.clipping` (`{"shown": bool?, "side": "both" |
+- **Commands.** `develop.histogram_type` takes `{"type": "colour" |
+  "luminance" | "parade"}` and saves it in app-wide preferences.
+  `view.clipping` (`{"shown": bool?, "side": "both" |
   "highlights" | "shadows"?}`): with no `shown` it toggles (J: off if any
   side shows, otherwise both), and a triangle click toggles its own side.
   Hovering a triangle shows that side while the pointer is there. The
   setting stays on across photos until turned off. `ui.inspect` reports
-  `histogram` (pixels, means, per-side counts and clipped channels, and a
+  `histogram_type`, `histogram` (pixels, means, per-side counts and clipped channels, and a
   16-bin summary) and `clipping` (what clips and what the overlay shows).
-- **Panel.** The histogram image is 256×64, drawn on the CPU from the
-  counts (cheap: 1024 numbers) and scaled to the largest interior bin, so a
-  clipped spike at 0 or 255 does not flatten the rest. It sits above the
-  panel's scroll view, so it stays in view while the controls scroll. On a
-  13" screen (1440×891) the section takes about 90 px, so the last
-  sections (Transform, Lens) scroll beneath it; collapsed, every control
-  fits above the filmstrip again (#106) and nothing is counted.
+- **Panel.** Rust smooths the 256-bin curves and passes their outlines to
+  Slint as vector paths. Slint draws them at the current screen resolution,
+  including on Retina. Clipping bins do not set the vertical scale or
+  spill into neighbouring bins during smoothing. The 86 px plot sits
+  above the scrolling controls. Collapse its heading to make more room
+  on a short screen and stop counting.
