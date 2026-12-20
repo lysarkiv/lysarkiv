@@ -87,7 +87,7 @@ pub use collections::{
 pub use edits::{EditCatalog, GroupMember};
 pub use folders::{CataloguedFolder, FolderCount, relative_within};
 pub use imports::{
-    IMPORTS_KEPT, ImportChoice, ImportTwin, PhotoImport, PhotoImportId, PhotoImportMode,
+    GoneTwin, IMPORTS_KEPT, ImportChoice, ImportTwin, PhotoImport, PhotoImportId, PhotoImportMode,
 };
 pub use inspect_catalog::check_catalog;
 pub use keywords::{

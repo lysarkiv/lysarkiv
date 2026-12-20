@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::folders::relative_within;
-use crate::library::{PhotoFilter, ScanId, scan_root, utf8};
+use crate::library::{PhotoFilter, ScanId, SourceFile, scan_root, utf8};
 use crate::relink::subtree_has_photos;
 use crate::volumes::{VolumeId, candidates, photo_at, relative_subtree_bounds, relative_to};
 use crate::{CatalogError, Library, LibraryPhoto, PhotoId, unix_time_ms};
@@ -76,6 +76,16 @@ pub struct ImportTwin {
     /// As the catalog keeps it (`YYYY-MM-DDTHH:MM:SS`), when indexed.
     pub capture_time: Option<String>,
     pub fingerprint: Option<String>,
+}
+
+/// A catalogued photo whose file is gone, with the name and size of an
+/// uncatalogued file (see [`Library::gone_twins`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoneTwin {
+    pub photo: PhotoId,
+    pub fingerprint: String,
+    /// As the catalog keeps it (`YYYY-MM-DDTHH:MM:SS`), when known.
+    pub capture_time: Option<String>,
 }
 
 /// One import, as logged.
@@ -494,6 +504,74 @@ impl Library {
             }
         }
         Ok(found)
+    }
+
+    /// For a check (#399), which adds no new photos but must still notice
+    /// moves: the uncatalogued files among `files` that share their name
+    /// and size with a fingerprinted photo whose file is gone (missing, or
+    /// no longer on its online volume), with those photos. The caller
+    /// compares fingerprints and capture times before registering any. A
+    /// gone photo with an online twin catalogued already (indexed with its
+    /// fingerprint, or waiting to be) is left out, so its other copies are
+    /// not claimed later. Lists only; writes nothing.
+    pub fn gone_twins(
+        &self,
+        files: &[SourceFile],
+    ) -> Result<HashMap<PathBuf, Vec<GoneTwin>>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT p.id, p.fingerprint, m.capture_time, p.source_path, p.availability
+             FROM photos p
+             JOIN folders f ON f.id = p.folder_id
+             JOIN volumes v ON v.id = f.volume_id
+             LEFT JOIN photo_metadata m ON m.photo_id = p.id
+             WHERE p.file_name = ?1 AND p.byte_size = ?2 AND p.fingerprint IS NOT NULL
+               AND (p.availability = 'missing'
+                    OR (p.availability = 'online' AND v.state = 'online'))
+               AND NOT EXISTS (
+                   SELECT 1 FROM photos n
+                   WHERE n.file_name = p.file_name AND n.byte_size = p.byte_size
+                     AND n.id != p.id AND n.availability = 'online'
+                     AND (n.fingerprint = p.fingerprint
+                          OR (n.fingerprint IS NULL AND n.index_state = 'pending')))",
+        )?;
+        let mut twins = HashMap::new();
+        for file in files {
+            let Ok(size) = i64::try_from(file.identity.byte_size) else {
+                continue;
+            };
+            let name = crate::schema::file_name_text(&file.path);
+            if name.is_empty() || photo_at(&self.connection, &file.path)?.is_some() {
+                continue;
+            }
+            let rows: Vec<(String, String, Option<String>, String, String)> = statement
+                .query_map(params![name, size], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            let gone: Vec<GoneTwin> = rows
+                .into_iter()
+                .filter(|(_, _, _, source, availability)| {
+                    availability == "missing"
+                        || std::fs::symlink_metadata(source)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                })
+                .map(|(id, fingerprint, capture_time, _, _)| GoneTwin {
+                    photo: PhotoId(id),
+                    fingerprint,
+                    capture_time,
+                })
+                .collect();
+            if !gone.is_empty() {
+                twins.insert(file.path.clone(), gone);
+            }
+        }
+        Ok(twins)
     }
 
     /// The catalogued photos with each file name and size, for Copy's

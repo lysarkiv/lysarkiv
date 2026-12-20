@@ -724,20 +724,23 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        Ok(self.register_files(scan, files, true, false)?.0)
+        Ok(self.register_files(scan, files, true, None)?.0)
     }
 
     /// [`Library::register`] for the files the catalog already has: a
     /// folder opened to show what is catalogued (#399) checks its photos
     /// but adds none. Files the catalog lacks are left alone (no photo,
     /// no folder row); the count returned is how many of them an Add
-    /// import did not leave out, so are new.
+    /// import did not leave out, so are new. The exception is `moved`:
+    /// files the caller matched to a gone photo (see
+    /// [`Library::gone_twins`]), registered so the move is proposed.
     pub fn register_known(
         &mut self,
         scan: ScanId,
         files: &[SourceFile],
+        moved: &HashSet<PathBuf>,
     ) -> Result<(Vec<Registered>, u64), CatalogError> {
-        self.register_files(scan, files, true, true)
+        self.register_files(scan, files, true, Some(moved))
     }
 
     /// Deletes the photos among `ids` that `scan` itself just created and
@@ -772,7 +775,7 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        Ok(self.register_files(scan, files, false, false)?.0)
+        Ok(self.register_files(scan, files, false, None)?.0)
     }
 
     fn register_files(
@@ -780,7 +783,7 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
         skip_excluded: bool,
-        known_only: bool,
+        known_only: Option<&HashSet<PathBuf>>,
     ) -> Result<(Vec<Registered>, u64), CatalogError> {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
@@ -790,11 +793,6 @@ impl Library {
         let mut exclusions = (skip_excluded && crate::imports::any_excluded(&transaction)?)
             .then(crate::imports::ExclusionCache::default);
         let mut new = 0_u64;
-        let moved = if known_only {
-            moved_here(&transaction, files)?
-        } else {
-            HashSet::new()
-        };
         for file in files {
             let text = utf8(&file.path)?;
             let parent = file
@@ -816,7 +814,7 @@ impl Library {
                     .file(&join_relative(&located.relative, name)),
                 None => false,
             };
-            if (excluded || (known_only && !moved.contains(&file.path)))
+            if (excluded || known_only.is_some_and(|moved| !moved.contains(&file.path)))
                 && photo_at(&transaction, &file.path)?.is_none()
             {
                 if !excluded {
@@ -1499,67 +1497,6 @@ impl Library {
         transaction.commit()?;
         Ok(())
     }
-}
-
-/// The uncatalogued files among `files` that may be catalogued photos
-/// moved here (#399): a check registers these, so they get a fingerprint
-/// and the move is proposed, and leaves every other new file alone. A
-/// file qualifies by name and size against a fingerprinted photo that is
-/// missing, or that its online volume no longer holds.
-fn moved_here(
-    transaction: &Transaction<'_>,
-    files: &[SourceFile],
-) -> Result<HashSet<PathBuf>, CatalogError> {
-    let mut unknown: HashMap<(&str, i64), Vec<&Path>> = HashMap::new();
-    for file in files {
-        if photo_at(transaction, &file.path)?.is_some() {
-            continue;
-        }
-        let Ok(size) = i64::try_from(file.identity.byte_size) else {
-            continue;
-        };
-        unknown
-            .entry((file_name_text(&file.path), size))
-            .or_default()
-            .push(&file.path);
-    }
-    let mut moved = HashSet::new();
-    let names: Vec<&str> = {
-        let mut names: Vec<&str> = unknown.keys().map(|(name, _)| *name).collect();
-        names.sort_unstable();
-        names.dedup();
-        names
-    };
-    for chunk in names.chunks(500) {
-        let mut sql = "SELECT p.file_name, p.byte_size, p.source_path, p.availability
-             FROM photos p
-             JOIN folders f ON f.id = p.folder_id
-             JOIN volumes v ON v.id = f.volume_id
-             WHERE p.fingerprint IS NOT NULL
-               AND (p.availability = 'missing'
-                    OR (p.availability = 'online' AND v.state = 'online'))
-               AND p.file_name IN ("
-            .to_owned();
-        push_placeholders(&mut sql, 0, chunk.len());
-        let mut statement = transaction.prepare(&sql)?;
-        let twins: Vec<(String, i64, String, String)> = statement
-            .query_map(params_from_iter(chunk.iter()), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<Result<_, _>>()?;
-        for (name, size, source, availability) in twins {
-            let Some(paths) = unknown.get(&(name.as_str(), size)) else {
-                continue;
-            };
-            let gone = availability == Availability::Missing.as_str()
-                || std::fs::symlink_metadata(&source)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-            if gone {
-                moved.extend(paths.iter().map(|path| path.to_path_buf()));
-            }
-        }
-    }
-    Ok(moved)
 }
 
 fn push_placeholders(sql: &mut String, existing: usize, count: usize) {

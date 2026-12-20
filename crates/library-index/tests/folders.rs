@@ -340,3 +340,83 @@ fn a_check_proposes_a_move_but_adds_no_new_photo() {
     assert_eq!(proposals[0].photos, vec![moved.id]);
     assert_eq!(proposals[0].to, rome.join("Day 1"));
 }
+
+/// A copy of `from` at `to` with the same size but other content: one
+/// byte near the start flipped, so the head-and-tail fingerprint differs.
+fn altered_copy(from: &Path, to: &Path) {
+    let mut bytes = fs::read(from).expect("read");
+    bytes[1000] ^= 0xff;
+    fs::create_dir_all(to.parent().expect("parent")).expect("folder");
+    fs::write(to, bytes).expect("write");
+}
+
+#[test]
+fn a_check_leaves_a_different_photo_with_a_missing_ones_name_and_size_out() {
+    let workspace = Workspace::new("check-lookalike");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+
+    // The photo is gone; another file with its name and size turns up.
+    let original = rome.join(FIXTURES[0]);
+    let lookalike = rome.join("Other").join(FIXTURES[0]);
+    altered_copy(&original, &lookalike);
+    fs::remove_file(&original).expect("delete");
+
+    let (_, uncatalogued, outcome) = check(&mut service, &rome);
+    assert_eq!((uncatalogued, outcome), (1, ScanOutcome::Completed));
+    let photos = library.all_photos(&PhotoFilter::default()).expect("photos");
+    assert_eq!(photos.len(), 2, "nothing added");
+    assert!(photos.iter().all(|photo| photo.path != lookalike));
+    assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_check_catalogues_only_one_true_match_for_a_moved_photo() {
+    let workspace = Workspace::new("check-copies");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let library = workspace.library();
+    let original = rome.join(FIXTURES[0]);
+    let id = library
+        .all_photos(&PhotoFilter::default())
+        .expect("photos")
+        .into_iter()
+        .find(|photo| photo.path == original)
+        .expect("catalogued")
+        .id;
+
+    // Moved to A, with an identical backup in B and a lookalike in C.
+    let (a, b, c) = (
+        rome.join("A").join(FIXTURES[0]),
+        rome.join("B").join(FIXTURES[0]),
+        rome.join("C").join(FIXTURES[0]),
+    );
+    altered_copy(&original, &c);
+    fs::create_dir_all(b.parent().expect("parent")).expect("folder");
+    fs::copy(&original, &b).expect("backup");
+    fs::create_dir_all(a.parent().expect("parent")).expect("folder");
+    fs::rename(&original, &a).expect("move");
+
+    // Checked twice: the second check must not claim the backup either.
+    for _ in 0..2 {
+        let (_, uncatalogued, outcome) = check(&mut service, &rome);
+        assert_eq!((uncatalogued, outcome), (2, ScanOutcome::Completed));
+        let catalogued: Vec<PathBuf> = library
+            .all_photos(&PhotoFilter::default())
+            .expect("photos")
+            .into_iter()
+            .map(|photo| photo.path)
+            .filter(|path| [&a, &b, &c].contains(&path))
+            .collect();
+        assert_eq!(catalogued, vec![a.clone()]);
+        let proposals = library.move_proposals().expect("proposals");
+        assert_eq!(proposals.len(), 1, "{proposals:?}");
+        assert_eq!(proposals[0].photos, vec![id.clone()]);
+        assert_eq!(proposals[0].to, rome.join("A"));
+    }
+}

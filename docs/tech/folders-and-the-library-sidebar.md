@@ -41,12 +41,17 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   `Library::register_known` registers only the files the catalog has, so
   changed and missing photos are still found while new files are only
   counted (`ScanProgress::uncatalogued`, *N new photos not in the
-  catalog*). The one exception keeps moved detection working: a new file
-  with the same name and size as a fingerprinted photo that is missing,
-  or whose file is gone from an online volume, is registered
-  (`moved_here`), so it is fingerprinted and `detect_found` /
-  `detect_missing` propose the move. If the user dismisses that move, the
-  file stays catalogued where it is. The folder is not filed, so it never becomes a catalogued
+  catalog*). The one exception keeps moved detection working. `Library::gone_twins`
+  lists the new files that share name and size with a fingerprinted photo
+  that is missing, or whose file is gone from an online volume (and has
+  no online twin catalogued yet). The scan's `moved_files` then reads
+  each one's head-and-tail fingerprint, and its capture time where the
+  photo has one, and registers only a file that matches both; each gone
+  photo claims at most one file, the first in path order. That file is
+  indexed and `detect_found` / `detect_missing` propose the move. A
+  lookalike (same name and size, other content) or a second copy stays
+  uncatalogued. If the user dismisses the move, the matched file stays
+  catalogued where it is. The folder is not filed, so it never becomes a catalogued
   folder. A folder above the added ones (Pictures, This Mac) gets
   `Catalog`: no walk at all (`cancel_and_forget` drops the previous
   scan's late events), the catalog's rows, and a background check of the

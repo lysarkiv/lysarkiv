@@ -64,12 +64,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use catalog_sqlite::{
-    CatalogError, ExposureTime, FileIdentity, ImportChoice, IndexOutcome, IndexState, IndexedPhoto,
-    Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoImportId, PhotoMetadata,
-    PreviewOrigin, ScanId, ScanOutcome, SourceFile, Storage, ThumbnailKeeping, Volume, VolumeId,
-    VolumeKind, VolumeState,
+    CatalogError, ExposureTime, FileIdentity, GoneTwin, ImportChoice, IndexOutcome, IndexState,
+    IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoImportId,
+    PhotoMetadata, PreviewOrigin, ScanId, ScanOutcome, SourceFile, Storage, ThumbnailKeeping,
+    Volume, VolumeId, VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
+use render_core::export::CaptureTime;
 
 use crate::discover::{Discovery, file_identity, fingerprint};
 use crate::monitor::{Holder, RefreshReason, VolumeHandle};
@@ -1760,7 +1761,8 @@ impl ScanContext {
                     let (mut registered, new) = if self.adds() {
                         (library.register(scan, &files)?, 0)
                     } else {
-                        library.register_known(scan, &files)?
+                        let moved = moved_files(&files, library.gone_twins(&files)?);
+                        library.register_known(scan, &files, &moved)?
                     };
                     // Besides new files a check leaves alone, only what an
                     // Add import left out is not registered.
@@ -2233,6 +2235,64 @@ pub fn photo_metadata(capture: CaptureMetadata) -> PhotoMetadata {
             .in_camera_aspect
             .map(|aspect| (u32::from(aspect.width()), u32::from(aspect.height()))),
     }
+}
+
+/// The files a check registers although they are new (#399): each is a
+/// gone photo moved here, with the same head-and-tail fingerprint and,
+/// where both are known, the same capture time. A gone photo claims at
+/// most one file (the first in path order), so copies of it stay out.
+/// Everything else with a matching name and size stays uncatalogued.
+fn moved_files(
+    files: &[SourceFile],
+    mut twins: HashMap<PathBuf, Vec<GoneTwin>>,
+) -> HashSet<PathBuf> {
+    let decoder = RawDecoder;
+    let mut claimed: HashSet<PhotoId> = HashSet::new();
+    let mut moved = HashSet::new();
+    for file in files {
+        let Some(gone) = twins.remove(&file.path) else {
+            continue;
+        };
+        let Ok(ours) = fingerprint(&file.path) else {
+            continue;
+        };
+        let same: Vec<&GoneTwin> = gone
+            .iter()
+            .filter(|twin| twin.fingerprint == ours && !claimed.contains(&twin.photo))
+            .collect();
+        if same.is_empty() {
+            continue;
+        }
+        let time = if same.iter().any(|twin| twin.capture_time.is_some()) {
+            decoder
+                .inspect(
+                    &file.path,
+                    InspectOptions {
+                        embedded_preview: false,
+                    },
+                )
+                .ok()
+                .and_then(|inspection| inspection.capture.capture_time)
+                .map(|time| normalize_exif_time(&time))
+        } else {
+            None
+        };
+        let time = time.as_deref().and_then(CaptureTime::parse);
+        let matched = same.into_iter().find(|twin| {
+            match (
+                twin.capture_time.as_deref().and_then(CaptureTime::parse),
+                time,
+            ) {
+                (Some(theirs), Some(ours)) => theirs == ours,
+                _ => true,
+            }
+        });
+        if let Some(twin) = matched {
+            claimed.insert(twin.photo.clone());
+            moved.insert(file.path.clone());
+        }
+    }
+    moved
 }
 
 /// `YYYY:MM:DD HH:MM:SS` (EXIF) becomes `YYYY-MM-DDTHH:MM:SS`, so text order
