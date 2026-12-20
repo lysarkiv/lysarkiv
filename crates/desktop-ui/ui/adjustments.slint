@@ -36,9 +36,14 @@ export global WhiteBalanceState {
     // The eyedropper is armed: the next click on the photo sets the white
     // balance; Esc cancels.
     in-out property <bool> picking: false;
+    // Option held while picking (#381): Temp and Tint show the white
+    // balance under the pointer, not yet set, so they are marked.
+    in property <bool> previewing: false;
     callback mode-selected(int);
     callback toggle-picker();
     callback cancel-picker();
+    // Option (Alt) pressed or released while picking.
+    callback hold-preview(bool);
 }
 
 // The Colour Mixer (#249): which rows show, and the target adjustment
@@ -1220,7 +1225,7 @@ export component DevelopPanel inherits Rectangle {
                                                 hint-align: HintAlign.end;
                                                 accessible-label: "Pick White Balance";
                                                 accessible-id: "develop.white_balance.pick";
-                                                accessible-description: "White balance eyedropper: click a neutral area of the photo (W; Esc cancels)";
+                                                accessible-description: "White balance eyedropper: click a neutral area of the photo; hold Option (⌥, Alt) to preview the white balance under the pointer (W; Esc cancels)";
                                                 clicked => { WhiteBalanceState.toggle-picker(); }
                                             }
                                         }
@@ -1387,6 +1392,8 @@ export component DevelopPanel inherits Rectangle {
                                             && line.disclosure < 0: ControlLine {
                                             control: line;
                                             enabled: root.enabled;
+                                            previewing: WhiteBalanceState.previewing
+                                                && (line.id == "white_balance.temperature" || line.id == "white_balance.tint");
                                             option-drag: root.option-drag;
                                             latest-process: root.latest-process;
                                             control-changed(id, value) => { root.control-changed(id, value); }
@@ -1403,6 +1410,8 @@ export component DevelopPanel inherits Rectangle {
                                             if sub.mounted: ControlLine {
                                                 control: line;
                                                 enabled: root.enabled;
+                                                previewing: WhiteBalanceState.previewing
+                                                    && (line.id == "white_balance.temperature" || line.id == "white_balance.tint");
                                                 option-drag: root.option-drag;
                                                 latest-process: root.latest-process;
                                                 control-changed(id, value) => { root.control-changed(id, value); }

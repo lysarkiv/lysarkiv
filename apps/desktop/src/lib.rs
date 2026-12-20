@@ -251,7 +251,8 @@ once.
 Drag a slider to preview; releasing it records one undo step. Double-click a
 slider or its label to reset it. White Balance: choose As Shot, Auto or a
 preset from the menu, drag Temp and Tint, or press W (or Pick) and click a
-neutral area of the photo; Esc cancels the eyedropper. Undo and redo with Cmd-Z and Shift-Cmd-Z
+neutral area of the photo; hold Option (Alt) to preview the white balance under
+the pointer, and Esc cancels the eyedropper. Undo and redo with Cmd-Z and Shift-Cmd-Z
 (Ctrl on other platforms) or the Edit menu.
 
 Y (or \\) toggles Before (the photo's as-shot defaults under its own
@@ -1185,13 +1186,23 @@ pub fn install_white_balance(app: &AppWindow, editor: &Rc<Editor>) {
         if let Some(app) = ui.upgrade()
             && picking
         {
+            let option = if cfg!(target_os = "macos") {
+                "Option"
+            } else {
+                "Alt"
+            };
             app.set_status_label(
-                "Click a neutral area to set the white balance (Esc cancels)".into(),
+                format!(
+                    "Click a neutral area to set the white balance; hold {option} to preview (Esc cancels)"
+                )
+                .into(),
             );
         }
     });
     let handler = Rc::clone(editor);
     state.on_cancel_picker(move || handler.develop.set_picking(false));
+    let handler = Rc::clone(editor);
+    state.on_hold_preview(move |held| handler.develop.set_white_balance_hold(held));
     let weak = Rc::downgrade(editor);
     editor.develop.set_white_balance_listener(move |event| {
         let Some(editor) = weak.upgrade() else {
@@ -1218,6 +1229,16 @@ pub fn install_white_balance(app: &AppWindow, editor: &Rc<Editor>) {
                 if let Some(app) = editor.app.upgrade() {
                     app.set_status_label(reason.into());
                 }
+            }
+            WhiteBalanceEvent::Preview(values) => {
+                let change = {
+                    let mut edits = editor.edits.borrow_mut();
+                    match values {
+                        Some(values) => edits.preview_white_balance(values),
+                        None => edits.end_white_balance_preview(),
+                    }
+                };
+                editor.apply(Ok(change));
             }
         }
     });

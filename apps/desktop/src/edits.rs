@@ -658,6 +658,10 @@ pub struct EditController {
     /// Amount being dragged (#188): never committed by another control, so
     /// any other edit drops it first.
     preset_preview: bool,
+    /// The live preview is the white balance under the pointer while
+    /// Option is held with the eyedropper (#381): like a preset's, never
+    /// committed by another edit.
+    white_balance_preview: bool,
 }
 
 impl EditController {
@@ -674,6 +678,7 @@ impl EditController {
                 write_refused: false,
                 photo_white_balance: None,
                 preset_preview: false,
+                white_balance_preview: false,
             },
             Err(error) => Self {
                 store: None,
@@ -683,6 +688,7 @@ impl EditController {
                 write_refused: false,
                 photo_white_balance: None,
                 preset_preview: false,
+                white_balance_preview: false,
             },
         }
     }
@@ -697,6 +703,7 @@ impl EditController {
             write_refused: false,
             photo_white_balance: None,
             preset_preview: false,
+            white_balance_preview: false,
         }
     }
 
@@ -729,6 +736,7 @@ impl EditController {
                 write_refused: false,
                 photo_white_balance: None,
                 preset_preview: false,
+                white_balance_preview: false,
             },
             Err(error) => Self::unsaved(format!("edits will not be saved: {error}")),
         }
@@ -1191,6 +1199,43 @@ impl EditController {
         })
     }
 
+    /// Shows `values` as a custom white balance without recording it: the
+    /// eyedropper's spot under the pointer while Option is held (#381). It
+    /// starts from the committed settings, and any other edit drops it;
+    /// [`Self::end_white_balance_preview`] ends it.
+    pub fn preview_white_balance(&mut self, values: TemperatureTint) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
+        let before = self.document.live().clone();
+        self.drop_preset_preview();
+        self.document.cancel_preview();
+        self.document
+            .preview_white_balance(WhiteBalanceAdjustments::custom(values));
+        self.white_balance_preview = self.document.has_uncommitted_preview();
+        if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
+    /// Ends a held white balance preview, back to the committed settings.
+    pub fn end_white_balance_preview(&mut self) -> Change {
+        if !std::mem::take(&mut self.white_balance_preview)
+            || !self.document.has_uncommitted_preview()
+        {
+            return Change::None;
+        }
+        self.document.cancel_preview();
+        Change::Preview
+    }
+
+    /// Whether the live preview is a held white balance (#381).
+    pub const fn previewing_white_balance(&self) -> bool {
+        self.white_balance_preview
+    }
+
     /// Sets a custom white balance (the eyedropper) as one step.
     pub fn set_white_balance(&mut self, values: TemperatureTint, label: &str) -> Change {
         let white_balance = WhiteBalanceAdjustments::custom(values);
@@ -1488,6 +1533,7 @@ impl EditController {
     /// Drops the live preview, back to the committed settings.
     pub fn cancel_preview(&mut self) -> Change {
         self.preset_preview = false;
+        self.white_balance_preview = false;
         if !self.document.has_uncommitted_preview() {
             return Change::None;
         }
@@ -1553,6 +1599,7 @@ impl EditController {
         let before = self.document.live().clone();
         let adjustments = preset.apply_to(&self.document.committed().adjustments);
         self.document.preview_adjustments(adjustments);
+        self.white_balance_preview = false;
         self.preset_preview = self.document.has_uncommitted_preview();
         if *self.document.live() == before {
             Change::None
@@ -1576,6 +1623,7 @@ impl EditController {
         if !application.preview_amount(&mut self.document, amount, &resolve) {
             return Change::None;
         }
+        self.white_balance_preview = false;
         self.preset_preview = self.document.has_uncommitted_preview();
         if *self.document.live() == before {
             Change::None
@@ -1599,10 +1647,13 @@ impl EditController {
         }
     }
 
-    /// Drops a preset's preview before another edit, so that edit never
-    /// commits it; whether there was one.
+    /// Drops a preset's preview, or a held white balance preview (#381),
+    /// before another edit, so that edit never commits it; whether there
+    /// was one.
     fn drop_preset_preview(&mut self) -> bool {
-        if !std::mem::take(&mut self.preset_preview) {
+        let preset = std::mem::take(&mut self.preset_preview);
+        let white_balance = std::mem::take(&mut self.white_balance_preview);
+        if !preset && !white_balance {
             return false;
         }
         let had = self.document.has_uncommitted_preview();
@@ -2599,6 +2650,36 @@ mod tests {
         assert_eq!(controller.reset(EXPOSURE).expect("reset"), Change::Preview);
         assert!(controller.document().history().is_empty());
         assert_eq!(exposure(&controller), 0.0);
+    }
+
+    /// A held eyedropper preview (#381) shows without a step, ends back on
+    /// the edit, and is never committed by another control's edit.
+    #[test]
+    fn a_held_white_balance_preview_records_nothing_and_no_other_edit_keeps_it() {
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let committed = controller.document().committed().adjustments.white_balance;
+        let values = TemperatureTint::new(3200.0, 12.0);
+        assert_eq!(controller.preview_white_balance(values), Change::Preview);
+        assert!(controller.previewing_white_balance());
+        let live = controller.document().live().adjustments.white_balance;
+        assert_eq!(live, WhiteBalanceAdjustments::custom(values));
+        assert_eq!(controller.end_white_balance_preview(), Change::Preview);
+        assert!(!controller.previewing_white_balance());
+        assert_eq!(
+            controller.document().live().adjustments.white_balance,
+            committed
+        );
+        assert!(controller.document().history().is_empty());
+
+        controller.preview_white_balance(values);
+        controller.preview(EXPOSURE, 1.0).expect("preview");
+        controller.release(EXPOSURE).expect("release");
+        assert!(!controller.previewing_white_balance());
+        let adjustments = &controller.document().committed().adjustments;
+        assert_eq!(adjustments.white_balance, committed, "only the exposure");
+        assert_eq!(adjustments.light.exposure_ev, 1.0);
+        assert_eq!(controller.document().history().len(), 1);
     }
 
     #[test]

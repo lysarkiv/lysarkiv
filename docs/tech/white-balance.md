@@ -60,3 +60,16 @@ skipped (a patch with no usable sample is refused with a status message), and
 the mean of the rest becomes the neutral. The result is converted to
 temperature and tint, clamped, and committed as one undo step labelled "White
 Balance Picker".
+
+Holding Option (Alt) while picking (#381) samples the patch under the
+pointer the same way on every pointer move and shows it as a live,
+unrecorded preview, the path a Temp drag takes: the resident planes are
+corrected while composing and redeveloped once the pointer rests. Temp and
+Tint show the previewed values, dimmed. Releasing Option, leaving the photo
+or Esc drops the preview, so no undo step is added; a patch that cannot be
+picked (clipped, not neutral) keeps the last preview. A click picks the
+value shown, as before. Like a preset's preview, any other edit drops it
+first, so it is never committed by another control. Option is free here:
+in Develop it otherwise only means something while dragging a slider
+(the detail and mask previews) or in the Masks tool, and neither is
+active while the eyedropper takes the pointer.

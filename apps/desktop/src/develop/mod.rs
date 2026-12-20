@@ -306,6 +306,9 @@ pub enum WhiteBalanceEvent {
     Photo(PhotoWhiteBalance),
     /// An eyedropper pick: the neutralising values, or why there are none.
     Picked(Result<TemperatureTint, String>),
+    /// Option held while picking (#381): the values under the pointer to
+    /// show without recording them, or `None` to show the edit again.
+    Preview(Option<TemperatureTint>),
 }
 
 /// The photo's own white balances from its camera model.
@@ -727,6 +730,12 @@ pub struct DevelopController {
     test_view: Cell<Option<ViewState>>,
     restore_zoom: Cell<Option<session_zoom::SavedZoom>>,
     white_balance_listener: RefCell<Option<WhiteBalanceListener>>,
+    /// Option held while picking (#381): the photo shows the white balance
+    /// under the pointer until it is released.
+    white_balance_hold: Cell<bool>,
+    /// The values that preview last reported, so a still pointer or an
+    /// unusable patch reports nothing new.
+    white_balance_previewed: Cell<Option<TemperatureTint>>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
     /// The identity of the frame last shown.
@@ -788,6 +797,8 @@ impl DevelopController {
             test_view: Cell::new(None),
             restore_zoom: Cell::new(None),
             white_balance_listener: RefCell::new(None),
+            white_balance_hold: Cell::new(false),
+            white_balance_previewed: Cell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
             presented_identity: Cell::new(None),
@@ -871,6 +882,36 @@ impl DevelopController {
         self.input.borrow_mut().set_picking(picking);
         if let Some(app) = self.app.upgrade() {
             app.global::<WhiteBalanceState>().set_picking(picking);
+        }
+        if !picking {
+            self.set_white_balance_hold(false);
+        }
+    }
+
+    /// Option pressed or released while picking (#381). Held, the photo
+    /// shows the white balance under the pointer as it moves; released
+    /// (or picking ended), the edit shows again.
+    pub fn set_white_balance_hold(&self, held: bool) {
+        let held = held && self.is_picking();
+        if self.white_balance_hold.replace(held) == held {
+            return;
+        }
+        if held {
+            // Where the pointer last was: the candidate's pane previews nothing.
+            let pane = self
+                .app
+                .upgrade()
+                .and_then(|app| pointer_pane(&app.global::<DevelopInput>()));
+            self.with_view(pane, &mut |_, _| {});
+        } else {
+            self.preview_white_balance(None);
+        }
+    }
+
+    /// Reports a held preview's values when they change.
+    fn preview_white_balance(&self, values: Option<TemperatureTint>) {
+        if self.white_balance_previewed.replace(values) != values {
+            self.notify_white_balance(WhiteBalanceEvent::Preview(values));
         }
     }
 
@@ -998,6 +1039,8 @@ impl DevelopController {
             let picking = self.is_picking();
             let zoom_in = self.input.borrow().zoom_in();
             let mut input = ViewInput::new(app.window().scale_factor());
+            // The next photo's edits replace any held preview.
+            self.white_balance_previewed.set(None);
             input.set_picking(picking);
             input.set_zoom_in(zoom_in);
             *self.input.borrow_mut() = input;
@@ -1409,6 +1452,28 @@ impl DevelopController {
             Self::sync_surround(&app, self.pool.borrow_mut().as_mut());
         }
         self.schedule_compose();
+    }
+
+    /// The open photo's current view composed once more into a frame that
+    /// can be read back, as width, height and RGBA8 rows: for checks and
+    /// headless screenshots, which draw the window without the GPU photo.
+    /// Nothing is shown or recorded as presented.
+    pub fn read_current_frame(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let identity = self.state.borrow().current_identity()?;
+        let mut borrowed = self.pool.borrow_mut();
+        let view = borrowed.as_mut().and_then(DevelopPool::current_mut)?;
+        let frame = {
+            let state = self.state.borrow();
+            view.compose_readable(identity, |candidate| state.admit(candidate))
+                .ok()?
+                .ok()?
+        };
+        let (width, height) = match &frame.image {
+            FrameImage::Gpu(texture) => (texture.width(), texture.height()),
+            FrameImage::Cpu { width, height, .. } => (*width, *height),
+        };
+        let rgba8 = view.read_frame(&frame).ok()?;
+        Some((width, height, rgba8))
     }
 
     /// The open photo's latest histogram, if the panel shows one.
@@ -2087,6 +2152,7 @@ impl InputHost for DevelopController {
             return;
         }
         let picked;
+        let mut previewed = None;
         {
             let mut pool = self.pool.borrow_mut();
             let Some(pool) = pool.as_mut() else {
@@ -2110,9 +2176,26 @@ impl InputHost for DevelopController {
             picked = point
                 .filter(|_| pane == 0)
                 .map(|point| view.pick_white_balance(point));
+            // Option held (#381): the white balance under the pointer, or
+            // none once it has left the photo. A patch that cannot be
+            // picked (clipped, not neutral) keeps the last one shown.
+            if self.white_balance_hold.get() {
+                let hover = self.input.borrow().hover().filter(|_| pane == 0);
+                previewed = Some(match hover {
+                    Some(point) => match view.pick_white_balance(point) {
+                        Ok(pick) => Some(pick.values),
+                        Err(preview_service::develop::PickError::OutsideImage) => None,
+                        Err(_) => self.white_balance_previewed.get(),
+                    },
+                    None => None,
+                });
+            }
             if comparing && self.linked.get() {
                 compare::follow(view, other);
             }
+        }
+        if let Some(values) = previewed {
+            self.preview_white_balance(values);
         }
         if let Some(picked) = picked {
             if picked.is_ok() {
