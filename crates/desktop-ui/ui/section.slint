@@ -214,7 +214,7 @@ export component SectionHeading inherits Rectangle {
 
 // A section's on/off switch (#379): small and grey, so it doesn't pull
 // the eye from the photo. It shows while the pointer is over the heading's
-// row, while it has focus, and on a section that is off or changed.
+// row, while it has focus, and on a section that is switched off.
 export component SectionSwitch inherits Rectangle {
     in property <string> section-id;
     in property <string> section-label;
@@ -222,12 +222,9 @@ export component SectionSwitch inherits Rectangle {
     in property <bool> enabled: true;
     // The pointer is over the heading's row.
     in property <bool> row-hovered: false;
-    // The section has a setting off its default.
-    in property <bool> edited: false;
     out property <bool> hovered: touch.has-hover;
-    // Off or edited shows at once, so a value change starts no animation
-    // (#264); only the pointer and focus fade it in.
-    property <bool> kept: !root.on || root.edited;
+    // Off shows at once; only the pointer and focus fade it in.
+    property <bool> kept: !root.on;
     property <float> hover-shown: root.row-hovered || touch.has-hover || focus.has-focus ? 1 : 0;
     animate hover-shown { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
 

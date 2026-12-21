@@ -53,8 +53,8 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     client.screenshot("develop-section-switch-on")?;
 
     // The switches' look (#379), in both themes: small and grey, shown on
-    // a changed section (Light) and a switched-off one (Colour), and on
-    // an unchanged one only under the pointer (White Balance).
+    // a switched-off section (Colour) and otherwise only under the pointer
+    // (White Balance), even on a changed section (Light).
     let colour_open = widget(client, "develop.section.color")?["expanded"] == true;
     client.execute(
         "develop.section",

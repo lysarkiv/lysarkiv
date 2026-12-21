@@ -19,23 +19,31 @@ fn develop_switch_retains_values_and_undo_and_reopen_restore_the_state() {
 
     let id = "develop.switch.light";
     scroll_panel_to(&mut ui, id);
-    // A changed section's switch stays shown; an unchanged one's shows on
-    // hover only (#379).
-    let edited = |ui: &Harness, section: &str| {
-        let span = ui
-            .app
-            .get_sections()
-            .iter()
-            .find(|span| span.heading_id == section)
-            .unwrap();
-        ui.app
-            .get_sections_edited()
-            .row_data(usize::try_from(span.heading).unwrap())
-            .unwrap()
-    };
-    assert!(edited(&ui, "light"));
-    assert!(!edited(&ui, "white_balance"));
+    // The switch shows on the heading's hover or focus, or while the
+    // section is off; a changed section alone does not show it (#379).
     let heading = "develop.section.light";
+    let drawn = |ui: &mut Harness, over: Option<&str>| {
+        let (x, y) = over.map_or((10.0, 10.0), |over| {
+            let point = widgets::find(&ui.app, over).unwrap().point(0.5, 0.5);
+            (point.x, point.y)
+        });
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+        ui.wait(400);
+        ui.render();
+        let (left, top, width, height) = widgets::find(&ui.app, id).unwrap().rect();
+        let (left, top) = (left as u32, top as u32);
+        let blank = ui.pixel(left, top);
+        (left..left + width as u32)
+            .any(|x| (top..top + height as u32).any(|y| ui.pixel(x, y) != blank))
+    };
+    assert!(!drawn(&mut ui, None), "a changed section's switch hides");
+    assert!(
+        drawn(&mut ui, Some(heading)),
+        "it shows on the heading's hover"
+    );
+    drawn(&mut ui, None);
     let expanded =
         |ui: &Harness| widgets::find(&ui.app, heading).unwrap().to_json()["expanded"].clone();
     let was_expanded = expanded(&ui);
