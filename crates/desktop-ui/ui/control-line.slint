@@ -84,6 +84,9 @@ export struct ControlRow {
     // band, or a channel, other than the one shown; a Colour Grading row
     // (#267) of another range.
     filtered: bool,
+    // A compact, indented row in the smaller size: a sub-control, or a
+    // row of a group beneath its sub-heading, as Grain's (#379).
+    compact: bool,
     // The slider's track (sliders B, #264): "" plain, or coloured where
     // the colour is the meaning: "temp", "tint", "hue" (every hue, Colour
     // Grading's, #267) or a band's or a primary's hue, "hue-red" …
@@ -140,7 +143,7 @@ export component ControlLine inherits HorizontalLayout {
     callback control-released(string);
     callback control-reset(string);
 
-    property <bool> sub: root.control.disclosure >= 0;
+    property <bool> sub: root.control.disclosure >= 0 || root.control.compact;
     height: sub ? DevelopMetrics.sub-control-row-height : DevelopMetrics.control-row-height;
     padding-left: sub ? DevelopMetrics.sub-control-indent : 0px;
     spacing: Metrics.space-sm;
