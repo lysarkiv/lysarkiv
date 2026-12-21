@@ -391,6 +391,10 @@ component PresetRowView inherits Rectangle {
 // keys back to the photo, Esc gives them back without applying.
 component PresetFilter inherits Rectangle {
     property <string> filter-text: PresetState.filter;
+    property <[string]> editor: [""];
+    property <string> text;
+    property <bool> focused;
+    property <int> focus-requests;
     height: Metrics.field-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
@@ -398,13 +402,19 @@ component PresetFilter inherits Rectangle {
     background: Palette.background;
 
     public function focus-filter() {
-        input.focus();
-        input.select-all();
+        root.focus-requests += 1;
     }
 
+    // Slint keeps a field's undo history when its text is set from here,
+    // and undoing into it can crash (#424): a new text starts a fresh editor.
+    init => {
+        root.text = root.filter-text;
+        root.editor = [root.text];
+    }
     changed filter-text => {
-        if (!input.has-focus) {
-            input.text = root.filter-text;
+        if (!root.focused && root.text != root.filter-text) {
+            root.text = root.filter-text;
+            root.editor = [root.text];
         }
     }
 
@@ -454,7 +464,7 @@ component PresetFilter inherits Rectangle {
             x: Metrics.space-sm;
             width: parent.width - 2 * Metrics.space-sm;
             clip: true;
-            if input.text == "": Text {
+            if root.text == "": Text {
                 width: parent.width;
                 height: parent.height;
                 text: "Filter presets";
@@ -462,12 +472,13 @@ component PresetFilter inherits Rectangle {
                 font-size: Metrics.font-sm;
                 vertical-alignment: center;
             }
-            input := TextInput {
+            for initial in root.editor: TextInput {
                 property <length> scroll: 0px;
+                property <int> focus-requests: root.focus-requests;
                 x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
                 width: max(parent.width - self.text-cursor-width, self.preferred-width);
                 height: parent.height;
-                text: root.filter-text;
+                text: initial;
                 color: Palette.text;
                 selection-background-color: Palette.selected;
                 selection-foreground-color: Palette.on-selected;
@@ -485,8 +496,16 @@ component PresetFilter inherits Rectangle {
                         self.scroll = parent.width - self.text-cursor-width - position.x;
                     }
                 }
-                edited => { PresetState.filter-edited(self.text); }
+                changed focus-requests => {
+                    self.focus();
+                    self.select-all();
+                }
+                edited => {
+                    root.text = self.text;
+                    PresetState.filter-edited(self.text);
+                }
                 changed has-focus => {
+                    root.focused = self.has-focus;
                     if (!self.has-focus) {
                         PresetState.blurred();
                     }
@@ -495,7 +514,7 @@ component PresetFilter inherits Rectangle {
         }
     }
     FocusRing {
-        shown: input.has-focus;
+        shown: root.focused;
         radius: root.border-radius;
     }
 }
