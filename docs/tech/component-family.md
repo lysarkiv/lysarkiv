@@ -183,9 +183,10 @@ restyles the main and Settings windows live, is saved as
   fill from the default (centre-out on a bipolar slider), `temp`, `tint`,
   `hue` (every hue, Colour Grading's and a mask's) or `hue-<band>` (a
   mixer band's or a Calibration primary's hue, its neighbours either
-  side), drawn as two-stop segments. A row's value is `Palette.muted` at
-  its default and `Palette.text` once changed. The focus ring sits on the
-  knob.
+  side), drawn as two-stop segments. `SliderValue` shows default photo
+  adjustments in quieter, regular-weight text and changed values in
+  brighter, semibold text. Both use the theme's text colours, not the
+  accent. The focus ring sits on the knob.
 - `section.slint` holds sections B: `SectionHeading` (tracked capitals and
   a `FoldMarker` that turns: a small filled triangle, or a thin chevron
   in the style lab), `SectionHeadingRow` (a heading and what sits beside

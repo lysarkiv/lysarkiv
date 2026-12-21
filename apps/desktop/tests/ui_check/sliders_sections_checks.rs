@@ -3,8 +3,9 @@
 //! under the pointer, the sections that grow open and shrink shut, and
 //! headings that read as buttons (#378).
 
-use std::rc::Rc;
+use std::{ops::ControlFlow, rc::Rc};
 
+use i_slint_core::{item_tree::ItemRc, items::ComplexText, window::WindowInner};
 use serde_json::json;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, LogicalPosition, Model};
@@ -29,6 +30,66 @@ fn workspace(name: &str) -> (std::path::PathBuf, Harness) {
 fn run_of(ui: &Harness, y: u32, from: u32, to: u32, colour: slint::Color) -> usize {
     let colour = (colour.red(), colour.green(), colour.blue());
     (from..to).filter(|x| ui.pixel(*x, y) == colour).count()
+}
+
+#[test]
+fn develop_value_contrast_follows_edits_and_reset_in_both_themes() {
+    let (workspace, ui) = workspace("value-contrast");
+    let ink = |expected: &str| {
+        let window = WindowInner::from_pub(ui.app.window());
+        let root = ItemRc::new_root(window.component());
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && let Some(text) = item.downcast::<ComplexText>()
+            {
+                let text = text.as_pin_ref();
+                if ComplexText::FIELD_OFFSETS.text().apply_pin(text).get() == expected {
+                    return ControlFlow::Break((
+                        ComplexText::FIELD_OFFSETS
+                            .color()
+                            .apply_pin(text)
+                            .get()
+                            .color(),
+                        ComplexText::FIELD_OFFSETS
+                            .font_weight()
+                            .apply_pin(text)
+                            .get(),
+                    ));
+                }
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap_or_else(|| panic!("no visible value {expected}"))
+    };
+    let set_exposure = |ev| {
+        ui.editor
+            .commands
+            .execute("develop.set", &json!({ "light.exposure": ev }))
+            .expect("set exposure");
+    };
+    let rgb = |color: slint::Color| [color.red(), color.green(), color.blue()];
+    let custom = Accent::parse("#ffc0a0").expect("custom accent");
+    for theme in [Theme::Graphite, Theme::Warm] {
+        appearance::apply(&ui.app, theme);
+        custom.show(&ui.app.global::<Appearance>());
+        let palette = ui.app.global::<Palette>();
+        let (default, weight) = ink("0.00 EV");
+        assert_eq!(weight, 400, "{theme:?}");
+        for surface in [palette.get_panel(), palette.get_raised()] {
+            assert!(appearance::contrast(rgb(default), rgb(surface)) >= 4.5);
+        }
+        assert!(
+            appearance::contrast(rgb(default), rgb(palette.get_panel()))
+                < appearance::contrast(rgb(palette.get_muted()), rgb(palette.get_panel()))
+        );
+
+        set_exposure(1.25);
+        assert_eq!(ink("+1.25 EV"), (palette.get_text(), 600), "{theme:?}");
+        set_exposure(0.);
+        assert_eq!(ink("0.00 EV"), (default, 400), "{theme:?}");
+    }
+    drop(ui);
+    std::fs::remove_dir_all(&workspace).expect("clean up workspace");
 }
 
 #[test]

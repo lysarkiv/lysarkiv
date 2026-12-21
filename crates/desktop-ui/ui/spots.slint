@@ -8,7 +8,7 @@
 // (#147); the circles are the spots, so they follow it.
 
 import { DevelopMetrics, Metrics, Palette } from "theme.slint";
-import { DevelopSlider } from "develop-slider.slint";
+import { DevelopSlider, SliderValue } from "develop-slider.slint";
 import { Button, ButtonKind } from "button.slint";
 
 // One spot on screen, physical viewport pixels.
@@ -214,13 +214,13 @@ component SpotSlider inherits HorizontalLayout {
         released => { root.released(); }
         reset => { root.reset(); }
     }
-    Text {
+    SliderValue {
         min-width: DevelopMetrics.spot-value-min-width;
         text: root.readout;
-        font-family: Metrics.font-numeric;
-        color: root.enabled ? Palette.text : Palette.faint;
+        at-default: root.value == root.default-value;
+        enabled: root.enabled;
         font-size: Metrics.font-sm;
-        vertical-alignment: center;
+        horizontal-alignment: left;
     }
 }
 
