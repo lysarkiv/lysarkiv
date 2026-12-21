@@ -21,13 +21,56 @@ pub(super) const WIDTH: u32 = 1120;
 
 pub(super) const HEIGHT: u32 = 760;
 
-/// Sizes the open Settings window to its own minimum, 720×720: the
-/// harness opens second windows at 720×640, which squeezes its fields.
-pub(super) fn size_settings() {
-    crate::preferences::with_window(|window| {
-        window.window().set_size(PhysicalSize::new(720, 720));
+/// The widget `id` in Settings (#423), scrolled into view if it is below
+/// or above the part of Settings that shows.
+pub(super) fn settings_widget(id: &str) -> crate::control::widgets::Widget {
+    use crate::control::widgets;
+    // As the event loop would before a click: Settings takes focus on the
+    // turn after it opens.
+    slint::platform::update_timers_and_animations();
+    crate::preferences::with_settings(|app| {
+        let window = app.window();
+        let size = window.size().to_logical(window.scale_factor());
+        // Below the top bar, over the sections.
+        let (top, over) = (
+            60.0,
+            LogicalPosition::new(size.width / 2.0, size.height / 2.0),
+        );
+        let scroll = |dy: f32| {
+            for (_, event) in widgets::scroll(over, 0.0, dy) {
+                window.dispatch_event(event);
+            }
+        };
+        // Clipped widgets aren't listed: sweep down, then up, until it is.
+        let mut found = None;
+        for step in 0..40 {
+            window.take_snapshot().expect("render Settings");
+            if let Ok(widget) = widgets::find(app, id) {
+                found = Some(widget);
+                break;
+            }
+            scroll(if step < 20 {
+                -size.height / 2.0
+            } else {
+                size.height / 2.0
+            });
+        }
+        let mut widget = found.unwrap_or_else(|| panic!("no widget `{id}` in Settings"));
+        let mut last = None;
+        for _ in 0..20 {
+            let (_, y, _, height) = widget.rect();
+            // In view, or as far as Settings scrolls.
+            if (y >= top && y + height <= size.height) || last == Some(y) {
+                return widget;
+            }
+            last = Some(y);
+            scroll(size.height / 2.0 - (y + height / 2.0));
+            window.take_snapshot().expect("render Settings");
+            widget = widgets::find(app, id).expect("setting");
+        }
+        panic!("{id} never scrolled into view");
     })
-    .expect("Settings is open");
+    .expect("Settings is open")
 }
 
 // DevelopMetrics.slider-track-height, in pixels.

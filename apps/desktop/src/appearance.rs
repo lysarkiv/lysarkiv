@@ -1,9 +1,8 @@
 //! The colour theme (#94): Graphite, the default, or Warm, chosen in
-//! the app Settings window and applied live; and Larger Text (#264), which
+//! Settings and applied live; and Larger Text (#264), which
 //! sets `ui/theme.slint`'s type scale one step up. `ui/theme.slint` holds both
-//! palettes; this sets the `Appearance` global that picks between them and
-//! the Settings window. The choice is kept app-wide
-//! ([`crate::preferences`]); the Develop renderer's surround
+//! palettes; this sets the `Appearance` global that picks between them. The
+//! choice is kept app-wide ([`crate::preferences`]); the Develop renderer's surround
 //! follows `Palette.surround`. The accent colour (#94) is chosen apart
 //! from the theme ([`Accent`]) and never changes the surround.
 

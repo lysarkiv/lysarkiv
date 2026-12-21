@@ -1,6 +1,6 @@
 use super::*;
 
-/// Settings window’s Appearance section (#94): Graphite by default; Warm applies live,
+/// Settings › Appearance (#94): Graphite by default; Warm applies live,
 /// with no restart, and is remembered app-wide. The checked choices
 /// follow the theme however it was chosen, and a checked item stays
 /// checked when chosen again.
@@ -118,7 +118,7 @@ pub(super) fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Settings window’s Appearance section, Larger Text (#264) sets the type scale one step
+/// Settings › Appearance, Larger Text (#264) sets the type scale one step
 /// larger live, through the menu or `appearance.larger_text`, and a
 /// relaunch remembers it.
 pub(super) fn larger_text_menu_item_switches_the_type_scale_and_it_is_remembered() {

@@ -464,7 +464,7 @@ enum Start {
     /// The Library, indexing this folder.
     Folder(PathBuf),
     /// Where the last session left off (#315), or the Import sheet if
-    /// Settings window’s At Launch section asks for it. Without a session: Develop on this
+    /// Settings › At Launch asks for it. Without a session: Develop on this
     /// RAW file (a source checkout's fixture), or the Library's empty
     /// state ("Import Photos…").
     Resume(Option<PathBuf>),

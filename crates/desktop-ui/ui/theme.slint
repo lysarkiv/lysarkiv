@@ -3,8 +3,8 @@
 //
 // Two themes share the sizes and differ in colour: Graphite, the default,
 // neutral greys with a soft-blue accent kept for primary actions and
-// changed values; and Warm, warm charcoal with an amber accent. The Settings
-// window switches them live (src/appearance.rs); the choice is kept
+// changed values; and Warm, warm charcoal with an amber accent. Settings
+// switches them live (src/appearance.rs); the choice is kept
 // app-wide. The surround around the photo stays neutral in
 // both, so it does not bias colour judgement.
 //
@@ -328,7 +328,7 @@ export global Metrics {
     // font, and "Inter Num", its copy with tabular figures, for values
     // that change in place (a slider's value column), so a dragged value
     // keeps still and digits line up. Two scales: the default, and one
-    // step larger for Settings window’s Appearance section, Larger Text; font-sm,
+    // step larger for Settings ▸ Appearance's Larger Text; font-sm,
     // font-body, font-title and control-value-width follow the choice.
     out property <string> font-family: "Inter";
     out property <string> font-numeric: "Inter Num";
@@ -743,6 +743,11 @@ export global DialogMetrics {
     // colour dot inside it.
     out property <length> accent-swatch-size: 24px;
     out property <length> accent-dot-size: 16px;
+    // Settings (#423): the sections' list, the options' readable width and
+    // a text field's.
+    out property <length> settings-nav-width: 180px;
+    out property <length> settings-content-width: 640px;
+    out property <length> settings-field-width: 260px;
     // Its picker (#386): the saturation/brightness square's height, the
     // hue strip's, and the marker on each.
     out property <length> accent-square-height: 128px;

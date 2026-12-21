@@ -357,20 +357,13 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
     ui.key('e');
     ui.render();
     commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .expect("settings");
-    size_settings();
     let preview = |info: u8| -> String {
-        preferences::with_window(|window| {
-            window.window().take_snapshot().expect("render Settings");
-            widgets::find(window, &format!("settings.info{info}.preview"))
-                .expect("preview")
-                .to_json()["value"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
-        })
-        .expect("Settings")
+        settings_widget(&format!("settings.info{info}.preview")).to_json()["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
     };
     let report = overlay(&ui);
     assert_eq!(
@@ -391,11 +384,8 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
     );
 
     // Typing in a field previews at once; Return saves it.
-    preferences::with_window(|window| {
-        window.window().take_snapshot().expect("render Settings");
-        let at = widgets::find(window, "settings.info1.line2")
-            .expect("field")
-            .point(0.5, 0.5);
+    preferences::with_settings(|window| {
+        let at = settings_widget("settings.info1.line2").point(0.5, 0.5);
         for (_, event) in widgets::click(at, PointerEventButton::Left) {
             window.window().dispatch_event(event);
         }
@@ -437,7 +427,7 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
         preferences::inspect()["info_overlay"]["info1"][1],
         "{date} {time}"
     );
-    preferences::with_window(|window| {
+    preferences::with_settings(|window| {
         window.window().dispatch_event(WindowEvent::KeyPressed {
             text: Key::Return.into(),
         });
@@ -461,11 +451,8 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
     assert!(!saved.contains("overlay.info1.line1="), "defaults unsaved");
 
     // The timing buttons.
-    preferences::with_window(|window| {
-        window.window().take_snapshot().expect("render Settings");
-        let at = widgets::find(window, "settings.overlay.always")
-            .expect("always")
-            .point(0.5, 0.5);
+    preferences::with_settings(|window| {
+        let at = settings_widget("settings.overlay.always").point(0.5, 0.5);
         for (_, event) in widgets::click(at, PointerEventButton::Left) {
             window.window().dispatch_event(event);
         }
@@ -499,9 +486,12 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
     );
     assert_eq!(app_mode(&ui), 1);
 
+    // Going to another view from the menu leaves Settings (#423).
+    assert_eq!(preferences::inspect()["visible"], true);
     commands
-        .execute("app.settings", &json!({ "shown": false }))
-        .expect("close");
+        .execute("view.develop", &json!({}))
+        .expect("develop");
+    assert_eq!(preferences::inspect()["visible"], false);
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
@@ -517,35 +507,23 @@ fn info_overlay_settings_undo_after_committing_trimmed_text() {
     let (mut ui, library, workspace) = overlay_library("trimmed-undo");
     let commands = Rc::clone(&ui.editor.commands);
     commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .expect("settings");
-    size_settings();
 
     let field = "settings.info1.line1";
     let value = || {
-        preferences::with_window(|window| {
-            widgets::find(window, field).expect("field").to_json()["value"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
-        })
-        .expect("Settings")
+        settings_widget(field).to_json()["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
     };
     let rects = || {
-        preferences::with_window(|window| {
-            window.window().take_snapshot().expect("render Settings");
-            [1, 2].map(|info| {
-                [1, 2, 3].map(|line| {
-                    widgets::find(window, &format!("settings.info{info}.line{line}"))
-                        .expect("field")
-                        .rect()
-                })
-            })
+        [1, 2].map(|info| {
+            [1, 2, 3].map(|line| settings_widget(&format!("settings.info{info}.line{line}")).rect())
         })
-        .expect("Settings")
     };
     let press = |key: char, control: bool| {
-        preferences::with_window(|settings| {
+        preferences::with_settings(|settings| {
             let window = settings.window();
             if control {
                 window.dispatch_event(WindowEvent::KeyPressed {
@@ -610,23 +588,16 @@ fn info_overlay_settings_undo_after_committing_trimmed_text() {
 
     press('a', true);
     press('X', false);
+    // Escape goes back to the photo; the field saves as it loses focus.
     press(Key::Escape.into(), false);
-    preferences::with_window(|window| {
-        // The native window reports activation loss after being hidden.
-        window
-            .window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(false));
-    })
-    .expect("Settings");
     ui.render();
     let saved = preferences::inspect();
     assert_eq!(saved["visible"], false);
     assert_eq!(saved["info_overlay"]["info1"][0], "X");
 
     commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .expect("reopen");
-    size_settings();
     assert_eq!(value(), "X");
 
     library.borrow_mut().shutdown();
@@ -637,7 +608,7 @@ fn info_overlay_settings_undo_after_committing_trimmed_text() {
 
 fn snapshot_info_overlay_settings(suffix: &str) {
     if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot Settings");
             let path = format!("{}-{suffix}.png", PathBuf::from(prefix).display());
             crate::control::write_png(Path::new(&path), &frame).expect("write Settings snapshot");

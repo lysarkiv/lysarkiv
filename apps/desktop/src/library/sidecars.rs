@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use super::{LibraryController, thumbnails::Notify};
-use crate::{AppWindow, CatalogSidecarState, SettingsWindow};
+use crate::CatalogSidecarState;
 
 const FIELDS: &[SidecarField] = &[
     SidecarField::Title,
@@ -424,7 +424,6 @@ impl LibraryController {
                 state.set_status(error.into());
             }
         }
-        crate::preferences::with_window(|window| show_settings(&app, window));
     }
 
     pub fn inspect_sidecars(&self) -> Value {
@@ -439,18 +438,6 @@ impl LibraryController {
             "conflicts": self.sidecars.conflicts.values().map(|conflict| &conflict.name).collect::<Vec<_>>(),
         })
     }
-}
-
-pub(crate) fn show_settings(app: &AppWindow, window: &SettingsWindow) {
-    let source = app.global::<CatalogSidecarState>();
-    let target = window.global::<CatalogSidecarState>();
-    target.set_available(source.get_available());
-    target.set_auto_write(source.get_auto_write());
-    target.set_merge_changed(source.get_merge_changed());
-    target.set_merge_existing(source.get_merge_existing());
-    target.set_busy(source.get_busy());
-    target.set_has_conflicts(source.get_has_conflicts());
-    target.set_status(source.get_status());
 }
 
 fn run(path: &Path, request: Request, stop: &AtomicBool) -> Result<Batch, String> {

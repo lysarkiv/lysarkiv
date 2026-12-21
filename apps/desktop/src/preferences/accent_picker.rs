@@ -1,6 +1,6 @@
 //! Settings' accent picker (#386): a hue strip and a saturation/brightness
-//! square. While it is open, the colour under it shows live in every
-//! window but is not saved; **Use** saves it as a custom accent
+//! square. While it is open, the colour under it shows live across the
+//! app but is not saved; **Use** saves it as a custom accent
 //! (`appearance.accent`), and **Cancel**, Escape or closing Settings shows
 //! the saved accent again. A colour too dark to read is lightened, keeping
 //! its hue, with a note saying why.
@@ -10,7 +10,7 @@ use std::cell::Cell;
 use slint::ComponentHandle;
 
 use crate::appearance::{Accent, MIN_CUSTOM_LUMINANCE, hex, luminance};
-use crate::{AppWindow, Appearance, Commands, Palette, PreferencesState, SettingsWindow};
+use crate::{AppWindow, Appearance, Commands, Palette, PreferencesState};
 
 thread_local! {
     /// The colour shown while picking, else `None`.
@@ -34,39 +34,32 @@ pub(super) fn cancel(app: &AppWindow) {
     if PICK.take().is_none() {
         return;
     }
-    show(app, SAVED.get());
-    super::with_window(|window| {
-        window.global::<PreferencesState>().set_picking(false);
-    });
+    SAVED.get().show(&app.global::<Appearance>());
+    app.global::<PreferencesState>().set_picking(false);
 }
 
-fn show(app: &AppWindow, accent: Accent) {
-    accent.show(&app.global::<Appearance>());
-    super::with_window(|window| accent.show(&window.global::<Appearance>()));
-}
-
-/// Wires the picker's callbacks in `window`.
-pub(super) fn install(app: &AppWindow, window: &SettingsWindow) {
-    let state = window.global::<PreferencesState>();
-    let (weak, settings) = (app.as_weak(), window.as_weak());
+/// Wires the picker's callbacks.
+pub(super) fn install(app: &AppWindow) {
+    let state = app.global::<PreferencesState>();
+    let weak = app.as_weak();
     state.on_pick_started(move || {
-        let (Some(app), Some(settings)) = (weak.upgrade(), settings.upgrade()) else {
+        let Some(app) = weak.upgrade() else {
             return;
         };
-        let colour = settings.global::<Palette>().get_accent();
+        let colour = app.global::<Palette>().get_accent();
         let [hue, saturation, value] = to_hsv([colour.red(), colour.green(), colour.blue()]);
-        let state = settings.global::<PreferencesState>();
+        let state = app.global::<PreferencesState>();
         state.set_pick_hue(hue);
         state.set_pick_saturation(saturation);
         state.set_pick_value(value);
         state.set_accent_problem(Default::default());
         state.set_picking(true);
-        pick(&app, &settings);
+        pick(&app);
     });
-    let (weak, settings) = (app.as_weak(), window.as_weak());
+    let weak = app.as_weak();
     state.on_picked(move || {
-        if let (Some(app), Some(settings)) = (weak.upgrade(), settings.upgrade()) {
-            pick(&app, &settings);
+        if let Some(app) = weak.upgrade() {
+            pick(&app);
         }
     });
     let weak = app.as_weak();
@@ -74,7 +67,7 @@ pub(super) fn install(app: &AppWindow, window: &SettingsWindow) {
         let Some(app) = weak.upgrade() else { return };
         let chosen = PICK.get();
         cancel(&app);
-        // Saved through the command, which shows it in every window.
+        // Saved through the command, which keeps it.
         if keep && let Some(rgb) = chosen {
             let params = serde_json::json!({ "name": hex(rgb) });
             app.global::<Commands>()
@@ -84,8 +77,8 @@ pub(super) fn install(app: &AppWindow, window: &SettingsWindow) {
 }
 
 /// Shows the picker's colour, lightened if needed, live.
-fn pick(app: &AppWindow, settings: &SettingsWindow) {
-    let state = settings.global::<PreferencesState>();
+fn pick(app: &AppWindow) {
+    let state = app.global::<PreferencesState>();
     let (hue, saturation, value) = (
         state.get_pick_hue(),
         state.get_pick_saturation(),
@@ -94,7 +87,7 @@ fn pick(app: &AppWindow, settings: &SettingsWindow) {
     let wanted = from_hsv(hue, saturation, value);
     let rgb = readable(hue, saturation, value);
     PICK.set(Some(rgb));
-    show(app, Accent::Custom(rgb));
+    Accent::Custom(rgb).show(&app.global::<Appearance>());
     state.set_pick_colour(hex(rgb).into());
     state.set_pick_note(if rgb == wanted {
         Default::default()

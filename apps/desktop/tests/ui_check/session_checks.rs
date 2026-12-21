@@ -1,7 +1,7 @@
 //! Reopening where the last session left off (#315): a relaunch comes back
 //! to the view, source, filter and photo; a source whose volume went
 //! offline, or a folder that is gone, gives way to All Photos with a note;
-//! Settings window’s At Launch: Show the import screen opens the sheet instead.
+//! Settings › At Launch: Show the import screen opens the sheet instead.
 //! Each relaunch runs on a thread of its own: Slint's platform is set once
 //! per thread.
 

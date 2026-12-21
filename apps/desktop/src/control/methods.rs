@@ -39,11 +39,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.widgets",
-        "{role?, contains?, window?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists main-window interactive elements without a role or label. window: settings selects the Settings window.",
+        "{role?, contains?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists main-window interactive elements without a role or label.",
     ),
     (
         "ui.click",
-        "{id, button?, x?, y?, count?, window?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5). window: settings clicks once in the Settings window.",
+        "{id, button?, x?, y?, count?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5).",
     ),
     ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
     (
@@ -56,7 +56,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.scroll",
-        "{id, dx, dy, x?, y?, window?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does; `window: \"settings\"` scrolls the Settings window.",
+        "{id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does.",
     ),
     (
         "ui.inspect",
@@ -68,7 +68,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.screenshot",
-        "{name?, settle?, timeout_ms?, window?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. window: settings captures Settings immediately.",
+        "{name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png.",
     ),
     (
         "ui.settings_shortcut",
@@ -76,7 +76,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.theme",
-        "{name?, accent?}: shows the app in a colour theme, graphite or warm, and an accent (theme, a swatch or #rrggbb), as Settings window’s Appearance section does (the commands `appearance.theme` and `appearance.accent`); returns the active theme, accent and surround.",
+        "{name?, accent?}: shows the app in a colour theme, graphite or warm, and an accent (theme, a swatch or #rrggbb), as Settings › Appearance does (the commands `appearance.theme` and `appearance.accent`); returns the active theme, accent and surround.",
     ),
     (
         "ui.layout",

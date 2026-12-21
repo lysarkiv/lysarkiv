@@ -41,7 +41,8 @@ tokens: `{filename}`, `{folder}`, `{date}`, `{time}`, `{camera}`, `{lens}`,
 aperture, ISO and focal length), `{dimensions}`, `{rating}` (stars),
 `{flag}` (Pick or Rejected), `{label}`, `{keywords}`, `{title}`,
 `{caption}`, `{copyright}`, `{film_sim}` (a Fujifilm RAF's film
-simulation) and `{process}` (the photo's process version). The values are
+simulation) and `{process}` (the photo's process version); **Tokens…**
+lists them all. The values are
 the Info panel's. A token the photo has no value for drops out with the
 separator before it (`{camera} · {lens}` is just the camera without a
 lens), text before a line's first token goes with that token, and a line

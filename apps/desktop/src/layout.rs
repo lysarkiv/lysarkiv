@@ -657,6 +657,10 @@ impl Controller {
     fn apply(&self, app: &AppWindow) {
         let view = View::of(app);
         let state = app.global::<LayoutState>();
+        // Going to another view (from the menu) leaves Settings (#423).
+        if state.get_view() != view.name() {
+            crate::preferences::close(app);
+        }
         state.set_view(view.name().into());
         state.set_header(self.layout.shows(view, Panel::Header));
         state.set_side_panel(self.layout.shows(view, Panel::Side));

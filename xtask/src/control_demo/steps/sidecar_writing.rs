@@ -27,15 +27,10 @@ pub(super) fn run(
     settle(&mut client)?;
     check(!sidecar.exists(), "an edit while off does not write a sidecar")?;
 
-    client.execute("app.settings", json!({}))?;
-    client.call(
-        "ui.click",
-        json!({"id": "settings.sidecars.auto", "window": "settings"}),
-    )?;
-    let shot = client.call(
-        "ui.screenshot",
-        json!({"name": "sidecars-settings", "window": "settings"}),
-    )?;
+    client.execute("app.settings", json!({"shown": true}))?;
+    client.call("ui.click", json!({"id": "settings.nav.catalog"}))?;
+    client.call("ui.click", json!({"id": "settings.sidecars.auto"}))?;
+    let shot = client.call("ui.screenshot", json!({"name": "sidecars-settings"}))?;
     check(
         shot["inspect"]["library"]["sidecars"]["auto_write"] == true,
         "Settings enables sidecars for this catalog",
@@ -67,15 +62,10 @@ pub(super) fn run(
     )?;
     client.execute("info.edit", json!({"on": true}))?;
     client.screenshot("sidecars-conflict")?;
-    client.execute("app.settings", json!({}))?;
-    client.call(
-        "ui.screenshot",
-        json!({"name": "sidecars-resolve", "window": "settings"}),
-    )?;
-    client.call(
-        "ui.click",
-        json!({"id": "settings.sidecars.resolve", "window": "settings"}),
-    )?;
+    client.execute("app.settings", json!({"shown": true}))?;
+    client.call("ui.click", json!({"id": "settings.nav.catalog"}))?;
+    client.call("ui.screenshot", json!({"name": "sidecars-resolve"}))?;
+    client.call("ui.click", json!({"id": "settings.sidecars.resolve"}))?;
     let view = settle(&mut client)?;
     check(view["library"]["sidecars"]["conflicts"] == json!([]), "the conflict was resolved")?;
     check(

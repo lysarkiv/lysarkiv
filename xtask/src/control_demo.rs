@@ -187,7 +187,7 @@
 //!    `ui.theme` switches to Warm live (Develop with the histogram and
 //!    black & white, the crop tool, the Library) and back; the renderer's
 //!    surround beside the photo follows, and the export is byte-identical
-//!    in either theme; `08-larger-text-develop.png`: Settings window’s Appearance section ▸
+//!    in either theme; `08-larger-text-develop.png`: Settings › Appearance ▸
 //!    Larger Text (#264) sets the type one step larger, live, and off again;
 //!    `settings-accent.png`, `settings-accent-custom.png`,
 //!    `settings-accent-library.png` and `settings-accent-develop.png`: a

@@ -70,31 +70,6 @@ export component CatalogInfo inherits Rectangle {
     }
 }
 
-export component CatalogLaunch inherits VerticalLayout {
-    callback run(string, string);
-    spacing: 6px;
-    Button {
-        text: "Open the last catalog";
-        accessible-id: "settings.catalog.last";
-        focusable: true;
-        compact: false;
-        checkable: true;
-        checked: !CatalogState.always-default;
-        clicked => { root.run("catalog.at_launch", "{\"open\":\"last\"}"); }
-    }
-
-    Button {
-        text: "Always open the default catalog";
-        accessible-id: "settings.catalog.default";
-        focusable: true;
-        compact: false;
-        checkable: true;
-        checked: CatalogState.always-default;
-        clicked => { root.run("catalog.at_launch", "{\"open\":\"default\"}"); }
-    }
-
-}
-
 export component CatalogFailure inherits Window {
         in property <string> problem;
         title: "Cannot open catalog — Photo Workflow Lab";

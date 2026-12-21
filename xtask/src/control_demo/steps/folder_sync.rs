@@ -157,33 +157,19 @@ fn folder_sync(
             && all(&shown["inspect"]["library"]) == Some(before + 3),
         "with the setting on, Pictures still adds nothing",
     )?;
-    client.execute("app.settings", json!({}))?;
-    // Folders is the last section: scroll down to it.
-    client.call(
-        "ui.scroll",
-        json!({ "id": "settings.sidecars.auto", "window": "settings", "dx": 0, "dy": -600 }),
-    )?;
-    let shot = client.call(
-        "ui.screenshot",
-        json!({ "name": "folder-sync-4-settings", "window": "settings" }),
-    )?;
+    client.execute("app.settings", json!({ "shown": true }))?;
+    // Folders is near the end: the list down the side goes to it.
+    client.call("ui.click", json!({ "id": "settings.nav.folders" }))?;
+    let shot = client.call("ui.screenshot", json!({ "name": "folder-sync-4-settings" }))?;
     check(
         shot["inspect"]["settings"]["auto_add_folders"] == true,
         "Settings shows the folder setting on",
     )?;
-    client.call(
-        "ui.click",
-        json!({ "id": "settings.folders.auto-add", "window": "settings" }),
-    )?;
+    client.call("ui.click", json!({ "id": "settings.folders.auto-add" }))?;
     let clicked = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
         clicked["inspect"]["settings"]["auto_add_folders"] == false,
         "clicking the setting turns it off",
-    )?;
-    // Back to the top, so later steps find Settings as it opens.
-    client.call(
-        "ui.scroll",
-        json!({ "id": "settings.folders.auto-add", "window": "settings", "dx": 0, "dy": 600 }),
     )?;
     client.execute("app.settings", json!({ "shown": false }))?;
 

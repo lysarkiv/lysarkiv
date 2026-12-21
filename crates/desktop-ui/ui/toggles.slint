@@ -185,3 +185,20 @@ export component Checkbox inherits Rectangle {
         clicked => { root.toggle(); }
     }
 }
+
+// The muted explanation under one option (#423), lined up with the
+// option's label rather than its box when `indent` is set.
+export component OptionNote inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> indent: true;
+    padding-left: root.indent ? Metrics.checkbox-size + Metrics.space-sm : 0px;
+    Text {
+        text: root.text;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+    }
+}

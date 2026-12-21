@@ -3,7 +3,7 @@
 //!
 //! **I** cycles it Off → Info 1 → Info 2 → Off (`view.info_overlay`);
 //! Shift-I still shows the Info panel (`view.info`). Each info set is up to
-//! three line templates chosen in the Settings window (app-wide
+//! three line templates chosen in Settings (app-wide
 //! preferences, src/preferences.rs), such as `{camera} · {lens}`. With
 //! "Show briefly when changing photos" (the default) it shows for
 //! `LibraryMetrics.info-overlay-duration` after a photo change or a cycle, then
@@ -580,7 +580,7 @@ pub fn set_mode(app: &AppWindow, mode: Mode) {
     show(app);
 }
 
-/// The Settings window's templates and timing (src/preferences.rs).
+/// Settings' templates and timing (src/preferences.rs).
 pub fn set_templates(app: &AppWindow, templates: &[[String; LINES]; 2], briefly: bool) {
     let timing = STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -594,7 +594,7 @@ pub fn set_templates(app: &AppWindow, templates: &[[String; LINES]; 2], briefly:
     }
 }
 
-/// The Settings window's size (src/preferences.rs).
+/// Settings' size (src/preferences.rs).
 pub fn set_size(app: &AppWindow, size: Size) {
     STATE.with(|state| state.borrow_mut().size = size);
     app.global::<InfoOverlayState>().set_size(size.to_slint());
@@ -713,26 +713,23 @@ fn publish(app: &AppWindow) {
         let lines: Vec<slint::SharedString> = lines.into_iter().map(Into::into).collect();
         global.set_lines(ModelRc::new(VecModel::from(lines)));
     }
-    let revision = PREVIEW_REVISION.get();
-    crate::preferences::with_window(|window| {
-        let state = window.global::<PreferencesState>();
-        state.set_preview_photo(photo.into());
-        state.set_preview_revision(revision);
-    });
+    let state = app.global::<PreferencesState>();
+    state.set_preview_photo(photo.into());
+    state.set_preview_revision(PREVIEW_REVISION.get());
 }
 
-/// Brings the Settings window's previews up to date (as it opens).
+/// Brings Settings' previews up to date (as it opens).
 pub fn publish_preview(app: &AppWindow) {
     publish(app);
 }
 
-/// The Settings window's preview of `templates`: the current photo's lines
+/// Settings' preview of `templates`: the current photo's lines
 /// (or a sample photo's without one), one per line.
 pub fn preview(templates: &[String]) -> String {
     preview_lines(templates).join("\n")
 }
 
-/// [`preview`]'s lines, which the Settings window draws at the overlay's
+/// [`preview`]'s lines, which Settings draws at the overlay's
 /// size.
 pub fn preview_lines(templates: &[String]) -> Vec<String> {
     let facts = STATE

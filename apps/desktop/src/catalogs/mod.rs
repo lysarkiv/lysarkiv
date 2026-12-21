@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec};
-use crate::{AppWindow, CatalogRecent, CatalogState, Editor, SettingsWindow};
+use crate::{AppWindow, CatalogRecent, CatalogState, Editor};
 use lock::CatalogLock;
 use preferences::Preferences;
 
@@ -173,17 +173,13 @@ fn publish(app: &AppWindow) -> Result<(), String> {
     }
     app.global::<CatalogState>()
         .set_always_default(prefs.always_default);
-    crate::preferences::with_window(|window| {
-        window
-            .global::<CatalogState>()
-            .set_always_default(prefs.always_default);
-    });
     Ok(())
 }
 
-pub fn sync_settings(window: &SettingsWindow) {
+/// Reads At Launch's catalog choice again as Settings opens.
+pub fn sync_settings(app: &AppWindow) {
     match Preferences::load() {
-        Ok(prefs) => window
+        Ok(prefs) => app
             .global::<CatalogState>()
             .set_always_default(prefs.always_default),
         Err(error) => eprintln!("catalog settings: {error}"),

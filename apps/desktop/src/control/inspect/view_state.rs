@@ -10,7 +10,7 @@ pub(in crate::control) fn add(inspected: &mut Value, host: &Host, app: &AppWindo
     super::extend(
         inspected,
         json!({
-            // The colour theme (Settings window’s Appearance section, #94).
+            // The colour theme (Settings › Appearance, #94).
             "appearance": host.appearance(app),
             // The view, which of its panels show (#106) and their sizes
             // (#160).

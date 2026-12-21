@@ -20,15 +20,10 @@ fn settings_accent(client: &mut Client) -> Result<(), Box<dyn Error>> {
     const LIME: &str = "#d5ff58";
     const SURROUND: &str = "#1c1c1c";
     client.execute("appearance.theme", json!({"name": "graphite"}))?;
-    client.execute("app.settings", json!({}))?;
-    client.call(
-        "ui.click",
-        json!({ "id": "settings.accent.lime", "window": "settings" }),
-    )?;
-    let shot = client.call(
-        "ui.screenshot",
-        json!({ "name": "settings-accent", "window": "settings" }),
-    )?;
+    client.execute("app.settings", json!({"shown": true}))?;
+    client.call("ui.click", json!({ "id": "settings.nav.appearance" }))?;
+    client.call("ui.click", json!({ "id": "settings.accent.lime" }))?;
+    let shot = client.call("ui.screenshot", json!({ "name": "settings-accent" }))?;
     let inspect = &shot["inspect"];
     check(
         inspect["settings"]["accent"] == "lime"
@@ -50,10 +45,7 @@ fn settings_accent(client: &mut Client) -> Result<(), Box<dyn Error>> {
         custom["accent"] == "#ffc0a0" && custom["accent_color"] == "#ffc0a0",
         &format!("a light custom accent is taken: {custom}"),
     )?;
-    client.call(
-        "ui.screenshot",
-        json!({ "name": "settings-accent-custom", "window": "settings" }),
-    )?;
+    client.call("ui.screenshot", json!({ "name": "settings-accent-custom" }))?;
     client.call("ui.theme", json!({ "accent": "lime" }))?;
     client.execute("app.settings", json!({"shown": false}))?;
 
