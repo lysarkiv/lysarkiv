@@ -406,6 +406,10 @@ component SearchField inherits Rectangle {
     callback done();
     callback keyword(string);
     property <string> filter-text: LibraryState.filter.text;
+    property <[string]> editor: [""];
+    property <string> text;
+    property <bool> focused;
+    property <bool> refocus;
     width: LibraryMetrics.search-field-width;
     height: Metrics.chip-height;
     border-radius: Metrics.radius-sm;
@@ -413,21 +417,30 @@ component SearchField inherits Rectangle {
     border-color: LibraryState.filter.text != "" ? Palette.accent-text : Palette.border;
     background: Palette.background;
 
+    // Slint keeps a field's undo history when its text is set from here,
+    // and undoing into it can crash (#424): a new text starts a fresh editor.
+    function restart(text: string) {
+        root.refocus = root.focused;
+        root.focused = false;
+        root.text = text;
+        root.editor = [text];
+    }
     public function clear() {
-        input.text = "";
+        root.restart("");
         LibraryState.search("");
     }
 
+    init => { root.restart(root.filter-text); }
     changed filter-text => {
-        if (!input.has-focus) {
-            input.text = root.filter-text;
+        if (!root.focused && root.text != root.filter-text) {
+            root.restart(root.filter-text);
         }
     }
 
     FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                if (input.text != "") {
+                if (root.text != "") {
                     root.clear();
                 } else {
                     root.done();
@@ -450,7 +463,7 @@ component SearchField inherits Rectangle {
             x: Metrics.space-sm;
             width: parent.width - 2 * Metrics.space-sm;
             clip: true;
-            if input.text == "": Text {
+            if root.text == "": Text {
                 width: parent.width;
                 height: parent.height;
                 text: "Search";
@@ -458,12 +471,12 @@ component SearchField inherits Rectangle {
                 font-size: Metrics.font-sm;
                 vertical-alignment: center;
             }
-            input := TextInput {
+            for initial in root.editor: TextInput {
                 property <length> scroll: 0px;
                 x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
                 width: max(parent.width - self.text-cursor-width, self.preferred-width);
                 height: parent.height;
-                text: root.filter-text;
+                text: initial;
                 color: Palette.text;
                 selection-background-color: Palette.selected;
                 selection-foreground-color: Palette.on-selected;
@@ -481,13 +494,24 @@ component SearchField inherits Rectangle {
                         self.scroll = parent.width - self.text-cursor-width - position.x;
                     }
                 }
-                edited => { LibraryState.search(self.text); }
+                init => {
+                    if (root.refocus) {
+                        root.refocus = false;
+                        self.focus();
+                        root.focused = true;
+                    }
+                }
+                edited => {
+                    root.text = self.text;
+                    LibraryState.search(self.text);
+                }
                 accepted => { root.done(); }
+                changed has-focus => { root.focused = self.has-focus; }
             }
         }
     }
     FocusRing {
-        shown: input.has-focus;
+        shown: root.focused;
         radius: root.border-radius;
     }
 }
