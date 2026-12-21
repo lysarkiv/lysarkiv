@@ -166,6 +166,7 @@ registry! {
         filter: ("filter", Culling, []);
         collections: ("collections", Culling, []);
         folders: ("folders", Culling, []);
+        library_messages: ("library messages", Culling, ["library-messages"]);
         keywords: ("keywords", Culling, []);
         smart_collections: ("smart_collections", Culling, ["smart-folders"]);
         smart_descriptive: ("smart descriptive", Culling, ["smart-descriptive"]);

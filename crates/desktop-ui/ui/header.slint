@@ -1,7 +1,7 @@
 // The compact header (#106): the Library | Loupe | Develop switch (#190),
-// what shows
-// (the folder, the photo, or the two compared photos) and, while
-// comparing or surveying, their buttons. Shift+Tab hides it with the other
+// what shows (the photo, or the two compared photos; the Library's
+// sidebar names its source, #411) and, while comparing or surveying,
+// their buttons. In the Library, short counts and the messages button. Shift+Tab hides it with the other
 // panels. Every button runs a command.
 
 import { Metrics, Palette } from "theme.slint";
@@ -13,7 +13,8 @@ import { LibraryState } from "library.slint";
 import { LoupeState } from "loupe.slint";
 import { SurveyState } from "survey.slint";
 import { RemovePhotosState } from "remove-photos.slint";
-import { Button, CentredButton } from "button.slint";
+import { Button, ButtonKind, CentredButton } from "button.slint";
+import { HintAlign } from "layout.slint";
 
 component Separator inherits Rectangle {
     width: Metrics.divider-width;
@@ -35,6 +36,8 @@ export component AppHeader inherits Rectangle {
     property <bool> comparing: CompareState.active && !LibraryState.active;
     property <bool> surveying: SurveyState.active && LibraryState.active;
     property <bool> in-loupe: LoupeState.active && !root.in-library;
+    // The Library's header holds counts only (#411).
+    property <bool> library-grid: LibraryState.active && !root.surveying;
 
     height: Metrics.header-height;
     background: Palette.panel;
@@ -90,9 +93,9 @@ export component AppHeader inherits Rectangle {
         Rectangle { width: Metrics.space-sm; }
 
         Text {
-            horizontal-stretch: 1;
+            horizontal-stretch: root.library-grid ? 0 : 1;
             text: root.surveying ? SurveyState.label
-                : LibraryState.active ? (LibraryState.source-label != "" ? LibraryState.source-label : "Library")
+                : LibraryState.active ? ""
                 : root.comparing ? "Compare  ·  " + CompareState.select-name + "  ·  " + CompareState.candidate-name
                 : root.file-name + (!root.in-loupe && root.version-name != "" ? "  ·  " + root.version-name : "");
             accessible-description: LibraryState.active || root.comparing ? "" : root.file-path;
@@ -100,18 +103,6 @@ export component AppHeader inherits Rectangle {
             font-size: Metrics.font-body;
             vertical-alignment: center;
             overflow: elide;
-            // A click on a folder's or volume's label finds its row in the
-            // sidebar (#227).
-            if LibraryState.active && !root.surveying && LibraryState.place-source: Rectangle {
-                accessible-role: button;
-                accessible-label: "Show in Sidebar";
-                accessible-id: "header.source";
-                accessible-action-default => { Commands.run("library.sidebar", "{\"reveal\":true}"); }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { Commands.run("library.sidebar", "{\"reveal\":true}"); }
-                }
-            }
         }
         // Include Subfolders, for a folder source (#227).
         if LibraryState.active && !root.surveying && LibraryState.folder-source: VerticalLayout {
@@ -126,6 +117,8 @@ export component AppHeader inherits Rectangle {
             }
         }
         Text {
+            horizontal-stretch: root.library-grid ? 1 : 0;
+            min-width: 0px;
             text: LibraryState.active ? LibraryState.status-label
                 : root.comparing ? "" : root.metadata-label;
             color: Palette.muted;
@@ -140,6 +133,105 @@ export component AppHeader inherits Rectangle {
                 accessible-id: "header.deleted_photos";
                 accessible-description: "Review deleted photos held on shares";
                 clicked => { Commands.run("library.deleted_photos", ""); }
+            }
+        }
+        // Problems that stay until dismissed or fixed (#411).
+        if root.library-grid && LibraryState.messages.length > 0: VerticalLayout {
+            alignment: center;
+            messages-button := Rectangle {
+                width: messages.preferred-width + 2px + badge.width;
+                height: messages.preferred-height;
+                messages := Button {
+                    kind: ButtonKind.icon;
+                    icon: Icons.info;
+                    text: "Messages";
+                    accessible-description: LibraryState.messages.length == 1 ? "1 message" : LibraryState.messages.length + " messages";
+                    accessible-id: "header.messages";
+                    hint: "Messages";
+                    hint-align: HintAlign.end;
+                    clicked => { list.show(); }
+                }
+                // The count beside the icon, not over it.
+                badge := Rectangle {
+                    x: messages.preferred-width + 2px;
+                    y: (parent.height - self.height) / 2;
+                    width: max(self.height, count.preferred-width + 6px);
+                    height: 14px;
+                    border-radius: self.height / 2;
+                    background: Palette.danger;
+                    count := Text {
+                        text: LibraryState.messages.length;
+                        color: Palette.text;
+                        font-size: 9px;
+                        font-weight: Metrics.weight-strong;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { list.show(); }
+                    }
+                }
+                list := PopupWindow {
+                    x: parent.width - self.width;
+                    y: parent.height + Metrics.dropdown-popup-gap;
+                    width: Metrics.messages-width;
+                    height: rows.preferred-height;
+                    close-policy: PopupClosePolicy.close-on-click-outside;
+                    Rectangle {
+                        background: Palette.raised;
+                        border-radius: Metrics.radius-sm;
+                        border-width: Metrics.outline-width;
+                        border-color: Palette.border;
+                        drop-shadow-blur: Metrics.dropdown-shadow-blur;
+                        drop-shadow-color: Palette.modal-scrim;
+                    }
+                    rows := VerticalLayout {
+                        padding: Metrics.space-sm;
+                        spacing: Metrics.space-sm;
+                        for message[index] in LibraryState.messages: HorizontalLayout {
+                            spacing: Metrics.space-xs;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: message.title;
+                                    color: Palette.text;
+                                    font-size: Metrics.font-body;
+                                    wrap: word-wrap;
+                                    accessible-id: "header.message." + index;
+                                }
+                                Text {
+                                    height: message.detail == "" ? 0px : self.preferred-height;
+                                    text: message.detail;
+                                    color: Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    height: message.hint == "" ? 0px : self.preferred-height;
+                                    text: message.hint;
+                                    color: Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: start;
+                                Button {
+                                    kind: ButtonKind.icon;
+                                    icon: Icons.x;
+                                    text: "Dismiss";
+                                    accessible-id: "header.message." + index + ".dismiss";
+                                    clicked => {
+                                        Commands.run("library.message.dismiss", "{\"index\":" + index + "}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

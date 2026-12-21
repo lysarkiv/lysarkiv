@@ -56,6 +56,7 @@
 //! person opened by path.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -152,6 +153,26 @@ impl ScanGeneration {
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// A folder a scan could not read (#411).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderProblem {
+    pub folder: PathBuf,
+    /// The system's reason ("Operation not permitted (os error 1)").
+    pub reason: String,
+    /// The app was refused access: [`ACCESS_HINT`] says where to give it.
+    pub no_access: bool,
+}
+
+impl FolderProblem {
+    fn of(folder: &Path, error: &io::Error) -> Self {
+        Self {
+            folder: folder.to_path_buf(),
+            reason: error.to_string(),
+            no_access: Reach::of_error(error) == Reach::NoAccess,
+        }
+    }
+}
+
 /// Counters for the current scan.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ScanProgress {
@@ -203,6 +224,8 @@ pub enum IndexEvent {
         progress: ScanProgress,
         /// Why the scan failed, or which folders could not be read.
         message: Option<String>,
+        /// The folders that could not be read, as in `message`.
+        problems: Vec<FolderProblem>,
     },
     /// A background synchronisation's progress, delivered whatever the
     /// current foreground scan is.
@@ -246,6 +269,7 @@ pub enum SyncChange {
         outcome: ScanOutcome,
         progress: ScanProgress,
         message: Option<String>,
+        problems: Vec<FolderProblem>,
     },
 }
 
@@ -501,6 +525,7 @@ impl IndexService {
             sender: self.sender.clone(),
             background: None,
             gate: Arc::clone(&self.background.gate),
+            problems: Mutex::default(),
         };
         // Entered here, so background work queued after this call already
         // waits for it.
@@ -729,6 +754,7 @@ impl IndexService {
             sender: self.sender.clone(),
             background: None,
             gate: Arc::clone(&self.background.gate),
+            problems: Mutex::default(),
         };
         let foreground = context.gate.enter();
         let thread = thread::Builder::new()
@@ -983,6 +1009,7 @@ impl SyncRunner {
                     sender: self.handle.sender.clone(),
                     background: Some(self.volume),
                     gate: Arc::clone(&background.gate),
+                    problems: Mutex::default(),
                 };
                 context.run();
             }
@@ -1366,6 +1393,8 @@ struct ScanContext {
     /// foreground.
     background: Option<VolumeId>,
     gate: Arc<Gate>,
+    /// The folders the walk could not read, for `Finished` (#411).
+    problems: Mutex<Vec<FolderProblem>>,
 }
 
 impl ScanContext {
@@ -1380,11 +1409,13 @@ impl ScanContext {
                         outcome,
                         progress,
                         message,
+                        problems,
                         ..
                     } => SyncChange::Finished {
                         outcome,
                         progress,
                         message,
+                        problems,
                     },
                     _ => SyncChange::Started,
                 };
@@ -1406,11 +1437,13 @@ impl ScanContext {
                         outcome,
                         progress,
                         message,
+                        problems,
                         ..
                     } => SyncChange::Finished {
                         outcome,
                         progress,
                         message,
+                        problems,
                     },
                     _ => SyncChange::Started,
                 },
@@ -1478,11 +1511,13 @@ impl ScanContext {
             }
         };
         self.queue.close();
+        let problems = std::mem::take(&mut *self.problems.lock().expect("scan problems"));
         self.emit(IndexEvent::Finished {
             generation: self.generation,
             outcome,
             progress,
             message,
+            problems,
         });
     }
 
@@ -1891,6 +1926,10 @@ impl ScanContext {
             return Ok((ScanOutcome::Completed, None, Vec::new()));
         };
         let unreadable = discovery.unreadable();
+        *self.problems.lock().expect("scan problems") = unreadable
+            .iter()
+            .map(|(path, error)| FolderProblem::of(path, error))
+            .collect();
         if let Some((_, error)) = unreadable.iter().find(|(path, _)| path == folder) {
             return Ok(match Reach::of_error(error) {
                 Reach::NoAccess => (

@@ -108,8 +108,9 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// A depth-first walk yielding supported files in component-wise path order
 /// (the order [`catalog_sqlite::Library::photos_under`] returns): each
 /// directory's entries are visited sorted by name, and a subdirectory is
-/// walked completely before its next sibling. Hidden entries (leading `.`)
-/// and symbolic links are skipped; unreadable directories (and directories
+/// walked completely before its next sibling. Hidden entries (leading `.`),
+/// symbolic links and macOS packages below the root ([`is_package`]) are
+/// skipped; unreadable directories (and directories
 /// holding a file whose metadata could not be read) are recorded and
 /// skipped. Only metadata is read, a directory at a time
 /// ([`crate::listing::list`]).
@@ -180,6 +181,9 @@ impl Iterator for Discovery {
                 continue;
             };
             match kind {
+                // Another app's library: not ours to read, and macOS
+                // refuses it anyway (#411).
+                EntryKind::Directory if is_package(&path) => {}
                 EntryKind::Directory => self.enter(path),
                 EntryKind::Photo(_) if path.to_str().is_none() => {}
                 EntryKind::Photo(Ok(identity)) => return Some(SourceFile { identity, path }),
@@ -199,6 +203,73 @@ impl Iterator for Discovery {
             }
         }
     }
+}
+
+/// Folder extensions macOS shows as one file: other apps' libraries and
+/// bundles. Lower case.
+const PACKAGE_EXTENSIONS: &[&str] = &[
+    "photoslibrary",
+    "migratedphotolibrary",
+    "photolibrary",
+    "aplibrary",
+    "fcpbundle",
+    "imovielibrary",
+    "tvlibrary",
+    "musiclibrary",
+    "app",
+    "bundle",
+    "framework",
+    "plugin",
+    "xcarchive",
+];
+
+/// Whether `directory` is a package macOS shows as a single file (#411):
+/// one of [`PACKAGE_EXTENSIONS`], the Photo Booth Library, or a folder
+/// with the Finder's bundle bit.
+pub fn is_package(directory: &Path) -> bool {
+    let extension = directory
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    if extension.is_some_and(|extension| PACKAGE_EXTENSIONS.contains(&extension.as_str())) {
+        return true;
+    }
+    if directory
+        .file_name()
+        .is_some_and(|name| name == "Photo Booth Library")
+    {
+        return true;
+    }
+    has_bundle_bit(directory)
+}
+
+/// The Finder's "has bundle" flag in the folder's FinderInfo.
+#[cfg(target_os = "macos")]
+fn has_bundle_bit(directory: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    const HAS_BUNDLE: u16 = 0x2000;
+    let Ok(path) = std::ffi::CString::new(directory.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut info = [0_u8; 32];
+    // SAFETY: both strings end in NUL and `info` holds the 32 bytes asked
+    // for.
+    let read = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            c"com.apple.FinderInfo".as_ptr(),
+            info.as_mut_ptr().cast(),
+            info.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    read == 32 && u16::from_be_bytes([info[8], info[9]]) & HAS_BUNDLE != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_bundle_bit(_: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -249,6 +320,59 @@ mod tests {
         );
         let missing = Discovery::new(&root.join("missing"));
         assert_eq!(missing.unreadable().len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn packages_below_the_root_are_skipped_quietly() {
+        let root = std::env::temp_dir().join(format!("library-packages-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for relative in [
+            "a.raf",
+            "Photos Library.photoslibrary/originals/b.raf",
+            "Photo Booth Library/Pictures/c.raf",
+            "Tool.APP/Contents/d.raf",
+            "plain.folder/e.raf",
+        ] {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+        let mut discovery = Discovery::new(&root);
+        let found: Vec<PathBuf> = discovery
+            .by_ref()
+            .map(|file| file.path.strip_prefix(&root).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(found, ["a.raf", "plain.folder/e.raf"].map(PathBuf::from));
+        assert!(discovery.unreadable().is_empty());
+        // Chosen itself, a package is walked.
+        let chosen = Discovery::new(&root.join("Photos Library.photoslibrary")).count();
+        assert_eq!(chosen, 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_with_the_bundle_bit_is_a_package() {
+        let root = std::env::temp_dir().join(format!("library-bundle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert!(!is_package(&root));
+        let mut info = [0_u8; 32];
+        info[8] = 0x20;
+        let status = std::process::Command::new("xattr")
+            .arg("-wx")
+            .arg("com.apple.FinderInfo")
+            .arg(
+                info.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+            )
+            .arg(&root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(is_package(&root));
         fs::remove_dir_all(&root).unwrap();
     }
 

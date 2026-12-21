@@ -35,6 +35,7 @@ pub mod info;
 mod keywords;
 mod looks;
 mod lru;
+mod messages;
 mod navigation;
 pub mod offline;
 mod offline_view;
@@ -438,6 +439,8 @@ pub struct LibraryController {
     first_thumbnail: Option<Duration>,
     /// A message for the user, shown until the next folder opens.
     notice: Option<String>,
+    /// Problems behind the header's messages button (#411).
+    messages: messages::Messages,
     /// Developed thumbnails rendered so far.
     developed_count: usize,
     /// The current burst of renders: since, how many, and their total time.
@@ -656,6 +659,7 @@ impl LibraryController {
             opened_at: None,
             first_thumbnail: None,
             notice: None,
+            messages: messages::Messages::default(),
             developed_count: 0,
             developing: None,
             survey,
@@ -971,6 +975,7 @@ impl LibraryController {
                 outcome,
                 progress,
                 message,
+                problems,
                 ..
             } => {
                 self.progress = progress;
@@ -987,6 +992,9 @@ impl LibraryController {
                     eprintln!("library: {message}");
                 }
                 if folder {
+                    if let Some(root) = self.folder.clone() {
+                        self.scan_problems(&root, outcome, message.as_deref(), problems);
+                    }
                     self.status = ScanStatus::Finished { outcome, message };
                 }
                 self.recount_photos();
@@ -1167,7 +1175,7 @@ impl LibraryController {
             }
             VolumeEvent::Failed(message) => {
                 eprintln!("library: {message}");
-                self.notice = Some(message);
+                self.add_problem(message, "");
                 (true, false)
             }
         }
@@ -2748,12 +2756,13 @@ impl LibraryController {
             && let Err(error) = self.commit_pending()
         {
             eprintln!("photo-workflow warning: {error}");
-            self.notice = Some(error);
+            self.add_problem(error, "");
         }
         let state = app.global::<LibraryState>();
         state.set_has_source(self.source.is_some());
         state.set_source_label(self.source_label().into());
         state.set_status_label(self.status_label().into());
+        self.publish_messages(&state);
         let stack = self.stack_state();
         state.set_has_stack(stack.is_some());
         state.set_stack_open(stack == Some(true));
@@ -3202,7 +3211,7 @@ impl LibraryController {
                 if gone == 1 { "photo" } else { "photos" },
             );
             eprintln!("photo-workflow warning: {error}");
-            self.notice = Some(error);
+            self.add_problem(error, "");
         }
         Ok(targets)
     }
@@ -3534,8 +3543,13 @@ impl LibraryController {
                 self.progress.indexed, self.progress.queued
             )),
             ScanStatus::Scanning => parts.push("checking…".to_owned()),
+            // Why is in the messages (#411).
             ScanStatus::Finished {
-                outcome: ScanOutcome::VolumeOffline | ScanOutcome::NoAccess,
+                outcome: ScanOutcome::NoAccess,
+                ..
+            } => parts.push("no access: showing cached photos".to_owned()),
+            ScanStatus::Finished {
+                outcome: ScanOutcome::VolumeOffline,
                 message,
             } => parts.push(format!(
                 "{}: showing cached photos",
@@ -3547,11 +3561,13 @@ impl LibraryController {
             } => parts.push("folder missing: showing cached photos".to_owned()),
             ScanStatus::Finished {
                 outcome: ScanOutcome::Failed,
-                message,
-            } => parts.push(format!(
-                "indexing failed: {}",
-                message.as_deref().unwrap_or("unknown error")
-            )),
+                ..
+            } => parts.push("indexing failed".to_owned()),
+            // The folders it could not read are in the messages (#411).
+            ScanStatus::Finished {
+                outcome: ScanOutcome::Partial,
+                ..
+            } => {}
             ScanStatus::Finished {
                 message: Some(message),
                 ..

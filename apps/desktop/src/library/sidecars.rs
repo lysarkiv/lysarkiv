@@ -207,7 +207,7 @@ impl LibraryController {
         });
         if let Err(error) = result {
             self.sidecars.status = error.clone();
-            self.notice = Some(error);
+            self.add_problem(error, "");
             self.publish_sidecars();
         }
     }

@@ -98,6 +98,8 @@ pub(in crate::control) fn add(
         report["remove_photos"] = library.inspect_removal();
         // The grid's stacks of versions (#320 step 3).
         report["stacks"] = library.inspect_stacks();
+        // The header's messages (#411), newest first.
+        report["messages"] = library.inspect_messages();
         report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
         report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
         report

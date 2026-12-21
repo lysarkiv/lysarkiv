@@ -61,6 +61,14 @@ export struct LibraryTile {
 // The filter bar (#47): which flags and labels are chosen (none chosen
 // shows all), the minimum stars (0 = off), "unreviewed only", and the
 // search text and keywords (#191).
+// A message for the header's messages button (#411): what happened, the
+// folder or photo it is about, and what to do, if anything.
+export struct LibraryMessage {
+    title: string,
+    detail: string,
+    hint: string,
+}
+
 export struct LibraryFilter {
     active: bool,
     picked: bool,
@@ -100,6 +108,8 @@ export global LibraryState {
     // Library ▸ Include Subfolders, for the session.
     in property <bool> include-subfolders: true;
     in property <string> status-label: "";
+    // Problems that stay until dismissed or fixed (#411), newest first.
+    in property <[LibraryMessage]> messages;
     in property <string> empty-label: "";
     in property <[LibraryTile]> tiles;
     // The current photo has several versions (#320 step 3), and whether

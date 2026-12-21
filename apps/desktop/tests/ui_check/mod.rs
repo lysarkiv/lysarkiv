@@ -93,6 +93,7 @@ mod lightroom_checks;
 mod lightroom_progress_checks;
 mod loupe_checks;
 mod mask_checks;
+mod messages_checks;
 mod metadata_checks;
 mod modifier_checks;
 mod noise_reduction_checks;
