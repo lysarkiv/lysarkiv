@@ -69,6 +69,10 @@ fn wake() {
 /// Checks only: makes the next worker panic before it starts its work.
 #[doc(hidden)]
 pub static PANIC_NEXT_WORKER: AtomicBool = AtomicBool::new(false);
+/// Checks only: while set, a worker waits before each file (and before
+/// it looks at the stop flag), so a check can act while it is mid-way.
+#[doc(hidden)]
+pub static HOLD_WORKERS: AtomicBool = AtomicBool::new(false);
 /// Checks only: how many workers have ended and asked for a wake-up.
 #[doc(hidden)]
 pub static WORKERS_ENDED: AtomicUsize = AtomicUsize::new(0);
@@ -113,6 +117,9 @@ fn start(
             }
             let mut last: Option<Instant> = None;
             let mut progress = |done: usize, total: usize| {
+                while HOLD_WORKERS.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 if stopped.load(Ordering::Acquire) {
                     return false;
                 }
