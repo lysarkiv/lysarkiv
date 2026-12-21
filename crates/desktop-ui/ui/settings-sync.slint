@@ -19,6 +19,14 @@ export global SettingsSync {
     in property <string> dialog-note: "";
     in property <string> confirm-label: "Copy";
     in property <[SettingsGroup]> groups;
+    in property <bool> process-update;
+    in property <bool> process-rendering;
+    in property <bool> process-ready;
+    in property <bool> preview-pair;
+    in property <image> preview-before;
+    in property <image> preview-after;
+    in property <string> before-caption;
+    in property <string> after-caption;
     // Whether settings have been copied, so Paste can run.
     in property <bool> can-paste: false;
     // Whether Develop shows the as-shot "before" look (\, `view.before`).
@@ -93,6 +101,30 @@ export component GroupRow inherits Rectangle {
     }
 }
 
+component PreviewPhoto inherits VerticalLayout {
+    in property <string> caption;
+    in property <image> photo;
+    in property <length> photo-height;
+    horizontal-stretch: 1;
+    spacing: Metrics.space-xs;
+    Text {
+        text: root.caption;
+        color: Palette.text;
+        horizontal-alignment: center;
+        font-size: Metrics.font-body;
+    }
+    Rectangle {
+        height: root.photo-height;
+        background: Palette.background;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.photo;
+            image-fit: contain;
+        }
+    }
+}
+
 // Covers the window while open: the checklist of setting groups to copy or
 // sync. Return confirms and Esc cancels.
 export component SettingsDialog inherits Rectangle {
@@ -118,7 +150,8 @@ export component SettingsDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            width: DialogMetrics.settings-dialog-width;
+            width: SettingsSync.preview-pair ? min(1050px, root.width - 2 * Metrics.space-md)
+                : SettingsSync.process-update ? 400px : DialogMetrics.settings-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;
@@ -134,8 +167,24 @@ export component SettingsDialog inherits Rectangle {
                     font-size: Metrics.font-title;
                     font-weight: Metrics.weight-strong;
                 }
+                if SettingsSync.preview-pair: HorizontalLayout {
+                    spacing: Metrics.space-md;
+                    PreviewPhoto {
+                        caption: SettingsSync.before-caption;
+                        photo: SettingsSync.preview-before;
+                        photo-height: min(400px, root.height * 0.42);
+                    }
+                    PreviewPhoto {
+                        caption: SettingsSync.after-caption;
+                        photo: SettingsSync.preview-after;
+                        photo-height: min(400px, root.height * 0.42);
+                    }
+                }
                 if SettingsSync.dialog-note != "": Text {
                     text: SettingsSync.dialog-note;
+                    accessible-role: text;
+                    accessible-id: "settings.note";
+                    accessible-label: self.text;
                     color: Palette.muted;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
@@ -146,7 +195,7 @@ export component SettingsDialog inherits Rectangle {
                     accessible-id: "settings.group." + group.id;
                     toggled => { SettingsSync.toggle-group(index); }
                 }
-                HorizontalLayout {
+                if !SettingsSync.process-update: HorizontalLayout {
                     spacing: Metrics.space-sm;
                     Button {
                         compact: false;
@@ -178,10 +227,12 @@ export component SettingsDialog inherits Rectangle {
                         text: SettingsSync.confirm-label;
                         accessible-id: "settings.confirm";
                         kind: ButtonKind.primary;
+                        enabled: !SettingsSync.process-update || SettingsSync.process-ready;
                         clicked => { SettingsSync.confirm(); }
                     }
                 }
             }
+
         }
     }
 }

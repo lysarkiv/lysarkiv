@@ -128,6 +128,8 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     let update = |client: &mut Client| -> Result<(), Box<dyn Error>> {
         client.execute("develop.update_process", json!({}))?;
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        client.call("ui.click", json!({ "id": "settings.confirm" }))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
         Ok(())
     };
 

@@ -32,6 +32,7 @@ pub mod open_files;
 pub mod photo_menu;
 pub mod preferences;
 pub mod presets;
+mod process_preview;
 pub mod quit;
 pub mod quit_event;
 pub mod ruler;

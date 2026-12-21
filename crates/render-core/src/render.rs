@@ -329,7 +329,7 @@ fn clarity_base(
 /// sensor. `preview-service`'s develop service opens photos the same way.
 /// Both stages check `control`'s cancel flag (#234): the decode between its
 /// steps, the source build in its long loop.
-fn develop_source(
+pub fn develop_source(
     path: &Path,
     edits: EditParameters,
     control: &RenderControl<'_>,
