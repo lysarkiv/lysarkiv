@@ -160,6 +160,8 @@ fn presence_on_older_process(
     client.execute("edit.undo", json!({}))?;
 
     client.call("ui.click", json!({ "id": BUTTON }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.call("ui.click", json!({ "id": "settings.confirm" }))?;
     show_panel_row(client, &format!("slider.{SIZE}"))?;
     // Update's row is gone, so move the pointer off whatever took its place.
     client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
@@ -251,6 +253,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     )?;
 
     client.call("ui.click", json!({ "id": BUTTON }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.call("ui.click", json!({ "id": "settings.confirm" }))?;
     let updated = client.screenshot("03-process-updated")?;
     let inspect = &updated["inspect"];
     eprintln!("update process: {}", inspect["history"]);

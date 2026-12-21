@@ -733,6 +733,9 @@ impl Host {
         if app.global::<ExportState>().get_running() {
             waiting.push("the export".to_string());
         }
+        if app.global::<crate::SettingsSync>().get_process_rendering() {
+            waiting.push("the process update preview".to_string());
+        }
         if app.global::<LightroomState>().get_busy() {
             waiting.push("the Lightroom catalog".to_string());
         }
