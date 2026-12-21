@@ -1803,14 +1803,7 @@ pub(crate) fn sync_process_and_history(app: &crate::AppWindow, edits: &EditContr
     app.set_can_redo(history.can_redo());
     app.set_undo_label(menu_label("Undo", edits.undo_label()).into());
     app.set_redo_label(menu_label("Redo", edits.redo_label()).into());
-    let mut label = format!("History {}/{}", history.cursor(), history.len());
-    if let Some(next) = edits.undo_label() {
-        label.push_str(&format!(" | last: {next}"));
-    }
-    if let Some(warning) = edits.warning() {
-        label.push_str(&format!("\n{warning}"));
-    }
-    app.set_history_label(label.into());
+    app.set_edit_warning(edits.warning().unwrap_or_default().into());
 }
 
 fn process_number(process: develop_settings::ProcessVersion) -> i32 {

@@ -611,6 +611,25 @@ component GroupTitle inherits GroupHeading {
     accessible-description: root.description;
 }
 
+// One group of the Develop tips (#412): a heading and its lines.
+component TipGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <string> lines;
+    spacing: Metrics.space-xs;
+    Text {
+        text: root.title;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        font-weight: Metrics.weight-strong;
+    }
+    Text {
+        text: root.lines;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        wrap: word-wrap;
+    }
+}
+
 // Lens's profile switch (#92), its own row above Distortion in the Develop
 // panel and the crop panel (#177, #204).
 component LensProfileCheck inherits HintedCheckBox {
@@ -730,7 +749,8 @@ export component DevelopPanel inherits Rectangle {
     in property <bool> enabled: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
-    in property <string> history-label: "";
+    // An edit that could not be applied or saved, under the last section.
+    in property <string> edit-warning: "";
     // The open photo's process version and the latest one (#140).
     in property <int> process: 0;
     in property <int> latest-process: 0;
@@ -861,6 +881,19 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
                 }
+                // The tips (#412).
+                if !root.cropping && !root.masking: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: ButtonKind.icon;
+                        icon: Icons.question;
+                        text: "Tips";
+                        accessible-id: "develop.tips";
+                        hint: "Tips";
+                        hint-align: HintAlign.end;
+                        clicked => { tips.show(); }
+                    }
+                }
                 if !root.cropping: VerticalLayout {
                     alignment: center;
                     Button {
@@ -887,6 +920,45 @@ export component DevelopPanel inherits Rectangle {
                         hint-key: "⇧⌘Z";
                         hint-align: HintAlign.end;
                         clicked => { root.redo(); }
+                    }
+                }
+            }
+            tips := PopupWindow {
+                x: parent.width - self.width - Metrics.space-sm;
+                y: parent.height;
+                width: DevelopMetrics.tips-width;
+                height: tip-groups.preferred-height;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+                Rectangle {
+                    background: Palette.raised;
+                    border-radius: Metrics.radius-sm;
+                    border-width: Metrics.outline-width;
+                    border-color: Palette.border;
+                    drop-shadow-blur: Metrics.dropdown-shadow-blur;
+                    drop-shadow-color: Palette.modal-scrim;
+                    accessible-role: AccessibleRole.groupbox;
+                    accessible-label: "Tips";
+                    accessible-id: "develop.tips.popup";
+                }
+                tip-groups := VerticalLayout {
+                    padding: Metrics.space-md;
+                    spacing: Metrics.space-sm;
+                    TipGroup {
+                        title: "Sliders";
+                        lines: "Double-click a slider or its label to reset it.\n"
+                            + root.option-drag + " a Sharpening, Presence, Noise Reduction or Vignetting slider to see its mask, detail or falloff.";
+                    }
+                    TipGroup {
+                        title: "Colour Mixer";
+                        lines: "A swatch shows its band; H, S and L show one slider for every band.\nThe target tool changes the colour you drag on.";
+                    }
+                    TipGroup {
+                        title: "Panel";
+                        lines: "Hold a heading, then drag, to move its section.\nRight-click a heading to show or hide sections.";
+                    }
+                    TipGroup {
+                        title: "Keys";
+                        lines: "W picks white balance from a neutral area.\nJ shows clipping.";
                     }
                 }
             }
@@ -1463,19 +1535,16 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
 
-                    Rectangle { height: Metrics.space-sm; }
+                    // The tips are on the title's ? (#412); only a
+                    // problem saving or applying an edit shows here.
                     Text {
-                        text: root.history-label;
-                        color: Palette.faint;
+                        height: root.edit-warning == "" ? 0px : self.preferred-height + Metrics.space-sm;
+                        vertical-alignment: bottom;
+                        text: root.edit-warning;
+                        color: Palette.danger;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;
-                    }
-                    Rectangle { height: Metrics.space-xs; }
-                    Text {
-                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Luminance noise reduction, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail, smoothing or falloff. In the Colour Mixer a swatch shows its band; H, S and L one slider of every band; the target tool changes the colour you drag on. Hold a heading, then drag, to move its section; right-click a heading to show or hide sections.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
-                        color: Palette.faint;
-                        font-size: Metrics.font-sm;
-                        wrap: word-wrap;
+                        accessible-id: "develop.edit_warning";
                     }
                     Rectangle { vertical-stretch: 1; }
                   }

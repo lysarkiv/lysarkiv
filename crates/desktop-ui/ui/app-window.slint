@@ -80,7 +80,7 @@ export component AppWindow inherits Window {
     in property <bool> can-redo: false;
     in property <string> undo-label: "Undo";
     in property <string> redo-label: "Redo";
-    in property <string> history-label: "";
+    in property <string> edit-warning: "";
     // The open photo's process version, and the latest one (#140).
     in property <int> process-version: 0;
     in property <int> latest-process: 0;
@@ -1123,7 +1123,7 @@ export component AppWindow inherits Window {
                                 enabled: root.controls-enabled;
                                 can-undo: root.can-undo;
                                 can-redo: root.can-redo;
-                                history-label: root.history-label;
+                                edit-warning: root.edit-warning;
                                 process: root.process-version;
                                 latest-process: root.latest-process;
                                 cropping: CropState.active;
