@@ -2,7 +2,8 @@
 //! made or bought for Lightroom or Camera Raw (camera profiles, develop
 //! presets and curves) in Adobe's usual user folders or a folder they
 //! choose, such as a backup, and brings them into the app's own stores so
-//! they work without Lightroom or Camera Raw.
+//! they work without Lightroom or Camera Raw. Local adjustment presets
+//! become mask presets (#417).
 //!
 //! [`scan`] sorts every file by what is inside it, not by its extension,
 //! and writes nothing; [`import`] copies what the review ticked. A second
@@ -15,7 +16,7 @@
 //! | Curves | an `.xmp` that sets only tone curves | a curves-only preset in "Curves" |
 //! | Adobe profile format | an `.xmp` marked Profile or Look, or with colour tables | skipped |
 //! | Adobe's own profile | copyright Adobe, or inside an app bundle | skipped |
-//! | Local adjustment preset | a `LocalizedAdjustmentPreset` template | skipped until mask presets (#417) |
+//! | Local adjustment preset | a `LocalizedAdjustmentPreset` template | a mask preset, by its folder (#417) |
 //! | Anything else | | skipped, with why |
 
 use std::fs;
@@ -23,7 +24,10 @@ use std::path::{Path, PathBuf};
 
 use camera_profiles::{KnownFiles, ProfileStore, is_adobe_own};
 use develop_settings::Section;
-use develop_settings::presets::PresetStore;
+use develop_settings::mask_presets::{MaskPreset, MaskPresetStore};
+use develop_settings::presets::{PresetError, PresetStore, file_stem_for, same_name};
+
+use crate::local::{LocalPreset, read_local_preset};
 
 use crate::plan::{
     Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan, Written, apply_with, plan, to_write,
@@ -31,6 +35,21 @@ use crate::plan::{
 
 /// The group curves go into.
 pub const CURVES_GROUP: &str = "Curves";
+
+/// The mask preset group of a local adjustment preset straight in
+/// Lightroom's own folder or the folder scanned (not in a pack's folder).
+pub const LOCAL_GROUP: &str = "Lightroom";
+
+/// Lightroom's folder of local adjustment presets.
+const LOCAL_FOLDER: &str = "Local Adjustment Presets";
+
+/// The app's stores a migration reads and fills.
+#[derive(Clone, Debug)]
+pub struct Stores {
+    pub presets: PresetStore,
+    pub profiles: ProfileStore,
+    pub masks: MaskPresetStore,
+}
 
 /// What a file is, by its content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -85,7 +104,10 @@ impl Kind {
 
     /// Whether the kind can be imported (the others are only listed).
     pub const fn importable(self) -> bool {
-        matches!(self, Self::Profile | Self::Preset | Self::Curves)
+        matches!(
+            self,
+            Self::Profile | Self::Preset | Self::Curves | Self::LocalAdjustment
+        )
     }
 
     /// Why a kind that is not imported is skipped.
@@ -93,9 +115,6 @@ impl Kind {
         match self {
             Self::AdobeProfileFormat => "Adobe profile format: not supported",
             Self::AdobeOwn => "Adobe's own profile: not copied",
-            Self::LocalAdjustment => {
-                "local adjustment preset: imported once mask presets exist (#417)"
-            }
             _ => "",
         }
     }
@@ -112,14 +131,27 @@ pub struct Found {
     pub already: bool,
 }
 
-/// The scan: every file found, by kind, and the presets' and curves'
-/// import plans.
+/// A local adjustment preset the scan planned as a mask preset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedMask {
+    pub source: PathBuf,
+    /// The group it is saved in; its name is `read.preset`'s, numbered
+    /// when another preset of that name is in the group.
+    pub group: String,
+    pub read: LocalPreset,
+    /// The group has it already, by name and edits.
+    pub already: bool,
+}
+
+/// The scan: every file found, by kind, and the presets', curves' and
+/// mask presets' import plans.
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
     pub sources: Vec<PathBuf>,
     pub found: Vec<Found>,
     pub presets: Plan,
     pub curves: Plan,
+    pub masks: Vec<PlannedMask>,
     /// A limit stopped the walk.
     pub truncated: bool,
     /// The profile store's files by hash, read once for the whole scan
@@ -138,9 +170,30 @@ impl Scan {
 
     /// Whether there is anything new to import.
     pub fn has_new(&self) -> bool {
-        [Kind::Profile, Kind::Preset, Kind::Curves]
+        Kind::ALL
             .into_iter()
+            .filter(|kind| kind.importable())
             .any(|kind| self.count(kind).1 > 0)
+    }
+
+    /// What the new mask presets lose: each adjustment PWL's masks lack,
+    /// with how many presets set it ("Dehaze (3), Sharpness"), or "".
+    pub fn masks_not_carried(&self) -> String {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for planned in self.masks.iter().filter(|planned| !planned.already) {
+            for name in &planned.read.missing {
+                match counts.iter_mut().find(|(known, _)| known == name) {
+                    Some((_, count)) => *count += 1,
+                    None => counts.push((name.clone(), 1)),
+                }
+            }
+        }
+        counts.sort();
+        counts
+            .into_iter()
+            .map(|(name, count)| format!("{name} ({count})"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -207,8 +260,44 @@ fn adobe_profile_format(text: &str) -> bool {
         || text.contains("crs:LookTable")
 }
 
-/// Sorts one file by its content.
-fn classify(path: &Path, profiles: &ProfileStore, known: &mut KnownFiles) -> (Kind, String, bool) {
+/// Sorts one file by its content; a local adjustment preset comes back
+/// read.
+fn classify(
+    path: &Path,
+    profiles: &ProfileStore,
+    known: &mut KnownFiles,
+) -> (Kind, String, bool, Option<LocalPreset>) {
+    let (kind, detail, already) = classify_file(path, profiles, known);
+    if kind != Kind::LocalAdjustment {
+        return (kind, detail, already, None);
+    }
+    let fallback = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let read = fs::read(path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| read_local_preset(&String::from_utf8_lossy(&bytes), &fallback));
+    match read {
+        Ok(read) => {
+            let note = read.note();
+            let detail = if note.is_empty() {
+                read.preset.name().to_owned()
+            } else {
+                format!("{} ({note})", read.preset.name())
+            };
+            (kind, detail, false, Some(read))
+        }
+        Err(why) => (Kind::Other, why, false, None),
+    }
+}
+
+/// [`classify`] by kind alone.
+fn classify_file(
+    path: &Path,
+    profiles: &ProfileStore,
+    known: &mut KnownFiles,
+) -> (Kind, String, bool) {
     let other = |why: &str| (Kind::Other, why.to_owned(), false);
     let is_dcp = camera_profiles::store::is_dcp_path(path);
     if is_dcp {
@@ -268,11 +357,9 @@ fn classify(path: &Path, profiles: &ProfileStore, known: &mut KnownFiles) -> (Ki
         }
         Some(Format::Lrtemplate) => match crate::read_file(path) {
             Ok(settings) => preset_kind(path, &settings),
-            Err(why) if why.contains("LocalizedAdjustmentPreset") => (
-                Kind::LocalAdjustment,
-                Kind::LocalAdjustment.skip_reason().to_owned(),
-                false,
-            ),
+            Err(why) if why.contains(crate::local::LOCAL_TYPE) => {
+                (Kind::LocalAdjustment, String::new(), false)
+            }
             Err(why) => other(&why),
         },
         Some(Format::Pwl) => other("not a Lightroom or Camera Raw file"),
@@ -303,18 +390,18 @@ fn preset_kind(path: &Path, settings: &crate::LightroomSettings) -> (Kind, Strin
     (kind, name, false)
 }
 
-/// The dry run: sorts every file under `sources` and plans the presets'
-/// and curves' import against the stores. Nothing is written.
-pub fn scan(sources: &[PathBuf], presets: &PresetStore, profiles: &ProfileStore) -> Scan {
-    scan_with(sources, presets, profiles, &mut |_, _| true)
+/// The dry run: sorts every file under `sources` and plans the presets',
+/// curves' and mask presets' import against the stores. Nothing is
+/// written.
+pub fn scan(sources: &[PathBuf], stores: &Stores) -> Scan {
+    scan_with(sources, stores, &mut |_, _| true)
 }
 
 /// [`scan`], calling `progress(done, total)` as it sorts the files; the
 /// scan stops early (and is incomplete) when it returns false.
 pub fn scan_with(
     sources: &[PathBuf],
-    presets: &PresetStore,
-    profiles: &ProfileStore,
+    stores: &Stores,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Scan {
     let mut files = Vec::new();
@@ -332,7 +419,7 @@ pub fn scan_with(
         if !progress(done, total) {
             break;
         }
-        let (kind, detail, already) = classify(&path, profiles, &mut result.known);
+        let (kind, detail, already, local) = classify(&path, &stores.profiles, &mut result.known);
         match kind {
             Kind::Preset | Kind::Curves => {
                 let target = if kind == Kind::Curves {
@@ -340,11 +427,19 @@ pub fn scan_with(
                 } else {
                     &mut result.presets
                 };
-                if let Ok(planned) = plan(&path, presets, None) {
+                if let Ok(planned) = plan(&path, &stores.presets, None) {
                     target.items.extend(planned.items);
                 }
             }
             _ => {}
+        }
+        if let Some(read) = local {
+            result.masks.push(PlannedMask {
+                group: local_group(&path, sources),
+                source: path.clone(),
+                read,
+                already: false,
+            });
         }
         result.found.push(Found {
             path,
@@ -353,22 +448,98 @@ pub fn scan_with(
             already,
         });
     }
-    result.presets.regroup(presets, None);
-    result.curves.regroup(presets, Some(CURVES_GROUP));
-    // A preset or curve is already there when its plan says so.
+    result.presets.regroup(&stores.presets, None);
+    result.curves.regroup(&stores.presets, Some(CURVES_GROUP));
+    settle_masks(&mut result.masks, &stores.masks);
+    // A preset, curve or mask preset is already there when its plan says
+    // so.
     for found in &mut result.found {
-        let plan = match found.kind {
-            Kind::Preset => &result.presets,
-            Kind::Curves => &result.curves,
+        found.already = match found.kind {
+            Kind::Preset | Kind::Curves => {
+                let plan = if found.kind == Kind::Preset {
+                    &result.presets
+                } else {
+                    &result.curves
+                };
+                plan.items
+                    .iter()
+                    .find(|item| item.source == found.path)
+                    .is_none_or(|item| !item.action.imports())
+            }
+            Kind::LocalAdjustment => result
+                .masks
+                .iter()
+                .find(|planned| planned.source == found.path)
+                .is_none_or(|planned| planned.already),
             _ => continue,
         };
-        found.already = plan
-            .items
-            .iter()
-            .find(|item| item.source == found.path)
-            .is_none_or(|item| !item.action.imports());
     }
     result
+}
+
+/// A local adjustment preset's group: its pack's folder, or
+/// [`LOCAL_GROUP`] straight in Lightroom's own folder or in a scanned
+/// folder (never that folder's name).
+fn local_group(path: &Path, sources: &[PathBuf]) -> String {
+    // A file straight in a chosen folder ("Backup", "Downloads") is not
+    // in a group of that name; one in a folder inside it is.
+    let parent = path.parent();
+    let inside = |source: &PathBuf| {
+        parent.is_some_and(|parent| parent != source.as_path() && parent.starts_with(source))
+    };
+    if !sources.iter().any(inside) {
+        return LOCAL_GROUP.to_owned();
+    }
+    parent
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !same_name(name, LOCAL_FOLDER))
+        .map_or_else(|| LOCAL_GROUP.to_owned(), str::to_owned)
+}
+
+/// Names each planned mask preset as it will be saved: one with the same
+/// name and edits already in its group (or planned before it) is
+/// already there; another of that name numbers it on ("Burn 2").
+fn settle_masks(masks: &mut [PlannedMask], store: &MaskPresetStore) {
+    let mut taken: Vec<(String, MaskPreset)> = store
+        .list()
+        .into_iter()
+        .flat_map(|folder| {
+            let group = file_stem_for(&folder.group);
+            folder
+                .presets
+                .into_iter()
+                .filter_map(move |entry| Some((group.clone(), entry.preset.ok()?)))
+        })
+        .collect();
+    for planned in masks {
+        let group = file_stem_for(&planned.group);
+        let own = planned.read.preset.name().to_owned();
+        let mut count = 1;
+        loop {
+            let mut candidate = planned.read.preset.clone();
+            if count > 1 {
+                candidate.set_name(&format!("{own} {count}"));
+            }
+            let same = taken.iter().find(|(known_group, known)| {
+                same_name(known_group, &group) && same_name(known.name(), candidate.name())
+            });
+            match same {
+                None => {
+                    planned.read.preset = candidate.clone();
+                    taken.push((group.clone(), candidate));
+                    break;
+                }
+                Some((_, known)) if known.edits() == candidate.edits() => {
+                    planned.read.preset = candidate;
+                    planned.already = true;
+                    break;
+                }
+                Some(_) => count += 1,
+            }
+        }
+    }
 }
 
 /// Which kinds the review ticked.
@@ -377,6 +548,32 @@ pub struct Selection {
     pub profiles: bool,
     pub presets: bool,
     pub curves: bool,
+    pub masks: bool,
+}
+
+impl Selection {
+    /// Whether `kind` is ticked.
+    pub const fn ticks(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Profile => self.profiles,
+            Kind::Preset => self.presets,
+            Kind::Curves => self.curves,
+            Kind::LocalAdjustment => self.masks,
+            _ => false,
+        }
+    }
+
+    /// Ticks or unticks `kind`; false for a kind that is not imported.
+    pub fn set(&mut self, kind: Kind, on: bool) -> bool {
+        match kind {
+            Kind::Profile => self.profiles = on,
+            Kind::Preset => self.presets = on,
+            Kind::Curves => self.curves = on,
+            Kind::LocalAdjustment => self.masks = on,
+            _ => return false,
+        }
+        true
+    }
 }
 
 impl Default for Selection {
@@ -385,8 +582,17 @@ impl Default for Selection {
             profiles: true,
             presets: true,
             curves: true,
+            masks: true,
         }
     }
+}
+
+/// A mask preset an import wrote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrittenMask {
+    pub group: String,
+    pub name: String,
+    pub path: PathBuf,
 }
 
 /// What an import did.
@@ -395,6 +601,7 @@ pub struct Imported {
     pub profiles: usize,
     pub presets: Vec<Written>,
     pub curves: Vec<Written>,
+    pub masks: Vec<WrittenMask>,
     /// Files that failed, and why.
     pub failed: Vec<(PathBuf, String)>,
     /// Cancel stopped it before the rest.
@@ -407,6 +614,7 @@ impl Imported {
             counted(self.profiles, "profile", "profiles"),
             counted(self.presets.len(), "preset", "presets"),
             counted(self.curves.len(), "curve", "curves"),
+            counted(self.masks.len(), "mask preset", "mask presets"),
         ];
         parts.retain(|part| !part.starts_with("0 "));
         let mut text = if parts.is_empty() {
@@ -430,23 +638,18 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 
 /// Copies what `selection` ticks of `scan` into the stores. Profiles
 /// already in the store and presets already imported are skipped.
-pub fn import(
-    scan: &Scan,
-    selection: Selection,
-    presets: &PresetStore,
-    profiles: &ProfileStore,
-) -> Imported {
-    import_with(scan, selection, presets, profiles, &mut |_, _| true)
+pub fn import(scan: &Scan, selection: Selection, stores: &Stores) -> Imported {
+    import_with(scan, selection, stores, &mut |_, _| true)
 }
 
 /// [`import`], calling `progress(done, total)` before each profile,
-/// preset and curve it copies; when that returns false it stops there,
-/// writing nothing more, and says so ([`Imported::stopped`]).
+/// preset, curve and mask preset it copies; when that returns false it
+/// stops there, writing nothing more, and says so
+/// ([`Imported::stopped`]).
 pub fn import_with(
     scan: &Scan,
     selection: Selection,
-    presets: &PresetStore,
-    profiles: &ProfileStore,
+    stores: &Stores,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Imported {
     let mut imported = Imported::default();
@@ -454,6 +657,11 @@ pub fn import_with(
         .found
         .iter()
         .filter(|found| selection.profiles && found.kind == Kind::Profile && !found.already)
+        .collect();
+    let new_masks: Vec<_> = scan
+        .masks
+        .iter()
+        .filter(|planned| selection.masks && !planned.already)
         .collect();
     let plans = [
         (selection.presets, &scan.presets),
@@ -464,7 +672,8 @@ pub fn import_with(
             .iter()
             .filter(|(on, _)| *on)
             .map(|(_, plan)| to_write(plan))
-            .sum::<usize>();
+            .sum::<usize>()
+        + new_masks.len();
     let mut done = 0;
     let mut go_on = || {
         let more = progress(done, total);
@@ -477,7 +686,7 @@ pub fn import_with(
             imported.stopped = true;
             return imported;
         }
-        match profiles.import_with(&found.path, &mut known) {
+        match stores.profiles.import_with(&found.path, &mut known) {
             Ok(done) => imported.profiles += usize::from(done.added),
             Err(error) => imported
                 .failed
@@ -488,7 +697,7 @@ pub fn import_with(
         if !on {
             continue;
         }
-        let (written, error) = apply_with(plan, presets, &mut || {
+        let (written, error) = apply_with(plan, &stores.presets, &mut || {
             let more = go_on();
             imported.stopped |= !more;
             more
@@ -505,13 +714,56 @@ pub fn import_with(
             return imported;
         }
     }
+    for planned in new_masks {
+        if !go_on() {
+            imported.stopped = true;
+            return imported;
+        }
+        match save_mask(&stores.masks, planned) {
+            Ok(written) => imported.masks.push(written),
+            Err(error) => imported
+                .failed
+                .push((planned.source.clone(), error.to_string())),
+        }
+    }
     imported
+}
+
+/// Saves a planned mask preset, numbering it on when its name was taken
+/// since the scan.
+fn save_mask(store: &MaskPresetStore, planned: &PlannedMask) -> Result<WrittenMask, PresetError> {
+    let mut preset = planned.read.preset.clone();
+    let own = preset.name().to_owned();
+    let mut count = 1;
+    loop {
+        match store.save(&planned.group, &preset, false) {
+            Err(PresetError::Exists { .. }) if count < 1_000 => {
+                count += 1;
+                preset.set_name(&format!("{own} {count}"));
+            }
+            saved => {
+                return saved.map(|path| WrittenMask {
+                    group: planned.group.clone(),
+                    name: preset.name().to_owned(),
+                    path,
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use develop_settings::luts::LutStore;
+
+    fn stores(user: &Path) -> Stores {
+        Stores {
+            presets: PresetStore::new(user.join("Presets"), LutStore::in_dir(user)),
+            profiles: ProfileStore::in_dir(user),
+            masks: MaskPresetStore::in_dir(user),
+        }
+    }
 
     fn workspace(name: &str) -> PathBuf {
         let dir =
@@ -590,17 +842,17 @@ mod tests {
         let dir = workspace("backup");
         let source = backup(&dir);
         let user = dir.join("user");
-        let presets = PresetStore::new(user.join("Presets"), LutStore::in_dir(&user));
-        let profiles = ProfileStore::in_dir(&user);
+        let stores = stores(&user);
+        let (presets, profiles) = (&stores.presets, &stores.profiles);
 
-        let scanned = scan(std::slice::from_ref(&source), &presets, &profiles);
+        let scanned = scan(std::slice::from_ref(&source), &stores);
         let count = |kind| scanned.count(kind);
         assert_eq!(count(Kind::Profile), (3, 3));
         assert_eq!(count(Kind::Preset), (1, 1));
         assert_eq!(count(Kind::Curves), (1, 1));
         assert_eq!(count(Kind::AdobeOwn).0, 1);
         assert_eq!(count(Kind::AdobeProfileFormat).0, 1);
-        assert_eq!(count(Kind::LocalAdjustment).0, 1);
+        assert_eq!(count(Kind::LocalAdjustment), (1, 1));
         assert_eq!(count(Kind::Other).0, 1);
         let reason = |kind: Kind| {
             scanned
@@ -619,12 +871,23 @@ mod tests {
         // The scan wrote nothing.
         assert!(!user.exists());
 
-        let imported = import(&scanned, Selection::default(), &presets, &profiles);
+        let imported = import(&scanned, Selection::default(), &stores);
         assert!(imported.failed.is_empty(), "{:?}", imported.failed);
         assert_eq!(imported.profiles, 3);
         assert_eq!(imported.presets.len(), 1);
         assert_eq!(imported.curves.len(), 1);
         assert_eq!(imported.curves[0].group, CURVES_GROUP);
+        // The local adjustment preset is a mask preset in its folder's
+        // group, its 2010 Exposure (0.5 of the ±4 EV slider) at +2 EV.
+        assert_eq!(imported.masks.len(), 1);
+        let brush = stores
+            .masks
+            .find("Synthetic LocalizedAdjustmentPreset", Some("Local"))
+            .expect("mask preset")
+            .preset
+            .expect("readable");
+        assert_eq!(brush.edits().exposure, 2.0);
+        assert!(imported.summary().contains("1 mask preset"));
         let curve = presets
             .find("Synthetic S Curve", Some(CURVES_GROUP))
             .expect("curve")
@@ -641,10 +904,11 @@ mod tests {
         assert_eq!(profiles.profiles().len(), 3);
 
         // A second run imports nothing new.
-        let again = scan(&[source], &presets, &profiles);
+        let again = scan(&[source], &stores);
         assert!(!again.has_new());
+        assert_eq!(again.count(Kind::LocalAdjustment), (1, 0));
         assert_eq!(again.count(Kind::Profile), (3, 0));
-        let nothing = import(&again, Selection::default(), &presets, &profiles);
+        let nothing = import(&again, Selection::default(), &stores);
         assert_eq!(nothing.summary(), "Nothing new to import");
         assert_eq!(profiles.profiles().len(), 3);
         let _ = fs::remove_dir_all(&dir);
@@ -655,22 +919,98 @@ mod tests {
         let dir = workspace("selection");
         let source = backup(&dir);
         let user = dir.join("user");
-        let presets = PresetStore::new(user.join("Presets"), LutStore::in_dir(&user));
-        let profiles = ProfileStore::in_dir(&user);
-        let scanned = scan(&[source], &presets, &profiles);
+        let stores = stores(&user);
+        let presets = &stores.presets;
+        let scanned = scan(&[source], &stores);
         let imported = import(
             &scanned,
             Selection {
                 profiles: true,
                 presets: false,
                 curves: false,
+                masks: false,
             },
-            &presets,
-            &profiles,
+            &stores,
         );
         assert_eq!(imported.profiles, 3);
         assert!(imported.presets.is_empty() && imported.curves.is_empty());
         assert!(presets.list().is_empty());
+        assert!(imported.masks.is_empty() && stores.masks.list().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A local adjustment preset whose name is taken in its group by
+    /// other edits is numbered on; once imported, it is there.
+    #[test]
+    fn a_local_preset_named_like_another_is_numbered() {
+        let dir = workspace("mask-names");
+        let source = dir.join("Local Adjustment Presets");
+        write(
+            &source.join("Dodge.lrtemplate"),
+            b"s = { title = \"Dodge\", type = \"LocalizedAdjustmentPreset\", value = { exposure2012 = 0.1, dehaze = 0.2 } }",
+        );
+        let user = dir.join("user");
+        let stores = stores(&user);
+        let mine = MaskPreset::new("Dodge", develop_settings::MaskEdits::default());
+        stores.masks.save(LOCAL_GROUP, &mine, false).expect("save");
+
+        let scanned = scan(std::slice::from_ref(&source), &stores);
+        assert_eq!(scanned.masks.len(), 1);
+        assert_eq!(
+            scanned.masks[0].group, LOCAL_GROUP,
+            "straight in Lightroom's folder"
+        );
+        assert_eq!(scanned.masks[0].read.preset.name(), "Dodge 2");
+        assert_eq!(scanned.masks_not_carried(), "Dehaze (1)");
+        let imported = import(&scanned, Selection::default(), &stores);
+        assert_eq!(imported.masks[0].name, "Dodge 2");
+        let again = scan(&[source], &stores);
+        assert!(again.masks[0].already);
+        assert!(!again.has_new());
+        assert_eq!(again.masks_not_carried(), "");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A chosen folder ("Downloads") is not a group: a template straight
+    /// in it goes to "Lightroom", one in a pack's folder to that pack.
+    #[test]
+    fn a_scanned_folder_never_names_a_group() {
+        let dir = workspace("mask-groups");
+        let source = dir.join("Downloads");
+        let template = |title: &str| {
+            format!(
+                "s = {{ title = \"{title}\", type = \"LocalizedAdjustmentPreset\", \
+                 value = {{ local_Sharpness = 0.2, local_Exposure2012 = 0.1 }} }}"
+            )
+        };
+        write(
+            &source.join("Loose.lrtemplate"),
+            template("Loose").as_bytes(),
+        );
+        write(
+            &source.join("Soft Pack/Glow.lrtemplate"),
+            template("Glow").as_bytes(),
+        );
+        write(
+            &source.join("Soft Pack/Haze.lrtemplate"),
+            template("Haze").as_bytes(),
+        );
+        let stores = stores(&dir.join("user"));
+        let scanned = scan(std::slice::from_ref(&source), &stores);
+        let groups: Vec<(&str, &str)> = scanned
+            .masks
+            .iter()
+            .map(|planned| (planned.group.as_str(), planned.read.preset.name()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (LOCAL_GROUP, "Loose"),
+                ("Soft Pack", "Glow"),
+                ("Soft Pack", "Haze")
+            ]
+        );
+        assert_eq!(scanned.masks_not_carried(), "Sharpness (3)");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -681,8 +1021,8 @@ mod tests {
         let dir = workspace("many-profiles");
         let source = dir.join("Profiles");
         let user = dir.join("user");
-        let presets = PresetStore::new(user.join("Presets"), LutStore::in_dir(&user));
-        let profiles = ProfileStore::in_dir(&user);
+        let stores = stores(&user);
+        let profiles = &stores.profiles;
         let cameras = ["Test Camera A", "Test Camera B", "Test Camera C"];
         for number in 0..300_u16 {
             let camera = cameras[usize::from(number) % cameras.len()];
@@ -699,25 +1039,20 @@ mod tests {
         }
 
         let mut calls = 0;
-        let scanned = scan_with(
-            std::slice::from_ref(&source),
-            &presets,
-            &profiles,
-            &mut |_, total| {
-                calls += 1;
-                assert_eq!(total, 300);
-                true
-            },
-        );
+        let scanned = scan_with(std::slice::from_ref(&source), &stores, &mut |_, total| {
+            calls += 1;
+            assert_eq!(total, 300);
+            true
+        });
         assert_eq!(calls, 300);
         assert_eq!(scanned.count(Kind::Profile), (300, 240));
         assert_eq!(scanned.known.hashed(), 60, "each stored file hashed once");
 
-        let imported = import(&scanned, Selection::default(), &presets, &profiles);
+        let imported = import(&scanned, Selection::default(), &stores);
         assert!(imported.failed.is_empty(), "{:?}", imported.failed);
         assert_eq!(imported.profiles, 240);
 
-        let again = scan(std::slice::from_ref(&source), &presets, &profiles);
+        let again = scan(std::slice::from_ref(&source), &stores);
         assert_eq!(again.count(Kind::Profile), (300, 0));
         assert_eq!(again.known.hashed(), 300);
         let _ = fs::remove_dir_all(&dir);
@@ -728,38 +1063,36 @@ mod tests {
     #[test]
     fn a_stopped_import_writes_nothing_more() {
         for (profiles_on, stop_at, written) in [
-            // Profiles ticked: 3 profiles, then the preset, then the curve.
+            // Profiles ticked: 3 profiles, then the preset, the curve and
+            // the mask preset.
+            (true, 5, (3, 1, 1)),
             (true, 4, (3, 1, 0)),
             (true, 3, (3, 0, 0)),
-            // Profiles unticked: the preset, then the curve.
+            // Profiles unticked: the preset, the curve, the mask preset.
             (false, 1, (0, 1, 0)),
             (false, 0, (0, 0, 0)),
         ] {
             let dir = workspace(&format!("stop-{profiles_on}-{stop_at}"));
             let source = backup(&dir);
             let user = dir.join("user");
-            let presets = PresetStore::new(user.join("Presets"), LutStore::in_dir(&user));
-            let profiles = ProfileStore::in_dir(&user);
-            let scanned = scan(std::slice::from_ref(&source), &presets, &profiles);
+            let stores = stores(&user);
+            let (presets, profiles) = (&stores.presets, &stores.profiles);
+            let scanned = scan(std::slice::from_ref(&source), &stores);
             let selection = Selection {
                 profiles: profiles_on,
                 ..Selection::default()
             };
             let mut asked = Vec::new();
-            let imported = import_with(
-                &scanned,
-                selection,
-                &presets,
-                &profiles,
-                &mut |done, total| {
-                    asked.push((done, total));
-                    done < stop_at
-                },
-            );
+            let imported = import_with(&scanned, selection, &stores, &mut |done, total| {
+                asked.push((done, total));
+                done < stop_at
+            });
             let case = (profiles_on, stop_at);
             assert!(imported.stopped, "{case:?}");
             assert_eq!(asked.last().map(|ask| ask.0), Some(stop_at), "{case:?}");
-            assert_eq!(asked[0].1, if profiles_on { 5 } else { 2 });
+            assert_eq!(asked[0].1, if profiles_on { 6 } else { 3 });
+            assert!(imported.masks.is_empty(), "{case:?}");
+            assert!(stores.masks.list().is_empty(), "{case:?}");
             assert_eq!(
                 (
                     imported.profiles,
@@ -770,10 +1103,11 @@ mod tests {
                 "{case:?}"
             );
             assert_eq!(profiles.profiles().len(), written.0, "{case:?}");
-            assert!(
+            assert_eq!(
                 presets
                     .find("Synthetic S Curve", Some(CURVES_GROUP))
-                    .is_err(),
+                    .is_ok(),
+                written.2 == 1,
                 "{case:?}"
             );
             assert_eq!(
@@ -782,7 +1116,7 @@ mod tests {
                     .iter()
                     .map(|folder| folder.presets.len())
                     .sum::<usize>(),
-                written.1,
+                written.1 + written.2,
                 "{case:?}"
             );
             assert!(imported.summary().contains("stopped before the rest"));

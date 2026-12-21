@@ -204,6 +204,7 @@ registry! {
         spots: ("spots", Develop, []);
         masks: ("masks", Develop, []);
         mask_tool: ("mask_tool", Develop, []);
+        mask_presets: ("mask_presets", Develop, ["mask-presets"]);
         panel_layout: ("panel_layout", Develop, ["panel-layout"]);
         section_switch: ("section_switch", Develop, ["section-switch"]);
         appearance: ("appearance", Develop, ["appearance"]);

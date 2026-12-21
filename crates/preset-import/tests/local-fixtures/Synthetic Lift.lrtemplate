@@ -1,0 +1,20 @@
+s = {
+	id = "00000000-0000-0000-0000-000000000418",
+	internalName = "Synthetic Lift",
+	title = "Synthetic Lift",
+	type = "LocalizedAdjustmentPreset",
+	value = {
+		local_Clarity2012 = -0.15,
+		local_Contrast2012 = 0.2,
+		local_Dehaze = 0.2,
+		local_Exposure2012 = 0.125,
+		local_Highlights2012 = -0.4,
+		local_LuminanceNoise = 0.1,
+		local_Saturation = 0.3,
+		local_Sharpness = 0.25,
+		local_Temperature = 0.1,
+		local_Tint = -0.05,
+		local_ToningLuminance = 0.1,
+	},
+	version = 0,
+}

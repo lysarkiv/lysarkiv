@@ -16,7 +16,8 @@ fn template(title: &str, profile: &str) -> String {
 /// Bringing looks over from Lightroom and Camera Raw (#368), all on
 /// synthetic files in this step's own folder (never the machine's Adobe or
 /// VSCO folders): Import from Lightroom / Camera Raw… reviews a made-up
-/// backup and copies its profile and presets, the Profile section explains
+/// backup and copies its profile, presets and local adjustment preset (as a
+/// mask preset, #417), the Profile section explains
 /// each kind of profile that is not here, and the LUTs panel previews and
 /// applies a LUT. Everything imported is removed again.
 fn looks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
@@ -68,7 +69,7 @@ fn looks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     check(
         kind("profiles")["new"] == 1
             && kind("presets")["new"] == 3
-            && kind("local_adjustments")["found"] == 1
+            && kind("local_adjustments")["new"] == 1
             && kind("other")["found"] == 1,
         "the review sorts the backup by kind",
     )?;
@@ -81,6 +82,11 @@ fn looks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
                 .as_array()
                 .is_some_and(|profiles| profiles.len() == 1),
         "the import copies the profile into the app's store",
+    )?;
+    let masks = &done["inspect"]["mask_presets"]["folders"];
+    check(
+        masks[0]["group"] == "Lightroom" && masks[0]["presets"][0]["name"] == "Dodge",
+        "the local adjustment preset becomes a mask preset",
     )?;
     client.execute("migrate.open", json!({ "path": source }))?;
     let again = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -168,6 +174,10 @@ fn looks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         )?;
     }
     client.execute(
+        "develop.mask.preset.delete",
+        json!({ "name": "Dodge", "group": "Lightroom" }),
+    )?;
+    client.execute(
         "profiles.remove",
         json!({ "camera": "Canon EOS R5", "name": "Synthetic Film", "confirm": true }),
     )?;
@@ -175,7 +185,10 @@ fn looks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     check(
         clean["inspect"]["profiles_store"]["profiles"]
             .as_array()
-            .is_some_and(Vec::is_empty),
+            .is_some_and(Vec::is_empty)
+            && clean["inspect"]["mask_presets"]["folders"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
         "the demo leaves the stores as it found them",
     )?;
     Ok(())

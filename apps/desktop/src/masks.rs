@@ -769,6 +769,7 @@ impl Editor {
                 set_rows(state.get_components(), items, |rows| {
                     state.set_components(rows);
                 });
+                crate::mask_presets::publish_rows(&app, self, Some(mask.edits));
             }
             None => {
                 state.set_selected_name("".into());
@@ -784,6 +785,7 @@ impl Editor {
                 });
                 state.set_component(0);
                 state.set_pickable(false);
+                crate::mask_presets::publish_rows(&app, self, None);
             }
         }
         let shapes = self.mask_shapes();
@@ -1178,7 +1180,7 @@ fn publish_marks(state: &MaskState, marks: &[MaskMarks], scale: f64) {
 /// (#226): replacing the model would recreate its sliders, so one being
 /// dragged would lose the pointer after its first move. A model that is
 /// not a `VecModel` (the empty default) is replaced through `set`.
-fn set_rows<T: Clone + PartialEq + 'static>(
+pub(crate) fn set_rows<T: Clone + PartialEq + 'static>(
     current: ModelRc<T>,
     rows: Vec<T>,
     set: impl FnOnce(ModelRc<T>),

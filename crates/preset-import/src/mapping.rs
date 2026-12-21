@@ -29,6 +29,7 @@ use crate::fields::{FieldValue, LightroomSettings, format_number};
 
 mod photo;
 
+pub(crate) use photo::local_adjustments;
 pub use photo::{PhotoFrame, convert_photo, not_carried};
 
 /// A develop tool PWL does not have yet, which a field needs.

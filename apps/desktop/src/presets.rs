@@ -69,6 +69,8 @@ pub struct PresetController {
     panel: panel::PanelState,
     /// Import Presets…'s review, while it is open (#175, #255).
     import: Option<import::Review>,
+    /// Mask presets (#417), in the same per-user data folder.
+    pub(crate) masks: crate::mask_presets::MaskPresets,
 }
 
 impl PresetController {
@@ -76,6 +78,7 @@ impl PresetController {
     pub fn set_root(&mut self, root: Option<&Path>) {
         self.root = root.map(Path::to_path_buf);
         self.store = root.map(PresetStore::in_dir);
+        self.masks = crate::mask_presets::MaskPresets::in_dir(root);
         self.applied = None;
         self.panel = panel::PanelState::default();
         self.import = None;
@@ -104,6 +107,7 @@ impl PresetController {
             .as_ref()
             .map(PresetStore::list)
             .unwrap_or_default();
+        self.masks.refresh();
     }
 
     pub fn folders(&self) -> &[PresetFolder] {

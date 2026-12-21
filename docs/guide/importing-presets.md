@@ -77,10 +77,14 @@ made or bought for Lightroom or Camera Raw in one go: camera profiles,
 develop presets and curves, from Adobe's usual folders on this Mac (or a
 folder you choose, such as a backup). A review lists what it found by
 kind, with how many are new: tick **Camera profiles**, **Develop
-presets** and **Curves** to import them (curves become presets in a
-**Curves** group). Some things are listed but not imported, with why:
-Adobe's `.xmp` profiles and Looks (a format PWL does not read), Adobe's
-own profiles, local adjustment presets (once masks have presets) and
-other files. Nothing is copied until you click **Import**; the originals
+presets**, **Curves** and **Local adjustment presets** to import them
+(curves become presets in a **Curves** group; local adjustment presets
+become [mask presets](masks.md#mask-presets), in a group named after
+the folder they are in, or **Lightroom** when they sit straight in the
+folder you chose). The review names the local adjustments PWL's masks do
+not have yet, with how many presets use each, such as "Dehaze (3),
+Sharpness (1)"; those are left out. Some things
+are listed but not imported, with why: Adobe's `.xmp` profiles and Looks
+(a format PWL does not read), Adobe's own profiles and other files. Nothing is copied until you click **Import**; the originals
 are never changed, and running it again imports only what is new.
 

@@ -1399,10 +1399,9 @@ impl PresetStore {
         }
         let group = group.unwrap_or(&entry.group);
         let dir = self.group_dir(group);
-        if read_group(&dir, group)
-            .iter()
-            .any(|other| other.path != entry.path && same_name(&other.name, preset.name()))
-        {
+        if read_group(&dir, group).iter().any(|other| {
+            !same_file(&other.path, &entry.path) && same_name(&other.name, preset.name())
+        }) {
             return Err(PresetError::Exists {
                 name: preset.name().to_owned(),
                 group: group_name(group),
@@ -1410,10 +1409,7 @@ impl PresetStore {
         }
         let stem = file_stem_for(preset.name());
         let path = unique_path(&dir, &stem, Some(&entry.path));
-        write_atomically(&path, preset.encode().as_bytes())?;
-        if path != entry.path {
-            fs::remove_file(&entry.path)?;
-        }
+        move_rewritten(&entry.path, &path, preset.encode().as_bytes())?;
         Ok(path)
     }
 
@@ -1562,7 +1558,7 @@ impl PresetStore {
 }
 
 /// A group's name as its folder is named.
-fn group_name(group: &str) -> String {
+pub(crate) fn group_name(group: &str) -> String {
     let group = group.trim();
     if group.is_empty() {
         String::new()
@@ -1600,15 +1596,15 @@ pub fn file_stem_for(name: &str) -> String {
 }
 
 /// `dir/<stem>.json`, or `dir/<stem> N.json` for the first N that no other
-/// file uses (file names compare without case, as on macOS); `own` may be
-/// reused.
-fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
+/// file uses (file names compare without case and in NFC, as on macOS,
+/// and a name the disk already has is taken); `own` may be reused.
+pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
     let taken: Vec<String> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|item| own.is_none_or(|own| item.path() != own))
-        .filter_map(|item| item.file_name().to_str().map(str::to_lowercase))
+        .filter(|item| own.is_none_or(|own| !same_file(&item.path(), own)))
+        .filter_map(|item| item.file_name().to_str().map(fold))
         .collect();
     let mut count = 1;
     loop {
@@ -1617,11 +1613,58 @@ fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
         } else {
             format!("{stem} {count}.json")
         };
-        if !taken.contains(&file.to_lowercase()) {
-            return dir.join(file);
+        // The disk has the last word too: whatever else it takes as the
+        // same file name (beyond case and Unicode form) is never written
+        // over.
+        let path = dir.join(&file);
+        let on_disk =
+            fs::symlink_metadata(&path).is_ok() && own.is_none_or(|own| !same_file(&path, own));
+        if !taken.contains(&fold(&file)) && !on_disk {
+            return path;
         }
         count += 1;
     }
+}
+
+/// Whether `a` and `b` name one file: the same path, or, on a
+/// case-insensitive disk, paths that differ only in case.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        fold(&a.to_string_lossy()) == fold(&b.to_string_lossy())
+    }
+}
+
+/// Writes `bytes` as `to`, a renamed `from`, and removes `from`. On a
+/// case-insensitive disk (macOS's usual APFS) a path that differs only in
+/// case is the same file: writing `to` overwrites `from`, and removing
+/// `from` then would delete the only copy. So such a rename rewrites
+/// `from` in place and renames it, which changes the case on any disk.
+pub(crate) fn move_rewritten(from: &Path, to: &Path, bytes: &[u8]) -> io::Result<()> {
+    let durable = crate::files::Flush::Durable;
+    if from == to {
+        return crate::files::write_atomically(to, bytes, durable);
+    }
+    if same_file(from, to) {
+        crate::files::write_atomically(from, bytes, durable)?;
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        return fs::rename(from, to);
+    }
+    crate::files::write_atomically(to, bytes, durable)?;
+    fs::remove_file(from)
 }
 
 /// Writes `bytes` beside `path` and renames them into place, so a reader
@@ -1630,10 +1673,19 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::files::write_atomically(path, bytes, crate::files::Flush::Durable)
 }
 
-/// Whether a store takes two preset names as one (case aside, Unicode
-/// lowercased): a group holds one preset of each.
+/// Whether a store takes two preset names as one: a group holds one
+/// preset of each. Case aside, and in one Unicode form: "Café" typed with
+/// "é" (NFC) and with a combining accent (NFD) is one name, as it is one
+/// file name on macOS's APFS.
 pub fn same_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    fold(a) == fold(b)
+}
+
+/// `name` as names and file names compare: NFC, then lowercased.
+pub(crate) fn fold(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name)
+        .to_lowercase()
 }
 
 fn is_preset_file(path: &Path) -> bool {
@@ -1692,7 +1744,7 @@ fn sort_entries(entries: &mut [PresetEntry]) {
     });
 }
 
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     name.trim()
         .chars()
         .filter(|c| !c.is_control())

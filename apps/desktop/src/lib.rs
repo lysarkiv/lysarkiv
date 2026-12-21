@@ -23,6 +23,7 @@ pub mod library;
 pub mod lightroom;
 pub mod loupe;
 pub mod lut;
+pub mod mask_presets;
 pub mod masks;
 mod memory;
 pub mod migrate;

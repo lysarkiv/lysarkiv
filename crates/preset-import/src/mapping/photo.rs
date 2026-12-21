@@ -1213,10 +1213,19 @@ fn range_mask_in_use(range: &LuaTable) -> bool {
         || range.get("Masks").and_then(LuaValue::as_table).is_some()
 }
 
-/// A correction's local adjustments onto a mask's, scaled by its amount,
-/// and what is not carried.
-fn local_edits(correction: &LuaTable, amount: f64) -> (MaskEdits, Vec<String>) {
-    let mut notes = Vec::new();
+/// Lightroom's local adjustments (a correction's, or a local adjustment
+/// preset's, #417) on a mask's edits.
+pub(crate) struct LocalAdjustments {
+    pub edits: MaskEdits,
+    /// The adjustments PWL's masks lack, as labels ("Dehaze"), sorted.
+    pub missing: Vec<String>,
+    /// A value was beyond PWL's range and is at its limit.
+    pub clamped: bool,
+}
+
+/// `fields` (Lightroom's `Local*` names) onto a mask's edits, scaled by
+/// `amount`, and what is not carried.
+pub(crate) fn local_adjustments(correction: &LuaTable, amount: f64) -> LocalAdjustments {
     let mut clamped = false;
     let mut probe = Mask::new("", MaskShape::LINEAR);
     for (field, control, factor) in LOCAL_FIELDS {
@@ -1274,6 +1283,22 @@ fn local_edits(correction: &LuaTable, amount: f64) -> (MaskEdits, Vec<String>) {
         .collect();
     missing.sort();
     missing.dedup();
+    LocalAdjustments {
+        edits,
+        missing,
+        clamped,
+    }
+}
+
+/// A correction's local adjustments onto a mask's, scaled by its amount,
+/// and what is not carried.
+fn local_edits(correction: &LuaTable, amount: f64) -> (MaskEdits, Vec<String>) {
+    let LocalAdjustments {
+        edits,
+        missing,
+        clamped,
+    } = local_adjustments(correction, amount);
+    let mut notes = Vec::new();
     if !missing.is_empty() {
         notes.push(format!("{} not carried", missing.join(", ")));
     }
