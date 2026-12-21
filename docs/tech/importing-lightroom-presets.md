@@ -147,7 +147,9 @@ profile, preset or curve alike; what was already copied stays. After
 Cancel during an import the dialog closes at once, but the import counts
 as running until its thread has stopped: `ui.settle` waits, `migrate`
 shows `stopping`, no new review opens, and the status line then says
-what was copied ("…; stopped before the rest"). The store's
+what was copied ("…; stopped before the rest"). If the thread dies (a bug),
+the review closes and the status line says the import stopped
+unexpectedly; what was copied stays, and a new import can start. The store's
 files are read and hashed once per scan, not once per profile, and the
 import reuses that.
 

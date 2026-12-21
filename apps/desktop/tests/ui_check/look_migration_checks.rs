@@ -197,17 +197,20 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     run("migrate.close", Value::Null).expect("stop");
     ui.render();
     assert!(!ui.app.global::<MigrateState>().get_open());
-    assert!(crate::migrate::busy(&ui.editor), "still stopping");
-    assert_eq!(review(&ui)["stopping"], true);
-    assert!(
-        run(
-            "migrate.open",
-            json!({ "path": found.to_str().expect("utf-8") }),
-        )
-        .is_err(),
-        "no new import while one is stopping"
-    );
-    assert!(run("migrate.import", Value::Null).is_err());
+    // Cancel takes in a worker that has already ended; one still running
+    // keeps the import busy.
+    if crate::migrate::busy(&ui.editor) {
+        assert_eq!(review(&ui)["stopping"], true);
+        assert!(
+            run(
+                "migrate.open",
+                json!({ "path": found.to_str().expect("utf-8") }),
+            )
+            .is_err(),
+            "no new import while one is stopping"
+        );
+        assert!(run("migrate.import", Value::Null).is_err());
+    }
     finish(&ui);
     assert!(!crate::migrate::busy(&ui.editor));
     assert!(review(&ui).is_null());
@@ -216,6 +219,95 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
         status.starts_with("Imported") || status.starts_with("Nothing new"),
         "{status}"
     );
+    // Bring in whatever the stopped import left, for the counts below.
+    run(
+        "migrate.open",
+        json!({ "path": found.to_str().expect("utf-8") }),
+    )
+    .expect("open the rest");
+    finish(&ui);
+    if review(&ui)["to_import"] != 0 {
+        run("migrate.import", Value::Null).expect("the rest");
+        finish(&ui);
+    } else {
+        run("migrate.close", Value::Null).expect("close");
+    }
+
+    // A worker that dies (a panic) never leaves the review stuck: the
+    // scan's dialog closes, an import says so and keeps what it copied,
+    // and Cancel after the panic finds it gone. A new import then works.
+    let path = json!({ "path": found.to_str().expect("utf-8") });
+    let panic_next = || {
+        crate::migrate::PANIC_NEXT_WORKER.store(true, std::sync::atomic::Ordering::Release);
+    };
+    // A worker asks for a wake-up when it ends, a panic too; the app's
+    // event loop then pumps. Here: wait for that request, then pump.
+    let ended = || crate::migrate::WORKERS_ENDED.load(std::sync::atomic::Ordering::Acquire);
+    let wait_ended = |before: usize| {
+        for _ in 0..400 {
+            if ended() > before {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the worker never asked for a wake-up");
+    };
+    let settle = |ui: &mut Harness, before: usize| {
+        wait_ended(before);
+        crate::migrate::pump(&ui.app, &ui.editor, false);
+        ui.render();
+    };
+    panic_next();
+    let before = ended();
+    run("migrate.open", path.clone()).expect("open, scan dies");
+    settle(&mut ui, before);
+    assert!(!crate::migrate::busy(&ui.editor));
+    assert!(review(&ui).is_null());
+    assert!(!ui.app.global::<MigrateState>().get_open());
+    assert_eq!(
+        ui.app.get_status_label(),
+        "Looking for Lightroom and Camera Raw files stopped unexpectedly."
+    );
+    for cancel in [false, true] {
+        write(
+            &found.join(format!("Develop Presets/Died/Look {cancel}.lrtemplate")),
+            format!(
+                "s = {{ title = \"Synthetic Died {cancel}\", type = \"Develop\", value = {{ settings = {{ Contrast2012 = 7 }} }} }}"
+            )
+            .as_bytes(),
+        );
+        run("migrate.open", path.clone()).expect("open, import dies");
+        finish(&ui);
+        let expected = if cancel { 2 } else { 1 };
+        assert_eq!(review(&ui)["to_import"], expected);
+        panic_next();
+        let before = ended();
+        run("migrate.import", Value::Null).expect("import dies");
+        if cancel {
+            // Cancel after the worker has died, before its wake-up runs:
+            // Cancel itself takes it in.
+            wait_ended(before);
+            run("migrate.close", Value::Null).expect("cancel");
+            assert!(!crate::migrate::busy(&ui.editor), "Cancel took it in");
+            ui.render();
+        } else {
+            settle(&mut ui, before);
+        }
+        assert!(!crate::migrate::busy(&ui.editor), "cancel {cancel}");
+        assert!(review(&ui).is_null());
+        assert!(!ui.app.global::<MigrateState>().get_open());
+        assert_eq!(
+            ui.app.get_status_label(),
+            "The import stopped unexpectedly; what was copied stays."
+        );
+    }
+    run("migrate.open", path.clone()).expect("a new review opens");
+    finish(&ui);
+    assert_eq!(review(&ui)["to_import"], 2);
+    run("migrate.import", Value::Null).expect("a new import runs");
+    finish(&ui);
+    assert_eq!(ui.app.get_status_label(), "Imported 2 presets");
+    assert!(!crate::migrate::busy(&ui.editor));
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

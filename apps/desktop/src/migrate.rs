@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,34 @@ fn wake() {
     });
 }
 
+/// Checks only: makes the next worker panic before it starts its work.
+#[doc(hidden)]
+pub static PANIC_NEXT_WORKER: AtomicBool = AtomicBool::new(false);
+/// Checks only: how many workers have ended and asked for a wake-up.
+#[doc(hidden)]
+pub static WORKERS_ENDED: AtomicUsize = AtomicUsize::new(0);
+
+/// The worker's end of the channel. Dropped when the worker ends, however
+/// it ends (a panic too), it lets go of the channel and then wakes the UI
+/// thread, so the review always learns the worker is gone.
+struct WorkerEnd(Option<Sender<Message>>);
+
+impl WorkerEnd {
+    fn send(&self, message: Message) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(message);
+        }
+    }
+}
+
+impl Drop for WorkerEnd {
+    fn drop(&mut self) {
+        self.0.take();
+        WORKERS_ENDED.fetch_add(1, Ordering::AcqRel);
+        wake();
+    }
+}
+
 /// Starts `work` on its thread with a progress callback that reports at
 /// most every [`PROGRESS_EVERY`] and says whether to go on.
 fn start(
@@ -79,6 +107,10 @@ fn start(
     std::thread::Builder::new()
         .name("migrate".to_owned())
         .spawn(move || {
+            let end = WorkerEnd(Some(sender));
+            if PANIC_NEXT_WORKER.swap(false, Ordering::AcqRel) {
+                panic!("migrate: a panic asked for by a check");
+            }
             let mut last: Option<Instant> = None;
             let mut progress = |done: usize, total: usize| {
                 if stopped.load(Ordering::Acquire) {
@@ -86,15 +118,13 @@ fn start(
                 }
                 if last.is_none_or(|last| last.elapsed() >= PROGRESS_EVERY) {
                     last = Some(Instant::now());
-                    let _ = sender.send(Message::Progress(format!("{label} {done} of {total}…")));
+                    end.send(Message::Progress(format!("{label} {done} of {total}…")));
                     wake();
                 }
                 true
             };
             let message = work(&mut progress);
-            if sender.send(message).is_ok() {
-                wake();
-            }
+            end.send(message);
         })
         .map_err(|error| format!("cannot start the {label}: {error}"))?;
     Ok(Job {
@@ -151,10 +181,14 @@ pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
                     .take()
                     .and_then(|review| review.job)
                     .is_some_and(|job| job.importing);
-                if importing {
+                let text = if importing {
                     refresh_stores(app, editor);
-                }
-                app.set_status_label("The Lightroom / Camera Raw import stopped.".into());
+                    "The import stopped unexpectedly; what was copied stays."
+                } else {
+                    "Looking for Lightroom and Camera Raw files stopped unexpectedly."
+                };
+                eprintln!("migrate: {text}");
+                app.set_status_label(text.into());
             }
         }
     }
@@ -586,6 +620,8 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
                         }
                     }
                     app.set_status_label("Stopping the import…".into());
+                    // It may have ended already (or died): take what it said.
+                    pump(&app, &editor, false);
                 } else {
                     // A scan writes nothing: dropping it is enough.
                     editor.migrate.borrow_mut().take();
