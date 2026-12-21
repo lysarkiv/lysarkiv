@@ -556,14 +556,15 @@ impl LutStore {
 
     /// `dir/<stem>.cube`, or `dir/<stem> N.cube` for the first N from 2
     /// that no file in `dir` uses (case aside, as on macOS).
-    fn free_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
-        let taken: Vec<String> = fs::read_dir(dir)
+    fn free_path(dir: &Path, stem: &str, own: Option<&Path>, tried: &[String]) -> PathBuf {
+        let mut taken: Vec<String> = fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
             .filter(|item| own.is_none_or(|own| item.path() != own))
             .filter_map(|item| item.file_name().to_str().map(str::to_lowercase))
             .collect();
+        taken.extend(tried.iter().cloned());
         let mut count = 1;
         loop {
             let file = if count == 1 {
@@ -635,8 +636,11 @@ impl LutStore {
                 )));
             }
             let stem = file_stem_for(name);
+            // A name the disk refuses counts as taken even when the listing
+            // does not show it: APFS treats a name's NFC and NFD forms as one.
+            let mut tried = Vec::new();
             for _ in 0..MAX_PLACE_ATTEMPTS {
-                let path = Self::free_path(&dir, &stem, Some(&temp));
+                let path = Self::free_path(&dir, &stem, Some(&temp), &tried);
                 before_place(&path);
                 match fs::hard_link(&temp, &path) {
                     Ok(()) => {
@@ -645,7 +649,11 @@ impl LutStore {
                         }
                         return Ok(path);
                     }
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        if let Some(file) = path.file_name().and_then(|file| file.to_str()) {
+                            tried.push(file.to_lowercase());
+                        }
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -1172,6 +1180,31 @@ mod tests {
             .filter(|item| item.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(hidden, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_name_the_disk_treats_as_taken_gets_the_next_number() {
+        let root = temp_dir("nfd");
+        let store = LutStore::in_dir(&root);
+        let dir = root.join(STORE_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        // "Café" decomposed (NFD) on the disk; the add asks for it composed
+        // (NFC). APFS treats the two as one name, the listing does not.
+        let theirs = cube("nfd-theirs", 0.6);
+        let decomposed = dir.join("Cafe\u{301}.cube");
+        fs::write(&decomposed, &theirs).unwrap();
+        let mine = cube("nfc-mine", 0.8);
+        let id = id_of(mine.as_bytes());
+        let _lock = store_lock();
+        let entry = store
+            .add(mine.as_bytes(), &id, "Caf\u{e9}", "", LutInput::Display)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&decomposed).unwrap(), theirs);
+        assert_eq!(fs::read_to_string(&entry.path).unwrap(), mine);
+        if cfg!(target_os = "macos") {
+            assert_eq!(entry.name, "Caf\u{e9} 2");
+        }
         let _ = fs::remove_dir_all(root);
     }
 
