@@ -216,15 +216,25 @@ component LutRowView inherits Rectangle {
 // open the highlighted row's folder, Enter applies, Esc lets go.
 component LutFilter inherits Rectangle {
     property <string> filter-text: LutPanelState.filter;
+    property <[string]> editor: [""];
+    property <string> text;
+    property <bool> focused;
     height: Metrics.field-height;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
     border-color: LutPanelState.filter != "" ? Palette.accent-text : Palette.border;
     background: Palette.background;
 
+    // Slint keeps a field's undo history when its text is set from here,
+    // and undoing into it can crash (#424): a new text starts a fresh editor.
+    init => {
+        root.text = root.filter-text;
+        root.editor = [root.text];
+    }
     changed filter-text => {
-        if (!input.has-focus) {
-            input.text = root.filter-text;
+        if (!root.focused && root.text != root.filter-text) {
+            root.text = root.filter-text;
+            root.editor = [root.text];
         }
     }
 
@@ -272,7 +282,7 @@ component LutFilter inherits Rectangle {
             x: Metrics.space-sm;
             width: parent.width - 2 * Metrics.space-sm;
             clip: true;
-            if input.text == "": Text {
+            if root.text == "": Text {
                 width: parent.width;
                 height: parent.height;
                 text: "Filter LUTs";
@@ -280,10 +290,10 @@ component LutFilter inherits Rectangle {
                 font-size: Metrics.font-sm;
                 vertical-alignment: center;
             }
-            input := TextInput {
+            for initial in root.editor: TextInput {
                 width: parent.width;
                 height: parent.height;
-                text: root.filter-text;
+                text: initial;
                 color: Palette.text;
                 selection-background-color: Palette.selected;
                 selection-foreground-color: Palette.on-selected;
@@ -294,8 +304,12 @@ component LutFilter inherits Rectangle {
                 accessible-label: "Filter LUTs";
                 accessible-description: "By name; Up and Down preview, Enter applies";
                 accessible-id: "lut.filter";
-                edited => { LutPanelState.filter-edited(self.text); }
+                edited => {
+                    root.text = self.text;
+                    LutPanelState.filter-edited(self.text);
+                }
                 changed has-focus => {
+                    root.focused = self.has-focus;
                     if (!self.has-focus) {
                         LutPanelState.blurred();
                     }
@@ -304,7 +318,7 @@ component LutFilter inherits Rectangle {
         }
     }
     FocusRing {
-        shown: input.has-focus;
+        shown: root.focused;
         radius: root.border-radius;
     }
 }
@@ -469,8 +483,11 @@ export component LutDialog inherits Rectangle {
                     accessible-id: "lut.dialog.group";
                     selected(item) => {
                         if (item.id == "new") {
-                            LutPanelState.new-group = true;
-                            LutPanelState.dialog-group = "";
+                            // Choosing it again keeps what was typed.
+                            if (!LutPanelState.new-group) {
+                                LutPanelState.new-group = true;
+                                LutPanelState.dialog-group = "";
+                            }
                         } else {
                             LutPanelState.new-group = false;
                             LutPanelState.dialog-group = item.id == "root" ? "" : item.label;
