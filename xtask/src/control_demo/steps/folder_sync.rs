@@ -180,6 +180,11 @@ fn folder_sync(
         clicked["inspect"]["settings"]["auto_add_folders"] == false,
         "clicking the setting turns it off",
     )?;
+    // Back to the top, so later steps find Settings as it opens.
+    client.call(
+        "ui.scroll",
+        json!({ "id": "settings.folders.auto-add", "window": "settings", "dx": 0, "dy": 600 }),
+    )?;
     client.execute("app.settings", json!({ "shown": false }))?;
 
     // Remove from Catalog…, so the later steps see the catalog as it was.

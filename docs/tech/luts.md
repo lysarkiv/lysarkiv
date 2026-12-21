@@ -134,7 +134,8 @@ LUTs of 33 and 65 points on the Display and F-Log2 inputs, and prints an
 output hash to compare changes by.
 
 **UI and commands.** The **LUTs panel** (`develop.section.luts`, under
-Presets) works like Presets: the store's LUTs by folder, a filter
+Presets, collapsed by default so the panel still fits a 13" screen) works
+like Presets: the store's LUTs by folder, a filter
 (`develop.luts.filter`), a highlight that previews without a step (arrow
 keys, or resting the pointer on a row; `develop.luts.highlight`,
 `develop.luts.preview`), a click to apply (`develop.luts.apply`, one
