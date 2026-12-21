@@ -17,6 +17,7 @@
 mod fields;
 pub mod lua;
 pub mod mapping;
+pub mod migrate;
 mod plan;
 
 pub use fields::{

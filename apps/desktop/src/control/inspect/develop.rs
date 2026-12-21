@@ -60,6 +60,7 @@ pub(in crate::control) fn add(
             "luts_panel": crate::lut::inspect_panel(app, &host.editor),
             // The app's camera profile store and Settings › Profiles (#368).
             "profiles_store": host.editor.profiles.borrow().inspect(),
+            "migrate": crate::migrate::inspect(&host.editor),
             // The lens profile corrections (#92).
             "lens": in_develop.then(|| lens_report(&host.editor)),
             "dynamic_range": in_develop.then(|| dynamic_range_report(&host.editor)),

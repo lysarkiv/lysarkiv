@@ -1,0 +1,169 @@
+// Import from Lightroom / Camera Raw… (#368): the review of what was found
+// in Adobe's usual folders or a folder chosen (a backup), before anything
+// is copied. Rust (src/migrate.rs) scans and sorts the files by their
+// content; each kind is a row with how many were found and how many are
+// new, ticked to import, or with why it is skipped.
+
+import { Button, ButtonKind, DialogKeys } from "button.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
+import { Checkbox } from "toggles.slint";
+import { PanelScrollView } from "primitives.slint";
+
+export struct MigrateRow {
+    // The kind's id ("profiles", "presets", "curves", "adobe_own", …).
+    id: string,
+    label: string,
+    // "3 found, 2 new" or "1 found".
+    count: string,
+    // Why the kind is skipped; "" for one that imports.
+    reason: string,
+    importable: bool,
+    checked: bool,
+}
+
+export global MigrateState {
+    in-out property <bool> open: false;
+    // Where it looked.
+    in property <string> sources: "";
+    in property <[MigrateRow]> rows: [];
+    // Why Import is disabled ("Nothing new to import"), or "".
+    in property <string> problem: "";
+    in property <string> import-label: "Import";
+
+    callback toggle(string, bool);
+    callback confirm();
+    callback cancel();
+}
+
+component KindRow inherits HorizontalLayout {
+    in property <MigrateRow> item;
+    spacing: Metrics.space-sm;
+    min-height: Metrics.list-row-height;
+    // A skipped kind is listed with its box disabled, never ticked.
+    Checkbox {
+        text: root.item.label;
+        checked: root.item.checked;
+        enabled: root.item.importable;
+        width: DialogMetrics.lightroom-label-width;
+        accessible-id: "migrate.kind." + root.item.id;
+        toggled(on) => { MigrateState.toggle(root.item.id, on); }
+    }
+    Text {
+        text: root.item.reason == "" ? root.item.count : (root.item.count + " · " + root.item.reason);
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+    }
+}
+
+export component MigrateDialog inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    TouchArea { }
+    DialogKeys {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                MigrateState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return && MigrateState.problem == "") {
+                MigrateState.confirm();
+                return accept;
+            }
+            return accept;
+        }
+
+        Rectangle {
+            width: min(DialogMetrics.preset-import-dialog-width, parent.width - 2 * Metrics.space-lg);
+            height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
+            x: round((parent.width - self.width) / 2 / 1px) * 1px;
+            y: max(Metrics.space-lg, round((parent.height - self.height) / 3 / 1px) * 1px);
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: "Import from Lightroom / Camera Raw";
+            accessible-id: "migrate.dialog";
+
+            layout := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+
+                Text {
+                    text: "Import from Lightroom / Camera Raw";
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                }
+                Text {
+                    text: MigrateState.sources;
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Profiles, presets and curves are copied into Photo Workflow Lab's own folders, so they work without Lightroom or Camera Raw. The originals are not changed. Things already imported are not imported again.";
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                }
+
+                PanelScrollView {
+                    preferred-height: kinds.preferred-height;
+                    max-height: kinds.preferred-height;
+                    min-height: DialogMetrics.lightroom-report-min-height;
+                    vertical-stretch: 1;
+                    accessible-role: list;
+                    accessible-label: "Found";
+                    accessible-id: "migrate.rows";
+
+                    kinds := VerticalLayout {
+                        padding-right: Metrics.space-sm;
+                        spacing: Metrics.space-xs;
+                        alignment: start;
+                        for row in MigrateState.rows: KindRow { item: row; }
+                    }
+                }
+
+                if MigrateState.problem != "": Text {
+                    text: MigrateState.problem;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "migrate.problem";
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: "Cancel";
+                        accessible-id: "migrate.cancel";
+                        clicked => { MigrateState.cancel(); }
+                    }
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: MigrateState.import-label;
+                        kind: ButtonKind.primary;
+                        accessible-id: "migrate.import";
+                        enabled: MigrateState.problem == "";
+                        clicked => { MigrateState.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

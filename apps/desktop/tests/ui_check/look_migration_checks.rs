@@ -1,0 +1,282 @@
+//! Bringing looks over from Lightroom and Camera Raw (#368) on the real
+//! window: the Import from Lightroom / Camera Raw… review, Settings ›
+//! Profiles' commands, and the Profile section's notes for a profile that
+//! is not here.
+
+use std::path::Path;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use slint::ComponentHandle;
+
+use super::{Harness, scroll_panel_to};
+use crate::control::widgets;
+use crate::{MigrateState, ProfileState, layout};
+
+fn write(path: &Path, bytes: &[u8]) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+    std::fs::write(path, bytes).expect("write");
+}
+
+fn dcp(name: &str, camera: &str) -> Vec<u8> {
+    camera_profiles::write(&camera_profiles::synthetic_parts(name, camera, 1.0))
+}
+
+/// A made-up backup: two profiles, a develop preset, a local adjustment
+/// preset and a stray file.
+fn backup(root: &Path) {
+    write(
+        &root.join("CameraProfiles/Synthetic Film - F.dcp"),
+        &dcp("Synthetic Film", "Fujifilm X-T5"),
+    );
+    write(
+        &root.join("CameraProfiles/Synthetic Film - N.dcp"),
+        &dcp("Synthetic Film", "Nikon Z 6"),
+    );
+    write(
+        &root.join("Develop Presets/Film/Warm.lrtemplate"),
+        b"s = { title = \"Synthetic Warm\", type = \"Develop\", value = { settings = { Exposure2012 = 0.3, Temperature = 5600 } } }",
+    );
+    write(
+        &root.join("Local Adjustment Presets/Dodge.lrtemplate"),
+        b"s = { title = \"Dodge\", type = \"LocalizedAdjustmentPreset\", value = { settings = { Exposure = 0.3 } } }",
+    );
+    write(&root.join("readme.txt"), b"not a look");
+}
+
+#[test]
+fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
+    let workspace = std::env::temp_dir().join(format!("pwl368-migrate-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let user = workspace.join("user");
+    let found = workspace.join("Backup");
+    backup(&found);
+
+    let mut ui = Harness::new(&catalog, &source);
+    ui.editor.set_data_root(Some(&user));
+    crate::camera_profile::store::install(&ui.app, &ui.editor);
+    crate::migrate::install(&ui.app, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let review = |ui: &Harness| crate::migrate::inspect(&ui.editor);
+
+    run(
+        "migrate.open",
+        json!({ "path": found.to_str().expect("utf-8") }),
+    )
+    .expect("open");
+    ui.render();
+    assert!(ui.app.global::<MigrateState>().get_open());
+    assert!(widgets::find(&ui.app, "migrate.dialog").is_ok());
+    let shown = review(&ui);
+    let kind = |shown: &Value, id: &str| {
+        shown["kinds"]
+            .as_array()
+            .expect("kinds")
+            .iter()
+            .find(|kind| kind["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(kind(&shown, "profiles")["found"], 2, "{shown}");
+    assert_eq!(kind(&shown, "presets")["new"], 1, "{shown}");
+    assert_eq!(
+        kind(&shown, "local_adjustments")["reason"],
+        "local adjustment preset: imported once mask presets exist (#417)"
+    );
+    assert_eq!(kind(&shown, "other")["found"], 1);
+    assert_eq!(shown["to_import"], 3);
+    let profiles_box = widgets::find(&ui.app, "migrate.kind.profiles")
+        .expect("profiles checkbox")
+        .to_json();
+    assert_eq!(profiles_box["checked"], true, "{profiles_box}");
+    // Nothing is written until the import.
+    assert!(!user.join("Profiles").exists());
+
+    // Unticking presets leaves them out; the button counts what is left.
+    run("migrate.toggle", json!({ "kind": "presets", "on": false })).expect("toggle");
+    ui.render();
+    assert_eq!(review(&ui)["to_import"], 2);
+    assert_eq!(
+        ui.app.global::<MigrateState>().get_import_label(),
+        "Import 2"
+    );
+    assert!(
+        run("migrate.toggle", json!({ "kind": "other", "on": true })).is_err(),
+        "skipped kinds cannot be ticked"
+    );
+    run("migrate.import", Value::Null).expect("import");
+    ui.render();
+    assert!(!ui.app.global::<MigrateState>().get_open());
+    assert_eq!(ui.app.get_status_label(), "Imported 2 profiles");
+    let store = ui.editor.profiles.borrow().inspect();
+    assert_eq!(
+        store["profiles"].as_array().map(Vec::len),
+        Some(2),
+        "{store}"
+    );
+    assert!(
+        ui.editor
+            .presets
+            .borrow()
+            .folders()
+            .iter()
+            .all(|folder| folder.presets.is_empty())
+    );
+
+    // A second run finds the profiles there; the preset is still new.
+    run(
+        "migrate.open",
+        json!({ "path": found.to_str().expect("utf-8") }),
+    )
+    .expect("again");
+    let again = review(&ui);
+    assert_eq!(kind(&again, "profiles")["new"], 0, "{again}");
+    assert_eq!(kind(&again, "presets")["new"], 1, "{again}");
+    run("migrate.import", Value::Null).expect("presets");
+    assert_eq!(ui.app.get_status_label(), "Imported 1 preset");
+    run(
+        "migrate.open",
+        json!({ "path": found.to_str().expect("utf-8") }),
+    )
+    .expect("third");
+    ui.render();
+    assert_eq!(
+        review(&ui)["problem"],
+        "Nothing new to import: everything found is already here or skipped."
+    );
+    assert!(run("migrate.import", Value::Null).is_err());
+    run("migrate.close", Value::Null).expect("close");
+    ui.render();
+    assert!(!ui.app.global::<MigrateState>().get_open());
+    assert!(widgets::find(&ui.app, "migrate.dialog").is_err());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn settings_profiles_imports_lists_and_removes_with_a_note() {
+    let workspace = std::env::temp_dir().join(format!("pwl368-profiles-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let user = workspace.join("user");
+    let file = workspace.join("Synthetic Film.dcp");
+    std::fs::write(&file, dcp("Synthetic Film", "Nikon Z 6")).expect("dcp");
+    let mut adobe = camera_profiles::synthetic_parts("Adobe Standard", "Nikon Z 6", 1.0);
+    adobe.copyright = Some("Copyright 2024 Adobe Systems".to_owned());
+    let adobe_file = workspace.join("Adobe Standard.dcp");
+    std::fs::write(&adobe_file, camera_profiles::write(&adobe)).expect("adobe");
+
+    let ui = Harness::new(&catalog, &source);
+    ui.editor.set_data_root(Some(&user));
+    crate::camera_profile::store::install(&ui.app, &ui.editor);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let store = |ui: &Harness| ui.editor.profiles.borrow().inspect();
+
+    run(
+        "profiles.import",
+        json!({ "path": file.to_str().expect("utf-8") }),
+    )
+    .expect("import");
+    assert!(user.join("Profiles/Nikon Z 6/Synthetic Film.dcp").is_file());
+    assert_eq!(ui.app.get_status_label(), "Imported 1 profile");
+    // Again: already there, not copied twice.
+    run(
+        "profiles.import",
+        json!({ "path": file.to_str().expect("utf-8") }),
+    )
+    .expect("again");
+    assert!(ui.app.get_status_label().contains("1 already there"));
+    assert!(
+        run(
+            "profiles.import",
+            json!({ "path": adobe_file.to_str().expect("utf-8") }),
+        )
+        .is_err(),
+        "Adobe's own are refused"
+    );
+    let listed = store(&ui);
+    assert_eq!(listed["profiles"][0]["name"], "Synthetic Film", "{listed}");
+    assert_eq!(listed["profiles"][0]["camera"], "Nikon Z 6");
+    assert_eq!(listed["adobe_folders"], false);
+
+    // Removing asks first and says what was checked.
+    run(
+        "profiles.remove",
+        json!({ "camera": "Nikon Z 6", "name": "Synthetic Film" }),
+    )
+    .expect("ask");
+    let note = store(&ui)["confirm"]["note"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(note.contains("Other catalogs were not checked"), "{note}");
+    run(
+        "profiles.remove",
+        json!({ "camera": "Nikon Z 6", "name": "Synthetic Film", "confirm": true }),
+    )
+    .expect("remove");
+    assert!(!user.join("Profiles/Nikon Z 6").exists());
+    assert_eq!(store(&ui)["profiles"].as_array().map(Vec::len), Some(0));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn the_profile_section_explains_a_profile_that_is_not_here() {
+    let workspace = std::env::temp_dir().join(format!("pwl368-note-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let set = |ui: &Harness, summary: &str, note: &str, calm: bool| {
+        let state = ui.app.global::<ProfileState>();
+        state.set_summary(summary.into());
+        state.set_note(note.into());
+        state.set_note_calm(calm);
+        state.set_has_profile(true);
+        state.set_missing(true);
+    };
+    let adobe = "Lightroom used Adobe Color; shown with PWL colour.";
+    let absent = "Profile not installed: Synthetic Film. Shown with PWL colour until it is imported (Settings › Profiles).";
+
+    // Collapsed, Adobe's own is named calmly and the description says the
+    // app's colour stands in; one not installed is flagged as missing.
+    set(&ui, "Adobe Color", adobe, true);
+    ui.render();
+    let heading = scroll_panel_to(&mut ui, "develop.profile.summary").to_json();
+    assert_eq!(heading["label"], "Adobe Color", "{heading}");
+    assert_eq!(heading["description"], adobe);
+    set(&ui, "Synthetic Film", absent, false);
+    ui.render();
+    let heading = scroll_panel_to(&mut ui, "develop.profile.summary").to_json();
+    assert_eq!(heading["label"], "Missing", "{heading}");
+    assert_eq!(heading["description"], "Missing: Synthetic Film");
+
+    // Open, the note under the menu says why, pointing at Settings ›
+    // Profiles for one not installed.
+    ui.editor
+        .commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "profile" }),
+        )
+        .expect("open");
+    ui.render();
+    let body = scroll_panel_to(&mut ui, "develop.profile.missing").to_json();
+    assert_eq!(body["label"], absent, "{body}");
+    set(&ui, "Adobe Color", adobe, true);
+    ui.render();
+    let body = scroll_panel_to(&mut ui, "develop.profile.missing").to_json();
+    assert_eq!(body["label"], adobe, "{body}");
+    let _ = std::fs::remove_dir_all(&workspace);
+}

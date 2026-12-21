@@ -25,6 +25,7 @@ pub mod loupe;
 pub mod lut;
 pub mod masks;
 mod memory;
+pub mod migrate;
 pub mod motion;
 pub mod open_files;
 pub mod photo_menu;
@@ -446,6 +447,7 @@ pub fn install_library(
     presets::install_panel(app, library, editor);
     lut::install_panel(app, editor);
     camera_profile::store::install(app, editor);
+    migrate::install(app, editor);
     help::install(app, &editor.commands);
     let catalogs = catalogs::install(app, editor, library);
     Installed {
@@ -666,6 +668,9 @@ pub struct Editor {
     pub luts: RefCell<lut::LutLibrary>,
     /// The app-wide camera profile store and Settings › Profiles (#368).
     pub profiles: RefCell<camera_profile::store::ProfileSettings>,
+    /// Import from Lightroom / Camera Raw…'s review while it is open
+    /// (#368).
+    pub migrate: RefCell<Option<migrate::Review>>,
     /// The per-user presets (#188); none until [`run_window`] sets the
     /// folder, so tests choose their own.
     pub presets: RefCell<presets::PresetController>,
@@ -727,6 +732,7 @@ impl Editor {
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             profiles: RefCell::default(),
+            migrate: RefCell::default(),
             presets: RefCell::new(presets::PresetController::default()),
             mixer: RefCell::new(colour_mixer::MixerUi::default()),
             grading_view: Cell::new(colour_grading::GradingView::default()),

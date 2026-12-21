@@ -146,6 +146,18 @@ pub async fn pick_profiles(folder: bool) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Asks the user for a folder to import Lightroom or Camera Raw profiles,
+/// presets and curves from, such as a backup (#368).
+pub async fn pick_migrate_folder() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Review",
+        "Choose a folder of Lightroom or Camera Raw profiles, presets and curves. You'll review the import first.",
+        Choose::Folder { can_create: false },
+        None,
+    )
+    .await
+}
+
 /// Asks the user for a Lightroom Classic catalog (`.lrcat`) to import
 /// from (#185). It is only read.
 pub async fn pick_lightroom_catalog() -> Result<Option<PathBuf>, String> {
