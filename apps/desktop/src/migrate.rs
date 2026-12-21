@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -66,16 +66,19 @@ fn wake() {
     });
 }
 
-/// Checks only: makes the next worker panic before it starts its work.
-#[doc(hidden)]
+// Hooks for the UI checks, built only with the `check-hooks` feature,
+// which only the checks turn on: the app never has them.
+
+/// Makes the next worker panic before it starts its work.
+#[cfg(feature = "check-hooks")]
 pub static PANIC_NEXT_WORKER: AtomicBool = AtomicBool::new(false);
-/// Checks only: while set, a worker waits before each file (and before
-/// it looks at the stop flag), so a check can act while it is mid-way.
-#[doc(hidden)]
+/// While set, a worker waits before each file (and before it looks at
+/// the stop flag), so a check can act while it is mid-way.
+#[cfg(feature = "check-hooks")]
 pub static HOLD_WORKERS: AtomicBool = AtomicBool::new(false);
-/// Checks only: how many workers have ended and asked for a wake-up.
-#[doc(hidden)]
-pub static WORKERS_ENDED: AtomicUsize = AtomicUsize::new(0);
+/// How many workers have ended and asked for a wake-up.
+#[cfg(feature = "check-hooks")]
+pub static WORKERS_ENDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The worker's end of the channel. Dropped when the worker ends, however
 /// it ends (a panic too), it lets go of the channel and then wakes the UI
@@ -93,6 +96,7 @@ impl WorkerEnd {
 impl Drop for WorkerEnd {
     fn drop(&mut self) {
         self.0.take();
+        #[cfg(feature = "check-hooks")]
         WORKERS_ENDED.fetch_add(1, Ordering::AcqRel);
         wake();
     }
@@ -112,11 +116,13 @@ fn start(
         .name("migrate".to_owned())
         .spawn(move || {
             let end = WorkerEnd(Some(sender));
+            #[cfg(feature = "check-hooks")]
             if PANIC_NEXT_WORKER.swap(false, Ordering::AcqRel) {
                 panic!("migrate: a panic asked for by a check");
             }
             let mut last: Option<Instant> = None;
             let mut progress = |done: usize, total: usize| {
+                #[cfg(feature = "check-hooks")]
                 while HOLD_WORKERS.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(1));
                 }

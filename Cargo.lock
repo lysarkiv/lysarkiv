@@ -4020,6 +4020,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "photo-metadata",
+ "photo-workflow-desktop",
  "photo-workflow-desktop-ui",
  "png",
  "pollster",

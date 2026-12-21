@@ -14,6 +14,10 @@ default = []
 diagnostics-overlay = [
     "preview-service/diagnostics",
 ]
+# Hooks the UI checks use to hold or break the Lightroom / Camera Raw
+# import's worker (src/migrate.rs). Only the dev-dependency below turns it
+# on, so the app is never built with it.
+check-hooks = []
 
 [dependencies]
 camera-profiles = { path = "../../crates/camera-profiles" }
@@ -64,6 +68,8 @@ objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem", "NSGraph
 objc2-foundation = { workspace = true, features = ["NSPathUtilities"] }
 
 [dev-dependencies]
+# This crate with its check hooks, for the UI checks only.
+photo-workflow-desktop = { path = ".", features = ["check-hooks"] }
 image.workspace = true
 # The compare check's develop pool on a headless GPU adapter (#103); both
 # are already in the graph.
