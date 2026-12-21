@@ -225,7 +225,11 @@ export component SectionSwitch inherits Rectangle {
     // The section has a setting off its default.
     in property <bool> edited: false;
     out property <bool> hovered: touch.has-hover;
-    property <bool> shown: !root.on || root.edited || root.row-hovered || touch.has-hover || focus.has-focus;
+    // Off or edited shows at once, so a value change starts no animation
+    // (#264); only the pointer and focus fade it in.
+    property <bool> kept: !root.on || root.edited;
+    property <float> hover-shown: root.row-hovered || touch.has-hover || focus.has-focus ? 1 : 0;
+    animate hover-shown { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
 
     function toggle() {
         if root.enabled {
@@ -251,8 +255,7 @@ export component SectionSwitch inherits Rectangle {
         border-color: focus.has-focus ? Palette.focus-ring
             : root.on ? (touch.has-hover ? Palette.muted : Palette.border-strong) : Palette.muted;
         background: root.on ? Palette.raised : Palette.background;
-        opacity: (root.shown ? 1 : 0) * (root.enabled ? 1 : 0.55);
-        animate opacity { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
+        opacity: (root.kept ? 1 : root.hover-shown) * (root.enabled ? 1 : 0.55);
         Rectangle {
             x: root.on ? parent.width - self.width - 2px : 2px;
             width: 6px;

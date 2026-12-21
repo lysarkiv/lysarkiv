@@ -76,6 +76,7 @@ export component AppWindow inherits Window {
     in property <[ControlRow]> controls;
     in property <[SectionSpan]> sections;
     in property <[bool]> sections-off;
+    in property <[bool]> sections-edited;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <string> undo-label: "Undo";
@@ -1120,6 +1121,7 @@ export component AppWindow inherits Window {
                                 controls: root.controls;
                                 sections: root.sections;
                                 sections-off: root.sections-off;
+                                sections-edited: root.sections-edited;
                                 enabled: root.controls-enabled;
                                 can-undo: root.can-undo;
                                 can-redo: root.can-redo;
