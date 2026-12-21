@@ -210,7 +210,7 @@ impl LibraryController {
             self.add_problem(
                 error,
                 "",
-                "Your edits are safe in the catalog. Check that the catalog's drive is connected, then turn \"Save sidecars automatically\" off and on to try again.",
+                "Your edits are safe in the catalog. Check that the catalog's drive is connected, then choose Library ▸ Metadata ▸ Save to Sidecars.",
             );
             self.publish_sidecars();
         }
