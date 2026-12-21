@@ -182,6 +182,10 @@
 //!    pointer renders in the export; the overlay (O) tints the selected
 //!    mask without being an edit or reaching the export; Cancel (Esc)
 //!    undoes everything since the tool opened;
+//!    `03-mask-presets.png`: a mask's edits saved as a mask preset (#417)
+//!    show in the Masks panel's preset list, a click applies them to
+//!    another mask as one undo step, and a rename and a delete leave the
+//!    app-wide store empty (`--only mask-presets`);
 //!    `08-graphite-develop.png`, `08-warm-develop.png`, `08-warm-crop.png`
 //!    and `08-warm-library.png`: Graphite is the default theme (#94);
 //!    `ui.theme` switches to Warm live (Develop with the histogram and

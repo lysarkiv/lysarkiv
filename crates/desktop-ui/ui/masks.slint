@@ -39,6 +39,16 @@ export struct MaskComponentItem {
     selected: bool,
 }
 
+// A row of the mask presets' list (#417): a group's heading, or a preset.
+export struct MaskPresetItem {
+    heading: bool,
+    label: string,
+    // A heading's group shows its presets.
+    expanded: bool,
+    // The preset holds the selected mask's edits.
+    current: bool,
+}
+
 // A pin or a handle on screen, physical viewport pixels.
 export struct MaskPin {
     x: float,
@@ -110,6 +120,74 @@ export global MaskState {
     callback control-released(string);
     callback control-reset(string);
     callback rename(int, string);
+
+    // Mask presets (#417), app-wide: the groups and their presets.
+    in property <[MaskPresetItem]> presets: [];
+    // The preset last applied, while it holds the selected mask's edits:
+    // the row Delete removes, else -1.
+    in property <int> chosen-preset: -1;
+    // Delete was clicked once: a second click deletes (there is no undo).
+    in property <bool> delete-armed;
+    // The name field: "save" or "rename" while open, else "", with its
+    // label. Each time it opens, `name-editor` is a new one-item model,
+    // so the field starts with a fresh editor (#424).
+    in property <string> naming: "";
+    in property <string> naming-label: "";
+    in property <[string]> name-editor: [];
+    // A heading opens or closes its group; a preset applies.
+    callback preset-clicked(int);
+    callback preset-rename(int);
+    callback preset-delete();
+    callback preset-new();
+    callback preset-named(string);
+    callback preset-name-closed();
+}
+
+// A row of the mask presets: a group's heading (click opens or closes
+// it), or a preset (click applies it to the selected mask, double-click
+// renames).
+component MaskPresetRow inherits Rectangle {
+    in property <MaskPresetItem> item;
+    in property <int> index;
+
+    height: DevelopMetrics.mask-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.item.current ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.label;
+    accessible-description: root.item.heading ? (root.item.expanded ? "Hide the group's presets" : "Show the group's presets")
+        : "Apply to the selected mask; double-click to rename";
+    accessible-id: "mask.preset.row." + root.index;
+    accessible-action-default => { MaskState.preset-clicked(root.index); }
+
+    touch := TouchArea {
+        clicked => { MaskState.preset-clicked(root.index); }
+        double-clicked => {
+            if (!root.item.heading) {
+                MaskState.preset-rename(root.index);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: root.item.heading ? Metrics.space-xs : Metrics.space-lg;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            icon: root.item.heading ? (root.item.expanded ? Icons.caret-down : Icons.caret-right) : Icons.sliders-horizontal;
+            size: Metrics.chevron-size;
+            ink: root.item.current ? Palette.on-selected : Palette.muted;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.label;
+            color: root.item.current ? Palette.on-selected : root.item.heading ? Palette.muted : Palette.text;
+            font-size: root.item.heading ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.item.heading ? Metrics.weight-strong : Metrics.weight-normal;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
 }
 
 // A pin or a square handle centred on (`cx`, `cy`), physical pixels, on a
@@ -650,6 +728,74 @@ export component MasksPanel inherits VerticalLayout {
                         control-reset(id) => { MaskState.control-reset(id); }
                     }
                 }
+                // Mask presets (#417): save these edits, apply one.
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    MaskHeading {
+                        horizontal-stretch: 1;
+                        text: "PRESETS";
+                        accessible-id: "mask.section.presets";
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            kind: ButtonKind.icon;
+                            icon: Icons.x;
+                            enabled: MaskState.chosen-preset >= 0;
+                            highlighted: MaskState.delete-armed;
+                            accessible-label: "Delete Mask Preset";
+                            accessible-description: "Deletes the preset just applied, on a second click";
+                            accessible-id: "mask.preset.delete";
+                            hint: MaskState.delete-armed ? "Click again to delete it" : "Delete the preset just applied";
+                            hint-align: HintAlign.end;
+                            clicked => { MaskState.preset-delete(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            kind: ButtonKind.icon;
+                            icon: Icons.plus;
+                            accessible-label: "Save Mask Preset";
+                            accessible-description: "Saves this mask's edits as a preset for any mask, in any catalog";
+                            accessible-id: "mask.preset.new";
+                            hint: "Save these edits as a preset";
+                            hint-align: HintAlign.end;
+                            clicked => { MaskState.preset-new(); }
+                        }
+                    }
+                }
+                for initial in MaskState.name-editor: Field {
+                    text: initial;
+                    placeholder-text: MaskState.naming-label;
+                    font-size: Metrics.font-body;
+                    accessible-label: MaskState.naming-label;
+                    accessible-id: "mask.preset.name";
+                    init => {
+                        self.focus();
+                        self.select-all();
+                    }
+                    accepted(text) => { MaskState.preset-named(text); }
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            MaskState.preset-name-closed();
+                        }
+                    }
+                }
+                Rectangle {
+                    border-radius: Metrics.radius-sm;
+                    background: Palette.background;
+                    accessible-role: list;
+                    accessible-label: "Mask Presets";
+                    accessible-id: "mask.presets";
+                    VerticalLayout {
+                        alignment: start;
+                        for item[index] in MaskState.presets: MaskPresetRow {
+                            item: item;
+                            index: index;
+                        }
+                    }
+                }
                 HorizontalLayout {
                     spacing: Metrics.space-xs;
                     MaskHeading {
@@ -767,7 +913,7 @@ export component MasksPanel inherits VerticalLayout {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it";
+                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it\nPresets: + saves the edits · a click applies one · × twice deletes it · double-click renames";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

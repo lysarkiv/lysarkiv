@@ -22,8 +22,8 @@ fn dcp(name: &str, camera: &str) -> Vec<u8> {
     camera_profiles::write(&camera_profiles::synthetic_parts(name, camera, 1.0))
 }
 
-/// A made-up backup: two profiles, a develop preset, a local adjustment
-/// preset and a stray file.
+/// A made-up backup: two profiles, a develop preset, two local adjustment
+/// presets (one with Lightroom's own `local_…` keys) and a stray file.
 fn backup(root: &Path) {
     write(
         &root.join("CameraProfiles/Synthetic Film - F.dcp"),
@@ -40,6 +40,12 @@ fn backup(root: &Path) {
     write(
         &root.join("Local Adjustment Presets/Dodge.lrtemplate"),
         b"s = { title = \"Dodge\", type = \"LocalizedAdjustmentPreset\", value = { settings = { Exposure = 0.3 } } }",
+    );
+    write(
+        &root.join("Local Adjustment Presets/Synthetic Lift.lrtemplate"),
+        include_bytes!(
+            "../../../../crates/preset-import/tests/local-fixtures/Synthetic Lift.lrtemplate"
+        ),
     );
     write(&root.join("readme.txt"), b"not a look");
 }
@@ -87,12 +93,14 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     };
     assert_eq!(kind(&shown, "profiles")["found"], 2, "{shown}");
     assert_eq!(kind(&shown, "presets")["new"], 1, "{shown}");
+    assert_eq!(kind(&shown, "local_adjustments")["new"], 2, "{shown}");
     assert_eq!(
         kind(&shown, "local_adjustments")["reason"],
-        "local adjustment preset: imported once mask presets exist (#417)"
+        "as mask presets; not carried: Dehaze (1), Luminance Noise (1), Sharpness (1), \
+         Toning Luminance (1)"
     );
     assert_eq!(kind(&shown, "other")["found"], 1);
-    assert_eq!(shown["to_import"], 3);
+    assert_eq!(shown["to_import"], 5);
     let profiles_box = widgets::find(&ui.app, "migrate.kind.profiles")
         .expect("profiles checkbox")
         .to_json();
@@ -103,10 +111,10 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     // Unticking presets leaves them out; the button counts what is left.
     run("migrate.toggle", json!({ "kind": "presets", "on": false })).expect("toggle");
     ui.render();
-    assert_eq!(review(&ui)["to_import"], 2);
+    assert_eq!(review(&ui)["to_import"], 4);
     assert_eq!(
         ui.app.global::<MigrateState>().get_import_label(),
-        "Import 2"
+        "Import 4"
     );
     assert!(
         run("migrate.toggle", json!({ "kind": "other", "on": true })).is_err(),
@@ -116,7 +124,37 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     finish(&ui);
     ui.render();
     assert!(!ui.app.global::<MigrateState>().get_open());
-    assert_eq!(ui.app.get_status_label(), "Imported 2 profiles");
+    assert_eq!(
+        ui.app.get_status_label(),
+        "Imported 2 profiles, 2 mask presets"
+    );
+    // The local adjustment preset is a mask preset now, in the folder's
+    // group, its exposure on the ±4 EV slider.
+    let masks = crate::mask_presets::inspect(&ui.editor);
+    let folder = &masks["folders"][0];
+    assert_eq!(folder["group"], "Lightroom", "{masks}");
+    assert_eq!(folder["presets"][0]["name"], "Dodge", "{masks}");
+    let exposure = folder["presets"][0]["edits"]["exposure"].as_f64();
+    assert!(
+        exposure.is_some_and(|ev| (ev - 1.2).abs() < 1e-4),
+        "{masks}"
+    );
+    // Lightroom's own keys: exposure ×4 (EV), the rest ×100.
+    let lift = &folder["presets"][1];
+    assert_eq!(lift["name"], "Synthetic Lift", "{masks}");
+    let near = |key: &str, expected: f64| {
+        lift["edits"][key]
+            .as_f64()
+            .is_some_and(|value| (value - expected).abs() < 1e-3)
+    };
+    assert!(
+        near("exposure", 0.5) && near("highlights", -40.0),
+        "{masks}"
+    );
+    assert!(
+        near("temperature", 10.0) && near("clarity", -15.0),
+        "{masks}"
+    );
     let store = ui.editor.profiles.borrow().inspect();
     assert_eq!(
         store["profiles"].as_array().map(Vec::len),

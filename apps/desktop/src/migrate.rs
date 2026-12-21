@@ -1,8 +1,9 @@
 //! File ▸ Import from Lightroom / Camera Raw… (#368): finds camera
-//! profiles, develop presets and curves in Adobe's usual user folders (or a
-//! folder chosen, such as a backup), shows what was found by kind with why
-//! anything is skipped, and copies what is ticked into the app's own
-//! stores. Nothing is written until `migrate.import`, and a second run
+//! profiles, develop presets, curves and local adjustment presets in
+//! Adobe's usual user folders (or a folder chosen, such as a backup), shows
+//! what was found by kind with why anything is skipped, and copies what is
+//! ticked into the app's own stores; local adjustment presets become mask
+//! presets (#417), and the review names the adjustments they lose. Nothing is written until `migrate.import`, and a second run
 //! imports nothing new.
 //!
 //! The scan and the import run on a thread of their own, so the window
@@ -17,9 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use camera_profiles::ProfileStore;
-use develop_settings::presets::PresetStore;
-use preset_import::migrate::{self, Imported, Kind, Scan, Selection};
+use preset_import::migrate::{self, Imported, Kind, Scan, Selection, Stores};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -230,11 +229,23 @@ pub struct Review {
 
 impl Review {
     fn checked(&self, kind: Kind) -> bool {
+        self.selection.ticks(kind)
+    }
+
+    /// Why a kind is skipped, or for local adjustment presets where they
+    /// go and the adjustments PWL's masks lack.
+    fn reason(&self, kind: Kind) -> String {
         match kind {
-            Kind::Profile => self.selection.profiles,
-            Kind::Preset => self.selection.presets,
-            Kind::Curves => self.selection.curves,
-            _ => false,
+            Kind::Other => "skipped: not a profile or preset".to_owned(),
+            Kind::LocalAdjustment => {
+                let lost = self.scan.masks_not_carried();
+                if lost.is_empty() {
+                    "as mask presets".to_owned()
+                } else {
+                    format!("as mask presets; not carried: {lost}")
+                }
+            }
+            _ => kind.skip_reason().to_owned(),
         }
     }
 
@@ -263,7 +274,7 @@ impl Review {
         if let Some(job) = &self.job {
             job.progress.clone()
         } else if self.scan.found.is_empty() {
-            "Nothing found: no profiles, presets or curves.".to_owned()
+            "Nothing found: no profiles, presets, curves or local adjustment presets.".to_owned()
         } else if !self.scan.has_new() {
             "Nothing new to import: everything found is already here or skipped.".to_owned()
         } else if self.to_import() == 0 {
@@ -301,11 +312,7 @@ impl Review {
                 id: kind.id().into(),
                 label: kind.label().into(),
                 count: Self::count_text(total, new, kind.importable()).into(),
-                reason: if kind == Kind::Other {
-                    "skipped: not a profile or preset".into()
-                } else {
-                    kind.skip_reason().into()
-                },
+                reason: self.reason(kind).into(),
                 importable: kind.importable(),
                 checked: self.checked(kind),
             })
@@ -322,7 +329,14 @@ impl Review {
                 "new": new,
                 "importable": kind.importable(),
                 "checked": self.checked(kind),
-                "reason": kind.skip_reason(),
+                "reason": self.reason(kind),
+            })).collect::<Vec<_>>(),
+            "masks": self.scan.masks.iter().map(|planned| json!({
+                "path": planned.source.display().to_string(),
+                "group": planned.group,
+                "name": planned.read.preset.name(),
+                "not_carried": planned.read.missing,
+                "already": planned.already,
             })).collect::<Vec<_>>(),
             "files": self.scan.found.iter().map(|found| json!({
                 "path": found.path.display().to_string(),
@@ -386,20 +400,31 @@ fn default_sources() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn stores(editor: &Editor) -> Result<(PresetStore, ProfileStore), String> {
-    let presets = editor
-        .presets
-        .borrow()
-        .store()
-        .cloned()
-        .ok_or("presets are not available: there is no presets folder")?;
+fn stores(editor: &Editor) -> Result<Stores, String> {
+    let (presets, masks) = {
+        let presets = editor.presets.borrow();
+        let store = presets
+            .store()
+            .cloned()
+            .ok_or("presets are not available: there is no presets folder")?;
+        let masks = presets
+            .masks
+            .store()
+            .cloned()
+            .ok_or("mask presets are not available: there is no presets folder")?;
+        (store, masks)
+    };
     let profiles = editor
         .profiles
         .borrow()
         .store()
         .cloned()
         .ok_or("there is no profile store")?;
-    Ok((presets, profiles))
+    Ok(Stores {
+        presets,
+        profiles,
+        masks,
+    })
 }
 
 fn importing(editor: &Editor) -> bool {
@@ -415,13 +440,13 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
     if importing(editor) {
         return Err("an import is still running or stopping".to_owned());
     }
-    let (presets, profiles) = stores(editor)?;
+    let stores = stores(editor)?;
     let scan = Scan {
         sources: sources.clone(),
         ..Scan::default()
     };
     let job = start(false, "Looking at files:", move |progress| {
-        Message::Scanned(migrate::scan_with(&sources, &presets, &profiles, progress))
+        Message::Scanned(migrate::scan_with(&sources, &stores, progress))
     })?;
     *editor.migrate.borrow_mut() = Some(Review {
         scan,
@@ -444,12 +469,10 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
         }
         (review.scan.clone(), review.selection)
     };
-    let (presets, profiles) = stores(editor)
+    let stores = stores(editor)
         .map_err(|_| "the app's preset and profile folders are not available".to_owned())?;
     let job = start(true, "Importing:", move |progress| {
-        Message::Imported(migrate::import_with(
-            &scan, selection, &presets, &profiles, progress,
-        ))
+        Message::Imported(migrate::import_with(&scan, selection, &stores, progress))
     })?;
     if let Some(review) = editor.migrate.borrow_mut().as_mut() {
         review.job = Some(job);
@@ -462,6 +485,7 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
 fn refresh_stores(app: &AppWindow, editor: &Editor) {
     editor.presets.borrow_mut().refresh();
     crate::presets::publish_rows(app, editor);
+    editor.publish_masks();
     editor.profiles.borrow_mut().refresh();
     camera_profiles::rescan();
     crate::camera_profile::store::publish(app, editor);
@@ -508,10 +532,11 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "migrate.open",
             "Import from Lightroom / Camera Raw…",
-            "Finds camera profiles, develop presets and curves in Lightroom's and Camera \
-             Raw's user folders (or `path`, such as a backup), sorts them by their content \
-             and opens the review: each kind with how many were found and are new, and \
-             why anything is skipped. The scan runs in the background (ui.settle waits for \
+            "Finds camera profiles, develop presets, curves and local adjustment presets \
+             in Lightroom's and Camera Raw's user folders (or `path`, such as a backup), \
+             sorts them by their content and opens the review: each kind with how many \
+             were found and are new, why anything is skipped, and which adjustments the \
+             local adjustment presets (imported as mask presets) lose. The scan runs in the background (ui.settle waits for \
              it); nothing is written until migrate.import.",
         )
         .param(ParamSpec::optional(
@@ -563,12 +588,13 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "migrate.toggle",
             "Tick a Kind to Import",
-            "Ticks or unticks a kind of the review: profiles, presets or curves.",
+            "Ticks or unticks a kind of the review: profiles, presets, curves or \
+             local_adjustments.",
         )
         .param(ParamSpec::required(
             "kind",
             ParamKind::Text,
-            "profiles, presets or curves.",
+            "profiles, presets, curves or local_adjustments.",
         ))
         .param(ParamSpec::required("on", ParamKind::Bool, "Ticked.")),
         open_now.clone(),
@@ -584,11 +610,8 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
                 if review.job.is_some() {
                     return Err("wait for the scan or import to finish".to_owned());
                 }
-                match Kind::from_id(id) {
-                    Some(Kind::Profile) => review.selection.profiles = on,
-                    Some(Kind::Preset) => review.selection.presets = on,
-                    Some(Kind::Curves) => review.selection.curves = on,
-                    _ => return Err(format!("{id} cannot be imported")),
+                if !Kind::from_id(id).is_some_and(|kind| review.selection.set(kind, on)) {
+                    return Err(format!("{id} cannot be imported"));
                 }
             }
             publish(&app, &editor);
@@ -600,8 +623,8 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "migrate.import",
             "Import the Reviewed Looks",
-            "Copies the ticked kinds' new files into the app's profile and preset stores, \
-             in the background, and closes the review when it is done.",
+            "Copies the ticked kinds' new files into the app's profile, preset and mask \
+             preset stores, in the background, and closes the review when it is done.",
         ),
         open_now.clone(),
         move |_, _| {

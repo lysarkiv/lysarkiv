@@ -15,6 +15,7 @@
 //! planned alongside Lightroom's ([`read_preset`]).
 
 mod fields;
+pub mod local;
 pub mod lua;
 pub mod mapping;
 pub mod migrate;

@@ -815,6 +815,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     crate::guides::install_callbacks(app, editor);
     crate::spots::install_callbacks(app, editor);
     crate::masks::install_callbacks(app, editor);
+    crate::mask_presets::install(app, editor);
     let weak = Rc::downgrade(editor);
     state.on_toggle(move || {
         if let Some(editor) = weak.upgrade()

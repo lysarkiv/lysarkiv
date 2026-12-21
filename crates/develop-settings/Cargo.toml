@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 camera-profiles = { path = "../camera-profiles" }
+icu_normalizer.workspace = true
 image-domain = { path = "../image-domain", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
