@@ -51,6 +51,9 @@ export global Palette {
     out property <color> text: self.warm ? #efe6d8 : #e6e6e6;
     out property <color> muted: self.warm ? #b3a794 : #a3a3a3;
     out property <color> faint: self.warm ? #857b6c : #7c7c7c;
+    // A group's sub-heading in the Develop panel (Grain, Post-Crop
+    // Vignette): between muted and text, above its rows (#379).
+    out property <color> group-heading: self.muted.mix(self.text, 0.5);
     out property <color> value-default: self.warm ? #968a79 : #8e8e8e;
 
     // The accent swatches (Settings ▸ Appearance, #94), each with the text

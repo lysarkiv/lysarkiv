@@ -544,10 +544,13 @@ component GroupHeading inherits Rectangle {
                     : root.hovered ? Palette.fold-marker-hover : Palette.fold-marker;
             }
         }
+        // A little brighter and heavier than its rows, so it reads
+        // above them (#379).
         Text {
             text: root.text;
-            color: root.hovered && root.opens ? Palette.text : Palette.muted;
+            color: root.hovered && root.opens ? Palette.text : Palette.group-heading;
             font-size: Metrics.font-sm;
+            font-weight: Metrics.weight-medium;
             vertical-alignment: center;
         }
         Text {

@@ -49,6 +49,10 @@ pub struct ControlView {
     /// place in [`panel_headings`] of the disclosure it shows under, a
     /// compact row beneath the control it refines.
     pub disclosure: Option<usize>,
+    /// A compact, indented row in the smaller size: a sub-control, or a
+    /// row of a group that reads as one beneath its sub-heading, as
+    /// Grain's do (Post-Crop Vignette's Amount; #379).
+    pub compact: bool,
     /// The panel's label: a sub-control's own name ("Threshold"), shown
     /// beneath the control it refines; [`Self::label`] otherwise.
     pub short_label: &'static str,
@@ -901,6 +905,7 @@ impl EditController {
                         .then(|| spec.minimum_process().number()),
                     preview: preview_mode(spec),
                     disclosure: disclosure_of(spec).and_then(|disclosure| place(disclosure.id)),
+                    compact: disclosure_of(spec).is_some() || spec.id == ControlId::VIGNETTE,
                     hidden: disclosure_of(spec).is_some_and(|disclosure| !host_applies(disclosure)),
                     short_label: short_label(spec),
                     hosts_disclosure: None,
@@ -2101,6 +2106,17 @@ mod tests {
                 "{id}"
             );
             assert!(sub.enabled && !sub.hidden, "{id}");
+            assert!(sub.compact, "{id}");
+        }
+        // Post-Crop Vignette's Amount reads beneath its sub-heading in the
+        // smaller size, as Grain's rows do (#379); a section's own row
+        // does not.
+        for (id, compact) in [
+            (ControlId::VIGNETTE, true),
+            (ControlId::GRAIN_AMOUNT, true),
+            (ControlId::DISTORTION, false),
+        ] {
+            assert_eq!(view(&views, id.as_str()).compact, compact, "{id:?}");
         }
         // No control sits in the Lens heading's row (#204).
         let distortion = view(&views, ControlId::DISTORTION.as_str());
