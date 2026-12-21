@@ -1257,3 +1257,37 @@ fn a_case_only_rename_keeps_the_preset() {
     assert_eq!(names, ["Dodge"]);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// "Café" with a combining accent (NFD) and with "é" (NFC) differ as text
+/// but are one file on macOS's APFS: saving or renaming another preset to
+/// the other spelling must not write over the first.
+#[test]
+fn a_name_differing_only_in_unicode_form_keeps_both_presets() {
+    let root = temp_dir("nfd");
+    let store = store(&root);
+    let nfd = "Cafe\u{301}";
+    let nfc = "Caf\u{e9}";
+    let first = Preset::capture(nfd, &edited(), &PresetGroup::defaults());
+    let first_path = store.save(DEFAULT_GROUP, &first, false).expect("first");
+    let second = Preset::capture(nfc, &edited(), &[PresetGroup::Tone]);
+    let second_path = store.save(DEFAULT_GROUP, &second, false).expect("second");
+    assert_ne!(second_path, first_path);
+    let (read, _) =
+        Preset::decode(&fs::read_to_string(&first_path).expect("kept")).expect("readable");
+    assert_eq!(read.name(), nfd, "a save leaves the first untouched");
+    // A rename to the other spelling, where only the NFD one is.
+    let kept = store.save("Travel", &first, false).expect("again");
+    let other = Preset::capture("Other", &edited(), &[PresetGroup::Tone]);
+    store.save("Travel", &other, false).expect("other");
+    let entry = store.find("Other", Some("Travel")).expect("found");
+    store.rename(&entry, nfc, None).expect("rename");
+    let (read, _) = Preset::decode(&fs::read_to_string(&kept).expect("kept")).expect("readable");
+    assert_eq!(read.name(), nfd, "a rename leaves it untouched");
+    let count = store
+        .list()
+        .into_iter()
+        .map(|folder| folder.presets.len())
+        .sum::<usize>();
+    assert_eq!(count, 4);
+    let _ = fs::remove_dir_all(&root);
+}

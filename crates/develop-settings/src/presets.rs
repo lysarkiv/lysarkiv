@@ -1613,8 +1613,14 @@ pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf
         } else {
             format!("{stem} {count}.json")
         };
-        if !taken.contains(&file.to_lowercase()) {
-            return dir.join(file);
+        // The disk has the last word: macOS's APFS also takes "Café"
+        // spelt with a combining accent (NFD) and with "é" (NFC) as one
+        // file, which no text comparison here sees.
+        let path = dir.join(&file);
+        let on_disk =
+            fs::symlink_metadata(&path).is_ok() && own.is_none_or(|own| !same_file(&path, own));
+        if !taken.contains(&file.to_lowercase()) && !on_disk {
+            return path;
         }
         count += 1;
     }

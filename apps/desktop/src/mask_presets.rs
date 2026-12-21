@@ -43,6 +43,8 @@ pub struct MaskPresets {
     /// Its row, when it is shown and holds them.
     chosen_row: Option<usize>,
     /// The row Delete was clicked once for; a second click deletes it.
+    /// Any other publish of the rows (an edit, another mask or photo, a
+    /// view change) disarms it.
     armed: Option<usize>,
 }
 
@@ -162,15 +164,12 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor, edits: Option<MaskEdits>) 
     let items = presets.masks.items(edits);
     let naming = presets.masks.naming.clone();
     let chosen = presets.masks.chosen_row;
-    if presets.masks.armed != chosen {
-        presets.masks.armed = None;
-    }
-    let armed = presets.masks.armed.is_some();
+    presets.masks.armed = None;
     drop(presets);
     let state = app.global::<MaskState>();
     crate::masks::set_rows(state.get_presets(), items, |rows| state.set_presets(rows));
     state.set_chosen_preset(chosen.and_then(|row| i32::try_from(row).ok()).unwrap_or(-1));
-    state.set_delete_armed(armed);
+    state.set_delete_armed(false);
     let (kind, label) = match naming {
         None => ("", String::new()),
         Some(Naming::Save) => ("save", "Name for these edits".to_owned()),
@@ -557,10 +556,12 @@ fn install_panel(app: &AppWindow, editor: &Rc<Editor>) {
                 &json!({ "name": name, "group": group }),
             );
         } else {
-            // There is no undo: the first click only asks.
-            editor.presets.borrow_mut().masks.armed = at;
-            app.set_status_label(format!("Click × again to delete mask preset “{name}”").into());
+            // There is no undo: the first click only asks. Armed after its
+            // own republish, which disarms like any other.
             republish(&app, &editor);
+            editor.presets.borrow_mut().masks.armed = at;
+            app.global::<MaskState>().set_delete_armed(true);
+            app.set_status_label(format!("Click × again to delete mask preset “{name}”").into());
         }
     });
     let ui = app.as_weak();

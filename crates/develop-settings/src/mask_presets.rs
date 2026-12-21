@@ -526,6 +526,47 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// "Café" in NFD and in NFC are one file on APFS: neither a save nor
+    /// a rename to the other spelling may write over the first.
+    #[test]
+    fn a_name_differing_only_in_unicode_form_keeps_both_presets() {
+        let (dir, store) = store("nfd");
+        let nfd = "Cafe\u{301}";
+        let nfc = "Caf\u{e9}";
+        let first = store
+            .save(DEFAULT_GROUP, &MaskPreset::new(nfd, burn().edits()), false)
+            .expect("first");
+        let second = store
+            .save(
+                DEFAULT_GROUP,
+                &MaskPreset::new(nfc, MaskEdits::default()),
+                false,
+            )
+            .expect("second");
+        assert_ne!(second, first);
+        let read =
+            MaskPreset::decode(&fs::read_to_string(&first).expect("kept")).expect("readable");
+        assert_eq!((read.name(), read.edits()), (nfd, burn().edits()));
+        // A rename to the other spelling, where only the NFD one is.
+        let kept = store
+            .save("VSCO", &MaskPreset::new(nfd, burn().edits()), false)
+            .expect("again");
+        store
+            .save(
+                "VSCO",
+                &MaskPreset::new("Other", MaskEdits::default()),
+                false,
+            )
+            .expect("other");
+        let entry = store.find("Other", Some("VSCO")).expect("found");
+        store.rename(&entry, nfc, None).expect("rename");
+        let read = MaskPreset::decode(&fs::read_to_string(&kept).expect("kept")).expect("readable");
+        assert_eq!((read.name(), read.edits()), (nfd, burn().edits()));
+        let count: usize = store.list().iter().map(|folder| folder.presets.len()).sum();
+        assert_eq!(count, 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// On a case-insensitive disk "dodge" and "Dodge" are one file; a
     /// rename that only changes case must keep it.
     #[test]

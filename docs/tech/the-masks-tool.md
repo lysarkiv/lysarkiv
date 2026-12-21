@@ -94,10 +94,14 @@ read. The panel's PRESETS section and the commands
 `apps/desktop/src/mask_presets.rs`; applying is one undo step ("Apply
 Mask Preset ‘Name’") and does nothing when the edits are already the
 preset's. Delete asks first: one click arms it (`MaskState.delete-armed`,
-a status line), a second deletes, and any other preset action or a
-change of the preset in use disarms it. A rename that only changes case
+a status line), a second deletes, and every other publish of the rows
+disarms it: an edit, Amount, inverting, another mask or photo, a view
+change or another preset action. A rename that only changes case
 (on macOS's case-insensitive disk, the same file) rewrites the file in
-place and renames it, as develop presets do. The name field is a fresh
+place and renames it, as develop presets do. A new file name is also
+free only when the disk has no other file there, so a name the disk
+takes as the same (APFS: "Café" with a combining accent and with "é")
+gets a number instead of writing over the other preset. The name field is a fresh
 editor each time it opens (#424), and
 Esc in it runs `develop.mask.preset.close` before the tool's own Esc.
 `ui.inspect`'s `mask_presets` lists the groups, the open name field and

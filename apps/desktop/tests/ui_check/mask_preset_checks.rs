@@ -137,6 +137,23 @@ pub(super) fn mask_presets_save_apply_rename_and_delete_in_the_panel() {
     click_widget(&mut ui, "mask.preset.row.0");
     click_widget(&mut ui, "mask.preset.row.0");
     assert!(!state.get_delete_armed(), "a group toggle disarms it");
+    // So does any change to the mask, or another mask, while the preset
+    // still holds its edits: a later click asks again.
+    click_widget(&mut ui, "mask.preset.delete");
+    run("develop.mask.set", serde_json::json!({ "amount": 50 })).expect("amount");
+    ui.render();
+    assert_eq!(state.get_chosen_preset(), 1, "Amount is not an edit");
+    assert!(!state.get_delete_armed(), "changing Amount disarms it");
+    click_widget(&mut ui, "mask.preset.delete");
+    run("develop.mask.select", serde_json::json!({ "index": 0 })).expect("other");
+    run("develop.mask.select", serde_json::json!({ "index": 1 })).expect("back");
+    ui.render();
+    assert!(!state.get_delete_armed(), "another mask disarms it");
+    click_widget(&mut ui, "mask.preset.delete");
+    run("develop.mask.invert", serde_json::json!({})).expect("invert");
+    ui.render();
+    assert!(!state.get_delete_armed(), "inverting the mask disarms it");
+    assert!(store.find("Burn", None).is_ok(), "none of that deleted it");
     click_widget(&mut ui, "mask.preset.delete");
     assert!(store.find("Burn", None).is_ok());
     click_widget(&mut ui, "mask.preset.delete");
