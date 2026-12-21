@@ -319,6 +319,7 @@ const SPOT_KEYS: &[KeyBinding] = &[
 const MASK_KEYS: &[KeyBinding] = &[
     key("mask", "Return", "develop.mask.done", ""),
     key("mask", "M", "develop.mask.done", ""),
+    key("mask", "Escape", "develop.mask.preset.close", ""),
     key("mask", "Escape", "develop.mask.disarm", ""),
     key("mask", "Escape", "develop.mask.cancel", ""),
     key("mask", "L", "develop.mask.draw", r#"{"kind":"linear"}"#),

@@ -417,6 +417,21 @@ pub(super) fn mask_sliders_follow_the_pointer_through_a_drag_like_develop_slider
     // Drags `id` by 30 % of its track in 5 px moves and returns the value
     // it should reach, the value it reached and its span.
     let drag = |ui: &mut Harness, id: &str| {
+        // Scroll the panel until the slider is in view, as a user would.
+        let footer = widgets::find(&ui.app, "mask.done").map_or(f32::MAX, |done| done.rect().1);
+        for _ in 0..20 {
+            let (_, y, _, height) = widgets::find(&ui.app, id).expect(id).rect();
+            if y + height <= footer - 8.0 {
+                break;
+            }
+            let at = widgets::find(&ui.app, id).expect(id).point(0.5, 0.0);
+            ui.dispatch(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(at.x, footer - 60.0),
+                delta_x: 0.0,
+                delta_y: -60.0,
+            });
+            ui.render();
+        }
         let slider = widgets::find(&ui.app, id).expect(id);
         let json = slider.to_json();
         let number = |json: &serde_json::Value, key: &str| {

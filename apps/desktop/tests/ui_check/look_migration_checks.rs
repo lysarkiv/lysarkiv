@@ -87,12 +87,13 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     };
     assert_eq!(kind(&shown, "profiles")["found"], 2, "{shown}");
     assert_eq!(kind(&shown, "presets")["new"], 1, "{shown}");
+    assert_eq!(kind(&shown, "local_adjustments")["new"], 1, "{shown}");
     assert_eq!(
         kind(&shown, "local_adjustments")["reason"],
-        "local adjustment preset: imported once mask presets exist (#417)"
+        "as mask presets"
     );
     assert_eq!(kind(&shown, "other")["found"], 1);
-    assert_eq!(shown["to_import"], 3);
+    assert_eq!(shown["to_import"], 4);
     let profiles_box = widgets::find(&ui.app, "migrate.kind.profiles")
         .expect("profiles checkbox")
         .to_json();
@@ -103,10 +104,10 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     // Unticking presets leaves them out; the button counts what is left.
     run("migrate.toggle", json!({ "kind": "presets", "on": false })).expect("toggle");
     ui.render();
-    assert_eq!(review(&ui)["to_import"], 2);
+    assert_eq!(review(&ui)["to_import"], 3);
     assert_eq!(
         ui.app.global::<MigrateState>().get_import_label(),
-        "Import 2"
+        "Import 3"
     );
     assert!(
         run("migrate.toggle", json!({ "kind": "other", "on": true })).is_err(),
@@ -116,7 +117,21 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     finish(&ui);
     ui.render();
     assert!(!ui.app.global::<MigrateState>().get_open());
-    assert_eq!(ui.app.get_status_label(), "Imported 2 profiles");
+    assert_eq!(
+        ui.app.get_status_label(),
+        "Imported 2 profiles, 1 mask preset"
+    );
+    // The local adjustment preset is a mask preset now, in the folder's
+    // group, its exposure on the ±4 EV slider.
+    let masks = crate::mask_presets::inspect(&ui.editor);
+    let folder = &masks["folders"][0];
+    assert_eq!(folder["group"], "Lightroom", "{masks}");
+    assert_eq!(folder["presets"][0]["name"], "Dodge", "{masks}");
+    let exposure = folder["presets"][0]["edits"]["exposure"].as_f64();
+    assert!(
+        exposure.is_some_and(|ev| (ev - 1.2).abs() < 1e-4),
+        "{masks}"
+    );
     let store = ui.editor.profiles.borrow().inspect();
     assert_eq!(
         store["profiles"].as_array().map(Vec::len),

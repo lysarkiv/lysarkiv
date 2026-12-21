@@ -1562,7 +1562,7 @@ impl PresetStore {
 }
 
 /// A group's name as its folder is named.
-fn group_name(group: &str) -> String {
+pub(crate) fn group_name(group: &str) -> String {
     let group = group.trim();
     if group.is_empty() {
         String::new()
@@ -1602,7 +1602,7 @@ pub fn file_stem_for(name: &str) -> String {
 /// `dir/<stem>.json`, or `dir/<stem> N.json` for the first N that no other
 /// file uses (file names compare without case, as on macOS); `own` may be
 /// reused.
-fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
+pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
     let taken: Vec<String> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -1692,7 +1692,7 @@ fn sort_entries(entries: &mut [PresetEntry]) {
     });
 }
 
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     name.trim()
         .chars()
         .filter(|c| !c.is_control())

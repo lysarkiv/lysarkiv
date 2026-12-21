@@ -43,7 +43,7 @@ pub(super) fn in_develop(app: &AppWindow) -> bool {
 }
 
 /// Develop is showing a photo whose controls are live.
-pub(super) fn editing(app: &AppWindow) -> bool {
+pub(crate) fn editing(app: &AppWindow) -> bool {
     in_develop(app) && app.get_controls_enabled()
 }
 
@@ -1339,7 +1339,7 @@ fn register_spots(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
 /// `crop.preset`'s values: the built-in presets, then the saved ratios
 /// (#100), as their buttons are labelled.
 /// A mask's index parameter, or the last mask (the newest).
-fn mask_index(editor: &Editor, params: &Params) -> Result<usize, String> {
+pub(crate) fn mask_index(editor: &Editor, params: &Params) -> Result<usize, String> {
     let count = editor.edits.borrow().masks().len();
     let index = match params.integer("index") {
         Some(index) => usize::try_from(index).ok(),
@@ -1353,7 +1353,7 @@ fn mask_index(editor: &Editor, params: &Params) -> Result<usize, String> {
     })
 }
 
-fn mask_index_param() -> ParamSpec {
+pub(crate) fn mask_index_param() -> ParamSpec {
     ParamSpec::optional(
         "index",
         ParamKind::Integer {
@@ -1622,7 +1622,7 @@ fn stroke_points(text: &str) -> Result<Vec<[u16; 2]>, String> {
 
 /// Replaces the masks as one step labelled `label`; the Masks tool, if
 /// open, selects `selected`.
-fn commit_masks(
+pub(crate) fn commit_masks(
     editor: &Editor,
     masks: &[develop_settings::Mask],
     label: &str,

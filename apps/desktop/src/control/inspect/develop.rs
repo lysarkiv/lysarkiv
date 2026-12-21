@@ -131,6 +131,9 @@ pub(in crate::control) fn add(
     // The develop presets (#188): folders, presets, the last applied,
     // and the Develop panel's Presets section (`panel`).
     inspected["presets"] = crate::presets::inspect(app, &host.editor);
+    // Mask presets (#417): the folder's groups and presets with their
+    // edits, and the Masks panel's name field.
+    inspected["mask_presets"] = crate::mask_presets::inspect(&host.editor);
     // The Tone Curve (#248): the shown channel, the target tool, the
     // edited channels, splits and stored points; null outside Develop.
     // The parametric amounts are in `controls`.

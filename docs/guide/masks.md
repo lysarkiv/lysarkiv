@@ -83,6 +83,21 @@ holds up to 16 masks.
   drawing, then undoes everything done in the tool. Each change is one
   undo step. **Photo ▸ Reset Masks** removes them all.
 
+### Mask presets
+
+**PRESETS** in the Masks panel keeps mask edits you use again, such as a
+dodge or a sky darkening. With a mask selected, **+** saves its edits
+(Exposure, Contrast, Temp and the rest, not its shape or Amount) under a
+name; **Enter** saves, **Esc** closes the name without saving. A click on
+a preset applies it to the selected mask, as one undo step. Double-click
+a preset to rename it, and **×** deletes the preset just applied or
+saved. Mask presets are kept for the whole app, in **Mask Presets** in
+Photo Workflow Lab's folder (next to the develop presets), so they work
+in every catalog; presets in a group fold under its heading, and a click
+on a heading opens or closes it. Lightroom's local adjustment presets
+come in as mask presets through **File › Import from Lightroom / Camera
+Raw…** ([Importing presets](importing-presets.md)).
+
 Masks follow the photo as shot, so they stay on the sky through a crop,
 a turn or a flip; so do brush strokes. Copy Settings leaves them out unless you tick
 **Masks**.

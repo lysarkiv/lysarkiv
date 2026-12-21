@@ -20,6 +20,7 @@ pub mod files;
 mod guides;
 mod history;
 pub mod luts;
+pub mod mask_presets;
 mod masks;
 pub mod presets;
 mod registry;

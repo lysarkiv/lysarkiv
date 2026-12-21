@@ -128,8 +128,21 @@ extension, and nothing is written until `migrate.import`:
 | Curves | an `.xmp` that sets only tone curves | a curves-only preset in the group "Curves" |
 | Adobe .xmp profiles and Looks | an `.xmp` marked `Profile` or `Look`, or with colour tables | skipped: "Adobe profile format: not supported" |
 | Adobe's own profiles | copyright Adobe, or inside an app | skipped |
-| Local adjustment presets | a `LocalizedAdjustmentPreset` template | skipped until mask presets (#417) |
+| Local adjustment presets | a `LocalizedAdjustmentPreset` template | a mask preset (#417), in a group named after its folder ("Lightroom" straight in `Local Adjustment Presets`) |
 | Other files | anything else | skipped, with why |
+
+A local adjustment preset (`preset_import::local`) is read like a develop
+template: its `value` (or `value.settings`) keys are the XMP `Local…`
+fields in lower camel case, so `exposure2012` maps as
+`LocalExposure2012` and `exposure` as process 2010's `LocalExposure`, on
+the same mapping as masks read from XMP (`mapping::photo`). Lightroom
+stores them from −1 to 1 (exposure in quarters of the ±4 EV slider); they
+are scaled to the mask sliders and clamped. Values PWL's masks lack, such
+as Dehaze, Blacks, Sharpness or a curve, are left out and named in the
+review ("as mask presets; not carried: Dehaze (3), Sharpness"). A mask
+preset with the same name and edits is already there; one with the same
+name and other edits is saved as "Name 2". Mask presets are written last,
+with the same stop check before each.
 
 The review lists each kind with how many were found and how many are new;
 the importable kinds have a checkbox (`migrate.toggle {kind, on}`), and
