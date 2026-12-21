@@ -466,55 +466,15 @@ export component SettingsView inherits Rectangle {
                                 HorizontalLayout {
                                     spacing: 6px;
                                     alignment: start;
-                                    AccentSwatch {
-                                        accent: Accent.theme;
-                                        colour: Palette.accent-blue;
-                                        second-colour: Palette.accent-amber;
-                                        name: "Theme";
-                                        accessible-id: "settings.accent.theme";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"theme\"}"); }
-                                    }
-                                    AccentSwatch {
-                                        accent: Accent.blue;
-                                        colour: Palette.accent-blue;
-                                        name: "Blue";
-                                        accessible-id: "settings.accent.blue";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"blue\"}"); }
-                                    }
-                                    AccentSwatch {
-                                        accent: Accent.amber;
-                                        colour: Palette.accent-amber;
-                                        name: "Amber";
-                                        accessible-id: "settings.accent.amber";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"amber\"}"); }
-                                    }
-                                    AccentSwatch {
-                                        accent: Accent.lime;
-                                        colour: Palette.accent-lime;
-                                        name: "Lime";
-                                        accessible-id: "settings.accent.lime";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"lime\"}"); }
-                                    }
-                                    AccentSwatch {
-                                        accent: Accent.aqua;
-                                        colour: Palette.accent-aqua;
-                                        name: "Aqua";
-                                        accessible-id: "settings.accent.aqua";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"aqua\"}"); }
-                                    }
-                                    AccentSwatch {
-                                        accent: Accent.lavender;
-                                        colour: Palette.accent-lavender;
-                                        name: "Lavender";
-                                        accessible-id: "settings.accent.lavender";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"lavender\"}"); }
-                                    }
-                                    AccentSwatch {
-                                        accent: Accent.pink;
-                                        colour: Palette.accent-pink;
-                                        name: "Pink";
-                                        accessible-id: "settings.accent.pink";
-                                        choose => { Commands.run("appearance.accent", "{\"name\":\"pink\"}"); }
+                                    // The theme's own, then the six swatches.
+                                    for accent[index] in [Accent.theme, Accent.blue, Accent.amber, Accent.lime, Accent.aqua, Accent.lavender, Accent.pink]: AccentSwatch {
+                                        property <string> key: ["theme", "blue", "amber", "lime", "aqua", "lavender", "pink"][index];
+                                        accent: accent;
+                                        colour: [Palette.accent-blue, Palette.accent-blue, Palette.accent-amber, Palette.accent-lime, Palette.accent-aqua, Palette.accent-lavender, Palette.accent-pink][index];
+                                        second-colour: index == 0 ? Palette.accent-amber : self.colour;
+                                        name: ["Theme", "Blue", "Amber", "Lime", "Aqua", "Lavender", "Pink"][index];
+                                        accessible-id: "settings.accent." + self.key;
+                                        choose => { Commands.run("appearance.accent", "{\"name\":\"" + self.key + "\"}"); }
                                     }
                                     if Appearance.accent == Accent.custom && !PreferencesState.picking: AccentSwatch {
                                         accent: Accent.custom;
