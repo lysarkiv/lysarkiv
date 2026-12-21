@@ -462,3 +462,133 @@ pub(crate) fn save_document(
 fn non_negative(value: i64) -> Result<u64, CatalogError> {
     u64::try_from(value).map_err(|_| CatalogError::Corrupt("negative counter"))
 }
+
+/// Which photos use a LUT or a camera profile, and LUT names kept in step
+/// with the app-wide LUT store (#368).
+impl EditCatalog {
+    /// The photos with a version whose settings use the LUT with
+    /// fingerprint `id`, by source path.
+    pub fn photos_using_lut(&self, id: &str) -> Result<Vec<PathBuf>, CatalogError> {
+        self.photos_where(&format!("%{id}%"), |settings| {
+            lut_of(settings)
+                .and_then(|lut| lut.get("id"))
+                .and_then(|v| v.as_str())
+                == Some(id)
+        })
+    }
+
+    /// The photos with a version whose settings choose the camera profile
+    /// `name`, by source path.
+    pub fn photos_using_profile(&self, name: &str) -> Result<Vec<PathBuf>, CatalogError> {
+        self.photos_where("%\"profile\"%", |settings| {
+            settings
+                .get("adjustments")
+                .and_then(|adjustments| adjustments.get("profile"))
+                .and_then(|profile| profile.get("name"))
+                .and_then(|value| value.as_str())
+                == Some(name)
+        })
+    }
+
+    fn photos_where(
+        &self,
+        like: &str,
+        test: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<Vec<PathBuf>, CatalogError> {
+        let mut statement = self.connection.prepare(
+            "SELECT p.source_path, d.settings_json FROM develop_state d
+             JOIN versions v ON v.id = d.version_id
+             JOIN photos p ON p.id = v.photo_id
+             WHERE d.settings_json LIKE ?1",
+        )?;
+        let rows = statement.query_map([like], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut paths = Vec::new();
+        for row in rows {
+            let (path, json) = row?;
+            let Ok(settings) = serde_json::from_str::<serde_json::Value>(&json) else {
+                continue;
+            };
+            let path = PathBuf::from(path);
+            if test(&settings) && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        Ok(paths)
+    }
+
+    /// Gives every stored LUT reference the name `names` picks for it (the
+    /// LUT's fingerprint and its stored name in, the new name out, or
+    /// `None` to keep it): in each version's settings and in its history,
+    /// so an undo does not bring an old name back. Nothing else in the
+    /// settings changes, so neither does any photo's look. Returns how
+    /// many versions changed.
+    pub fn rename_luts(
+        &mut self,
+        names: impl Fn(&str, &str) -> Option<String>,
+    ) -> Result<usize, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut changed = HashSet::new();
+        let states: Vec<(String, String)> = transaction
+            .prepare("SELECT version_id, settings_json FROM develop_state WHERE settings_json LIKE '%\"lut\"%'")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (version, json) in states {
+            if let Some(json) = renamed_lut(&json, &names) {
+                transaction.execute(
+                    "UPDATE develop_state SET settings_json = ?2 WHERE version_id = ?1",
+                    params![version, json],
+                )?;
+                changed.insert(version);
+            }
+        }
+        let steps: Vec<(String, i64, String, String)> = transaction
+            .prepare(
+                "SELECT version_id, seq, before_json, after_json FROM develop_history
+                 WHERE before_json LIKE '%\"lut\"%' OR after_json LIKE '%\"lut\"%'",
+            )?
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (version, seq, before, after) in steps {
+            let new_before = renamed_lut(&before, &names);
+            let new_after = renamed_lut(&after, &names);
+            if new_before.is_some() || new_after.is_some() {
+                transaction.execute(
+                    "UPDATE develop_history SET before_json = ?3, after_json = ?4
+                     WHERE version_id = ?1 AND seq = ?2",
+                    params![
+                        version,
+                        seq,
+                        new_before.unwrap_or(before),
+                        new_after.unwrap_or(after)
+                    ],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(changed.len())
+    }
+}
+
+fn lut_of(settings: &serde_json::Value) -> Option<&serde_json::Value> {
+    settings.get("adjustments")?.get("lut")
+}
+
+/// `json` with its LUT's name replaced by what `names` picks; `None` when
+/// it has no LUT or keeps its name.
+fn renamed_lut(json: &str, names: &impl Fn(&str, &str) -> Option<String>) -> Option<String> {
+    let mut settings: serde_json::Value = serde_json::from_str(json).ok()?;
+    let lut = settings
+        .get_mut("adjustments")?
+        .get_mut("lut")?
+        .as_object_mut()?;
+    let id = lut.get("id")?.as_str()?;
+    let current = lut.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+    let name = names(id, current).filter(|name| name != current)?;
+    lut.insert("name".to_owned(), serde_json::Value::String(name));
+    serde_json::to_string(&settings).ok()
+}

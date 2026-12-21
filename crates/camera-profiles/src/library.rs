@@ -2,10 +2,13 @@
 //! where they are (never copied), and the process-wide registry that
 //! resolves a photo's [`ProfileChoice`] for its camera.
 //!
-//! The folders searched are, on macOS, the user's and the system's Camera
-//! Raw profile folders and Lightroom Classic's own; or, when set, the
-//! folders in [`ENV_DIRS`] or given with [`set_dirs`] (the control demo and
-//! tests use a folder of synthetic profiles). The index reads only each
+//! The folders searched are the app's profile store first (#368, set with
+//! [`set_store`]), then the folders given with [`set_dirs`] or in
+//! [`ENV_DIRS`] (the control demo and tests use a folder of synthetic
+//! profiles), else, only while reading them in place is on
+//! ([`set_adobe_folders`], off by default), Adobe's: on macOS the user's
+//! and the system's Camera Raw profile folders and Lightroom Classic's
+//! own. The index reads only each
 //! file's header and IFD (its name and camera), once, on first use or
 //! [`warm`]; a profile's tables are read when a photo uses it, hashed
 //! (SHA-256 of the file) and interned for the life of the process, because
@@ -77,6 +80,10 @@ fn folder_stamp(path: &Path) -> Option<SystemTime> {
 
 #[derive(Default)]
 struct Library {
+    /// The app's profile store, searched first.
+    store: Option<PathBuf>,
+    /// Whether Adobe's folders are read in place when no folders are set.
+    adobe_folders: bool,
     dirs: Option<Vec<PathBuf>>,
     index: Option<Arc<Index>>,
     /// Loaded files: path to hash, and the file's stamp when it was read.
@@ -132,14 +139,24 @@ pub fn camera_model(make: &str, model: &str) -> String {
     }
 }
 
-/// The default folders: [`ENV_DIRS`] when set, else (macOS) the user's
-/// and the system's Camera Raw profiles and Lightroom Classic's.
+/// The default folders: [`ENV_DIRS`] when set, else Adobe's
+/// ([`adobe_dirs`]) while reading them in place is on, else none.
 pub fn default_dirs() -> Vec<PathBuf> {
     if let Some(value) = std::env::var_os(ENV_DIRS) {
         return std::env::split_paths(&value)
             .filter(|path| !path.as_os_str().is_empty())
             .collect();
     }
+    if with_library(|library| library.adobe_folders) {
+        adobe_dirs()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Adobe's profile folders (macOS): the user's and the system's Camera Raw
+/// profiles and Lightroom Classic's.
+pub fn adobe_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(
@@ -158,8 +175,41 @@ pub fn default_dirs() -> Vec<PathBuf> {
 /// Searches `dirs` instead of the defaults (the `--camera-profiles`
 /// option, tests); forgets the index and every resolution.
 pub fn set_dirs(dirs: Vec<PathBuf>) {
+    reset(|library| library.dirs = Some(dirs));
+}
+
+/// Searches the app's profile store `dir` (#368) before every other
+/// folder (`None`: no store); forgets the index and every resolution.
+pub fn set_store(dir: Option<PathBuf>) {
+    if with_library(|library| library.store == dir) {
+        return;
+    }
+    reset(|library| library.store = dir);
+}
+
+/// Whether Adobe's folders are read in place (#368; off by default) when
+/// no folders are set; forgets the index and every resolution on a change.
+pub fn set_adobe_folders(on: bool) {
+    if with_library(|library| library.adobe_folders == on) {
+        return;
+    }
+    reset(|library| library.adobe_folders = on);
+}
+
+/// Reads the folders again from scratch, as after a profile was imported
+/// into or removed from the store: forgets the index and every resolution.
+pub fn rescan() {
+    reset(|_| {});
+}
+
+/// Whether Adobe's folders are read in place.
+pub fn adobe_folders() -> bool {
+    with_library(|library| library.adobe_folders)
+}
+
+fn reset(change: impl FnOnce(&mut Library)) {
     with_library(|library| {
-        library.dirs = Some(dirs);
+        change(library);
         library.index = None;
         library.resolved.clear();
         library.resolving.clear();
@@ -168,9 +218,13 @@ pub fn set_dirs(dirs: Vec<PathBuf>) {
     SETTLED.fetch_add(1, Ordering::Release);
 }
 
-/// The folders searched.
+/// The folders searched, the store first.
 pub fn dirs() -> Vec<PathBuf> {
-    with_library(|library| library.dirs.clone()).unwrap_or_else(default_dirs)
+    let (store, dirs) = with_library(|library| (library.store.clone(), library.dirs.clone()));
+    store
+        .into_iter()
+        .chain(dirs.unwrap_or_else(default_dirs))
+        .collect()
 }
 
 /// Reads the folders again on a background thread, so a profile
@@ -199,13 +253,8 @@ fn refresh_now() {
     // Held only while the new index is read and installed: resolving
     // takes it again (`index()`) if `set_dirs` dropped the index meanwhile.
     let building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
-    let (generation, dirs, current) = with_library(|library| {
-        (
-            library.generation,
-            library.dirs.clone(),
-            library.index.clone(),
-        )
-    });
+    let (generation, current) = with_library(|library| (library.generation, library.index.clone()));
+    let dirs = dirs();
     let Some(current) = current else {
         return;
     };
@@ -225,7 +274,7 @@ fn refresh_now() {
     if !changed {
         return;
     }
-    let index = Arc::new(build(&dirs.unwrap_or_else(default_dirs)));
+    let index = Arc::new(build(&dirs));
     let keys = with_library(|library| {
         if library.generation != generation {
             return None;
@@ -273,17 +322,11 @@ fn index() -> Arc<Index> {
         return index;
     }
     let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
-    let (cached, generation, dirs) = with_library(|library| {
-        (
-            library.index.clone(),
-            library.generation,
-            library.dirs.clone(),
-        )
-    });
+    let (cached, generation) = with_library(|library| (library.index.clone(), library.generation));
     if let Some(index) = cached {
         return index;
     }
-    let index = Arc::new(build(&dirs.unwrap_or_else(default_dirs)));
+    let index = Arc::new(build(&dirs()));
     with_library(|library| {
         if library.generation == generation {
             library.index = Some(Arc::clone(&index));

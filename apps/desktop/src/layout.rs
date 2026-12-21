@@ -293,6 +293,8 @@ pub struct Layout {
     /// The Presets section's collapsed groups (#188), by folder name ("" is
     /// the presets folder itself); a group never has "/" in its name.
     preset_groups: Vec<String>,
+    /// The LUTs panel's collapsed folders (#368).
+    lut_groups: Vec<String>,
     /// The Library sidebar's closed levels and the target collection
     /// (#228).
     sidebar: SidebarPrefs,
@@ -324,8 +326,11 @@ const LAYOUT_VERSION: u32 = 2;
 /// ranges. And the camera Profile
 /// (#254), last in the panel, whose heading names the photo's profile
 /// while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 15] = [
+pub const COLLAPSED_BY_DEFAULT: [&str; 16] = [
     "lut",
+    // The LUTs panel (#368), after Presets: collapsed, so the panel still
+    // fits a 13" screen.
+    crate::edits::LUTS_HEADING,
     // Detail ▸ Noise Reduction (#321): its six rows would push the panel
     // past a 13" screen.
     crate::edits::NOISE_REDUCTION_HEADING,
@@ -398,6 +403,15 @@ impl Layout {
                 }
                 Some(("library", "target")) => {
                     layout.sidebar.target = value.trim().parse().ok();
+                    continue;
+                }
+                Some(("luts", "collapsed")) => {
+                    layout.lut_groups = value
+                        .split('/')
+                        .map(str::to_owned)
+                        .filter(|group| !layout_line_breaks(group))
+                        .collect();
+                    layout.lut_groups.dedup();
                     continue;
                 }
                 Some(("presets", "collapsed")) => {
@@ -485,6 +499,9 @@ impl Layout {
                 self.preset_groups.join("/")
             ));
         }
+        if !self.lut_groups.is_empty() {
+            text.push_str(&format!("luts.collapsed={}\n", self.lut_groups.join("/")));
+        }
         // Folder keys escape `,` and line breaks (#227), so only a
         // malformed key is dropped.
         for (name, keys) in [
@@ -551,6 +568,19 @@ impl Layout {
         self.preset_groups.retain(|collapsed| collapsed != group);
         if !expanded && !group.contains('/') && !layout_line_breaks(group) {
             self.preset_groups.push(group.to_owned());
+        }
+    }
+
+    /// The LUTs panel's collapsed folders (#368).
+    pub fn lut_groups_collapsed(&self) -> &[String] {
+        &self.lut_groups
+    }
+
+    /// Collapses or expands a folder of the LUTs panel.
+    pub fn set_lut_group_expanded(&mut self, group: &str, expanded: bool) {
+        self.lut_groups.retain(|collapsed| collapsed != group);
+        if !expanded && !group.contains('/') && !layout_line_breaks(group) {
+            self.lut_groups.push(group.to_owned());
         }
     }
 
@@ -667,6 +697,21 @@ impl Controller {
         {
             presets.set_collapsed_groups(Rc::new(VecModel::from(groups)).into());
             presets.invoke_refresh();
+        }
+        let lut_groups: Vec<slint::SharedString> = self
+            .layout
+            .lut_groups_collapsed()
+            .iter()
+            .map(Into::into)
+            .collect();
+        let luts = app.global::<crate::LutPanelState>();
+        if luts
+            .get_collapsed_groups()
+            .iter()
+            .ne(lut_groups.iter().cloned())
+        {
+            luts.set_collapsed_groups(Rc::new(VecModel::from(lut_groups)).into());
+            luts.invoke_refresh();
         }
         for (index, heading) in panel_headings().iter().enumerate() {
             let collapsed = !self.layout.expanded(&heading.id);
@@ -888,6 +933,7 @@ pub fn install(
     );
 
     register_preset_group(app, registry, &controller);
+    register_lut_group(app, registry, &controller);
 
     let mut ids = vec!["all".to_owned()];
     ids.extend(panel_headings().into_iter().map(|heading| heading.id));
@@ -980,6 +1026,44 @@ fn register_preset_group(
                     .bool("expanded")
                     .unwrap_or_else(|| layout.preset_groups_collapsed().contains(&group));
                 layout.set_preset_group_expanded(&group, expanded);
+            });
+            Ok(())
+        },
+    );
+}
+
+/// Registers `develop.luts.group`: a folder of the LUTs panel collapsed
+/// or expanded, remembered with the panels (#368).
+fn register_lut_group(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<Controller>>) {
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.luts.group",
+            "Expand LUT Folder",
+            "Expands or collapses a folder of the LUTs panel (a click on it; toggles \
+             without `expanded`). Remembered with the panels.",
+        )
+        .param(ParamSpec::required(
+            "group",
+            ParamKind::Text,
+            "The folder; \"\" is the LUTs folder itself.",
+        ))
+        .param(ParamSpec::optional(
+            "expanded",
+            ParamKind::Bool,
+            "Expanded.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let group = params.text("group").unwrap_or_default().to_owned();
+            handler.borrow_mut().change(&app, |layout, _| {
+                let expanded = params
+                    .bool("expanded")
+                    .unwrap_or_else(|| layout.lut_groups_collapsed().contains(&group));
+                layout.set_lut_group_expanded(&group, expanded);
             });
             Ok(())
         },

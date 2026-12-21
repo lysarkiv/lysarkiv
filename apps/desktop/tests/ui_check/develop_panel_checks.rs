@@ -563,10 +563,10 @@ pub(super) fn black_white_button_menu_and_filter_follow_the_photo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The LUT section (#81): it starts collapsed and names the photo's LUT;
-/// an import copies the file into the catalog by content and applies it as
-/// one step; the menus, the strength slider (a drag is one step), undo,
-/// "None" and Reset All follow; a LUT whose file is missing keeps its
+/// The LUT section (#81, #368): it starts collapsed and names the photo's
+/// LUT; an import copies the file into the app's LUTs folder and applies it
+/// as one step; the strength slider (a drag is one step), the input menu,
+/// undo, × and Reset All follow; a LUT whose file is missing keeps its
 /// reference, warns, and comes back when the same file is imported again.
 pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     use crate::control::widgets;
@@ -578,6 +578,7 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     let source = workspace.join("photo.pef");
     std::fs::write(&source, b"raw").expect("source");
     let catalog = workspace.join("catalog.sqlite3");
+    let root = workspace.join("user");
     // A channel swap, and a second LUT only imported later.
     let swap = Lut3d::from_fn(5, |[r, g, b]| [b, r, g]).expect("swap");
     let swap_path = workspace.join("Swap Look.cube");
@@ -590,6 +591,8 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     std::fs::write(&later_path, &later).expect("cube");
 
     let mut ui = Harness::new(&catalog, &source);
+    ui.editor.set_data_root(Some(&root));
+    crate::lut::install_panel(&ui.app, &ui.editor);
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
     let app = ui.app.clone_strong();
     let state = app.global::<LutState>();
@@ -605,10 +608,11 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
 
     // Collapsed at first: the heading only.
     scroll_panel_to(&mut ui, "develop.section.lut");
-    assert!(!shown(&mut ui, "develop.lut.choice"));
+    assert!(!shown(&mut ui, "develop.lut.name"));
     run("develop.section", serde_json::json!({ "section": "lut" }));
-    scroll_panel_to(&mut ui, "develop.lut.import");
-    assert!(shown(&mut ui, "develop.lut.choice"));
+    scroll_panel_to(&mut ui, "develop.lut.name");
+    assert!(shown(&mut ui, "develop.lut.name"));
+    assert!(!shown(&mut ui, "develop.lut.clear"), "nothing to clear");
     assert!(
         !shown(&mut ui, "develop.lut.input"),
         "no input without a LUT"
@@ -617,9 +621,9 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
         !shown(&mut ui, "slider.lut.strength"),
         "no strength without a LUT"
     );
-    assert_eq!(state.get_names().row_count(), 1, "None only");
 
-    // An import is one step that applies the LUT, copied by content.
+    // An import is one step that applies the LUT, copied into the app's
+    // LUTs folder under its name.
     run(
         "develop.lut.import",
         serde_json::json!({ "path": swap_path.to_str().expect("utf-8") }),
@@ -631,11 +635,15 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     assert_eq!(applied.strength, 100.0);
     assert_eq!(ui.steps(), (1, 1));
     assert_eq!(ui.app.get_undo_label(), "Undo LUT: Swap Look");
-    let library = luts::library_dir_for(&catalog);
-    assert!(library.join(format!("{id}.cube")).is_file());
-    assert_eq!(state.get_index(), 1);
+    assert!(root.join("LUTs/Swap Look.cube").is_file());
+    assert!(
+        !luts::library_dir_for(&catalog).exists(),
+        "nothing per catalog"
+    );
+    assert_eq!(state.get_name(), "Swap Look");
     assert!(state.get_has_lut() && !state.get_missing());
     assert!(shown(&mut ui, "develop.lut.input"));
+    assert!(shown(&mut ui, "develop.lut.clear"));
     assert!(ui.editor.edits.borrow().summary().contains("LUT Swap Look"));
     // The original may go: the photo keeps its look.
     std::fs::remove_file(&swap_path).expect("remove the original");
@@ -663,25 +671,25 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     assert_eq!(ui.steps(), (3, 3));
     assert_eq!(ui.app.get_undo_label(), "Undo LUT Input: F-Log2");
 
-    // None (an explicit null) clears it; undo brings it back as it was.
-    run("develop.lut.set", serde_json::json!({ "id": null }));
+    // × clears it; undo brings it back as it was.
+    click_widget(&mut ui, "develop.lut.clear");
     ui.render();
     assert!(lut(&ui).is_default());
-    assert_eq!(state.get_index(), 0);
+    assert!(!state.get_has_lut());
     assert!(!shown(&mut ui, "slider.lut.strength"));
     assert_eq!(ui.steps(), (4, 4));
     ui.shortcut(&[Key::Control], 'z');
     ui.render();
     assert_eq!(lut(&ui).strength, weaker);
     assert_eq!(lut(&ui).input, develop_settings::LutInput::FLog2);
-    assert_eq!(state.get_index(), 1);
+    assert_eq!(state.get_name(), "Swap Look");
 
     // Collapsed, the heading names the LUT.
     run(
         "develop.section",
         serde_json::json!({ "section": "lut", "expanded": false }),
     );
-    assert!(!shown(&mut ui, "develop.lut.choice"));
+    assert!(!shown(&mut ui, "develop.lut.name"));
     run(
         "develop.section",
         serde_json::json!({ "section": "lut", "expanded": true }),
@@ -709,7 +717,6 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     assert!(state.get_missing());
     assert!(shown(&mut ui, "develop.lut.missing"));
     assert!(ui.editor.edits.borrow().summary().contains("(missing)"));
-    assert_eq!(state.get_index(), 2, "listed after the library's LUTs");
     // ...until the same file is imported again.
     run(
         "develop.lut.import",
@@ -719,7 +726,7 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     assert_eq!(lut(&ui).id.as_deref(), Some(later_id.as_str()));
     assert!(!state.get_missing());
     assert!(!shown(&mut ui, "develop.lut.missing"));
-    assert_eq!(state.get_names().row_count(), 3, "None and two LUTs");
+    assert_eq!(ui.editor.luts.borrow().entries().len(), 2);
 
     // Unknown LUTs and a strength without a LUT are clear errors.
     let error = commands
@@ -737,6 +744,172 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
         )
         .expect_err("not a LUT");
     assert!(error.to_string().contains("cannot be imported"), "{error}");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The LUTs panel (#368): a folder import keeps its folder; the filter
+/// finds a LUT; resting on one previews it without a step and leaving ends
+/// the preview; a click applies it as one step; renaming and moving keep
+/// the photo's look (its stored name follows, in the catalog too);
+/// duplicating copies; deleting asks first, naming the photos in this
+/// catalog and the presets that use it and saying other catalogs were not
+/// checked.
+pub(super) fn luts_panel_previews_applies_renames_moves_and_deletes() {
+    use develop_settings::luts;
+    use image_domain::Lut3d;
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-luts-panel-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let root = workspace.join("user");
+    let film = workspace.join("Film");
+    std::fs::create_dir_all(&film).expect("film");
+    let provia = Lut3d::from_fn(2, |[r, g, b]| [g, b, r])
+        .expect("lut")
+        .to_cube();
+    let provia_id = luts::id_of(provia.as_bytes());
+    std::fs::write(film.join("Provia.cube"), &provia).expect("cube");
+    let eterna = Lut3d::from_fn(2, |[r, g, b]| [b, r, g])
+        .expect("lut")
+        .to_cube();
+    std::fs::write(film.join("Eterna F-Log2.cube"), &eterna).expect("cube");
+
+    let mut ui = Harness::new(&catalog, &source);
+    ui.editor.set_data_root(Some(&root));
+    crate::lut::install_panel(&ui.app, &ui.editor);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |command: &str, params: serde_json::Value| {
+        commands.execute(command, &params).expect(command);
+    };
+    let panel = |ui: &Harness| crate::lut::inspect_panel(&ui.app, &ui.editor);
+    let lut = |ui: &Harness| ui.editor.edits.borrow().lut().clone();
+    let committed = |ui: &Harness| ui.editor.edits.borrow().committed_lut().clone();
+
+    assert_eq!(
+        panel(&ui)["empty"],
+        "No LUTs yet: ⋯ imports a .cube file or a folder of them"
+    );
+    run(
+        "develop.luts.import",
+        serde_json::json!({ "path": film.to_str().expect("utf-8") }),
+    );
+    assert!(root.join("LUTs/Film/Provia.cube").is_file());
+    let rows = panel(&ui)["rows"].clone();
+    assert_eq!(rows[0]["kind"], "group");
+    assert_eq!(rows[0]["name"], "Film");
+    assert_eq!(rows[1]["name"], "Eterna F-Log2");
+    assert_eq!(rows[1]["input"], "F-Log2");
+    assert_eq!(rows[2]["name"], "Provia");
+    // Importing again copies nothing.
+    run(
+        "develop.luts.import",
+        serde_json::json!({ "path": film.to_str().expect("utf-8") }),
+    );
+    assert_eq!(ui.editor.luts.borrow().entries().len(), 2);
+    assert!(ui.app.get_status_label().contains("2 already there"));
+
+    // The filter finds and highlights a LUT, which previews.
+    run("develop.luts.filter", serde_json::json!({ "text": "prov" }));
+    let shown = panel(&ui);
+    assert_eq!(shown["rows"].as_array().expect("rows").len(), 2);
+    assert_eq!(shown["highlighted"]["name"], "Provia");
+    run("develop.luts.filter", serde_json::json!({ "text": "" }));
+
+    // Resting on a LUT previews it without a step; leaving ends it.
+    let app = ui.app.clone_strong();
+    let state = app.global::<LutPanelState>();
+    state.invoke_hovered(2);
+    assert_eq!(lut(&ui).id.as_deref(), Some(provia_id.as_str()));
+    assert!(committed(&ui).is_default());
+    assert_eq!(ui.steps(), (0, 0));
+    assert_eq!(panel(&ui)["previewing"]["name"], "Provia");
+    state.invoke_hovered(-1);
+    assert!(lut(&ui).is_default());
+    assert_eq!(panel(&ui)["previewing"], serde_json::Value::Null);
+
+    // A click applies it as one step and marks the row.
+    state.invoke_activate(2);
+    ui.render();
+    assert_eq!(committed(&ui).id.as_deref(), Some(provia_id.as_str()));
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.app.get_undo_label(), "Undo LUT: Provia");
+    assert_eq!(panel(&ui)["rows"][2]["chosen"], true);
+
+    // Renaming keeps the look; the photo's name follows, in the catalog
+    // as well as in the open photo.
+    run(
+        "develop.luts.rename",
+        serde_json::json!({ "name": "Provia", "to": "Provia 100F" }),
+    );
+    assert!(root.join("LUTs/Film/Provia 100F.cube").is_file());
+    let renamed = committed(&ui);
+    assert_eq!(renamed.id.as_deref(), Some(provia_id.as_str()));
+    assert_eq!(renamed.name, "Provia 100F");
+    assert!(!renamed.is_missing());
+    assert_eq!(ui.app.global::<LutState>().get_name(), "Provia 100F");
+
+    // Move to Folder: the dialog, a new folder, the look kept.
+    run(
+        "develop.luts.move",
+        serde_json::json!({ "name": "Provia 100F" }),
+    );
+    assert_eq!(panel(&ui)["dialog"]["kind"], "move");
+    state.set_new_group(true);
+    state.set_dialog_group("Slide".into());
+    state.invoke_dialog_confirm();
+    assert_eq!(panel(&ui)["dialog"], serde_json::Value::Null);
+    assert!(root.join("LUTs/Slide/Provia 100F.cube").is_file());
+    assert!(!lut(&ui).is_missing());
+
+    // Duplicate, then delete the copy: the original keeps the photo's look.
+    run(
+        "develop.luts.duplicate",
+        serde_json::json!({ "name": "Provia 100F" }),
+    );
+    assert!(root.join("LUTs/Slide/Provia 100F 2.cube").is_file());
+    run(
+        "develop.luts.delete",
+        serde_json::json!({ "name": "Provia 100F 2" }),
+    );
+    let note = panel(&ui)["dialog"]["note"]
+        .as_str()
+        .expect("note")
+        .to_owned();
+    assert!(note.contains("copy of this LUT"), "{note}");
+    state.invoke_dialog_confirm();
+    assert!(!root.join("LUTs/Slide/Provia 100F 2.cube").exists());
+    assert!(!lut(&ui).is_missing());
+
+    // Deleting the last copy asks first and says what was checked.
+    run(
+        "develop.luts.delete",
+        serde_json::json!({ "name": "Provia 100F" }),
+    );
+    let note = panel(&ui)["dialog"]["note"]
+        .as_str()
+        .expect("note")
+        .to_owned();
+    assert!(
+        note.contains("1 photo in this catalog (“catalog”) uses it"),
+        "{note}"
+    );
+    assert!(note.contains("No preset uses it"), "{note}");
+    assert!(note.contains("Other catalogs were not checked"), "{note}");
+    state.invoke_dialog_cancel();
+    assert!(root.join("LUTs/Slide/Provia 100F.cube").is_file());
+    run(
+        "develop.luts.delete",
+        serde_json::json!({ "name": "Provia 100F", "confirm": true }),
+    );
+    assert!(!root.join("LUTs/Slide/Provia 100F.cube").exists());
+    assert!(lut(&ui).is_missing());
+    run("develop.luts.reveal", serde_json::Value::Null);
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
@@ -1154,6 +1327,7 @@ legacy_checks!(develop_panel_checks;
     white_balance_pick_button_follows_keys_and_clicks,
     black_white_button_menu_and_filter_follow_the_photo,
     lut_section_imports_chooses_weakens_and_warns_when_missing,
+    luts_panel_previews_applies_renames_moves_and_deletes,
     white_balance_pick_button_follows_a_pick_on_the_photo,
     white_balance_preview_follows_the_pointer_while_option_is_held,
     control_widgets_name_and_drag_the_exposure_slider,

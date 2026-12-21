@@ -112,18 +112,20 @@ presets go to "My Looks". Names compare case-insensitively within a group;
 saving over a name needs `replace`, and names that map to the same file
 name get " 2". Import picks the next free name ("Look 2"). Unreadable
 files are listed with their error and can be deleted but not renamed or
-exported. `--presets-root DIR` uses `DIR/Presets` and `DIR/Preset LUTs`
+exported. `--presets-root DIR` uses `DIR/Presets`, `DIR/LUTs` and `DIR/Profiles`
 instead; the tests and `--commands` have no presets folder until one is
 set, so they never touch the user's.
 
-**The LUT shelf.** A preset refers to its LUT by hash, like a photo. Saving
-a preset copies the LUT from the catalog's library onto the presets' own
-shelf, `Preset LUTs` beside `Presets` (a LUT library folder with its
-`luts.json`). Applying a preset whose LUT the catalog lacks copies it from
-the shelf into the catalog's library first (`luts::copy_lut`, checking the
-hash), so a preset made in one catalog works in another. A LUT on neither
-is reported ("LUT “X” missing, so the rest was applied") and the rest of
-the preset applies.
+**LUTs and profiles (#368).** A preset refers to its LUT by fingerprint,
+like a photo, and LUTs live in the app-wide LUT store (`LUTs` beside
+`Presets`, see [LUTs](luts.md)), so a preset made in one catalog works in
+every other. The older `Preset LUTs` shelf is moved into the store when
+the presets folder is opened. A LUT the store lacks is reported ("LUT “X”
+missing, so the rest was applied") and the rest of the preset applies.
+Renaming a LUT in the store renames it in the presets that use it. A
+preset names its camera profile by name only, so each photo's camera
+finds its own file (`Profiles/<camera>/…`, see
+[camera profiles](camera-profiles.md)).
 
 **Commands.** `develop.preset.list`, `apply` (`name`, `group`, `amount`),
 `amount`, `save` (`name`, `group`, `groups` as comma-separated ids,

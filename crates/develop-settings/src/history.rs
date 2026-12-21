@@ -201,6 +201,10 @@ impl EditHistory {
             .map(|entry| entry.label.as_str())
     }
 
+    pub(crate) fn entries_mut(&mut self) -> impl Iterator<Item = &mut HistoryEntry> {
+        self.entries.iter_mut()
+    }
+
     pub fn entries(&self) -> impl ExactSizeIterator<Item = &HistoryEntry> {
         self.entries.iter()
     }

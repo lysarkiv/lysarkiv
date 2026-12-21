@@ -211,7 +211,12 @@ fn settings_of(table: &LuaTable) -> LightroomSettings {
                 })
                 .and_then(|numbers| pairs(&numbers))
                 .map_or(FieldValue::Structure, FieldValue::Points),
-            LuaValue::Table(_) => {
+            LuaValue::Table(table) => {
+                if name == "Look"
+                    && let Some(look) = look_name_in_lua(table)
+                {
+                    read.push("LookName", FieldValue::Text(look));
+                }
                 read.structures.push((name.clone(), value.clone()));
                 FieldValue::Structure
             }
@@ -219,6 +224,51 @@ fn settings_of(table: &LuaTable) -> LightroomSettings {
         read.push(name, value);
     }
     read
+}
+
+/// A Lua `Look = { Name = "Adobe Color", … }`'s name.
+fn look_name_in_lua(table: &LuaTable) -> Option<String> {
+    table
+        .fields
+        .iter()
+        .find_map(|(key, value)| match (key, value) {
+            (LuaKey::Name(key), LuaValue::String(name))
+                if key == "Name" && !name.trim().is_empty() =>
+            {
+                Some(name.trim().to_owned())
+            }
+            _ => None,
+        })
+}
+
+/// A Camera Raw `.xmp`'s `crs:Look` structure's `crs:Name` (the XMP reader
+/// does not open structures): an attribute or an element.
+fn look_name_in_xmp(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let start = text.find("<crs:Look")?;
+    let rest = &text[start..];
+    let end = rest.find("</crs:Look>").unwrap_or(rest.len());
+    let look = &rest[..end];
+    let name = if let Some(at) = look.find("crs:Name=\"") {
+        let value = &look[at + "crs:Name=\"".len()..];
+        value[..value.find('"')?].to_owned()
+    } else {
+        let at = look.find("<crs:Name>")?;
+        let value = &look[at + "<crs:Name>".len()..];
+        let value = &value[..value.find("</crs:Name>")?];
+        // An rdf:Alt's default, or the text itself.
+        match value.find("<rdf:li") {
+            Some(li) => {
+                let item = &value[li..];
+                let open = item.find('>')? + 1;
+                item[open..open + item[open..].find('<')?].to_owned()
+            }
+            None => value.to_owned(),
+        }
+    };
+    let name = name.replace("&amp;", "&");
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn is_curve(field: &str) -> bool {
@@ -323,6 +373,12 @@ pub fn read_xmp_preset(bytes: &[u8]) -> Result<LightroomSettings, ReadError> {
             _ => FieldValue::Structure,
         };
         read.push(&property.name, value);
+    }
+    if read.has("Look")
+        && !read.has("LookName")
+        && let Some(look) = look_name_in_xmp(bytes)
+    {
+        read.push("LookName", FieldValue::Text(look));
     }
     Ok(read)
 }

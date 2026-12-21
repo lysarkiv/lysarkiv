@@ -102,6 +102,62 @@ pub async fn pick_lut_file() -> Result<Option<PathBuf>, String> {
     .await
 }
 
+/// Asks the user for `.cube` LUTs to import into the LUTs panel (#368):
+/// a file, or (with `folder`) a folder of them.
+pub async fn pick_luts(folder: bool) -> Result<Option<PathBuf>, String> {
+    if folder {
+        choose(
+            "Import",
+            "Choose a folder of .cube LUTs. Its folders become LUT folders.",
+            Choose::Folder { can_create: false },
+            None,
+        )
+        .await
+    } else {
+        choose(
+            "Import",
+            "Choose a .cube LUT to import.",
+            Choose::File,
+            None,
+        )
+        .await
+    }
+}
+
+/// Asks the user for camera profiles to import into the app's profile
+/// store (#368): a `.dcp` file, or (with `folder`) a folder of them.
+pub async fn pick_profiles(folder: bool) -> Result<Option<PathBuf>, String> {
+    if folder {
+        choose(
+            "Import",
+            "Choose a folder of .dcp camera profiles.",
+            Choose::Folder { can_create: false },
+            None,
+        )
+        .await
+    } else {
+        choose(
+            "Import",
+            "Choose a .dcp camera profile to import.",
+            Choose::File,
+            None,
+        )
+        .await
+    }
+}
+
+/// Asks the user for a folder to import Lightroom or Camera Raw profiles,
+/// presets and curves from, such as a backup (#368).
+pub async fn pick_migrate_folder() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Review",
+        "Choose a folder of Lightroom or Camera Raw profiles, presets and curves. You'll review the import first.",
+        Choose::Folder { can_create: false },
+        None,
+    )
+    .await
+}
+
 /// Asks the user for a Lightroom Classic catalog (`.lrcat`) to import
 /// from (#185). It is only read.
 pub async fn pick_lightroom_catalog() -> Result<Option<PathBuf>, String> {

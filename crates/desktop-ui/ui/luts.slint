@@ -1,0 +1,536 @@
+// The LUTs panel (#368): the app-wide LUT store's folders and LUTs, like
+// the Presets section. Rust (`src/lut/panel.rs`) builds the rows from the
+// store and runs `develop.luts.*` and `develop.lut.set` for every action.
+
+import { Field } from "field.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
+import { HeadingIcons, Icon, Icons } from "icon.slint";
+import { Commands } from "commands.slint";
+import { HintAlign, LayoutState } from "layout.slint";
+import { Button, ButtonKind, FocusRing } from "button.slint";
+import { SectionBody, SectionHeading, SectionHeadingRow } from "section.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+import { HeadingButton, MenuPanel, MenuRow } from "presets.slint";
+
+// A row: a folder's heading or one of its LUTs.
+export struct LutRow {
+    // "group" or "lut".
+    kind: string,
+    // The folder ("" for the LUTs folder itself).
+    group: string,
+    // The LUT's name, or the folder's as shown ("Ungrouped" for "").
+    name: string,
+    // A LUT's input encoding when it is not Display ("F-Log2").
+    input: string,
+    // A folder's: open, and how many LUTs it holds (that match).
+    expanded: bool,
+    count: int,
+    // The open photo's LUT.
+    chosen: bool,
+}
+
+export global LutPanelState {
+    // The section's heading's index in LayoutState.collapsed.
+    in property <int> heading: 2;
+    // There is a LUT store.
+    in property <bool> available: false;
+    in property <[LutRow]> rows;
+    in property <string> empty-text: "No LUTs folder";
+    in property <string> filter;
+    in property <int> highlighted: -1;
+    in property <int> previewing: -1;
+    // The folders the layout keeps collapsed (`develop.luts.group`).
+    in property <[string]> collapsed-groups;
+
+    // The dialog: "" (closed), "move" or "delete".
+    in property <string> dialog;
+    in property <string> dialog-title;
+    in property <string> dialog-note;
+    in property <string> confirm-label;
+    in-out property <string> dialog-group;
+    in property <[DropdownItem]> group-items;
+    in-out property <bool> new-group: false;
+    in property <string> dialog-error;
+
+    callback hovered(int);
+    callback activate(int);
+    callback filter-edited(string);
+    callback step(int);
+    callback expand(bool);
+    callback accept();
+    callback escape();
+    callback blurred();
+    // The row menu: "move", "duplicate", "reveal" or "delete".
+    callback row-action(int, string);
+    callback rename(int, string);
+    callback dialog-confirm();
+    callback dialog-cancel();
+    // Rust: the layout changed which folders are collapsed.
+    callback refresh();
+}
+
+// One row: a folder (a click opens or closes it) or a LUT (a click applies
+// it; resting on it previews it; ⋯ or a right-click opens its menu).
+component LutRowView inherits Rectangle {
+    in property <LutRow> item;
+    in property <int> index;
+    in property <bool> enabled;
+    property <bool> group: root.item.kind == "group";
+    property <bool> highlighted: LutPanelState.highlighted == root.index;
+    property <bool> renaming: false;
+    property <bool> previewed: false;
+
+    height: DevelopMetrics.preset-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.selected
+        : touch.has-hover && !root.group ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    accessible-description: root.group ? (root.item.count == 1 ? "1 LUT" : root.item.count + " LUTs")
+        : root.item.chosen ? "The photo's LUT" : root.item.input;
+    accessible-expandable: root.group;
+    accessible-expanded: root.group && root.item.expanded;
+    accessible-item-selectable: !root.group;
+    accessible-item-selected: root.highlighted;
+    accessible-id: root.group ? "lut.group." + root.index : "lut.row." + root.index;
+    accessible-action-default => { LutPanelState.activate(root.index); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { LutPanelState.activate(root.index); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right
+                && !root.group) {
+                menu.show();
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.previewed = false;
+            }
+        }
+    }
+    Timer {
+        interval: DevelopMetrics.preset-hover-delay;
+        running: touch.has-hover && !root.group && !root.previewed && root.enabled;
+        triggered => {
+            root.previewed = true;
+            LutPanelState.hovered(root.index);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.group ? 0px : DevelopMetrics.preset-indent;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        if root.group: Icon {
+            y: (parent.height - self.height) / 2;
+            icon: root.item.expanded ? Icons.caret-down : Icons.caret-right;
+            size: Metrics.chevron-size;
+            ink: Palette.muted;
+        }
+        if !root.renaming: Text {
+            horizontal-stretch: 1;
+            text: root.group && !root.item.expanded ? root.item.name + " (" + root.item.count + ")" : root.item.name;
+            color: root.highlighted ? Palette.on-selected : root.group ? Palette.muted : Palette.text;
+            font-size: root.group ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.group ? Metrics.weight-strong : root.item.chosen ? Metrics.weight-strong : Metrics.weight-normal;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.renaming: Field {
+            horizontal-stretch: 1;
+            text: root.item.name;
+            font-size: Metrics.font-body;
+            accessible-label: "LUT Name";
+            accessible-id: "lut.rename";
+            init => {
+                self.focus();
+                self.select-all();
+            }
+            accepted(text) => {
+                root.renaming = false;
+                LutPanelState.rename(root.index, text);
+            }
+            changed has-focus => {
+                if (!self.has-focus) {
+                    root.renaming = false;
+                }
+            }
+        }
+        // Empty for folders and while renaming: no `if` body (#338).
+        Text {
+            text: root.group || root.renaming ? "" : root.item.input;
+            color: root.highlighted ? Palette.on-selected : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if !root.group: VerticalLayout {
+            alignment: center;
+            Button {
+                kind: ButtonKind.icon;
+                icon: Icons.dots-three;
+                accessible-label: "LUT Actions";
+                accessible-id: "lut.menu." + root.index;
+                hint: "LUT actions";
+                hint-align: HintAlign.end;
+                clicked => { menu.show(); }
+            }
+        }
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height;
+        width: DevelopMetrics.preset-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: "Rename";
+                clicked => { root.renaming = true; }
+            }
+            MenuRow {
+                label: "Move to Folder…";
+                clicked => { LutPanelState.row-action(root.index, "move"); }
+            }
+            MenuRow {
+                label: "Duplicate";
+                clicked => { LutPanelState.row-action(root.index, "duplicate"); }
+            }
+            MenuRow {
+                label: "Show in Finder";
+                clicked => { LutPanelState.row-action(root.index, "reveal"); }
+            }
+            MenuRow {
+                label: "Delete…";
+                danger: true;
+                clicked => { LutPanelState.row-action(root.index, "delete"); }
+            }
+        }
+    }
+}
+
+// The filter: typing filters the LUTs by name across folders. Up and Down
+// move through the rows (previewing each LUT), Left and Right close and
+// open the highlighted row's folder, Enter applies, Esc lets go.
+component LutFilter inherits Rectangle {
+    property <string> filter-text: LutPanelState.filter;
+    property <[string]> editor: [""];
+    property <string> text;
+    property <bool> focused;
+    height: Metrics.field-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: LutPanelState.filter != "" ? Palette.accent-text : Palette.border;
+    background: Palette.background;
+
+    // Slint keeps a field's undo history when its text is set from here,
+    // and undoing into it can crash (#424): a new text starts a fresh editor.
+    init => {
+        root.text = root.filter-text;
+        root.editor = [root.text];
+    }
+    changed filter-text => {
+        if (!root.focused && root.text != root.filter-text) {
+            root.text = root.filter-text;
+            root.editor = [root.text];
+        }
+    }
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
+                return reject;
+            }
+            if (event.text == Key.UpArrow) {
+                LutPanelState.step(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                LutPanelState.step(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && LutPanelState.highlighted >= 0) {
+                LutPanelState.expand(false);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && LutPanelState.highlighted >= 0) {
+                LutPanelState.expand(true);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                LutPanelState.accept();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                LutPanelState.escape();
+                return accept;
+            }
+            reject
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            if (event.modifiers.control || event.modifiers.meta) {
+                return reject;
+            }
+            accept
+        }
+        Rectangle {
+            x: Metrics.space-sm;
+            width: parent.width - 2 * Metrics.space-sm;
+            clip: true;
+            if root.text == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: "Filter LUTs";
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
+            for initial in root.editor: TextInput {
+                width: parent.width;
+                height: parent.height;
+                text: initial;
+                color: Palette.text;
+                selection-background-color: Palette.selected;
+                selection-foreground-color: Palette.on-selected;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: text-input;
+                accessible-label: "Filter LUTs";
+                accessible-description: "By name; Up and Down preview, Enter applies";
+                accessible-id: "lut.filter";
+                edited => {
+                    root.text = self.text;
+                    LutPanelState.filter-edited(self.text);
+                }
+                changed has-focus => {
+                    root.focused = self.has-focus;
+                    if (!self.has-focus) {
+                        LutPanelState.blurred();
+                    }
+                }
+            }
+        }
+    }
+    FocusRing {
+        shown: root.focused;
+        radius: root.border-radius;
+    }
+}
+
+// The LUTs section (#368): its heading (⋯ imports a LUT file or folder or
+// shows the LUTs folder), the filter, and the folders and their LUTs.
+export component LutsSection inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <bool> dragging;
+    callback drag-started();
+    callback dragged(length);
+    callback drag-ended();
+    callback step(int);
+    callback context-menu(length, length);
+    property <bool> expanded: !LayoutState.collapsed[LutPanelState.heading];
+
+    spacing: 0px;
+    heading-row := SectionHeadingRow {
+        dragging: root.dragging;
+        lit: heading.hovered;
+        child-hovered: actions-button.hovered;
+        heading := SectionHeading {
+            horizontal-stretch: 1;
+            text: "LUTS";
+            icon: HeadingIcons.of("luts");
+            expanded: root.expanded;
+            band: false;
+            lit: heading-row.hovered;
+            accessible-id: "develop.section.luts";
+            movable: true;
+            drag-started => { root.drag-started(); }
+            dragged(y) => { root.dragged(y); }
+            drag-ended => { root.drag-ended(); }
+            step(by) => { root.step(by); }
+            toggled => { Commands.run("develop.section", "{\"section\":\"luts\"}"); }
+            context-menu(x, y) => { root.context-menu(x, y); }
+        }
+        actions-button := HeadingButton {
+            icon: Icons.dots-three;
+            enabled: LutPanelState.available;
+            accessible-label: "LUTs Actions";
+            hint: "Import LUTs or show the LUTs folder";
+            accessible-id: "lut.actions";
+            clicked => { actions.show(); }
+            actions := PopupWindow {
+                x: parent.width - self.width;
+                y: parent.height;
+                width: DevelopMetrics.preset-menu-width;
+                MenuPanel { }
+                VerticalLayout {
+                    padding: Metrics.space-xs;
+                    MenuRow {
+                        label: "Import LUT…";
+                        clicked => { Commands.run("develop.luts.import", ""); }
+                    }
+                    MenuRow {
+                        label: "Import LUT Folder…";
+                        clicked => { Commands.run("develop.luts.import", "{\"folder\":true}"); }
+                    }
+                    MenuRow {
+                        label: "Show LUTs Folder";
+                        clicked => { Commands.run("develop.luts.reveal", ""); }
+                    }
+                }
+            }
+        }
+    }
+    property <bool> filterable: LutPanelState.rows.length > 0 || LutPanelState.filter != "";
+    body := SectionBody {
+        open: root.expanded;
+        if body.mounted && root.filterable: VerticalLayout {
+            padding-bottom: Metrics.space-xs;
+            LutFilter { }
+        }
+        if body.mounted: TouchArea {
+            changed has-hover => {
+                if (!self.has-hover) {
+                    LutPanelState.hovered(-1);
+                }
+            }
+            VerticalLayout {
+                spacing: 0px;
+                for row[index] in LutPanelState.rows: LutRowView {
+                    item: row;
+                    index: index;
+                    enabled: root.enabled;
+                }
+                if LutPanelState.rows.length == 0: Text {
+                    min-height: DevelopMetrics.preset-row-height;
+                    text: LutPanelState.empty-text;
+                    color: Palette.faint;
+                    font-size: Metrics.font-sm;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lut.empty";
+                }
+            }
+        }
+    }
+}
+
+// Move to Folder and Delete, covering the window while open. Return
+// confirms and Esc cancels.
+export component LutDialog inherits Rectangle {
+    property <bool> moving: LutPanelState.dialog == "move";
+    background: Palette.modal-scrim;
+
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                LutPanelState.dialog-cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                LutPanelState.dialog-confirm();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: DevelopMetrics.preset-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: LutPanelState.dialog-title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lut.dialog.title";
+                }
+                if LutPanelState.dialog-note != "": Text {
+                    text: LutPanelState.dialog-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lut.dialog.note";
+                }
+                if root.moving: Dropdown {
+                    items: LutPanelState.group-items;
+                    current: LutPanelState.new-group ? "New Folder…" : LutPanelState.dialog-group;
+                    id-prefix: "lut.dialog.group";
+                    accessible-label: "Folder";
+                    accessible-id: "lut.dialog.group";
+                    selected(item) => {
+                        if (item.id == "new") {
+                            // Choosing it again keeps what was typed.
+                            if (!LutPanelState.new-group) {
+                                LutPanelState.new-group = true;
+                                LutPanelState.dialog-group = "";
+                            }
+                        } else {
+                            LutPanelState.new-group = false;
+                            LutPanelState.dialog-group = item.id == "root" ? "" : item.label;
+                        }
+                    }
+                }
+                if root.moving && LutPanelState.new-group: Field {
+                    text <=> LutPanelState.dialog-group;
+                    placeholder-text: "Folder name";
+                    font-size: Metrics.font-body;
+                    accessible-label: "New Folder Name";
+                    accessible-id: "lut.dialog.new_group";
+                    init => { self.focus(); }
+                    accepted => { LutPanelState.dialog-confirm(); }
+                }
+                if LutPanelState.dialog-error != "": Text {
+                    text: LutPanelState.dialog-error;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "lut.dialog.error";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    Button {
+                        compact: false;
+                        text: "Cancel";
+                        accessible-id: "lut.dialog.cancel";
+                        clicked => { LutPanelState.dialog-cancel(); }
+                    }
+                    Button {
+                        compact: false;
+                        text: LutPanelState.confirm-label;
+                        accessible-id: "lut.dialog.confirm";
+                        kind: ButtonKind.primary;
+                        clicked => { LutPanelState.dialog-confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

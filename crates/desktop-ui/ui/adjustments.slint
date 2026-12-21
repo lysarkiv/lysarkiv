@@ -10,6 +10,7 @@ import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
 import { FoldMarker, HeadingPill, SectionBody, SectionHeading, SectionHeadingRow, SectionNote, SectionRule, SectionSwitch } from "section.slint";
 import { MaskState, MasksPanel } from "masks.slint";
 import { PresetState, PresetsSection } from "presets.slint";
+import { LutsSection } from "luts.slint";
 import { PanelLayoutState } from "section-menu.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
@@ -277,28 +278,30 @@ export global ProfileState {
     // shows without one until it is).
     in property <bool> has-profile: false;
     in property <bool> missing: false;
+    // Why a missing profile is missing (#368): calm for one of Adobe's
+    // (the app's own colour stands in) or a profile made for another
+    // camera; otherwise "Profile not installed: NAME".
+    in property <string> note;
+    in property <bool> note-calm: false;
     // Collapsed, the heading names the photo's profile.
     in property <string> summary: "";
     // The folders are still being read (shortly after launch).
     in property <bool> loading: false;
 }
 
-// The LUT section (#81): the catalog's imported LUTs and the photo's
-// choice and input encoding. Its strength is an ordinary registry row,
-// shown only with a LUT.
+// The LUT section (#81): the photo's LUT (chosen in the LUTs panel, #368)
+// and its input encoding. Its strength is an ordinary registry row, shown
+// only with a LUT.
 export global LutState {
-    // "None" first, then the library's LUTs (and the photo's own, if the
-    // library lacks it); their `develop.lut.set` ids ("none" first).
-    in property <[string]> names: ["None"];
-    in property <[string]> ids: ["none"];
-    in-out property <int> index: 0;
+    // The photo's LUT's name ("" for none), split for a middle ellipsis.
+    in property <string> name;
     in property <string> name-prefix;
     in property <string> name-suffix;
     // Input encodings: labels, command ids and the photo's.
     in property <[string]> inputs: [];
     in property <[string]> input-ids: [];
     in-out property <int> input-index: 0;
-    // The photo has a LUT; its file is missing from the catalog's library
+    // The photo has a LUT; its file is missing from the app's LUT store
     // (it renders without it until the file is back).
     in property <bool> has-lut: false;
     in property <bool> missing: false;
@@ -687,9 +690,9 @@ component ProfileSection inherits VerticalLayout {
             context-menu(x, y) => { root.context-menu(x, y); }
         }
         if !root.expanded && ProfileState.has-profile: SectionNote {
-            text: ProfileState.missing ? "Missing" : ProfileState.summary;
-            ink: ProfileState.missing ? Palette.danger : Palette.muted;
-            description: ProfileState.missing ? "Missing: " + ProfileState.summary : "";
+            text: ProfileState.missing && !ProfileState.note-calm ? "Missing" : ProfileState.summary;
+            ink: ProfileState.missing && !ProfileState.note-calm ? Palette.danger : Palette.muted;
+            description: !ProfileState.missing ? "" : ProfileState.note-calm ? ProfileState.note : "Missing: " + ProfileState.summary;
             accessible-id: "develop.profile.summary";
             hint-id: "develop.profile.summary_hint";
             init => { root.summary-hover = false; }
@@ -731,11 +734,12 @@ component ProfileSection inherits VerticalLayout {
             }
         }
         if body.mounted && ProfileState.missing: Text {
-            text: "This profile is not installed for the photo's camera, so the photo shows without it. Install it (in Camera Raw's profile folder) to restore it.";
-            color: Palette.danger;
+            text: ProfileState.note;
+            color: ProfileState.note-calm ? Palette.muted : Palette.danger;
             font-size: Metrics.font-sm;
             wrap: word-wrap;
             accessible-role: text;
+            accessible-label: ProfileState.note;
             accessible-id: "develop.profile.missing";
         }
     }
@@ -1122,6 +1126,15 @@ export component DevelopPanel inherits Rectangle {
                             step(by) => { root.move-section(span.heading-id, place + by); }
                             context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
                         }
+                        if span.heading-id == "luts": LutsSection {
+                            enabled: root.enabled;
+                            dragging: root.drag-section == span.heading-id;
+                            drag-started => { root.start-drag(span.heading-id, place); }
+                            dragged(y) => { root.drag-to(y); }
+                            drag-ended => { root.end-drag(); }
+                            step(by) => { root.move-section(span.heading-id, place + by); }
+                            context-menu(x, y) => { PanelLayoutState.open-menu(x, y); }
+                        }
                         if span.heading-id == "profile": ProfileSection {
                             enabled: root.enabled;
                             switched-off: root.sections-off[span.heading];
@@ -1178,9 +1191,9 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 if show-note: SectionNote {
                                     text: dynamic-range ? DynamicRangeState.text :
-                                        lut-summary ? (LutState.missing ? "Missing" : LutState.names[LutState.index]) : summary;
+                                        lut-summary ? (LutState.missing ? "Missing" : LutState.name) : summary;
                                     description: dynamic-range ? DynamicRangeState.description :
-                                        lut-summary && LutState.missing ? "Missing: " + LutState.names[LutState.index] : "";
+                                        lut-summary && LutState.missing ? "Missing: " + LutState.name : "";
                                     prefix: lut-summary && !LutState.missing ? LutState.name-prefix : "";
                                     suffix: lut-summary && !LutState.missing ? LutState.name-suffix : "";
                                     ink: switched-off || dynamic-range ? Palette.muted :
@@ -1382,30 +1395,26 @@ export component DevelopPanel inherits Rectangle {
                                             spacing: Metrics.space-sm;
                                             padding-bottom: Metrics.space-xs;
                                             height: Metrics.widget-row-height + Metrics.space-xs;
-                                            Dropdown {
-                                                focusable: true;
-                                                id-prefix: "develop.lut.choice";
+                                            Text {
                                                 horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                enabled: root.enabled;
+                                                text: LutState.has-lut ? LutState.name : "None: choose one in LUTs";
+                                                color: LutState.has-lut ? Palette.text : Palette.faint;
+                                                font-size: Metrics.font-body;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                accessible-role: text;
                                                 accessible-label: "LUT";
-                                                accessible-id: "develop.lut.choice";
-                                                labels: LutState.names;
-                                                current-index <=> LutState.index;
-                                                index-selected(index) => {
-                                                    if (self.current-index < LutState.ids.length) {
-                                                        Commands.run("develop.lut.set", "{\"id\":\"" + LutState.ids[self.current-index] + "\"}");
-                                                    }
-                                                }
+                                                accessible-description: self.text;
+                                                accessible-id: "develop.lut.name";
                                             }
-                                            Button {
-                                                focusable: true;
+                                            if LutState.has-lut: Button {
+                                                kind: ButtonKind.icon;
+                                                icon: Icons.x;
                                                 enabled: root.enabled;
-                                                text: "Import…";
-                                                accessible-label: "Import LUT";
-                                                accessible-id: "develop.lut.import";
-                                                accessible-description: "Copies a .cube 3D LUT into the catalog and applies it";
-                                                clicked => { Commands.run("develop.lut.import", ""); }
+                                                accessible-label: "Clear LUT";
+                                                accessible-id: "develop.lut.clear";
+                                                hint: "No LUT";
+                                                clicked => { Commands.run("develop.lut.set", "{\"id\":\"none\"}"); }
                                             }
                                         }
                                         if line.id == "lut.strength" && LutState.has-lut: HorizontalLayout {
@@ -1471,7 +1480,7 @@ export component DevelopPanel inherits Rectangle {
                                             }
                                         }
                                         if line.id == "lut.strength" && LutState.missing: Text {
-                                            text: "The LUT file is missing from the catalog, so the photo shows without it. Import the same file again to restore it.";
+                                            text: "The LUT file is missing from the LUTs folder, so the photo shows without it. Import the same file again to restore it.";
                                             color: Palette.danger;
                                             font-size: Metrics.font-sm;
                                             wrap: word-wrap;

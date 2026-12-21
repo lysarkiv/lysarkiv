@@ -6,7 +6,7 @@ use develop_settings::{SectionSwitch, WhiteBalanceMode};
 use slint::{ComponentHandle, Model, VecModel};
 
 use crate::edits::{self, EditController};
-use crate::edits::{PRESETS_HEADING, PROFILE_HEADING};
+use crate::edits::{LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING};
 use crate::{
     AppWindow, BlackWhiteState, ControlRow, Editor, PanelLayoutState, SectionSpan, VignetteState,
     WhiteBalanceState,
@@ -189,7 +189,7 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
         if !*shown {
             continue;
         }
-        if id == PRESETS_HEADING || id == PROFILE_HEADING {
+        if id == PRESETS_HEADING || id == LUTS_HEADING || id == PROFILE_HEADING {
             placed.push((id.clone(), None));
         } else if let Some(run) = run_of(id) {
             placed.push((id.clone(), Some(run)));

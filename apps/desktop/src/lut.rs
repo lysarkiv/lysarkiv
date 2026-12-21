@@ -1,67 +1,142 @@
-//! The Develop panel's LUT section (#81): the catalog's LUT library, the
-//! choice a LUT makes for a photo, and the section's menus.
+//! LUTs (#81, #368): the app-wide LUT store, the choice a LUT makes for a
+//! photo, the Develop LUT section's state and (in [`panel`]) the LUTs
+//! panel, which lists, previews, applies, renames, moves, duplicates and
+//! deletes them.
 //!
-//! Importing copies a `.cube` file into `<catalog>.luts/` by content
-//! (`develop_settings::luts`); a photo stores the LUT's hash, name, input
-//! and strength, so its original can move or go.
+//! The store is `LUTs` in the per-user data folder, beside `Presets`
+//! (`develop_settings::luts::LutStore`). A photo stores the LUT's
+//! fingerprint, name, input and strength, so a LUT's original can move or
+//! go, and renaming or moving it in the store keeps every photo's look.
+//! When the store is set, a catalog's pre-#368 library (`<catalog>.luts`)
+//! and the presets' old `Preset LUTs` are moved into it, and the catalog's
+//! and presets' LUT names are brought in step with the store's.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use develop_settings::luts::{self, LutEntry};
+use develop_settings::luts::{self, LutEntry, LutFolder, LutStore, Renamed};
+use develop_settings::presets::{LUT_SHELF_DIR, PresetStore};
 use develop_settings::{LutAdjustments, LutInput};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use crate::edits::EditController;
 use crate::{AppWindow, Editor, LutState};
 
-/// The catalog's LUT library, listed once and after each import.
+mod panel;
+
+pub use panel::{inspect as inspect_panel, install as install_panel, publish_rows};
+
+/// The app's LUT store, listed once and after each change.
 #[derive(Debug, Default)]
 pub struct LutLibrary {
-    dir: Option<PathBuf>,
+    catalog: Option<PathBuf>,
+    store: Option<LutStore>,
+    folders: Vec<LutFolder>,
     entries: Vec<LutEntry>,
+    /// What moving older LUT folders into the store did (for `ui.inspect`).
+    migration: Vec<String>,
+    /// The LUTs panel's state.
+    panel: panel::PanelState,
 }
 
 impl LutLibrary {
-    /// The library of the catalog at `catalog`, registered so its LUTs
-    /// render (in Develop, thumbnails and exports alike). Without a catalog
-    /// nothing can be imported.
+    /// The LUTs of the catalog at `catalog`; there are none until the store
+    /// is set ([`Self::set_root`]).
     pub fn new(catalog: Option<&Path>) -> Self {
-        let dir = catalog.map(luts::library_dir_for);
-        if let Some(dir) = &dir {
-            luts::register_library(dir.clone());
+        Self {
+            catalog: catalog.map(Path::to_path_buf),
+            ..Self::default()
         }
-        let mut library = Self {
-            dir,
-            entries: Vec::new(),
-        };
-        library.refresh();
-        library
     }
 
-    /// Lists the library again, and looks again for missing LUTs.
+    /// Uses the LUT store in the per-user data folder `root` (or none, as
+    /// in tests and `--commands`): registers it so its LUTs render (in
+    /// Develop, thumbnails and exports alike), moves the catalog's own
+    /// older library and the presets' old LUT copies into it, and brings
+    /// the catalog's and the presets' LUT names in step with the store's.
+    pub fn set_root(&mut self, root: Option<&Path>) {
+        self.store = root.map(LutStore::in_dir);
+        self.migration.clear();
+        self.panel = panel::PanelState::default();
+        if let (Some(root), Some(store)) = (root, &self.store) {
+            store.register();
+            let legacy = self
+                .catalog
+                .as_deref()
+                .map(luts::library_dir_for)
+                .into_iter()
+                .chain(std::iter::once(root.join(LUT_SHELF_DIR)));
+            for folder in legacy {
+                let migration = store.migrate_library(&folder);
+                if migration == luts::Migration::default() {
+                    continue;
+                }
+                let note = migration_note(&folder, &migration);
+                eprintln!("photo-workflow: {note}");
+                self.migration.push(note);
+            }
+        }
+        self.refresh();
+        if let Some(root) = root {
+            let presets = PresetStore::in_dir(root);
+            if let Err(error) = self.rename_references(None, Some(&presets)) {
+                eprintln!("photo-workflow warning: LUT names: {error}");
+            }
+        }
+    }
+
+    /// Lists the store again, and looks again for missing LUTs.
     pub fn refresh(&mut self) {
-        self.entries = self.dir.as_deref().map(luts::list).unwrap_or_default();
+        self.folders = self
+            .store
+            .as_ref()
+            .map(LutStore::folders)
+            .unwrap_or_default();
+        self.entries = self
+            .folders
+            .iter()
+            .flat_map(|folder| folder.luts.iter().cloned())
+            .collect();
         luts::recheck_missing();
     }
 
-    /// The library's folder, when there is a catalog.
+    /// The store, when there is one.
+    pub fn store(&self) -> Option<&LutStore> {
+        self.store.as_ref()
+    }
+
+    /// The store's folder, when there is one.
     pub fn dir(&self) -> Option<&Path> {
-        self.dir.as_deref()
+        self.store.as_ref().map(LutStore::dir)
+    }
+
+    pub fn catalog(&self) -> Option<&Path> {
+        self.catalog.as_deref()
     }
 
     pub fn entries(&self) -> &[LutEntry] {
         &self.entries
     }
 
-    /// Imports `source` into the library; its entry.
+    pub fn folders(&self) -> &[LutFolder] {
+        &self.folders
+    }
+
+    fn require(&self) -> Result<&LutStore, String> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| "there is no LUT store (no per-user data folder)".to_owned())
+    }
+
+    /// Imports `source` (a `.cube` file) into the store's own folder; its
+    /// entry (the one already there for a LUT the store has).
     pub fn import(&mut self, source: &Path) -> Result<LutEntry, String> {
-        let dir = self
-            .dir
-            .clone()
-            .ok_or("LUTs are imported into a catalog, and there is none")?;
-        let entry = luts::import(&dir, source)
-            .map_err(|error| format!("{} cannot be imported: {error}", source.display()))?;
+        let entry = self
+            .require()?
+            .import(source, "")
+            .map_err(|error| format!("{} cannot be imported: {error}", source.display()))?
+            .entry;
         self.refresh();
         Ok(entry)
     }
@@ -81,7 +156,52 @@ impl LutLibrary {
             })
     }
 
-    /// The library's LUTs, for `ui.inspect`.
+    /// The LUT named `name` in folder `group` (when given; else the only
+    /// LUT of that name).
+    pub fn find_named(&self, name: &str, group: Option<&str>) -> Result<LutEntry, String> {
+        let matches: Vec<&LutEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.name == name && group.is_none_or(|group| entry.group == group))
+            .collect();
+        match matches.as_slice() {
+            [entry] => Ok((*entry).clone()),
+            [] => Err(format!("no LUT “{name}”")),
+            _ => Err(format!("several folders have a LUT “{name}”: pass `group`")),
+        }
+    }
+
+    /// Brings stored LUT names in step with the store's: in the presets
+    /// (when given) and in this catalog's photos, their history included,
+    /// and in the photo open now (`renamed` is a LUT just renamed or
+    /// moved). Nothing that renders changes. How many photos' versions
+    /// and presets changed.
+    pub fn rename_references(
+        &self,
+        renamed: Option<Renamed<'_>>,
+        presets: Option<&PresetStore>,
+    ) -> Result<(usize, usize), String> {
+        let Some(store) = &self.store else {
+            return Ok((0, 0));
+        };
+        let names: HashMap<String, Vec<String>> = store.names_by_id();
+        let pick = |id: &str, current: &str| luts::pick_name(&names, renamed, id, current);
+        let presets = match presets {
+            Some(presets) => presets
+                .rename_luts(pick)
+                .map_err(|error| error.to_string())?,
+            None => 0,
+        };
+        let photos = match &self.catalog {
+            Some(catalog) if catalog.is_file() => catalog_sqlite::EditCatalog::open(catalog)
+                .and_then(|mut catalog| catalog.rename_luts(pick))
+                .map_err(|error| error.to_string())?,
+            _ => 0,
+        };
+        Ok((photos, presets))
+    }
+
+    /// The store's LUTs, for `ui.inspect`.
     pub fn inspect(&self) -> serde_json::Value {
         serde_json::Value::Array(
             self.entries
@@ -90,13 +210,42 @@ impl LutLibrary {
                     serde_json::json!({
                         "id": entry.id,
                         "name": entry.name,
+                        "group": entry.group,
                         "input": entry.input.id(),
-                        "present": entry.present,
                     })
                 })
                 .collect(),
         )
     }
+
+    /// The store's folder and what moving older folders into it did, for
+    /// `ui.inspect`'s `luts_store`.
+    pub fn inspect_store(&self) -> serde_json::Value {
+        serde_json::json!({
+            "dir": self.dir().map(|dir| dir.display().to_string()),
+            "migration": self.migration,
+        })
+    }
+}
+
+/// What moving the older LUT folder `folder` into the store did, in a
+/// line.
+fn migration_note(folder: &Path, migration: &luts::Migration) -> String {
+    let mut parts = Vec::new();
+    if !migration.moved.is_empty() {
+        parts.push(format!("{} moved", migration.moved.len()));
+    }
+    if !migration.already.is_empty() {
+        parts.push(format!("{} already in the store", migration.already.len()));
+    }
+    for (name, why) in &migration.failed {
+        parts.push(format!("“{name}” kept in the old folder: {why}"));
+    }
+    format!(
+        "LUTs from {} into the app's LUT store: {}",
+        folder.display(),
+        parts.join("; ")
+    )
 }
 
 /// The one entry that passes `test`, if exactly one does.
@@ -135,7 +284,7 @@ pub async fn import(editor: &Editor, path: Option<&Path>) -> Result<(), String> 
     };
     let entry = editor.luts.borrow_mut().import(&path)?;
     editor.finish_crop();
-    let lut = chosen(editor.edits.borrow().lut(), &entry);
+    let lut = chosen(editor.edits.borrow().committed_lut(), &entry);
     let label = format!("LUT: {}", entry.name);
     let change = editor.edits.borrow_mut().set_lut(lut, &label);
     editor.apply(Ok(change));
@@ -154,7 +303,7 @@ pub struct LutRequest<'a> {
 /// `develop.lut.set`: a LUT (or none), its strength and its input, as one
 /// step.
 pub fn set(editor: &Editor, request: &LutRequest<'_>) -> Result<(), String> {
-    let current = editor.edits.borrow().lut().clone();
+    let current = editor.edits.borrow().committed_lut().clone();
     let (next, label) = resolve(&current, &editor.luts.borrow(), request)?;
     editor.finish_crop();
     let change = editor.edits.borrow_mut().set_lut(next, &label);
@@ -225,32 +374,18 @@ pub fn chosen(current: &LutAdjustments, entry: &LutEntry) -> LutAdjustments {
     }
 }
 
-/// The section's menus and warning, for the photo's LUT: the library's
-/// LUTs after "None", plus the photo's own LUT if the library lacks it.
-pub fn sync(app: &AppWindow, edits: &EditController, library: &LutLibrary) {
+/// The Develop LUT section's state for the photo's LUT: its name (split so
+/// a long one elides in the middle), the input menu, and whether it is
+/// missing. LUTs are chosen in the LUTs panel.
+pub fn sync(app: &AppWindow, edits: &EditController, _library: &LutLibrary) {
     let state = app.global::<LutState>();
     let lut = edits.lut();
-    let mut names: Vec<SharedString> = vec!["None".into()];
-    // "none" clears (`develop.lut.set {"id": "none"}`).
-    let mut ids: Vec<SharedString> = vec!["none".into()];
-    for entry in library.entries() {
-        names.push(entry.name.as_str().into());
-        ids.push(entry.id.as_str().into());
-    }
-    let mut index = 0;
-    if let Some(id) = &lut.id {
-        index = match ids.iter().position(|known| known.as_str() == id) {
-            Some(index) => index,
-            None => {
-                names.push(lut.name.as_str().into());
-                ids.push(id.as_str().into());
-                names.len() - 1
-            }
-        };
-    }
-    set_strings(&state.get_names(), &names, |model| state.set_names(model));
-    set_strings(&state.get_ids(), &ids, |model| state.set_ids(model));
-    let name = names[index].as_str();
+    let name = if lut.id.is_some() {
+        lut.name.as_str()
+    } else {
+        ""
+    };
+    state.set_name(name.into());
     let (prefix, suffix) = name
         .char_indices()
         .rev()
@@ -258,7 +393,6 @@ pub fn sync(app: &AppWindow, edits: &EditController, library: &LutLibrary) {
         .map_or((name, ""), |(split, _)| name.split_at(split));
     state.set_name_prefix(prefix.into());
     state.set_name_suffix(suffix.into());
-    state.set_index(i32::try_from(index).unwrap_or_default());
     let inputs: Vec<SharedString> = LutInput::ALL
         .iter()
         .map(|input| input.label().into())
@@ -304,9 +438,94 @@ mod tests {
         LutEntry {
             id: id.to_string().repeat(64),
             name: name.to_owned(),
+            group: String::new(),
             input,
-            present: true,
+            path: PathBuf::new(),
         }
+    }
+
+    /// A photo in `catalog` (from the file `name` in `dir`) whose LUT is
+    /// `id` named `lut_name`.
+    fn photo_with_lut(catalog: &Path, dir: &Path, name: &str, id: &str, lut_name: &str) {
+        let source = dir.join(name);
+        std::fs::write(&source, b"raw").expect("source");
+        let mut catalog = catalog_sqlite::EditCatalog::open(catalog).expect("catalog");
+        let photo = catalog.photo_for_source(&source).expect("photo");
+        let mut document = develop_settings::EditDocument::default();
+        let adjustments = develop_settings::Adjustments {
+            lut: LutAdjustments::with_lut(id, lut_name, LutInput::Display),
+            ..develop_settings::Adjustments::default()
+        };
+        assert!(document.apply_adjustments(adjustments, "LUT"));
+        catalog.save(&photo, &document).expect("save");
+    }
+
+    fn lut_name(catalog: &Path, dir: &Path, name: &str) -> String {
+        let mut catalog = catalog_sqlite::EditCatalog::open(catalog).expect("catalog");
+        let photo = catalog.photo_for_source(&dir.join(name)).expect("photo");
+        catalog
+            .load(&photo)
+            .expect("load")
+            .committed()
+            .adjustments
+            .lut
+            .name
+            .clone()
+    }
+
+    #[test]
+    fn a_second_catalog_follows_a_rename_made_while_it_was_closed() {
+        let dir = std::env::temp_dir().join(format!("pwl368-lut-catalogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let root = dir.join("user");
+        let cube = image_domain::Lut3d::from_fn(2, |[r, g, b]| [g, b, r])
+            .expect("lut")
+            .to_cube();
+        // Catalog B still has its pre-#368 library holding the LUT.
+        let first = dir.join("first.sqlite3");
+        let second = dir.join("second.sqlite3");
+        let ids = luts::write_legacy_library(
+            &luts::library_dir_for(&second),
+            &[("Teal", cube.as_bytes(), LutInput::Display)],
+        )
+        .expect("legacy");
+        let id = ids[0].clone();
+        photo_with_lut(&first, &dir, "a.pef", &id, "Teal");
+        photo_with_lut(&second, &dir, "b.pef", &id, "Teal");
+        let source = dir.join("Teal.cube");
+        std::fs::write(&source, &cube).expect("cube");
+
+        let mut library = LutLibrary::new(Some(&first));
+        library.set_root(Some(&root));
+        let entry = library.import(&source).expect("import");
+        let store = library.store().cloned().expect("store");
+        let renamed = store.rename(&entry, "Teal Night", None).expect("rename");
+        library.refresh();
+        let counts = library
+            .rename_references(
+                Some(Renamed {
+                    id: &id,
+                    from: "Teal",
+                    to: &renamed.name,
+                }),
+                None,
+            )
+            .expect("references");
+        assert_eq!(counts, (1, 0));
+        assert_eq!(lut_name(&first, &dir, "a.pef"), "Teal Night");
+        assert_eq!(lut_name(&second, &dir, "b.pef"), "Teal", "closed");
+
+        // Opening the second catalog later moves its old library in (the
+        // LUT is already in the store, so the old copy goes) and brings
+        // its photo's name in step; the look never changed.
+        let mut later = LutLibrary::new(Some(&second));
+        later.set_root(Some(&root));
+        assert_eq!(lut_name(&second, &dir, "b.pef"), "Teal Night");
+        assert!(!luts::library_dir_for(&second).exists());
+        assert_eq!(later.entries().len(), 1);
+        assert_eq!(later.entries()[0].id, id);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -330,12 +549,12 @@ mod tests {
     #[test]
     fn luts_are_found_by_id_or_a_unique_name() {
         let library = LutLibrary {
-            dir: None,
             entries: vec![
                 entry('a', "Warm", LutInput::Display),
                 entry('b', "Twin", LutInput::Display),
                 entry('c', "Twin", LutInput::Display),
             ],
+            ..LutLibrary::default()
         };
         assert_eq!(library.find("Warm").map(|e| &e.id), Some(&"a".repeat(64)));
         assert_eq!(
@@ -354,11 +573,11 @@ mod tests {
     #[test]
     fn requests_change_the_lut_as_one_labelled_step() {
         let library = LutLibrary {
-            dir: None,
             entries: vec![
                 entry('a', "Warm", LutInput::Display),
                 entry('b', "ETERNA", LutInput::FLog2),
             ],
+            ..LutLibrary::default()
         };
         let none = LutAdjustments::default();
         let (warm, label) = resolve(

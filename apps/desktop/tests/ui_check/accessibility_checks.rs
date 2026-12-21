@@ -253,6 +253,7 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
             .to_cube(),
     )
     .expect("cube");
+    ui.editor.set_data_root(Some(&workspace.join("user")));
     let lut_commands = Rc::clone(&ui.editor.commands);
     lut_commands
         .execute("develop.section", &serde_json::json!({ "section": "lut" }))
@@ -269,16 +270,15 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
         "develop, LUT",
         &[
             "develop.section.lut",
-            "develop.lut.choice",
-            "develop.lut.import",
+            "develop.lut.name",
+            "develop.lut.clear",
             "develop.lut.input",
             "slider.lut.strength",
             "reset.lut.strength",
         ],
     );
     for (id, role, label) in [
-        ("develop.lut.choice", "combobox", "LUT"),
-        ("develop.lut.import", "button", "Import LUT"),
+        ("develop.lut.clear", "button", "Clear LUT"),
         ("develop.lut.input", "combobox", "LUT Input"),
         ("slider.lut.strength", "slider", "Strength"),
     ] {

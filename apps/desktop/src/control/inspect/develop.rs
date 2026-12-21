@@ -52,8 +52,15 @@ pub(in crate::control) fn add(
             // The photo's LUT (#81): id, name, strength, input and whether
             // its file is missing; null for none.
             "lut": in_develop.then(|| crate::lut::inspect(host.editor.edits.borrow().lut())),
-            // The catalog's imported LUTs: id, name, guessed input, present.
+            // The app-wide LUT store's LUTs (#368): id, name, folder, input.
             "luts": host.editor.luts.borrow().inspect(),
+            // The store's folder and what moving older LUT folders into it did.
+            "luts_store": host.editor.luts.borrow().inspect_store(),
+            // The LUTs panel: rows, filter, highlight, preview and dialog.
+            "luts_panel": crate::lut::inspect_panel(app, &host.editor),
+            // The app's camera profile store and Settings › Profiles (#368).
+            "profiles_store": host.editor.profiles.borrow().inspect(),
+            "migrate": crate::migrate::inspect(&host.editor),
             // The lens profile corrections (#92).
             "lens": in_develop.then(|| lens_report(&host.editor)),
             "dynamic_range": in_develop.then(|| dynamic_range_report(&host.editor)),

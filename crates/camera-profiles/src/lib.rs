@@ -9,13 +9,19 @@
 
 pub mod dcp;
 mod library;
+pub mod store;
 
 pub use dcp::{DcpError, DcpHeader, parse, parse_dng, read_header, write};
 pub use library::{
     ENV_DIRS, LoadError, Lookup, MAX_INTERNED_BYTES, MISSING_RECHECK, ProfileEntry, Resolved,
-    camera_model, default_dirs, dirs, has_profile_named, hash_of, index_ready, indexed_files,
-    intern_embedded, load, normalise_model, profiles_for, refresh, resolve, set_dirs, settled,
-    stage_for, try_resolve, try_stage_for, warm,
+    adobe_dirs, adobe_folders, camera_model, default_dirs, dirs, has_profile_named, hash_of,
+    index_ready, indexed_files, intern_embedded, load, normalise_model, profiles_for, refresh,
+    rescan, resolve, set_adobe_folders, set_dirs, set_store, settled, stage_for, try_resolve,
+    try_stage_for, warm,
+};
+pub use store::{
+    ImportedProfile, KnownFiles, PROFILES_DIR, ProfileStore, StoreError, StoredProfile,
+    is_adobe_own, is_adobe_profile_name,
 };
 
 use image_domain::{HsvTable, ProfileCalibration, ProfileParts};

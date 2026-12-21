@@ -25,9 +25,9 @@
 //!
 //! Presets live in a per-user folder ([`PresetStore`]), one JSON file per
 //! preset in one level of group folders, so every catalog has them. A
-//! preset's LUT is referred to by hash; saving a preset copies its LUT onto
-//! the presets' own LUT shelf, from which applying it in another catalog
-//! imports it into that catalog's library ([`PresetStore::prepare_lut`]).
+//! preset's LUT is referred to by hash, and LUTs are app-wide too (the
+//! [`crate::luts::LutStore`] beside the presets, #368), so a preset's LUT
+//! works in every catalog ([`PresetStore::prepare_lut`]).
 //!
 //! A preset's values are stored at a settings schema and migrated forward
 //! on load by the same migrations as a photo's ([`DevelopSettings::decode`]);
@@ -80,7 +80,8 @@ pub const MAX_NAME_CHARS: usize = 128;
 /// The presets folder in the per-user data folder.
 pub const PRESETS_DIR: &str = "Presets";
 
-/// The presets' LUT shelf in the per-user data folder.
+/// Where presets kept copies of their LUTs before LUTs were app-wide
+/// (#368); the app moves it into the LUT store once.
 pub const LUT_SHELF_DIR: &str = "Preset LUTs";
 
 /// The group a preset is saved in unless another is named.
@@ -461,9 +462,27 @@ impl Preset {
             .then_some(&self.values.lut)
     }
 
-    /// The preset without its LUT section: what is applied when its LUT is
-    /// in neither the catalog's library nor the shelf, so the photo keeps
-    /// its own.
+    /// The camera profile it chooses (#254), when it holds the Profile
+    /// section with a named profile.
+    pub fn profile(&self) -> Option<&crate::ProfileAdjustments> {
+        (self.parts.contains(&Section::Profile) && !self.values.profile.name.is_empty())
+            .then_some(&self.values.profile)
+    }
+
+    /// Gives its LUT the name `name` when its fingerprint is `id` (#368: the
+    /// LUT was renamed in the store); whether it changed.
+    pub fn rename_lut(&mut self, id: &str, name: &str) -> bool {
+        let lut = &mut self.values.lut;
+        if self.parts.contains(&Section::Lut) && lut.id.as_deref() == Some(id) && lut.name != name {
+            lut.name = name.chars().take(LutAdjustments::MAX_NAME_CHARS).collect();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The preset without its LUT section: what is applied when the LUT
+    /// store lacks its LUT, so the photo keeps its own.
     pub fn without_lut(&self) -> Self {
         let mut preset = self.clone();
         preset.parts.retain(|section| *section != Section::Lut);
@@ -1246,42 +1265,40 @@ pub struct PresetFolder {
 pub enum LutOutcome {
     /// The preset has no LUT.
     None,
-    /// The catalog's library has it.
+    /// The LUT store has it.
     Present,
-    /// It was imported into the catalog's library from the shelf.
-    Imported { name: String },
-    /// Neither the library nor the shelf has it: apply
-    /// [`Preset::without_lut`].
+    /// The LUT store lacks it: apply [`Preset::without_lut`].
     Missing { name: String },
 }
 
-/// The per-user presets folder and the presets' LUT shelf (#188).
+/// The per-user presets folder (#188) and the app's LUT store beside it
+/// (#368).
 ///
 /// The app passes its own folder; tests and scripts pass a temporary one,
 /// so nothing but the app ever writes to the user's.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PresetStore {
     presets: PathBuf,
-    shelf: PathBuf,
+    luts: luts::LutStore,
 }
 
 impl PresetStore {
-    /// The presets folder and LUT shelf in the per-user data folder
-    /// `root`: `root/Presets` and `root/Preset LUTs`.
+    /// The presets folder and LUT store in the per-user data folder
+    /// `root`: `root/Presets` and `root/LUTs`.
     pub fn in_dir(root: &Path) -> Self {
-        Self::new(root.join(PRESETS_DIR), root.join(LUT_SHELF_DIR))
+        Self::new(root.join(PRESETS_DIR), luts::LutStore::in_dir(root))
     }
 
-    pub fn new(presets: PathBuf, shelf: PathBuf) -> Self {
-        Self { presets, shelf }
+    pub fn new(presets: PathBuf, luts: luts::LutStore) -> Self {
+        Self { presets, luts }
     }
 
     pub fn presets_dir(&self) -> &Path {
         &self.presets
     }
 
-    pub fn shelf_dir(&self) -> &Path {
-        &self.shelf
+    pub fn lut_store(&self) -> &luts::LutStore {
+        &self.luts
     }
 
     /// Every preset, read again: the presets folder's own files (group
@@ -1442,18 +1459,12 @@ impl PresetStore {
         candidate
     }
 
-    /// Whether `preset` applies whole in a catalog with the LUT library
-    /// `library`: it has no LUT, or the library or the shelf has it. Reads
-    /// only, unlike [`Self::prepare_lut`].
-    pub fn lut_available(&self, preset: &Preset, library: Option<&Path>) -> bool {
-        let Some(lut) = preset.lut() else {
-            return true;
-        };
-        let id = lut.id.as_deref().unwrap_or_default();
-        match library {
-            Some(library) => luts::has_lut(library, id) || luts::has_lut(&self.shelf, id),
-            None => luts::resolve(id).is_some(),
-        }
+    /// Whether `preset` applies whole: it has no LUT, or the LUT store
+    /// has it.
+    pub fn lut_available(&self, preset: &Preset) -> bool {
+        preset
+            .lut()
+            .is_none_or(|lut| luts::resolve(lut.id.as_deref().unwrap_or_default()).is_some())
     }
 
     /// Writes `entry` to `destination` (a file, or a folder to write
@@ -1470,59 +1481,74 @@ impl PresetStore {
         Ok(path)
     }
 
-    /// Copies `preset`'s LUT from the catalog's LUT library onto the
-    /// shelf (once per hash), so the preset works in any catalog. `Ok`
-    /// without a LUT; an error when the library lacks the file.
-    pub fn shelve_lut(&self, preset: &Preset, library: &Path) -> Result<(), String> {
-        let Some(lut) = preset.lut() else {
-            return Ok(());
-        };
-        let id = lut.id.as_deref().unwrap_or_default();
-        if luts::has_lut(&self.shelf, id) {
-            return Ok(());
+    /// Whether `preset`'s LUT is in the store, so it applies whole.
+    pub fn prepare_lut(&self, preset: &Preset) -> LutOutcome {
+        match preset.lut() {
+            None => LutOutcome::None,
+            Some(_) if self.lut_available(preset) => LutOutcome::Present,
+            Some(lut) => LutOutcome::Missing {
+                name: lut.name.clone(),
+            },
         }
-        luts::copy_lut(library, &self.shelf, id, &lut.name, lut.input)
-            .map(|_| ())
-            .map_err(|error| {
-                format!(
-                    "the LUT “{}” was not kept with the preset: {error}",
-                    lut.name
-                )
-            })
     }
 
-    /// Makes `preset`'s LUT available in the catalog's LUT `library`: the
-    /// library has it, or it is imported there from the shelf (same hash,
-    /// so idempotent), or it is missing.
-    pub fn prepare_lut(&self, preset: &Preset, library: Option<&Path>) -> LutOutcome {
-        let Some(lut) = preset.lut() else {
-            return LutOutcome::None;
-        };
-        let id = lut.id.as_deref().unwrap_or_default();
-        let missing = || LutOutcome::Missing {
-            name: lut.name.clone(),
-        };
-        let Some(library) = library else {
-            return if luts::resolve(id).is_some() {
-                LutOutcome::Present
-            } else {
-                missing()
+    /// The presets whose LUT has fingerprint `id`, as (group, name).
+    pub fn using_lut(&self, id: &str) -> Vec<(String, String)> {
+        self.list()
+            .into_iter()
+            .flat_map(|folder| folder.presets)
+            .filter(|entry| {
+                entry.preset.as_ref().is_ok_and(|preset| {
+                    preset
+                        .lut()
+                        .is_some_and(|lut| lut.id.as_deref() == Some(id))
+                })
+            })
+            .map(|entry| (entry.group, entry.name))
+            .collect()
+    }
+
+    /// The presets that choose the camera profile `name`, as (group, name).
+    pub fn using_profile(&self, name: &str) -> Vec<(String, String)> {
+        self.list()
+            .into_iter()
+            .flat_map(|folder| folder.presets)
+            .filter(|entry| {
+                entry.preset.as_ref().is_ok_and(|preset| {
+                    preset.profile().is_some_and(|profile| profile.name == name)
+                })
+            })
+            .map(|entry| (entry.group, entry.name))
+            .collect()
+    }
+
+    /// Gives each preset's LUT the name `names` picks for it (its
+    /// fingerprint and stored name in, the new name out, or `None` to keep
+    /// it), after LUTs were renamed or moved in the store (#368). Rewrites
+    /// only presets whose name changes; returns how many.
+    pub fn rename_luts(
+        &self,
+        names: impl Fn(&str, &str) -> Option<String>,
+    ) -> Result<usize, PresetError> {
+        let mut count = 0;
+        for entry in self.list().into_iter().flat_map(|folder| folder.presets) {
+            let Ok(mut preset) = entry.preset else {
+                continue;
             };
-        };
-        if luts::has_lut(library, id) {
-            return LutOutcome::Present;
-        }
-        if !luts::has_lut(&self.shelf, id) {
-            return missing();
-        }
-        match luts::copy_lut(&self.shelf, library, id, &lut.name, lut.input) {
-            Ok(entry) => {
-                luts::register_library(library);
-                luts::recheck_missing();
-                LutOutcome::Imported { name: entry.name }
+            let Some((id, current)) = preset
+                .lut()
+                .and_then(|lut| Some((lut.id.clone()?, lut.name.clone())))
+            else {
+                continue;
+            };
+            if let Some(name) = names(&id, &current)
+                && preset.rename_lut(&id, &name)
+            {
+                write_atomically(&entry.path, preset.encode().as_bytes())?;
+                count += 1;
             }
-            Err(_) => missing(),
         }
+        Ok(count)
     }
 
     fn group_dir(&self, group: &str) -> PathBuf {

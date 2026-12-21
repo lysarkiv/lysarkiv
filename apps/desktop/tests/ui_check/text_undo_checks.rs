@@ -223,3 +223,50 @@ fn the_preset_filter_can_undo_after_esc_clears_it() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn the_lut_filter_can_undo_after_esc_clears_it() {
+    let (workspace, catalog, _) = workspace("luts");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let cube = image_domain::Lut3d::from_fn(2, |[r, g, b]| [g, b, r])
+        .expect("lut")
+        .to_cube();
+    let file = workspace.join("Provia.cube");
+    std::fs::write(&file, &cube).expect("cube");
+    let mut ui = Harness::new(&catalog, &source);
+    ui.editor.set_data_root(Some(&workspace.join("user")));
+    crate::lut::install_panel(&ui.app, &ui.editor);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: serde_json::Value| commands.execute(id, &params).expect(id);
+    run("develop.luts.import", json!({ "path": file }));
+    run("develop.section", json!({ "section": "luts" }));
+    ui.render();
+    scroll_panel_to(&mut ui, "lut.filter");
+
+    // Esc clears the filter and gives the keys back.
+    click_widget(&mut ui, "lut.filter");
+    type_text(&ui, "pro");
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert_eq!(value(&ui, "lut.filter"), "");
+    click_widget(&mut ui, "lut.filter");
+    undo(&mut ui);
+    assert_eq!(value(&ui, "lut.filter"), "");
+    ui.press_key(Key::Escape);
+    ui.render();
+
+    // A filter set from elsewhere replaces the field's text.
+    click_widget(&mut ui, "lut.filter");
+    type_text(&ui, "provia");
+    ui.press_key(Key::Escape);
+    run("develop.luts.filter", json!({ "text": "pr" }));
+    ui.render();
+    assert_eq!(value(&ui, "lut.filter"), "pr");
+    click_widget(&mut ui, "lut.filter");
+    undo(&mut ui);
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

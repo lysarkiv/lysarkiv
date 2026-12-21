@@ -4341,7 +4341,10 @@ mod tests {
             .with_title("settings-test")
             .to_cube();
         std::fs::write(&source, cube).expect("write");
-        let entry = crate::luts::import(&dir.join("cat.luts"), &source).expect("import");
+        let entry = crate::luts::LutStore::in_dir(&dir)
+            .import(&source, "")
+            .expect("import")
+            .entry;
 
         let mut settings = exposure(0.0);
         settings.adjustments.lut = LutAdjustments::with_lut(&entry.id, &entry.name, entry.input);

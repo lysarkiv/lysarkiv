@@ -3,12 +3,17 @@
 A camera profile is the colour rendering Lightroom and Camera Raw start
 from: Adobe Standard, the camera-matching ones (Camera PROVIA/STANDARD …)
 and third-party packs such as VSCO's. They are DNG camera profiles,
-`.dcp` files, and PWL reads them **where they are installed**, never
-copying them (`crates/camera-profiles`): the user's and the system's Camera
-Raw profile folders and Lightroom Classic's own
-(`…/Adobe Lightroom Classic.app/Contents/Resources/CameraProfiles`), or the
-folders in `PWL_CAMERA_PROFILE_DIRS` (colon-separated; the control demo
-and tests point it at synthetic profiles). Everything follows Adobe's
+`.dcp` files (`crates/camera-profiles`). Since #368 PWL has its own
+**profile store**, `Profiles/<camera>/<file>.dcp` in the per-user data
+folder beside `Presets` and `LUTs` (`camera_profiles::ProfileStore`),
+searched first, so it works without Lightroom or Camera Raw installed.
+Adobe's folders (the user's and the system's Camera Raw profile folders
+and Lightroom Classic's own,
+`…/Adobe Lightroom Classic.app/Contents/Resources/CameraProfiles`) are
+read in place only when **Settings › Profiles › Also read Adobe's
+profile folders in place** is on (`profiles.adobe_folders`, off by
+default); `PWL_CAMERA_PROFILE_DIRS` (colon-separated) replaces them (the
+control demo and tests point it at synthetic profiles). Everything follows Adobe's
 public DNG specification 1.7.1.0 (chapter 6, "Mapping Camera Color Space
 to CIE XYZ Space", and the profile tags), clean room: no other raw
 converter's or the DNG SDK's code.
@@ -134,10 +139,45 @@ the remaining gap is Lightroom's own default tone curve and process.
 **Lightroom and presets.** `CameraProfile` maps to the Profile section by
 name (#252's shared mapping): Mapped when a profile of that name is
 installed, Approximated (with a note) when not. "Embedded" and the legacy
-"ACR x.y" names are skipped (no `.dcp`); `Look` (Adobe Color and other
-creative `.xmp` profiles) is reported as the missing tool "Creative
+"ACR x.y" names are skipped (no `.dcp`). A `Look` (Adobe Color and the
+other creative `.xmp` profiles) is kept by its name when it is one of
+Adobe's (#368), so the Profile section can say what Lightroom used;
+another creative profile is reported as the missing tool "Creative
 profiles (Look)". A preset's profile applies at any Amount above 0 (a
-choice, not a value to blend).
+choice, not a value to blend). A preset names its profile by name only,
+so each photo's camera finds its own file.
+
+**The store and Settings › Profiles (#368).** Settings › Profiles lists
+the store's profiles by camera, with **Import Profile…** (a `.dcp` or a
+folder of them; `profiles.import {path?, folder?}`), **Show Profiles
+Folder** (`profiles.reveal`) and each profile's **Remove…**
+(`profiles.remove {camera, name, confirm?}`). An import validates the
+file, refuses Adobe's own (copyright Adobe, or inside an app), files it
+under the camera it is for, skips a file already there (same bytes) and
+gives a different file of the same name the next free name. The copy is
+written under a hidden name, checked, then linked into its free name, so
+it never replaces a file another copy of the app put there. Remove asks
+first and says which photos in **this catalog** and which presets name a
+profile of that name, and that other catalogs were not checked.
+`ui.inspect`'s `profiles_store` reports the store, its profiles, a
+pending removal and the last status. File › **Import from Lightroom /
+Camera Raw…** brings profiles, presets and curves over in one review (see
+[importing Lightroom presets](importing-lightroom-presets.md)).
+
+**When a profile is not here (#368).** The Profile section explains a
+named profile the photo's camera lacks (`ui.inspect`'s `profile.note`,
+with `kind`):
+
+- `adobe`, one of Adobe's own (Adobe Color, Adobe Standard, Camera …,
+  Artistic/B&W/Modern/Vintage NN): "Lightroom used X; shown with PWL
+  colour." Calm: its collapsed heading names the profile, not "Missing".
+- `other_camera`, a profile installed for other cameras only: "X is not
+  made for this camera (C); shown with PWL colour." Calm too.
+- `not_installed`: "Profile not installed: X. Shown with PWL colour until
+  it is imported (Settings › Profiles)." Flagged as missing.
+
+The photo keeps the name either way and uses the profile as soon as one
+of that name for its camera is in the store.
 
 **Front doors.** The Develop panel's **Profile** section (last, after
 Calibration, where Lightroom 6's Camera Calibration panel held the

@@ -18,20 +18,42 @@ cover each, plus every truncation of a small file and 4000 seeded
 random corruptions of it. Inputs outside the domain are clamped to it,
 and the output to `[0, 1]`.
 
-**Import, not reference.** `develop.lut.import` copies the file into the
-catalog's LUT library, `<catalog>.luts/<sha256>.cube` next to the catalog
-(`develop_settings::luts`), with `luts.json` naming each (its file name
-without `.cube`; a re-import keeps the first name). The settings store the hash, so moving or
-deleting the original breaks nothing, and importing the same file twice
-is one LUT. Tables are parsed once and interned for the process
+**Import, not reference: one store for the app (#368).** LUTs live in
+one folder for the whole app, `LUTs` beside `Presets` and `Profiles` in
+the per-user data folder (`develop_settings::luts::LutStore`), as ordinary
+`<name>.cube` files, or `<folder>/<name>.cube` for one level of folders.
+Every catalog uses the same store. Photos and presets reference a LUT by
+its fingerprint (the SHA-256 of its file) and keep its name for display,
+so moving or deleting the original breaks nothing, importing the same
+file twice is one LUT, and renaming or moving a LUT in the store keeps
+every look that uses it (stored names follow; a catalog closed during a
+rename catches up when it opens). A hidden `.index.json` caches each
+file's fingerprint by size and time, with the input encoding it was
+imported with. Tables are parsed once and interned for the process
 (`&'static Lut3d`, at most 256 MiB, as `EditParameters` is `Copy`); a
 missing file is remembered for 2 s before it is looked for again. If the
-library file is missing, the photo renders **without** the LUT, keeps the
-reference, its collapsed heading reads "Missing" and the section says
-the file is missing and to import the same file again; it re-applies
-when the file is back. The render key carries the missing flag, so thumbnails redraw
-when the file is back. No LUT is bundled or committed: tests and the
-control demo generate theirs.
+LUT is missing, the photo renders **without** it, keeps the reference,
+its collapsed heading reads "Missing" and the section says the file is
+missing and to import the same file again; it re-applies when the file is
+back. The render key carries the missing flag, so thumbnails redraw when
+the file is back. No LUT is bundled or committed: tests and the control
+demo generate theirs.
+
+Before #368 each catalog had its own library, `<catalog>.luts/` of
+`<sha256>.cube` files with a `luts.json` of names, and presets kept their
+LUTs in a `Preset LUTs` shelf. Opening a catalog (and the presets folder)
+moves such a folder into the store (`LutStore::migrate_library`): a file
+leaves the old folder only once its copy is on the disk and hashes to the
+same fingerprint. A file that fails stays where it was and is reported
+(`ui.inspect`'s `luts_store.migration`); a later run tries again, and a
+store file of the same name but different content gets the next free name
+("Name 2") rather than being overwritten. A copy is written under a
+hidden name of its own, checked, and then linked into its free name; the
+link fails if a file already has that name, say one another copy of the
+app put there a moment earlier, and the copy tries the next name. Nothing
+but that hidden file is ever deleted. While a file is still in the old
+folder because its copy failed, photos and presets that use it keep
+finding it there. The old folder is removed once it is empty.
 
 **Where it applies.** The final pass is
 
@@ -111,22 +133,38 @@ now about 0.6 s, with the same PNG bytes. `viewport-renderer`'s
 LUTs of 33 and 65 points on the Display and F-Log2 inputs, and prints an
 output hash to compare changes by.
 
-**UI and commands.** A LUT heading after Black & White, collapsed by
-default (so the panel still fits a 13" screen; a collapsed heading shows
-the LUT's name or "Missing"), holds the LUT menu (`develop.lut.choice`:
-None and the imported LUTs), an Import… button (`develop.lut.import`, a
-file dialog), and with a LUT the Input menu (`develop.lut.input`) and the
-Strength slider (`slider.lut.strength`). `develop.lut.import {path?}`
-imports and applies (without `path`, the dialog); `develop.lut.set {id,
+**UI and commands.** The **LUTs panel** (`develop.section.luts`, under
+Presets, collapsed by default so the panel still fits a 13" screen) works
+like Presets: the store's LUTs by folder, a filter
+(`develop.luts.filter`), a highlight that previews without a step (arrow
+keys, or resting the pointer on a row; `develop.luts.highlight`,
+`develop.luts.preview`), a click to apply (`develop.luts.apply`, one
+step), and each row's ⋯ menu: Rename, Move to Folder…, Duplicate, Show in
+Finder and Delete… (`develop.luts.rename`, `.move`, `.duplicate`,
+`.reveal`, `.delete`). The panel's ⋯ imports a `.cube` file or a folder
+of them (`develop.luts.import {path?, folder?}`; a folder's subfolder
+becomes the LUTs' folder). Delete asks first and says which photos in
+**this catalog** (named) and which presets use the LUT, and that other
+catalogs were not checked: their photos keep the reference and show it
+missing. `ui.inspect`'s `luts_panel` reports the rows, filter, highlight,
+preview and any open dialog; `luts` lists the store and `luts_store` its
+folder and what moving older folders did.
+
+The **LUT section** after Black & White, collapsed by default (a
+collapsed heading shows the LUT's name or "Missing"), shows the photo's
+LUT (`develop.lut.name`) with a Clear button (`develop.lut.clear`), and
+with a LUT the Input menu (`develop.lut.input`) and the Strength slider
+(`slider.lut.strength`). `develop.lut.import {path?}` imports into the
+store and applies (without `path`, the dialog); `develop.lut.set {id,
 strength?, input?}` chooses one by id, a unique id prefix of six or more
 characters or a unique name (`id: null` or `"none"` clears it); choosing
 another LUT keeps the strength. Each is one undo step, and a Strength drag
 is one too; `develop.set {"lut.strength": N}` works with a LUT.
 `Section::Lut` (ticked by default) copies, pastes and syncs the LUT;
 Reset All and the section's reset clear it. `ui.inspect` reports `lut:
-{id, name, strength, input, missing}` (or null) and `luts`, the imported
-list. `pwl render --lut FILE.cube [--lut-input f_log2] --set
-lut.strength=60` renders one without importing it.
+{id, name, strength, input, missing}` (or null). `pwl render --lut
+FILE.cube [--lut-input f_log2] --set lut.strength=60` renders one without
+importing it.
 
 **Stages.** It is per pixel, so it is in the final stage key only
 (`FinalParams.lut`): choosing, weakening or changing the input re-runs the

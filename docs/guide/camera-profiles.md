@@ -1,11 +1,15 @@
 ### Camera profiles
 
 The **Profile** section chooses a DNG camera profile (`.dcp`) for the
-photo: **Adobe Standard**, the camera-matching profiles (such as Camera
-PROVIA/STANDARD) and third-party packs installed for Lightroom or Camera
-Raw. PWL reads them where Lightroom keeps them (your and the system's
-Camera Raw profile folders and Lightroom Classic's own) and never copies
-them. The menu lists **None** and the profiles made for the photo's
+photo, such as third-party packs bought for Lightroom or Camera Raw.
+Photo Workflow Lab keeps its own **Profiles** folder (by camera), so they
+work without Lightroom or Camera Raw: **Settings › Profiles** lists it,
+with **Import Profile…**, **Import Folder…**, **Show
+Profiles Folder** and **Remove…** for each, and **File › Import from
+Lightroom / Camera Raw…** brings over everything at once. Adobe's own
+profiles (Adobe Standard, Camera PROVIA/STANDARD, …) are not copied; to
+use them in place, turn on **Also read Adobe's profile folders in place** in
+Settings › Profiles. The menu lists **None** and the profiles made for the photo's
 camera; the list fills in a moment after launch, once the folders have
 been read. **None** (the default) is PWL's own colour.
 
@@ -24,9 +28,17 @@ and colour sliders, and its tone curve, if it has one, replaces PWL's
 base curve. Every slider keeps working on top.
 
 The photo remembers the profile's name and file. If neither is installed
-on this Mac for the photo's camera (another computer, a profile removed),
-the photo shows with PWL's own colour and the section says **Missing**
-until it is installed again; PWL checks the profile folders every few
+on this Mac for the photo's camera, the photo shows with PWL's own colour
+and the section says why:
+
+- **Lightroom used Adobe Color; shown with PWL colour.** One of Adobe's
+  own profiles or Looks, from a Lightroom catalog or preset.
+- **X is not made for this camera; shown with PWL colour.** A profile you
+  have, but only for other cameras.
+- **Profile not installed: X.** Marked **Missing**; import it in Settings
+  › Profiles and the photo uses it.
+
+PWL checks the profile folders every few
 seconds, so installing, removing or updating a profile (a Lightroom
 update) takes effect without restarting, in Develop, in a comparison, in
 the grid's thumbnails, Survey and the offline previews. Right after a
@@ -34,8 +46,9 @@ photo opens it may show for a moment without its profile while the file
 is read, and a thumbnail keeps its previous look until then. Copy/paste, Sync and presets carry the
 profile by name (**Profile** in their checklists), so it applies to other
 cameras that have a profile of the same name. A Lightroom preset's or
-catalog's **CameraProfile** maps here too; Lightroom's creative profiles
-(**Look**, `.xmp`) and its `.xmp` camera profiles are not supported yet.
+catalog's **CameraProfile** maps here too, and an Adobe **Look** (such
+as Adobe Color) is kept by name; other creative profiles and Lightroom's
+`.xmp` camera profiles are not supported yet.
 
 From the command line, `pwl render --profile "Adobe Standard"` (or a
 `.dcp` path; `pwl export` takes the same) chooses one. `--profile

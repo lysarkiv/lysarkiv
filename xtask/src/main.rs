@@ -65,7 +65,7 @@ Commands:
       target/style-lab. --run opens the lab as a live window on the app's
       renderer instead (1-8 pages, T theme, S saves a snapshot).
   control-demo [--no-build] [--debug] [--keep-open] [--folder PATH]
-        [--only offline|relink|lightroom-offline|presets-help|nef|tiers|export-profiles
+        [--only offline|relink|lightroom-offline|presets-help|looks|nef|tiers|export-profiles
                |sidecar-writing|relaunch]
       Launch the desktop app, built with the demo profile (optimised, with
       debug assertions and overflow checks, into target/demo; --debug uses
@@ -86,7 +86,9 @@ Commands:
       volume that is not connected (#227 step 5), adopted when a disk image
       of that name mounts; --only presets-help runs only the preset imports
       (formats read by content, the problem banner) and the Help menu
-      (#175, #255); --only nef runs only the Nikon Z 50 NEF step (#274);
+      (#175, #255); --only looks runs only Import from Lightroom / Camera
+      Raw…, the Profile section's notes and the LUTs panel (#368), on
+      synthetic files; --only nef runs only the Nikon Z 50 NEF step (#274);
       --only tiers runs only the support tiers step (#275): an Opens-tier
       camera's Info note and develop, and a Validated CR2's;
       --only export-profiles runs only the export profiles step (#298): a

@@ -9,8 +9,8 @@
 //!   step. In the Library it applies at 100 % to the selection as one
 //!   Library step, like a paste.
 //! - **Save** captures groups of the open photo's settings (in the
-//!   Library, the current photo's) and copies its LUT onto the presets'
-//!   LUT shelf, so the preset works in any catalog.
+//!   Library, the current photo's); its LUT is in the app-wide LUT store
+//!   (#368), so the preset works in any catalog.
 //! - **Rename, delete, import, export** work on the files; a preset that
 //!   cannot be read is listed with why and never rewritten.
 //! - **Import Presets…** (in [`import`], #175, #255) imports PWL,
@@ -72,15 +72,10 @@ pub struct PresetController {
 }
 
 impl PresetController {
-    /// Uses the presets folder and LUT shelf in `root` (or none).
+    /// Uses the presets folder in `root` (or none).
     pub fn set_root(&mut self, root: Option<&Path>) {
         self.root = root.map(Path::to_path_buf);
         self.store = root.map(PresetStore::in_dir);
-        // A preset's LUT previews from the shelf before it is applied
-        // (and imported into the catalog).
-        if let Some(store) = &self.store {
-            develop_settings::luts::register_library(store.shelf_dir());
-        }
         self.applied = None;
         self.panel = panel::PanelState::default();
         self.import = None;
@@ -89,6 +84,11 @@ impl PresetController {
 
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
+    }
+
+    /// The presets folder, when there is one.
+    pub fn store(&self) -> Option<&PresetStore> {
+        self.store.as_ref()
     }
 
     fn require(&self) -> Result<PresetStore, String> {
@@ -146,7 +146,7 @@ pub fn inspect(app: &AppWindow, editor: &Editor) -> Value {
     json!({
         "panel": panel,
         "root": presets.store.as_ref().map(|store| store.presets_dir().display().to_string()),
-        "shelf": presets.store.as_ref().map(|store| store.shelf_dir().display().to_string()),
+        "luts_root": presets.store.as_ref().map(|store| store.lut_store().dir().display().to_string()),
         "folders": folders,
         "applied": applied,
         "import": import::inspect(editor),
@@ -221,8 +221,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             "Applies a preset: to the photo open in Develop as one step (at `amount`, \
              100 by default), or at 100 % to the grid selection as one Library step. \
              Values the preset does not set are kept, as is the photo's process. A LUT \
-             the catalog lacks comes from the presets' LUT shelf; without it, the rest \
-             applies.",
+             the app's LUT store lacks is left out and the rest applies.",
         )
         .param(name())
         .param(find_group())
@@ -266,7 +265,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             "develop.preset.save",
             "Save Preset",
             "Saves groups of the open photo's settings (in the Library, the current \
-             photo's) as a preset. Its LUT is copied onto the presets' LUT shelf.",
+             photo's) as a preset. Its LUT is named by fingerprint: LUTs are app-wide.",
         )
         .param(name())
         .param(group(&format!(
@@ -570,13 +569,8 @@ impl Live {
             return self.fail("the Amount applies to the photo open in Develop");
         }
         self.editor.finish_crop();
-        let library_dir = self.editor.luts.borrow().dir().map(Path::to_path_buf);
-        let (preset, lut_note) = match store.prepare_lut(&preset, library_dir.as_deref()) {
+        let (preset, lut_note) = match store.prepare_lut(&preset) {
             LutOutcome::None | LutOutcome::Present => (preset, None),
-            LutOutcome::Imported { name } => {
-                self.editor.luts.borrow_mut().refresh();
-                (preset, Some(format!("; LUT “{name}” imported")))
-            }
             LutOutcome::Missing { name } => (
                 preset.without_lut(),
                 Some(format!("; LUT “{name}” missing, so the rest was applied")),
@@ -689,22 +683,8 @@ impl Live {
         if let Err(error) = store.save(group, &preset, replace) {
             return self.fail(error);
         }
-        let library_dir = self.editor.luts.borrow().dir().map(Path::to_path_buf);
-        let shelved = match library_dir {
-            Some(dir) => store.shelve_lut(&preset, &dir),
-            None if preset.lut().is_some() => {
-                Err("the LUT was not kept with the preset: there is no catalog".to_owned())
-            }
-            None => Ok(()),
-        };
         self.refresh();
-        match shelved {
-            Ok(()) => self.report(format!("Saved preset “{}”", preset.name())),
-            Err(warning) => {
-                eprintln!("photo-workflow warning: {warning}");
-                self.report(format!("Saved preset “{}”, but {warning}", preset.name()));
-            }
-        }
+        self.report(format!("Saved preset “{}”", preset.name()));
         Ok(())
     }
 

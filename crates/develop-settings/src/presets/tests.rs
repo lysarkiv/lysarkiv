@@ -1002,17 +1002,15 @@ fn file_names_are_safe() {
 }
 
 #[test]
-fn a_presets_lut_follows_it_to_another_catalog() {
-    let root = temp_dir("shelf");
+fn a_presets_lut_is_app_wide_and_follows_a_rename() {
+    let root = temp_dir("app-wide-lut");
     let store = store(&root.join("user"));
-    let catalog_a = root.join("a.luts");
-    let catalog_b = root.join("b.luts");
     let cube = Lut3d::from_fn(5, |[r, g, b]| [g, b, r])
         .expect("lut")
         .to_cube();
     let source = root.join("Teal.cube");
     fs::write(&source, &cube).expect("write");
-    let imported = luts::import(&catalog_a, &source).expect("import");
+    let imported = store.lut_store().import(&source, "").expect("import").entry;
     let photo = Adjustments {
         lut: LutAdjustments {
             strength: 70.0,
@@ -1021,33 +1019,38 @@ fn a_presets_lut_follows_it_to_another_catalog() {
         ..Adjustments::default()
     };
     let preset = Preset::capture("Teal", &photo, &[PresetGroup::Section(Section::Lut)]);
-    store.shelve_lut(&preset, &catalog_a).expect("shelve");
-    store
-        .shelve_lut(&preset, &catalog_a)
-        .expect("once per hash");
-    let shelf = luts::list(store.shelf_dir());
-    assert_eq!(shelf.len(), 1);
-    assert_eq!(shelf[0].name, "Teal");
-    assert_eq!(shelf[0].input, crate::LutInput::FLog2);
+    store.save("Looks", &preset, false).expect("save");
+    let plain = Preset::capture("Plain", &photo, &[PresetGroup::Tone]);
+    store.save("Looks", &plain, false).expect("save");
+    assert!(store.lut_available(&preset));
+    assert!(store.lut_available(&plain));
+    assert_eq!(store.prepare_lut(&preset), LutOutcome::Present);
+    assert_eq!(store.prepare_lut(&plain), LutOutcome::None);
+    assert_eq!(
+        store.using_lut(&imported.id),
+        vec![("Looks".to_owned(), "Teal".to_owned())]
+    );
 
-    assert_eq!(
-        store.prepare_lut(&preset, Some(&catalog_a)),
-        LutOutcome::Present
-    );
-    assert_eq!(
-        store.prepare_lut(&preset, Some(&catalog_b)),
-        LutOutcome::Imported {
-            name: "Teal".to_owned()
-        }
-    );
-    assert_eq!(
-        store.prepare_lut(&preset, Some(&catalog_b)),
-        LutOutcome::Present
-    );
-    assert_eq!(luts::list(&catalog_b).len(), 1, "imported once");
-    assert!(luts::has_lut(&catalog_b, &imported.id));
+    // Renamed in the store: the preset is matched by fingerprint and only
+    // its stored name changes.
+    let renamed = store
+        .lut_store()
+        .rename(&imported, "Teal Film", Some("Film"))
+        .expect("rename");
+    let names = |id: &str, _: &str| (id == renamed.id).then(|| renamed.name.clone());
+    assert_eq!(store.rename_luts(names).expect("rename"), 1);
+    assert_eq!(store.rename_luts(names).expect("again"), 0);
+    let reread = store
+        .find("Teal", Some("Looks"))
+        .expect("find")
+        .preset
+        .expect("read");
+    let lut = reread.lut().expect("lut");
+    assert_eq!(lut.name, "Teal Film");
+    assert_eq!(lut.id.as_deref(), Some(imported.id.as_str()));
+    assert!(store.lut_available(&reread));
 
-    // Neither the library nor the shelf: the rest applies without it.
+    // A LUT the store lacks: the rest applies without it.
     let mut stranger = photo.clone();
     stranger.lut.id = Some("ef".repeat(32));
     let orphan = Preset::capture(
@@ -1055,22 +1058,11 @@ fn a_presets_lut_follows_it_to_another_catalog() {
         &stranger,
         &[PresetGroup::Section(Section::Lut), PresetGroup::Tone],
     );
+    assert!(!store.lut_available(&orphan));
     assert!(matches!(
-        store.prepare_lut(&orphan, Some(&catalog_b)),
+        store.prepare_lut(&orphan),
         LutOutcome::Missing { .. }
     ));
-    let own = Adjustments {
-        lut: lut(),
-        ..Adjustments::default()
-    };
-    let applied = orphan.without_lut().apply_to(&own);
-    assert_eq!(applied.lut, own.lut, "the photo keeps its own LUT");
-    assert!(orphan.without_lut().lut().is_none());
-    assert!(store.shelve_lut(&orphan, &catalog_a).is_err());
-    assert_eq!(
-        store.prepare_lut(&Preset::capture("None", &photo, &[PresetGroup::Tone]), None),
-        LutOutcome::None
-    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1139,36 +1131,6 @@ fn duplicates_and_unique_names_stay_in_the_group() {
     assert_eq!(path, root.join("Presets/Film/Look 2.json"));
     assert_eq!(copy.groups(), preset.groups());
     assert_eq!(store.unique_name("Film", "Look"), "Look 3");
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn lut_availability_reads_without_importing() {
-    let root = temp_dir("available");
-    let store = store(&root.join("user"));
-    let catalog_a = root.join("a.luts");
-    let catalog_b = root.join("b.luts");
-    let source = root.join("Warm.cube");
-    fs::write(
-        &source,
-        Lut3d::from_fn(5, |[r, g, b]| [b, r, g])
-            .expect("lut")
-            .to_cube(),
-    )
-    .expect("write");
-    let imported = luts::import(&catalog_a, &source).expect("import");
-    let photo = Adjustments {
-        lut: LutAdjustments::with_lut(imported.id.clone(), "Warm", crate::LutInput::Display),
-        ..Adjustments::default()
-    };
-    let preset = Preset::capture("Warm", &photo, &[PresetGroup::Section(Section::Lut)]);
-    assert!(store.lut_available(&preset, Some(&catalog_a)));
-    assert!(!store.lut_available(&preset, Some(&catalog_b)));
-    store.shelve_lut(&preset, &catalog_a).expect("shelve");
-    assert!(store.lut_available(&preset, Some(&catalog_b)));
-    assert!(luts::list(&catalog_b).is_empty(), "nothing imported");
-    let plain = Preset::capture("Plain", &photo, &[PresetGroup::Tone]);
-    assert!(store.lut_available(&plain, Some(&catalog_b)));
     let _ = fs::remove_dir_all(&root);
 }
 

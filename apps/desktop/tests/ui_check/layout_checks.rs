@@ -244,9 +244,9 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             .expect(id)
             .to_json()
     };
+    let at = scroll_panel_to(&mut ui, "develop.section.sharpening").point(0.5, 0.5);
     assert_eq!(heading(&ui, "sharpening")["expanded"], true);
     assert_eq!(heading(&ui, "sharpening")["role"], "button");
-    let at = scroll_panel_to(&mut ui, "develop.section.sharpening").point(0.5, 0.5);
     ui.click(at.x, at.y);
     ui.render();
     assert_eq!(heading(&ui, "sharpening")["expanded"], false);

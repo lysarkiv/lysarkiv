@@ -21,6 +21,7 @@ const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 const PANEL_ORDER: &str = "develop.panel.order";
 const PANEL_HIDDEN: &str = "develop.panel.hidden";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
+const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
 
 pub mod accent_picker;
 pub(crate) mod native_menu;
@@ -69,6 +70,7 @@ fn known_key(key: &str) -> bool {
             | PANEL_ORDER
             | PANEL_HIDDEN
             | AUTO_ADD_FOLDERS
+            | ADOBE_PROFILE_FOLDERS
             | "launch"
             | "overlay.show"
             | "overlay.size"
@@ -101,6 +103,9 @@ struct Preferences {
     /// Opening an added folder in FOLDERS catalogues its new photos
     /// (#399); off, only Import and Sync Folder… do.
     auto_add_folders: bool,
+    /// Whether Adobe's camera profile folders are also read in place
+    /// (#368); off, only the app's profile store is.
+    adobe_profile_folders: bool,
     version: u32,
     preserved: Vec<String>,
 }
@@ -118,6 +123,7 @@ impl Default for Preferences {
             overlay_size: info_overlay::Size::default(),
             panel: PanelLayout::default(),
             auto_add_folders: false,
+            adobe_profile_folders: false,
             version: 1,
             preserved: Vec::new(),
         }
@@ -206,6 +212,12 @@ impl Preferences {
                 (AUTO_ADD_FOLDERS, "off") => prefs.auto_add_folders = false,
                 (AUTO_ADD_FOLDERS, _) => {
                     prefs.auto_add_folders = false;
+                    prefs.preserved.push(line.to_owned());
+                }
+                (ADOBE_PROFILE_FOLDERS, "on") => prefs.adobe_profile_folders = true,
+                (ADOBE_PROFILE_FOLDERS, "off") => prefs.adobe_profile_folders = false,
+                (ADOBE_PROFILE_FOLDERS, _) => {
+                    prefs.adobe_profile_folders = false;
                     prefs.preserved.push(line.to_owned());
                 }
                 ("overlay.show", "briefly") => prefs.overlay_briefly = true,
@@ -303,6 +315,14 @@ impl Preferences {
                 AUTO_ADD_FOLDERS,
                 if self.auto_add_folders { "on" } else { "off" },
             ),
+            (
+                ADOBE_PROFILE_FOLDERS,
+                if self.adobe_profile_folders {
+                    "on"
+                } else {
+                    "off"
+                },
+            ),
         ]
         .into_iter()
         .chain(templates.iter().map(|(key, value)| (key.as_str(), *value)))
@@ -364,6 +384,9 @@ impl Preferences {
             .set_launch_import(self.launch_import);
         app.global::<PreferencesState>()
             .set_auto_add_folders(self.auto_add_folders);
+        camera_profiles::set_adobe_folders(self.adobe_profile_folders);
+        app.global::<crate::ProfileSettingsState>()
+            .set_adobe_folders(self.adobe_profile_folders);
         info_overlay::set_templates(app, &self.overlay, self.overlay_briefly);
         info_overlay::set_size(app, self.overlay_size);
         app.global::<HistogramState>()
@@ -523,6 +546,7 @@ impl Controller {
         self.preferences.apply_window(window);
         crate::catalogs::sync_settings(window);
         crate::library::sidecars::show_settings(app, window);
+        crate::camera_profile::store::show_settings(app, window);
         info_overlay::publish_preview(app);
         window
             .global::<Appearance>()
@@ -929,6 +953,36 @@ pub fn install(
                         prefs.auto_add_folders =
                             params.bool("enabled").unwrap_or(!prefs.auto_add_folders);
                     })?;
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            ADOBE_PROFILE_FOLDERS,
+            "Read Adobe's Profile Folders",
+            "Whether Adobe's camera profile folders (Camera Raw's and Lightroom Classic's) are \
+             also read in place (#368), remembered app-wide; off by default, so only profiles \
+             imported into the app's profile store are used. PWL_CAMERA_PROFILE_DIRS, when \
+             set, still replaces them.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On or off; toggles when omitted.",
+        )),
+        || true,
+        move |_, params| {
+            if let Some(app) = weak.upgrade() {
+                handler
+                    .borrow_mut()
+                    .change(&app, ADOBE_PROFILE_FOLDERS, |prefs| {
+                        prefs.adobe_profile_folders = params
+                            .bool("enabled")
+                            .unwrap_or(!prefs.adobe_profile_folders);
+                    })?;
+                with_window(|window| crate::camera_profile::store::show_settings(&app, window));
             }
             Ok(())
         },

@@ -69,8 +69,9 @@ Lightroom-field → PWL table. Highlights of the mapping:
   hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
   with why.
 
-**Missing tools** are reported, not built: creative profiles (`Look`;
-`CameraProfile` maps to the Profile section since #254, see [Camera
+**Missing tools** are reported, not built: creative profiles other than
+Adobe's (`Look`; an Adobe Look such as Adobe Color is kept by name as the
+preset's profile since #368, and `CameraProfile` maps to the Profile section since #254, see [Camera
 profiles](camera-profiles.md#camera-profiles-254)), dehaze, auto
 tone and manual chromatic aberration. The review and the CLI's report
 count the presets that use each, which is how the next tools for #175
@@ -109,6 +110,48 @@ tools and **Into group**. `preset_import.group {group}`,
 it. Importing is one Library step (`LibraryStep::PresetImport`), so the
 Library's undo (Photo ▸ Undo, Cmd-Z in the Library) removes the presets
 again from any view.
+
+**Import from Lightroom / Camera Raw… (#368).** File ▸ Import from
+Lightroom / Camera Raw… (`migrate.open {path?, pick?}`) brings over
+everything a person made or bought for Lightroom or Camera Raw in one
+review (`preset_import::migrate`). Without `path` it looks in Adobe's user
+folders (`~/Library/Application Support/Adobe/CameraRaw/CameraProfiles`,
+`…/CameraRaw/Settings`, `…/CameraRaw/Curves`, `…/Lightroom/Develop Presets`
+and `…/Lightroom/Local Adjustment Presets`); `pick` asks for a folder
+instead, such as a backup. Every file is sorted by its content, not its
+extension, and nothing is written until `migrate.import`:
+
+| Kind | Recognised by | Done |
+|---|---|---|
+| Camera profiles | a `.dcp` that parses | copied into the profile store, by camera |
+| Develop presets | a Develop `.lrtemplate`, an `.xmp` of develop settings | through the preset import above, into their packs |
+| Curves | an `.xmp` that sets only tone curves | a curves-only preset in the group "Curves" |
+| Adobe .xmp profiles and Looks | an `.xmp` marked `Profile` or `Look`, or with colour tables | skipped: "Adobe profile format: not supported" |
+| Adobe's own profiles | copyright Adobe, or inside an app | skipped |
+| Local adjustment presets | a `LocalizedAdjustmentPreset` template | skipped until mask presets (#417) |
+| Other files | anything else | skipped, with why |
+
+The review lists each kind with how many were found and how many are new;
+the importable kinds have a checkbox (`migrate.toggle {kind, on}`), and
+the button counts what will be copied. A profile already in the store
+(same bytes, same camera) and a preset already imported are not new, so
+a second run finds nothing to import. `ui.inspect`'s `migrate` reports
+the kinds and every file with its kind, detail and whether it is already
+here. The originals are never changed.
+
+The scan and the import run on a thread of their own, so the window stays
+responsive with a folder of hundreds of profiles. While they run the
+review says how far they are ("Importing: 40 of 240…", `migrate`'s
+`busy`), Import is disabled and Cancel stops them before the next file,
+profile, preset or curve alike; what was already copied stays. After
+Cancel during an import the dialog closes at once, but the import counts
+as running until its thread has stopped: `ui.settle` waits, `migrate`
+shows `stopping`, no new review opens, and the status line then says
+what was copied ("…; stopped before the rest"). If the thread dies (a bug),
+the review closes and the status line says the import stopped
+unexpectedly; what was copied stays, and a new import can start. The store's
+files are read and hashed once per scan, not once per profile, and the
+import reuses that.
 
 **Licensing.** Third-party presets (VSCO's and others') are never
 committed, nor any value copied or derived from them; the tests and the
