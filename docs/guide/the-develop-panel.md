@@ -230,9 +230,10 @@ photo by itself. A photo from an older process shows "Process 2 of 13" in
 the panel header. Sections with controls it can't use show "Needs process N"
 below their names, with an **Update** button at the first such section.
 Hover over a shortened summary or notice to read the full text.
-**Photo ▸ Update to Current Process** (or that
-button) moves the photo, or every selected photo in the Library, to the
-current process, keeping every adjustment, as one undo step. The look may
-change, so this is never done silently. See
+**Photo ▸ Update to Current Process** (or that button) shows the photo
+before and after the update, with a list of what changes. If you select
+several photos in the Library, the dialog shows a count instead. Choose
+**Update** to keep every adjustment and move to the current process in
+one undo step, or **Cancel** to leave everything as it was. See
 [Process versions](../tech/process-versions.md#process-versions) and
 [Look stability](../tech/process-versions.md#look-stability-199).

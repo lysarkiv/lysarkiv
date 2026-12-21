@@ -21,10 +21,17 @@
 //! for the session.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::Duration;
 
 use catalog_sqlite::PhotoId;
-use develop_settings::{Adjustments, ProcessVersion, Section, SettingsTransfer};
+use develop_settings::{Adjustments, DevelopSettings, ProcessVersion, Section, SettingsTransfer};
 use slint::{ComponentHandle, VecModel};
 
 use crate::library::LibraryController;
@@ -146,6 +153,8 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         editor: Rc::clone(editor),
         clipboard,
         groups,
+        process_update: RefCell::new(None),
+        preview_timer: slint::Timer::default(),
     };
     let ui = Rc::new(ui);
 
@@ -164,10 +173,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
     let handler = Rc::clone(&ui);
     state.on_confirm(move || handler.confirm());
     let handler = Rc::clone(&ui);
-    state.on_cancel(move || {
-        handler.clipboard.borrow_mut().cancel();
-        handler.publish();
-    });
+    state.on_cancel(move || handler.cancel());
     let handler = Rc::clone(&ui);
     state.on_toggle_group(move |index| {
         if let Ok(index) = usize::try_from(index) {
@@ -222,6 +228,31 @@ struct Ui {
     editor: Rc<Editor>,
     clipboard: Rc<RefCell<Clipboard>>,
     groups: Rc<VecModel<SettingsGroup>>,
+    process_update: RefCell<Option<ProcessUpdate>>,
+    preview_timer: slint::Timer,
+}
+
+enum UpdateTarget {
+    Develop(image_domain::ImageId, PreviewInput),
+    LibraryPhoto(PhotoId, PreviewInput),
+    LibraryBatch { targets: Vec<PhotoId>, count: usize },
+}
+
+#[derive(Clone)]
+struct PreviewInput {
+    path: PathBuf,
+    settings: DevelopSettings,
+}
+
+struct ProcessUpdate {
+    target: UpdateTarget,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ProcessUpdate {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Ui {
@@ -262,6 +293,9 @@ impl Ui {
     }
 
     fn copy(&self) {
+        if self.process_update.borrow().is_some() {
+            return;
+        }
         match self.source() {
             Ok((_, adjustments)) => {
                 self.clipboard
@@ -275,6 +309,9 @@ impl Ui {
     }
 
     fn sync(&self) {
+        if self.process_update.borrow().is_some() {
+            return;
+        }
         let (source, adjustments) = match self.source() {
             Ok(source) => source,
             Err(error) => return self.report(format!("Cannot sync settings: {error}")),
@@ -311,6 +348,10 @@ impl Ui {
     }
 
     fn confirm(&self) {
+        if self.process_update.borrow().is_some() {
+            self.confirm_process();
+            return;
+        }
         let confirmed = self.clipboard.borrow_mut().confirm();
         self.publish();
         let Some((purpose, transfer)) = confirmed else {
@@ -320,6 +361,28 @@ impl Ui {
             Purpose::Copy => self.report(format!("Copied {}", group_names(&transfer))),
             Purpose::Sync { targets } => self.apply_to(&targets, &transfer, "Sync Settings"),
         }
+    }
+
+    fn cancel(&self) {
+        if self.process_update.borrow_mut().take().is_some() {
+            self.close_process_dialog();
+        } else {
+            self.clipboard.borrow_mut().cancel();
+            self.publish();
+        }
+    }
+
+    fn close_process_dialog(&self) {
+        self.preview_timer.stop();
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<SettingsSync>();
+            state.set_process_rendering(false);
+            state.set_process_update(false);
+            state.set_preview_pair(false);
+            state.set_preview_before(Default::default());
+            state.set_preview_after(Default::default());
+        }
+        self.publish();
     }
 
     fn paste(&self) {
@@ -392,32 +455,224 @@ impl Ui {
         }
     }
 
-    /// Update to Current Process (#140): the open photo as one step of its
-    /// history, or the Library selection as one Library step, each photo
-    /// keeping every adjustment.
-    fn update_process(&self) {
+    fn update_process(self: &Rc<Self>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<SettingsSync>();
+        if state.get_dialog_open() {
+            return;
+        }
+        let target = match self.process_target() {
+            Ok(target) => target,
+            Err(error) => return self.report(format!("{UPDATE_PROCESS}: {error}")),
+        };
+        let (preview, batch_count) = match &target {
+            UpdateTarget::Develop(_, input) | UpdateTarget::LibraryPhoto(_, input) => {
+                (Some(input.clone()), 0)
+            }
+            UpdateTarget::LibraryBatch { count, .. } => (None, *count),
+        };
         let latest = ProcessVersion::LATEST.number();
-        self.editor.finish_crop();
-        if self.in_library() {
-            let targets = self.library.borrow().selection_ids();
-            let updated = self.library.borrow_mut().update_process(&targets);
-            self.applied(
-                updated,
-                |label| format!("{label}: now process {latest}, settings kept"),
-                || format!("{UPDATE_PROCESS}: the photos are already on process {latest}"),
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.process_update.borrow_mut() = Some(ProcessUpdate {
+            target,
+            cancel: Arc::clone(&cancel),
+        });
+        self.groups.set_vec(Vec::new());
+        state.set_process_update(true);
+        state.set_dialog_title("Update to Current Process".into());
+        state.set_confirm_label("Update".into());
+        state.set_preview_pair(preview.is_some());
+        state.set_process_rendering(preview.is_some());
+        state.set_process_ready(preview.is_none());
+        if let Some(PreviewInput { path, settings }) = preview {
+            state.set_before_caption(
+                format!("Before · Process {}", settings.process_version.number()).into(),
             );
+            state.set_after_caption(format!("After · Process {latest}").into());
+            state.set_dialog_note("Rendering previews…".into());
+            self.render_process_preview(path, settings, cancel);
+        } else {
+            let photos = if batch_count == 1 { "photo" } else { "photos" };
+            state.set_dialog_note(
+                format!("Update {batch_count} selected {photos} to process {latest}? Their adjustments will be kept.").into(),
+            );
+        }
+        state.set_dialog_open(true);
+    }
+
+    fn render_process_preview(
+        self: &Rc<Self>,
+        path: PathBuf,
+        settings: DevelopSettings,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let (sender, receiver) = mpsc::channel();
+        if let Err(error) = std::thread::Builder::new()
+            .name("process-preview".into())
+            .spawn(move || {
+                crate::export::lower_priority();
+                let result = crate::process_preview::render(&path, &settings, &cancel);
+                let _ = sender.send(result);
+            })
+        {
+            self.show_process_preview(Err(format!("Cannot start the preview: {error}")));
             return;
         }
-        if self.editor.photo().is_none() {
+        let ui = Rc::downgrade(self);
+        self.preview_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(30),
+            move || {
+                let result = match receiver.try_recv() {
+                    Ok(result) => {
+                        result.map_err(|error| format!("Cannot render the preview: {error}"))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Err("Cannot render the preview: the worker stopped".into())
+                    }
+                };
+                if let Some(ui) = ui.upgrade() {
+                    ui.preview_timer.stop();
+                    ui.show_process_preview(result);
+                }
+            },
+        );
+    }
+
+    fn show_process_preview(&self, result: Result<crate::process_preview::Preview, String>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<SettingsSync>();
+        state.set_process_rendering(false);
+        match result {
+            Ok(preview) => {
+                let (before, after) = preview.images();
+                state.set_preview_before(before);
+                state.set_preview_after(after);
+                state.set_dialog_note(preview.note.into());
+                state.set_process_ready(true);
+            }
+            Err(error) => {
+                eprintln!("photo-workflow warning: {error}");
+                state.set_dialog_note(error.into());
+            }
+        }
+    }
+
+    fn process_target(&self) -> Result<UpdateTarget, String> {
+        let preview = |path, settings: DevelopSettings| {
+            if settings.process_version == ProcessVersion::LATEST {
+                Err("this photo already uses the current process".to_owned())
+            } else {
+                Ok(PreviewInput { path, settings })
+            }
+        };
+        if self.in_library() {
+            let mut library = self.library.borrow_mut();
+            let targets = library.selection_ids();
+            let count = library.outdated_in_selection();
+            if count == 0 {
+                return Err("no selected photos need an update".into());
+            }
+            let [photo] = targets.as_slice() else {
+                return Ok(UpdateTarget::LibraryBatch { targets, count });
+            };
+            let path = library
+                .selected_photos()
+                .first()
+                .ok_or("the selected photo is unavailable")?
+                .path
+                .clone();
+            let settings = library.settings_of(photo)?;
+            Ok(UpdateTarget::LibraryPhoto(
+                photo.clone(),
+                preview(path, settings)?,
+            ))
+        } else {
+            if self.editor.cropping() {
+                return Err("finish cropping before previewing the update".into());
+            }
+            let path = self.editor.photo().ok_or("no photo open")?;
+            let settings = self.editor.edits.borrow().document().committed().clone();
+            Ok(UpdateTarget::Develop(
+                self.editor.image_id.get(),
+                preview(path, settings)?,
+            ))
+        }
+    }
+
+    fn confirm_process(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !app.global::<SettingsSync>().get_process_ready() {
             return;
         }
-        let change = self.editor.edits.borrow_mut().update_process();
-        self.editor.apply(Ok(change));
-        if !change.needs_render() {
+        let Some(update) = self.process_update.borrow_mut().take() else {
+            return;
+        };
+        self.close_process_dialog();
+        let stale = || {
             self.report(format!(
-                "{UPDATE_PROCESS}: this photo is already on process {latest}"
-            ));
+                "{UPDATE_PROCESS}: the photo or selection changed; open a new preview"
+            ))
+        };
+        match &update.target {
+            UpdateTarget::LibraryPhoto(photo, input) => {
+                if !self.in_library()
+                    || self.library.borrow().selection_ids() != std::slice::from_ref(photo)
+                {
+                    return stale();
+                }
+                let current = self.library.borrow_mut().settings_of(photo);
+                match current {
+                    Ok(current) if current == input.settings => {
+                        self.update_library(std::slice::from_ref(photo))
+                    }
+                    Ok(_) => stale(),
+                    Err(error) => self.report(error),
+                }
+            }
+            UpdateTarget::LibraryBatch { targets, count } => {
+                if !self.in_library() {
+                    return stale();
+                }
+                let library = self.library.borrow();
+                let unchanged = library.selection_ids() == *targets
+                    && library.outdated_in_selection() == *count;
+                drop(library);
+                if unchanged {
+                    self.update_library(targets);
+                } else {
+                    stale();
+                }
+            }
+            UpdateTarget::Develop(id, input) => {
+                if self.in_library()
+                    || self.editor.image_id.get() != *id
+                    || self.editor.cropping()
+                    || &input.settings != self.editor.edits.borrow().document().committed()
+                {
+                    return stale();
+                }
+                let change = self.editor.edits.borrow_mut().update_process();
+                self.editor.apply(Ok(change));
+            }
         }
+    }
+
+    fn update_library(&self, targets: &[PhotoId]) {
+        let latest = ProcessVersion::LATEST.number();
+        let updated = self.library.borrow_mut().update_process(targets);
+        self.applied(
+            updated,
+            |label| format!("{label}: now process {latest}, settings kept"),
+            || format!("{UPDATE_PROCESS}: the photos are already on process {latest}"),
+        );
     }
 
     /// Paste or sync onto several photos: one Library undo step.

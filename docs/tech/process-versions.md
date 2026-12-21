@@ -121,8 +121,10 @@ project's stage.
     Develop section switches (#383, settings schema 28) leave the process
     alone: old edits load with every section on, and an off section
     renders with that section's defaults under the photo's own process.
-  - **Before/after preview (planned).** Update to Current Process will show
-    a before/after preview and list what changes.
+  - **Before/after preview.** Update to Current Process shows the same saved
+    edits under both processes and lists changes that apply to the photo.
+    A selection of several photos gets a count instead. Cancel leaves the
+    edits and history alone; Update records one undo step.
 
 Run the look-drift report on the proposed code for any PR that bumps the
 process. Pass the old and new process numbers, for example:

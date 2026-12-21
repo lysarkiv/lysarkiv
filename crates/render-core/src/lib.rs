@@ -50,6 +50,7 @@ pub use geometry::{displayed_coordinate, fit_dimensions};
 pub use image_domain::EditParameters;
 pub use render::{
     RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, SourceScale, Timings,
-    profile_stage, render, render_scaled_with, render_source, render_with, source_options,
+    develop_source, profile_stage, render, render_scaled_with, render_source, render_with,
+    source_options,
 };
 pub use spots::auto_source;
