@@ -1158,3 +1158,48 @@ legacy_checks!(develop_panel_checks;
     white_balance_preview_follows_the_pointer_while_option_is_held,
     control_widgets_name_and_drag_the_exposure_slider,
 );
+
+/// The tips live in a pop-up on the panel title's ? (#412): it lists the
+/// groups and closes with Esc or a click outside it. Below the last
+/// section there is nothing but a warning, when there is one.
+#[test]
+fn develop_tips_open_from_the_title_and_close_with_escape_or_a_click_outside() {
+    use i_slint_core::window::WindowInner;
+
+    let dir = std::env::temp_dir().join(format!("pwl-develop-tips-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&dir.join("catalog.sqlite3"), &source);
+    let open = |ui: &Harness| WindowInner::from_pub(ui.app.window()).active_popups().len();
+
+    let fine_print: Vec<String> = crate::control::widgets::list(&ui.app)
+        .into_iter()
+        .filter_map(|widget| widget.label)
+        .filter(|label| label.contains("History") || label.contains("GPU viewport"))
+        .collect();
+    assert!(
+        fine_print.is_empty(),
+        "nothing below the last section: {fine_print:?}"
+    );
+
+    assert_eq!(open(&ui), 0);
+    click_widget(&mut ui, "develop.tips");
+    assert_eq!(open(&ui), 1, "? opens the tips");
+    for group in ["Sliders", "Colour Mixer", "Panel", "Keys"] {
+        assert!(popup_item(&ui, group).is_some(), "the tips have {group}");
+    }
+    ui.snapshot("tips");
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert_eq!(open(&ui), 0, "Esc closes the tips");
+
+    click_widget(&mut ui, "develop.tips");
+    assert_eq!(open(&ui), 1);
+    ui.click(20.0, 200.0);
+    ui.render();
+    assert_eq!(open(&ui), 0, "a click outside closes the tips");
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&dir);
+}
