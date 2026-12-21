@@ -37,7 +37,8 @@ export component ReferencePane inherits Rectangle {
         accessible-role: none;
     }
 
-    if !ReferenceState.has-image: Text {
+    Text {
+        visible: !ReferenceState.has-image;
         x: Metrics.space-lg;
         width: parent.width - 2 * Metrics.space-lg;
         height: parent.height;

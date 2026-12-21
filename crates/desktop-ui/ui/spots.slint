@@ -118,7 +118,8 @@ export component SpotOverlay inherits Rectangle {
         width: parent.width;
         height: parent.height;
 
-        if layer.linked: Path {
+        Path {
+            visible: layer.linked;
             x: 0px;
             y: 0px;
             width: parent.width;

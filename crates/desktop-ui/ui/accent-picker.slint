@@ -31,7 +31,8 @@ component Marker inherits Rectangle {
         border-width: Metrics.outline-width;
         border-color: #000000;
     }
-    if root.focused: FocusRing {
+    FocusRing {
+        shown: root.focused;
         radius: root.width / 2;
     }
 }

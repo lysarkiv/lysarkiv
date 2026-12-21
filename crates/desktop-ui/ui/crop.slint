@@ -14,7 +14,7 @@ import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
 import { DevelopSlider } from "develop-slider.slint";
 import { HintAlign } from "layout.slint";
-import { Button, ButtonKind, FocusRing } from "button.slint";
+import { Button, ButtonKind, FocusRing, CentredButton } from "button.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { RulerState } from "ruler.slint";
 import { GuidesState } from "guides.slint";
@@ -140,7 +140,8 @@ export component CropOverlay inherits Rectangle {
         }
     }
     // 45° from each corner, as far as the crop's short side.
-    if CropState.overlay == "diagonals": Path {
+    Path {
+        visible: CropState.overlay == "diagonals";
         property <float> l: root.left / 1px;
         property <float> t: root.top / 1px;
         property <float> r: root.right / 1px;
@@ -216,7 +217,8 @@ component RatioField inherits Rectangle {
             }
             reject
         }
-        if input.text == "": Text {
+        Text {
+            visible: input.text == "";
             x: Metrics.space-sm;
             height: parent.height;
             text: "W:H, e.g. 2.39:1";
@@ -243,7 +245,8 @@ component RatioField inherits Rectangle {
             accepted => { root.accepted(self.text); }
         }
     }
-    if input.has-focus: FocusRing {
+    FocusRing {
+        shown: input.has-focus;
         radius: root.border-radius;
     }
 }
@@ -331,23 +334,17 @@ export component CropSection inherits VerticalLayout {
             letter-spacing: DevelopMetrics.heading-tracking;
             vertical-alignment: center;
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Reset Crop";
-                accessible-description: "The whole frame, level; keeps Transform and Lens";
-                accessible-id: "crop.reset";
-                clicked => { Commands.run("crop.reset", ""); }
-            }
+        CentredButton {
+            text: "Reset Crop";
+            description: "The whole frame, level; keeps Transform and Lens";
+            id: "crop.reset";
+            clicked => { Commands.run("crop.reset", ""); }
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Reset Geometry";
-                accessible-description: "Crop, angle, guides, Transform and Lens back to as shot; keeps the turns and flip";
-                accessible-id: "crop.reset_geometry";
-                clicked => { Commands.run("develop.reset_geometry", ""); }
-            }
+        CentredButton {
+            text: "Reset Geometry";
+            description: "Crop, angle, guides, Transform and Lens back to as shot; keeps the turns and flip";
+            id: "crop.reset_geometry";
+            clicked => { Commands.run("develop.reset_geometry", ""); }
         }
     }
 
@@ -381,34 +378,28 @@ export component CropSection inherits VerticalLayout {
                     closed => { CropState.leave-field(); }
                 }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    kind: ButtonKind.icon;
-                    icon: CropState.portrait ? Icons.frame-portrait : Icons.frame-landscape;
-                    hint: CropState.portrait ? "Portrait: swap to landscape" : "Landscape: swap to portrait";
-                    hint-key: "X";
-                    hint-align: HintAlign.end;
-                    accessible-label: CropState.portrait ? "Portrait" : "Landscape";
-                    accessible-description: "Swap landscape and portrait (X)";
-                    accessible-id: "crop.orientation";
-                    clicked => { Commands.run("crop.swap", ""); }
-                }
+            CentredButton {
+                kind: ButtonKind.icon;
+                icon: CropState.portrait ? Icons.frame-portrait : Icons.frame-landscape;
+                hint: CropState.portrait ? "Portrait: swap to landscape" : "Landscape: swap to portrait";
+                hint-key: "X";
+                hint-align: HintAlign.end;
+                label: CropState.portrait ? "Portrait" : "Landscape";
+                description: "Swap landscape and portrait (X)";
+                id: "crop.orientation";
+                clicked => { Commands.run("crop.swap", ""); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    kind: ButtonKind.icon;
-                    icon: CropState.locked ? Icons.lock-simple : Icons.lock-simple-open;
-                    checkable: true;
-                    checked: CropState.locked;
-                    hint: CropState.locked ? "Aspect locked: handles keep the ratio" : "Aspect unlocked: handles crop freely";
-                    hint-align: HintAlign.end;
-                    accessible-label: "Lock Aspect";
-                    accessible-description: "Keeps the aspect ratio while a handle is dragged";
-                    accessible-id: "crop.lock";
-                    clicked => { Commands.run("crop.lock", ""); }
-                }
+            CentredButton {
+                kind: ButtonKind.icon;
+                icon: CropState.locked ? Icons.lock-simple : Icons.lock-simple-open;
+                checkable: true;
+                checked: CropState.locked;
+                hint: CropState.locked ? "Aspect locked: handles keep the ratio" : "Aspect unlocked: handles crop freely";
+                hint-align: HintAlign.end;
+                label: "Lock Aspect";
+                description: "Keeps the aspect ratio while a handle is dragged";
+                id: "crop.lock";
+                clicked => { Commands.run("crop.lock", ""); }
             }
         }
     }
@@ -427,15 +418,12 @@ export component CropSection inherits VerticalLayout {
                     accepted(text) => { root.invalid = !CropState.apply-custom(text); }
                 }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Save";
-                    accessible-label: "Save Ratio";
-                    accessible-description: "Applies the typed ratio and adds it to the Aspect list";
-                    accessible-id: "crop.save";
-                    clicked => { root.invalid = !CropState.save-custom(ratio.text); }
-                }
+            CentredButton {
+                text: "Save";
+                label: "Save Ratio";
+                description: "Applies the typed ratio and adds it to the Aspect list";
+                id: "crop.save";
+                clicked => { root.invalid = !CropState.save-custom(ratio.text); }
             }
         }
     }
@@ -497,29 +485,23 @@ export component CropSection inherits VerticalLayout {
         padding-left: DevelopMetrics.control-label-width + Metrics.space-sm;
         spacing: Metrics.space-xs;
         alignment: start;
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Ruler";
-                checkable: true;
-                checked: RulerState.active;
-                accessible-label: "Straighten Ruler";
-                accessible-description: "Draw a line along something level or plumb (L)";
-                accessible-id: "crop.ruler";
-                clicked => { Commands.run("crop.ruler", ""); }
-            }
+        CentredButton {
+            text: "Ruler";
+            checkable: true;
+            checked: RulerState.active;
+            label: "Straighten Ruler";
+            description: "Draw a line along something level or plumb (L)";
+            id: "crop.ruler";
+            clicked => { Commands.run("crop.ruler", ""); }
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Guided";
-                checkable: true;
-                checked: GuidesState.active;
-                accessible-label: "Guided Perspective";
-                accessible-description: "Draw guides along up to two verticals and two horizontals (G)";
-                accessible-id: "crop.guided";
-                clicked => { Commands.run("crop.guided", ""); }
-            }
+        CentredButton {
+            text: "Guided";
+            checkable: true;
+            checked: GuidesState.active;
+            label: "Guided Perspective";
+            description: "Draw guides along up to two verticals and two horizontals (G)";
+            id: "crop.guided";
+            clicked => { Commands.run("crop.guided", ""); }
         }
     }
 
@@ -530,45 +512,36 @@ export component CropSection inherits VerticalLayout {
         HorizontalLayout {
             spacing: Metrics.space-xs;
             alignment: start;
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    kind: ButtonKind.icon;
-                    icon: Icons.arrow-counter-clockwise;
-                    hint: "Rotate Left";
-                    hint-key: ",";
-                    hint-align: HintAlign.start;
-                    accessible-label: "Rotate Left";
-                    accessible-description: "A quarter turn counter-clockwise (,)";
-                    accessible-id: "crop.rotate.left";
-                    clicked => { Commands.run("crop.rotate", "{\"clockwise\":false}"); }
-                }
+            CentredButton {
+                kind: ButtonKind.icon;
+                icon: Icons.arrow-counter-clockwise;
+                hint: "Rotate Left";
+                hint-key: ",";
+                hint-align: HintAlign.start;
+                label: "Rotate Left";
+                description: "A quarter turn counter-clockwise (,)";
+                id: "crop.rotate.left";
+                clicked => { Commands.run("crop.rotate", "{\"clockwise\":false}"); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    kind: ButtonKind.icon;
-                    icon: Icons.arrow-clockwise;
-                    hint: "Rotate Right";
-                    hint-key: ".";
-                    hint-align: HintAlign.start;
-                    accessible-label: "Rotate Right";
-                    accessible-description: "A quarter turn clockwise (.)";
-                    accessible-id: "crop.rotate.right";
-                    clicked => { Commands.run("crop.rotate", "{\"clockwise\":true}"); }
-                }
+            CentredButton {
+                kind: ButtonKind.icon;
+                icon: Icons.arrow-clockwise;
+                hint: "Rotate Right";
+                hint-key: ".";
+                hint-align: HintAlign.start;
+                label: "Rotate Right";
+                description: "A quarter turn clockwise (.)";
+                id: "crop.rotate.right";
+                clicked => { Commands.run("crop.rotate", "{\"clockwise\":true}"); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    kind: ButtonKind.icon;
-                    icon: Icons.flip-horizontal;
-                    hint: "Flip Horizontal: mirror left to right";
-                    accessible-label: "Flip Horizontal";
-                    accessible-description: "Mirrors the photo left to right";
-                    accessible-id: "crop.flip";
-                    clicked => { Commands.run("crop.flip", ""); }
-                }
+            CentredButton {
+                kind: ButtonKind.icon;
+                icon: Icons.flip-horizontal;
+                hint: "Flip Horizontal: mirror left to right";
+                label: "Flip Horizontal";
+                description: "Mirrors the photo left to right";
+                id: "crop.flip";
+                clicked => { Commands.run("crop.flip", ""); }
             }
         }
     }

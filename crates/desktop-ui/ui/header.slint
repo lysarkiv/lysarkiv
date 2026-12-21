@@ -13,7 +13,7 @@ import { LibraryState } from "library.slint";
 import { LoupeState } from "loupe.slint";
 import { SurveyState } from "survey.slint";
 import { RemovePhotosState } from "remove-photos.slint";
-import { Button } from "button.slint";
+import { Button, CentredButton } from "button.slint";
 
 component Separator inherits Rectangle {
     width: Metrics.divider-width;
@@ -45,54 +45,45 @@ export component AppHeader inherits Rectangle {
         spacing: Metrics.space-xs;
         alignment: stretch;
 
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Library";
-                icon: Icons.squares-four;
-                checkable: true;
-                checked: root.in-library;
-                accessible-id: "mode.library";
-                accessible-description: "The grid (G), Compare (C) and Survey (N)";
-                clicked => {
-                    if (!LibraryState.active || root.surveying) {
-                        Commands.run("view.grid", "");
-                    }
+        CentredButton {
+            text: "Library";
+            icon: Icons.squares-four;
+            checkable: true;
+            checked: root.in-library;
+            id: "mode.library";
+            description: "The grid (G), Compare (C) and Survey (N)";
+            clicked => {
+                if (!LibraryState.active || root.surveying) {
+                    Commands.run("view.grid", "");
                 }
             }
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Loupe";
-                icon: Icons.image;
-                checkable: true;
-                checked: root.in-loupe;
-                enabled: root.in-loupe || Commands.is-enabled("view.loupe");
-                accessible-id: "mode.loupe";
-                accessible-description: "E";
-                clicked => {
-                    if (!root.in-loupe) {
-                        Commands.run("view.loupe", "");
-                    }
+        CentredButton {
+            text: "Loupe";
+            icon: Icons.image;
+            checkable: true;
+            checked: root.in-loupe;
+            enabled: root.in-loupe || Commands.is-enabled("view.loupe");
+            id: "mode.loupe";
+            description: "E";
+            clicked => {
+                if (!root.in-loupe) {
+                    Commands.run("view.loupe", "");
                 }
             }
         }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Develop";
-                icon: Icons.sliders-horizontal;
-                checkable: true;
-                checked: !root.in-library && !root.in-loupe;
-                enabled: (!root.in-library && !root.in-loupe)
-                    || Commands.is-enabled(root.surveying ? "survey.develop" : "view.develop");
-                accessible-id: "mode.develop";
-                accessible-description: "D";
-                clicked => {
-                    if (root.in-library || root.in-loupe) {
-                        Commands.run(root.surveying ? "survey.develop" : "view.develop", "");
-                    }
+        CentredButton {
+            text: "Develop";
+            icon: Icons.sliders-horizontal;
+            checkable: true;
+            checked: !root.in-library && !root.in-loupe;
+            enabled: (!root.in-library && !root.in-loupe)
+                || Commands.is-enabled(root.surveying ? "survey.develop" : "view.develop");
+            id: "mode.develop";
+            description: "D";
+            clicked => {
+                if (root.in-library || root.in-loupe) {
+                    Commands.run(root.surveying ? "survey.develop" : "view.develop", "");
                 }
             }
         }
@@ -160,52 +151,37 @@ export component AppHeader inherits Rectangle {
                 alignment: center;
                 Separator { }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Swap  S";
-                    accessible-label: "Swap Sides";
-                    accessible-id: "compare.swap";
-                    clicked => { Commands.run("compare.swap", ""); }
-                }
+            CentredButton {
+                text: "Swap  S";
+                label: "Swap Sides";
+                id: "compare.swap";
+                clicked => { Commands.run("compare.swap", ""); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Linked  L";
-                    accessible-label: "Link Zoom";
-                    checkable: true;
-                    checked: CompareState.linked;
-                    accessible-id: "compare.link";
-                    clicked => { Commands.run("compare.link", CompareState.linked ? "{\"linked\":false}" : "{\"linked\":true}"); }
-                }
+            CentredButton {
+                text: "Linked  L";
+                label: "Link Zoom";
+                checkable: true;
+                checked: CompareState.linked;
+                id: "compare.link";
+                clicked => { Commands.run("compare.link", CompareState.linked ? "{\"linked\":false}" : "{\"linked\":true}"); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Pick  Return";
-                    accessible-label: "Pick Active Side";
-                    accessible-id: "compare.pick";
-                    clicked => { Commands.run("compare.pick", ""); }
-                }
+            CentredButton {
+                text: "Pick  Return";
+                label: "Pick Active Side";
+                id: "compare.pick";
+                clicked => { Commands.run("compare.pick", ""); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Develop  D";
-                    accessible-label: "Open Active Side in Develop";
-                    accessible-id: "compare.develop";
-                    clicked => { Commands.run("compare.develop", ""); }
-                }
+            CentredButton {
+                text: "Develop  D";
+                label: "Open Active Side in Develop";
+                id: "compare.develop";
+                clicked => { Commands.run("compare.develop", ""); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Done  Esc";
-                    accessible-label: "Back to Grid";
-                    accessible-id: "compare.done";
-                    clicked => { Commands.run("compare.end", ""); }
-                }
+            CentredButton {
+                text: "Done  Esc";
+                label: "Back to Grid";
+                id: "compare.done";
+                clicked => { Commands.run("compare.end", ""); }
             }
         }
 
@@ -217,33 +193,24 @@ export component AppHeader inherits Rectangle {
                 alignment: center;
                 Separator { }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Remove  /";
-                    accessible-label: "Remove Active Photo from Survey";
-                    accessible-id: "survey.remove";
-                    enabled: SurveyState.count > 0;
-                    clicked => { Commands.run("survey.remove", ""); }
-                }
+            CentredButton {
+                text: "Remove  /";
+                label: "Remove Active Photo from Survey";
+                id: "survey.remove";
+                enabled: SurveyState.count > 0;
+                clicked => { Commands.run("survey.remove", ""); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Develop  D";
-                    accessible-label: "Open Active Photo in Develop";
-                    accessible-id: "survey.develop";
-                    clicked => { Commands.run("survey.develop", ""); }
-                }
+            CentredButton {
+                text: "Develop  D";
+                label: "Open Active Photo in Develop";
+                id: "survey.develop";
+                clicked => { Commands.run("survey.develop", ""); }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Done  Esc";
-                    accessible-label: "Back to Grid";
-                    accessible-id: "survey.done";
-                    clicked => { Commands.run("survey.end", ""); }
-                }
+            CentredButton {
+                text: "Done  Esc";
+                label: "Back to Grid";
+                id: "survey.done";
+                clicked => { Commands.run("survey.end", ""); }
             }
         }
 

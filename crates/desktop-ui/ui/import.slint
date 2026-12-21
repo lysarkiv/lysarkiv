@@ -314,7 +314,8 @@ component Cell inherits Rectangle {
                     image-fit: contain;
                     accessible-role: none;
                 }
-                if !root.tile.has-image: Text {
+                Text {
+                    visible: !root.tile.has-image;
                     x: Metrics.space-xs;
                     width: parent.width - 2 * Metrics.space-xs;
                     height: parent.height;

@@ -75,7 +75,8 @@ export component Switch inherits Rectangle {
                     border-radius: self.width / 2;
                     background: root.checked ? Palette.on-accent : Palette.switch-knob;
                 }
-                if root.focused: FocusRing {
+                FocusRing {
+                    shown: root.focused;
                     radius: parent.border-radius;
                 }
             }
@@ -148,7 +149,8 @@ export component Checkbox inherits Rectangle {
                     size: Metrics.icon-size-small;
                     ink: Palette.on-selected;
                 }
-                if focus.has-focus && root.keyboard-focus && root.enabled: FocusRing {
+                FocusRing {
+                    shown: focus.has-focus && root.keyboard-focus && root.enabled;
                     radius: parent.border-radius;
                 }
             }

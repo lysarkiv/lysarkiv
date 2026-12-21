@@ -9,7 +9,7 @@
 
 import { Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
-import { Button, ButtonKind, FocusRing } from "button.slint";
+import { Button, ButtonKind, FocusRing, CentredButton } from "button.slint";
 
 export component Field inherits Rectangle {
     in-out property <string> text;
@@ -92,7 +92,8 @@ export component Field inherits Rectangle {
             accepted => { root.accepted(self.text); }
         }
     }
-    if input.has-focus: FocusRing {
+    FocusRing {
+        shown: input.has-focus;
         radius: root.border-radius;
     }
 }
@@ -146,26 +147,20 @@ export component NumberField inherits HorizontalLayout {
             }
         }
     }
-    VerticalLayout {
-        alignment: center;
-        Button {
-            kind: ButtonKind.icon;
-            icon: Icons.minus;
-            enabled: root.enabled && root.value > root.minimum;
-            accessible-label: "Decrease " + root.label;
-            accessible-id: root.field-id + ".down";
-            clicked => { root.step(-1); }
-        }
+    CentredButton {
+        kind: ButtonKind.icon;
+        icon: Icons.minus;
+        enabled: root.enabled && root.value > root.minimum;
+        label: "Decrease " + root.label;
+        id: root.field-id + ".down";
+        clicked => { root.step(-1); }
     }
-    VerticalLayout {
-        alignment: center;
-        Button {
-            kind: ButtonKind.icon;
-            icon: Icons.plus;
-            enabled: root.enabled && root.value < root.maximum;
-            accessible-label: "Increase " + root.label;
-            accessible-id: root.field-id + ".up";
-            clicked => { root.step(1); }
-        }
+    CentredButton {
+        kind: ButtonKind.icon;
+        icon: Icons.plus;
+        enabled: root.enabled && root.value < root.maximum;
+        label: "Increase " + root.label;
+        id: root.field-id + ".up";
+        clicked => { root.step(1); }
     }
 }

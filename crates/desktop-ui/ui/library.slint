@@ -195,7 +195,8 @@ component Tile inherits Rectangle {
         }
         // Offline: its volume is away, the photo is fine. Missing: the
         // volume is here and the file is not.
-        if root.tile.state == TileState.offline || root.tile.state == TileState.missing: Rectangle {
+        Rectangle {
+            visible: root.tile.state == TileState.offline || root.tile.state == TileState.missing;
             x: Metrics.space-xs;
             y: Metrics.space-xs;
             width: LibraryMetrics.offline-chip-width;
@@ -243,7 +244,8 @@ component Tile inherits Rectangle {
                 icon: root.tile.offline-badge == "↻" ? Icons.arrow-clockwise : Icons.circle-dashed;
             }
         }
-        if root.tile.flag != 0: Rectangle {
+        Rectangle {
+            visible: root.tile.flag != 0;
             x: parent.width - self.width - Metrics.space-xs;
             y: Metrics.space-xs;
             width: LibraryMetrics.tile-flag-chip-size;
@@ -474,7 +476,8 @@ component SearchField inherits Rectangle {
             }
         }
     }
-    if input.has-focus: FocusRing {
+    FocusRing {
+        shown: input.has-focus;
         radius: root.border-radius;
     }
 }

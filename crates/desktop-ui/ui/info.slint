@@ -273,7 +273,8 @@ component EditLine inherits VerticalLayout {
                     }
                 }
             }
-            if input.has-focus: FocusRing {
+            FocusRing {
+                shown: input.has-focus;
                 radius: parent.border-radius;
             }
         }

@@ -82,7 +82,8 @@ component StripTile inherits Rectangle {
         // The tile is labelled; its thumbnail is decoration.
         accessible-role: none;
     }
-    if !root.tile.has-image: Text {
+    Text {
+        visible: !root.tile.has-image;
         x: Metrics.space-xs;
         width: parent.width - 2 * Metrics.space-xs;
         height: parent.height;
@@ -93,7 +94,8 @@ component StripTile inherits Rectangle {
         vertical-alignment: center;
         wrap: word-wrap;
     }
-    if root.tile.flag != 0: Rectangle {
+    Rectangle {
+        visible: root.tile.flag != 0;
         x: parent.width - self.width - LibraryMetrics.strip-inset;
         y: LibraryMetrics.strip-inset;
         width: LibraryMetrics.strip-flag-chip-size;
@@ -126,7 +128,8 @@ component StripTile inherits Rectangle {
             horizontal-alignment: center;
         }
     }
-    if root.tile.rating > 0 || root.tile.label > 0: Rectangle {
+    Rectangle {
+        visible: root.tile.rating > 0 || root.tile.label > 0;
         x: parent.width - self.width - LibraryMetrics.strip-inset;
         y: parent.height - self.height - LibraryMetrics.strip-inset;
         width: badges.preferred-width + 2 * LibraryMetrics.strip-inset;

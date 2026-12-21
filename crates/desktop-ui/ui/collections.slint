@@ -231,7 +231,8 @@ component SidebarRowView inherits Rectangle {
     accessible-expanded: root.entry.expandable && root.entry.expanded;
     accessible-action-default => { root.clicked(); }
 
-    if root.gap-above > 0: Rectangle {
+    Rectangle {
+        visible: root.gap-above > 0;
         x: Metrics.space-sm;
         y: root.gap-above - LibraryMetrics.sidebar-rule-inset - Metrics.divider-width;
         width: parent.width - 2 * Metrics.space-sm;
@@ -310,12 +311,14 @@ component SidebarRowView inherits Rectangle {
         // section heading has Develop's quiet fold marker instead (#378).
         Rectangle {
             width: LibraryMetrics.sidebar-caret-size + Metrics.space-xs;
-            if root.entry.expandable && root.section: FoldMarker {
+            FoldMarker {
+                visible: root.entry.expandable && root.section;
                 x: (LibraryMetrics.sidebar-caret-size - self.width) / 2;
                 open: root.entry.expanded;
                 ink: root.row-hover ? Palette.fold-marker-hover : Palette.fold-marker;
             }
-            if root.entry.expandable && !root.section: Icon {
+            Icon {
+                visible: root.entry.expandable && !root.section;
                 x: 0px;
                 icon: root.entry.expanded ? Icons.caret-down : Icons.caret-right;
                 size: LibraryMetrics.sidebar-caret-size;
@@ -503,25 +506,29 @@ component SidebarRowView inherits Rectangle {
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
-            if root.entry.key == "section.keywords": MenuRow {
-                label: "New Keyword…";
-                clicked => { CollectionState.row-action(root.index, "new-keyword"); }
+            if root.entry.key == "section.keywords": VerticalLayout {
+                MenuRow {
+                    label: "New Keyword…";
+                    clicked => { CollectionState.row-action(root.index, "new-keyword"); }
+                }
+                MenuRow {
+                    label: "Purge Unused Keywords";
+                    clicked => { CollectionState.row-action(root.index, "purge-keywords"); }
+                }
             }
-            if root.entry.key == "section.keywords": MenuRow {
-                label: "Purge Unused Keywords";
-                clicked => { CollectionState.row-action(root.index, "purge-keywords"); }
-            }
-            if root.entry.key != "section.keywords": MenuRow {
-                label: "New Collection…";
-                clicked => { CollectionState.row-action(root.index, "new-collection"); }
-            }
-            if root.entry.key != "section.keywords": MenuRow {
-                label: "New Smart Collection…";
-                clicked => { CollectionState.row-action(root.index, "new-smart"); }
-            }
-            if root.entry.key != "section.keywords": MenuRow {
-                label: "New Collection Set…";
-                clicked => { CollectionState.row-action(root.index, "new-set"); }
+            if root.entry.key != "section.keywords": VerticalLayout {
+                MenuRow {
+                    label: "New Collection…";
+                    clicked => { CollectionState.row-action(root.index, "new-collection"); }
+                }
+                MenuRow {
+                    label: "New Smart Collection…";
+                    clicked => { CollectionState.row-action(root.index, "new-smart"); }
+                }
+                MenuRow {
+                    label: "New Collection Set…";
+                    clicked => { CollectionState.row-action(root.index, "new-set"); }
+                }
             }
         }
     }
@@ -596,15 +603,17 @@ component SidebarRowView inherits Rectangle {
                 label: "Connect";
                 clicked => { CollectionState.row-action(root.index, "connect"); }
             }
-            if root.entry.online: MenuRow {
-                label: "Show in Finder";
-                clicked => { CollectionState.row-action(root.index, "finder"); }
-            }
-            if root.entry.online: MenuRow {
-                // Sync Folder… reviews new photos before adding them;
-                // a volume's catalogued photos are only checked (#399).
-                label: root.volume ? "Check Photos" : "Sync Folder…";
-                clicked => { CollectionState.row-action(root.index, "sync"); }
+            if root.entry.online: VerticalLayout {
+                MenuRow {
+                    label: "Show in Finder";
+                    clicked => { CollectionState.row-action(root.index, "finder"); }
+                }
+                MenuRow {
+                    // Sync Folder… reviews new photos before adding them;
+                    // a volume's catalogued photos are only checked (#399).
+                    label: root.volume ? "Check Photos" : "Sync Folder…";
+                    clicked => { CollectionState.row-action(root.index, "sync"); }
+                }
             }
             if !root.volume: MenuRow {
                 label: "Include Subfolders";
@@ -618,19 +627,21 @@ component SidebarRowView inherits Rectangle {
             }
             // Offline previews (#227 step 3), on network and external
             // volumes only: ✓ shows the row's own mark.
-            if root.entry.offline-capable: MenuRow {
-                label: "Available Offline";
-                checkable: true;
-                checked: root.entry.offline == "pin";
-                accessible-id: "sidebar.menu.offline-pin";
-                clicked => { CollectionState.row-action(root.index, "offline-pin"); }
-            }
-            if root.entry.offline-capable: MenuRow {
-                label: "Not Offline";
-                checkable: true;
-                checked: root.entry.offline == "exclude";
-                accessible-id: "sidebar.menu.offline-exclude";
-                clicked => { CollectionState.row-action(root.index, "offline-exclude"); }
+            if root.entry.offline-capable: VerticalLayout {
+                MenuRow {
+                    label: "Available Offline";
+                    checkable: true;
+                    checked: root.entry.offline == "pin";
+                    accessible-id: "sidebar.menu.offline-pin";
+                    clicked => { CollectionState.row-action(root.index, "offline-pin"); }
+                }
+                MenuRow {
+                    label: "Not Offline";
+                    checkable: true;
+                    checked: root.entry.offline == "exclude";
+                    accessible-id: "sidebar.menu.offline-exclude";
+                    clicked => { CollectionState.row-action(root.index, "offline-exclude"); }
+                }
             }
             // Missing photos and relinking (#227 step 4).
             if root.entry.relinkable: MenuRow {
@@ -686,25 +697,29 @@ component SidebarRowView inherits Rectangle {
                 label: "Clear Quick Collection";
                 clicked => { CollectionState.row-action(root.index, "clear"); }
             }
-            if root.entry.kind == "set": MenuRow {
-                label: "New Collection Inside…";
-                clicked => { CollectionState.row-action(root.index, "new-collection"); }
+            if root.entry.kind == "set": VerticalLayout {
+                MenuRow {
+                    label: "New Collection Inside…";
+                    clicked => { CollectionState.row-action(root.index, "new-collection"); }
+                }
+                MenuRow {
+                    label: "New Smart Collection Inside…";
+                    clicked => { CollectionState.row-action(root.index, "new-smart"); }
+                }
+                MenuRow {
+                    label: "New Set Inside…";
+                    clicked => { CollectionState.row-action(root.index, "new-set"); }
+                }
             }
-            if root.entry.kind == "set": MenuRow {
-                label: "New Smart Collection Inside…";
-                clicked => { CollectionState.row-action(root.index, "new-smart"); }
-            }
-            if root.entry.kind == "set": MenuRow {
-                label: "New Set Inside…";
-                clicked => { CollectionState.row-action(root.index, "new-set"); }
-            }
-            if root.entry.kind != "quick": MenuRow {
-                label: "Rename…";
-                clicked => { CollectionState.row-action(root.index, "rename"); }
-            }
-            if root.entry.kind != "quick": MenuRow {
-                label: "Move to Set…";
-                clicked => { CollectionState.row-action(root.index, "move"); }
+            if root.entry.kind != "quick": VerticalLayout {
+                MenuRow {
+                    label: "Rename…";
+                    clicked => { CollectionState.row-action(root.index, "rename"); }
+                }
+                MenuRow {
+                    label: "Move to Set…";
+                    clicked => { CollectionState.row-action(root.index, "move"); }
+                }
             }
             if root.entry.offline-capable: MenuRow {
                 label: "Available Offline";
