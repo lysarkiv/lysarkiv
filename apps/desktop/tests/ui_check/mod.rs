@@ -122,6 +122,7 @@ mod status_chip_checks;
 mod support;
 mod survey_checks;
 mod survey_return_checks;
+mod text_undo_checks;
 mod thumbnail_checks;
 mod tone_curve_checks;
 mod unsupported_checks;

@@ -112,39 +112,66 @@ export component NumberField inherits HorizontalLayout {
     in property <string> label;
     in property <string> field-id;
     callback edited(int);
+    property <[string]> editor: [""];
+    property <string> text;
+    property <bool> focused;
+    property <bool> refocus;
 
     function set(value: int) {
         root.value = clamp(value, root.minimum, root.maximum);
         root.edited(root.value);
     }
+    // Slint keeps a field's undo history when its text is set from here,
+    // and undoing into it can crash (#424): a new text starts a fresh editor.
+    function show-value() {
+        if root.text != "\{root.value}" {
+            root.refocus = root.focused;
+            root.focused = false;
+            root.text = root.value;
+            root.editor = [root.text];
+        }
+    }
     function step(by: int) {
         root.set(root.value + by);
-        field.text = root.value;
+        root.show-value();
     }
 
     spacing: Metrics.space-xs;
+    init => {
+        root.text = root.value;
+        root.editor = [root.text];
+    }
     changed value => {
-        if !field.has-focus {
-            field.text = root.value;
+        if !root.focused {
+            root.show-value();
         }
     }
 
-    field := Field {
+    for initial in root.editor: Field {
         min-width: 0px;
         horizontal-stretch: 1;
-        text: root.value;
+        text: initial;
         input-type: InputType.number;
         enabled: root.enabled;
         accessible-label: root.label;
         accessible-id: root.field-id;
+        init => {
+            if root.refocus {
+                root.refocus = false;
+                self.focus();
+                root.focused = true;
+            }
+        }
         edited(text) => {
+            root.text = text;
             if text.is-float() {
                 root.set(round(text.to-float()));
             }
         }
         changed has-focus => {
+            root.focused = self.has-focus;
             if !self.has-focus {
-                self.text = root.value;
+                root.show-value();
             }
         }
     }

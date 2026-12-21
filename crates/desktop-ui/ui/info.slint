@@ -169,19 +169,36 @@ component EditLine inherits VerticalLayout {
     in property <InfoField> field;
     property <string> value: root.field.value;
     property <bool> keywords: root.field.id == "keywords";
+    property <[string]> editor: [""];
+    property <string> text;
+    property <bool> focused;
+    property <bool> refocus;
     spacing: Metrics.space-xs;
 
+    // Slint keeps a field's undo history when its text is set from here,
+    // and undoing into it can crash (#424): a new text starts a fresh editor.
+    function restart(text: string, focus: bool) {
+        root.refocus = focus;
+        root.focused = false;
+        root.text = text;
+        root.editor = [text];
+    }
+    function show-stored() {
+        if (root.text != root.value) {
+            root.restart(root.value, false);
+        }
+    }
+
+    init => { root.restart(root.value, false); }
     changed value => {
-        if (!input.has-focus) {
-            input.text = root.value;
+        if (!root.focused) {
+            root.show-stored();
         }
     }
 
     function complete(keyword: string) {
-        input.text = InfoState.complete-keyword(input.text, keyword);
-        InfoState.field-edited(root.field.id, input.text);
-        input.focus();
-        input.set-selection-offsets(2147483647, 2147483647);
+        root.restart(InfoState.complete-keyword(root.text, keyword), true);
+        InfoState.field-edited(root.field.id, root.text);
     }
 
     HorizontalLayout {
@@ -206,8 +223,8 @@ component EditLine inherits VerticalLayout {
             FocusScope {
                 key-pressed(event) => {
                     if (event.text == Key.Escape) {
-                        input.text = root.value;
                         InfoState.field-cancelled();
+                        root.show-stored();
                         InfoState.done();
                         return accept;
                     }
@@ -227,7 +244,7 @@ component EditLine inherits VerticalLayout {
                     x: Metrics.space-xs;
                     width: parent.width - 2 * Metrics.space-xs;
                     clip: true;
-                    if input.text == "": Text {
+                    if root.text == "": Text {
                         width: parent.width;
                         height: parent.height;
                         text: root.field.placeholder;
@@ -236,12 +253,12 @@ component EditLine inherits VerticalLayout {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    input := TextInput {
+                    for initial in root.editor: TextInput {
                         property <length> scroll: 0px;
                         x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
                         width: max(parent.width - self.text-cursor-width, self.preferred-width);
                         height: parent.height;
-                        text: root.value;
+                        text: initial;
                         color: Palette.text;
                         selection-background-color: Palette.selected;
                         selection-foreground-color: Palette.on-selected;
@@ -258,23 +275,35 @@ component EditLine inherits VerticalLayout {
                                 self.scroll = parent.width - self.text-cursor-width - position.x;
                             }
                         }
-                        edited => { InfoState.field-edited(root.field.id, self.text); }
+                        init => {
+                            if (root.refocus) {
+                                root.refocus = false;
+                                self.focus();
+                                self.set-selection-offsets(2147483647, 2147483647);
+                                root.focused = true;
+                            }
+                        }
+                        edited => {
+                            root.text = self.text;
+                            InfoState.field-edited(root.field.id, self.text);
+                        }
                         accepted => {
                             InfoState.field-commit();
-                            self.text = root.value;
+                            root.show-stored();
                             InfoState.done();
                         }
                         changed has-focus => {
-                            if (!self.has-focus) {
+                            root.focused = self.has-focus;
+                            if (!self.has-focus && initial == root.editor[0]) {
                                 InfoState.field-commit();
-                                self.text = root.value;
+                                root.show-stored();
                             }
                         }
                     }
                 }
             }
             FocusRing {
-                shown: input.has-focus;
+                shown: root.focused;
                 radius: parent.border-radius;
             }
         }
@@ -288,7 +317,7 @@ component EditLine inherits VerticalLayout {
             wrap: word-wrap;
         }
     }
-    if root.keywords && input.has-focus && InfoState.suggestions.length > 0: VerticalLayout {
+    if root.keywords && root.focused && InfoState.suggestions.length > 0: VerticalLayout {
         padding-left: LibraryMetrics.info-label-width + Metrics.space-sm;
         spacing: Metrics.space-xs / 2;
         accessible-role: list;
