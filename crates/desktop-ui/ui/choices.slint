@@ -121,11 +121,13 @@ export component Radio inherits Rectangle {
         border-radius: self.width / 2;
         border-width: Metrics.outline-width;
         border-color: root.checked ? Palette.selected : root.hovered ? Palette.text : Palette.muted;
+        // Filled when chosen, as Checkbox is, with a dot that reads on it.
+        background: root.checked ? Palette.selected : transparent;
         Rectangle {
-            width: parent.width / 2;
-            height: parent.height / 2;
+            width: parent.width * 0.4;
+            height: self.width;
             border-radius: self.width / 2;
-            background: root.checked ? Palette.selected : transparent;
+            background: root.checked ? Palette.on-selected : transparent;
         }
         FocusRing {
             shown: focus.has-focus && root.keyboard-focus;
