@@ -125,10 +125,9 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
         CommandSpec::new(
             "develop.update_process",
             "Update to Current Process",
-            "Moves the photo open in Develop, or every photo of the grid selection \
-             (one Library step), to the current process version, keeping every \
-             setting. One undo step per photo; disabled when they are all on the \
-             current process already.",
+            "Previews the current process on one photo, or shows how many selected \
+             photos would update. Confirm to keep every setting and update as one \
+             undo step.",
         )
         .menu("Photo"),
         when(app, |app| {

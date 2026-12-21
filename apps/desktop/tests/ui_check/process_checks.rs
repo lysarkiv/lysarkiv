@@ -128,8 +128,42 @@ pub(super) fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     assert!(commands.is_enabled("develop.update_process"));
     ui.snapshot("process-2");
 
+    // Preview is read-only, even after both renders have arrived.
+    let sync = app.global::<SettingsSync>();
+    let preview_finished = |ui: &Harness, _: &LibraryController| {
+        ui.wait(30);
+        !sync.get_process_rendering()
+    };
+    click_widget(&mut ui, "develop.update_process");
+    assert!(sync.get_dialog_open());
+    wait_for(&mut ui, &library, "the process preview", preview_finished);
+    assert!(sync.get_process_ready(), "{}", sync.get_dialog_note());
+    let before = sync.get_preview_before().to_rgb8().expect("before pixels");
+    let after = sync.get_preview_after().to_rgb8().expect("after pixels");
+    assert!(before.as_bytes() != after.as_bytes(), "the look changes");
+    let changes = widgets::find(&app, "settings.note").expect("change list");
+    let changes = changes.label.expect("change text");
+    assert!(changes.contains("Sharpening"), "{changes}");
+    assert!(changes.contains("Noise Reduction"), "{changes}");
+    assert_eq!(stored(0).committed(), &seeded);
+    assert_eq!(stored(0).history().len(), 2);
+    click_widget(&mut ui, "settings.cancel");
+    assert!(!sync.get_dialog_open());
+    assert_eq!(stored(0).committed(), &seeded);
+    assert_eq!(stored(0).history().len(), 2);
+    assert_eq!(app.get_process_version(), 2);
+
     // Update: the latest process, Sharpening enabled, the adjustments as stored.
     click_widget(&mut ui, "develop.update_process");
+    wait_for(
+        &mut ui,
+        &library,
+        "the reopened process preview",
+        preview_finished,
+    );
+    assert!(sync.get_process_ready(), "{}", sync.get_dialog_note());
+    click_widget(&mut ui, "settings.confirm");
+    assert!(!sync.get_dialog_open());
     let updated = stored(0).committed().clone();
     assert_eq!(updated.process_version, ProcessVersion::LATEST);
     assert_eq!(updated.adjustments, seeded.adjustments);
@@ -185,6 +219,11 @@ pub(super) fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     let (at, _) = menu_item(&mut ui, "Photo", "Update to Current Process");
     ui.click(at.x, at.y);
     ui.render();
+    assert!(sync.get_dialog_open());
+    assert!(!sync.get_preview_pair(), "batch doesn't render each photo");
+    assert!(sync.get_dialog_note().contains("2 selected photos"));
+    assert_eq!(stored(1).committed(), &seeded);
+    click_widget(&mut ui, "settings.confirm");
     for index in 0..3 {
         let document = stored(index);
         assert_eq!(document.committed(), &updated, "photo {index}");
