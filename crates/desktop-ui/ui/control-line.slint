@@ -6,7 +6,7 @@
 import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { Button } from "button.slint";
-import { DevelopSlider } from "develop-slider.slint";
+import { DevelopSlider, SliderValue } from "develop-slider.slint";
 
 // One develop control as described by the Rust control registry. The panel
 // renders whatever rows it is given; no control is hard-coded here.
@@ -212,18 +212,13 @@ export component ControlLine inherits HorizontalLayout {
             }
         }
     }
-    if !root.control.offers-update: Text {
+    if !root.control.offers-update: SliderValue {
         width: DevelopMetrics.control-value-width;
         text: root.control.display;
-        font-family: Metrics.font-numeric;
-        // Sliders B (#264): muted at its default, the text colour once
-        // changed.
-        color: !root.control.enabled ? Palette.faint : root.control.is-default ? Palette.muted : Palette.text;
+        at-default: root.control.is-default;
+        enabled: root.control.enabled;
         opacity: root.previewing ? 0.55 : 1;
         font-size: sub ? Metrics.font-sm : Metrics.font-body;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: right;
-        vertical-alignment: center;
     }
     // A disabled sub-control offers the update in its value's place (#140).
     if root.control.offers-update: VerticalLayout {

@@ -12,7 +12,7 @@
 import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
-import { DevelopSlider } from "develop-slider.slint";
+import { DevelopSlider, SliderValue } from "develop-slider.slint";
 import { HintAlign } from "layout.slint";
 import { Button, ButtonKind, FocusRing, CentredButton } from "button.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
@@ -467,15 +467,10 @@ export component CropSection inherits VerticalLayout {
             released => { CropState.straighten-released(); }
             reset => { CropState.straighten-reset(); }
         }
-        Text {
+        SliderValue {
             width: DevelopMetrics.control-value-width;
             text: (CropState.straighten > 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
-            font-family: Metrics.font-numeric;
-            color: CropState.straighten == 0 ? Palette.muted : Palette.text;
-            font-size: Metrics.font-body;
-            font-weight: Metrics.weight-strong;
-            horizontal-alignment: right;
-            vertical-alignment: center;
+            at-default: CropState.straighten == 0;
         }
     }
 

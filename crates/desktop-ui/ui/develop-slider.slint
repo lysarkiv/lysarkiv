@@ -4,6 +4,18 @@
 import { DevelopMetrics, Metrics, Motion, Palette } from "theme.slint";
 import { FocusRing } from "button.slint";
 
+export component SliderValue inherits Text {
+    in property <bool> at-default;
+    in property <bool> enabled: true;
+
+    font-family: Metrics.font-numeric;
+    font-size: Metrics.font-body;
+    font-weight: root.at-default ? Metrics.weight-normal : Metrics.weight-strong;
+    color: !root.enabled ? Palette.faint : root.at-default ? Palette.value-default : Palette.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+}
+
 // A bipolar slider that reports a whole interaction: `changed` while the
 // value moves (live preview), `released` once when the pointer or arrow key is
 // released (one undo step), and `reset` on double-click. Dragging is relative,

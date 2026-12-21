@@ -207,6 +207,7 @@ registry! {
         appearance: ("appearance", Develop, ["appearance"]);
         settings: ("settings", Develop, ["settings"]);
         settings_accent: ("settings_accent", Develop, ["settings", "appearance"]);
+        value_contrast: ("value_contrast", Develop, ["value-contrast"]);
         export: ("04 export", None, []);
         export_profiles: ("export-profiles", None, ["export-profiles"]);
         export_metadata: ("export metadata", None, ["export-metadata"]);
