@@ -14,6 +14,8 @@ export global PreferencesState {
     // The custom accent as `#rrggbb` while it is chosen, else empty (#94),
     // and why a typed one was refused.
     in property <string> custom-accent;
+    in property <string> accent-name: "theme";
+    pure callback normalize-accent(string) -> string;
     in property <string> accent-problem;
     // The accent picker (#386): open, its hue (degrees), saturation and
     // brightness (0 to 1), the colour it shows (`#rrggbb`) and why that
@@ -103,15 +105,36 @@ component AccentSwatch inherits Rectangle {
 
 // A custom accent (#94): shows the chosen one, and offers a typed one on
 // Return.
-component AccentField inherits Field {
-    in property <string> value;
+component AccentField inherits Rectangle {
+    property <[string]> editor: [""];
+    property <string> draft;
+    property <string> saved: PreferencesState.accent-name;
     callback commit(string);
-    text: root.value;
-    font-size: Metrics.font-sm;
-    placeholder-text: "Custom colour, #rrggbb";
+
+    min-width: Metrics.text-field-min-width;
     min-height: Metrics.text-field-height;
-    changed value => { self.text = self.value; }
-    accepted(text) => { root.commit(text); }
+    preferred-height: Metrics.text-field-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+
+    changed saved => {
+        // A successful save must leave Slint's undo buffer intact.
+        if PreferencesState.normalize-accent(self.draft) != self.saved {
+            self.draft = PreferencesState.custom-accent;
+            self.editor = [self.draft];
+        }
+    }
+    for initial in root.editor: Field {
+        width: parent.width;
+        height: parent.height;
+        text: initial;
+        font-size: Metrics.font-sm;
+        placeholder-text: "Custom colour, #rrggbb";
+        accessible-label: "Custom accent colour";
+        accessible-id: "settings.accent.custom-field";
+        edited(text) => { root.draft = text; }
+        accepted(text) => { root.commit(text); }
+    }
 }
 
 // A template line: shows the saved template, and saves it on Return or
@@ -394,10 +417,6 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             AccentField {
-                                horizontal-stretch: 1;
-                                value: PreferencesState.custom-accent;
-                                accessible-label: "Custom accent colour";
-                                accessible-id: "settings.accent.custom-field";
                                 commit(text) => { root.accent-committed(text); }
                             }
                             // Our own picker (#386), which previews live.

@@ -381,6 +381,7 @@ impl Preferences {
             .global::<Appearance>()
             .set_larger_text(self.larger_text);
         let state = window.global::<PreferencesState>();
+        state.set_accent_name(self.accent.name().into());
         state.set_custom_accent(match self.accent {
             Accent::Custom(_) => self.accent.name().into(),
             _ => Default::default(),
@@ -456,6 +457,11 @@ impl Controller {
                 }
             });
             let (weak, settings) = (app.as_weak(), window.as_weak());
+            window
+                .global::<PreferencesState>()
+                .on_normalize_accent(|text| {
+                    Accent::parse(&text).map_or_else(|_| Default::default(), |a| a.name().into())
+                });
             window.on_accent_committed(move |text| {
                 let (Some(app), Some(settings)) = (weak.upgrade(), settings.upgrade()) else {
                     return;
