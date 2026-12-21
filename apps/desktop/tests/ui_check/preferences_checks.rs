@@ -200,6 +200,22 @@ fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
     snapshot_settings("graphite-larger-text");
     click_setting("settings.reopen");
     assert!(!ui.app.global::<PreferencesState>().get_launch_import());
+    // Profiles' on/off option is a checkbox too.
+    let adobe = || {
+        ui.app
+            .global::<crate::ProfileSettingsState>()
+            .get_adobe_folders()
+    };
+    let was = adobe();
+    assert_eq!(
+        settings_widget("settings.profiles.adobe_folders").to_json()["role"],
+        "checkbox"
+    );
+    click_setting("settings.profiles.adobe_folders");
+    assert_eq!(adobe(), !was);
+    assert!(checked("settings.profiles.adobe_folders") == !was);
+    click_setting("settings.profiles.adobe_folders");
+    assert_eq!(adobe(), was);
 
     // The list down the side scrolls to a section.
     let folders = || {
