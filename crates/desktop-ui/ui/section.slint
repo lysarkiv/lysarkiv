@@ -212,12 +212,20 @@ export component SectionHeading inherits Rectangle {
     }
 }
 
+// A section's on/off switch (#379): small and grey, so it doesn't pull
+// the eye from the photo. It shows while the pointer is over the heading's
+// row, while it has focus, and on a section that is off or changed.
 export component SectionSwitch inherits Rectangle {
     in property <string> section-id;
     in property <string> section-label;
     in property <bool> on: true;
     in property <bool> enabled: true;
+    // The pointer is over the heading's row.
+    in property <bool> row-hovered: false;
+    // The section has a setting off its default.
+    in property <bool> edited: false;
     out property <bool> hovered: touch.has-hover;
+    property <bool> shown: !root.on || root.edited || root.row-hovered || touch.has-hover || focus.has-focus;
 
     function toggle() {
         if root.enabled {
@@ -236,19 +244,21 @@ export component SectionSwitch inherits Rectangle {
     accessible-action-default => { root.toggle(); }
 
     Rectangle {
-        width: 22px;
-        height: 12px;
+        width: 18px;
+        height: 10px;
         border-radius: self.height / 2;
         border-width: Metrics.outline-width;
-        border-color: focus.has-focus || touch.has-hover ? Palette.text : Palette.muted;
-        background: root.on ? Palette.accent-fill : Palette.raised;
-        opacity: root.enabled ? 1 : 0.55;
+        border-color: focus.has-focus ? Palette.focus-ring
+            : root.on ? (touch.has-hover ? Palette.muted : Palette.border-strong) : Palette.muted;
+        background: root.on ? Palette.raised : Palette.background;
+        opacity: (root.shown ? 1 : 0) * (root.enabled ? 1 : 0.55);
+        animate opacity { duration: Metrics.motion-hover; easing: Motion.ease-hover; }
         Rectangle {
-            x: root.on ? parent.width - self.width - 3px : 3px;
+            x: root.on ? parent.width - self.width - 2px : 2px;
             width: 6px;
             height: self.width;
             border-radius: self.width / 2;
-            background: root.on ? Palette.on-accent : Palette.muted;
+            background: root.on ? Palette.faint : Palette.text;
         }
     }
     focus := FocusScope {

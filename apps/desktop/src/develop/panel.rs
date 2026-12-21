@@ -231,6 +231,14 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
         rows[first].needs_process > 0 && previous.is_none_or(|head| head.needs_process == 0)
     };
     let headings = crate::edits::panel_headings();
+    let changed: Vec<&str> = CHANGED.with(|changed| changed.borrow().clone());
+    // A section's switch shows while the section is off its default (#379).
+    let edited = |id: &str, run: Option<(usize, usize)>| {
+        changed.contains(&id)
+            || run.is_some_and(|(first, count)| {
+                rows[first..first + count].iter().any(|row| !row.is_default)
+            })
+    };
     let span_of =
         |place: usize, id: &str, run: Option<(usize, usize)>, model: slint::ModelRc<ControlRow>| {
             let leading = place == 0;
@@ -254,6 +262,7 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                     hosts_disclosure: -1,
                     rows: model,
                     leading,
+                    edited: edited(id, None),
                     ..SectionSpan::default()
                 };
             };
@@ -279,6 +288,7 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                 disclosure_description: head.disclosure_description.clone(),
                 rows: model,
                 leading,
+                edited: edited(id, run),
             }
         };
     let Some(spans) = spans else {

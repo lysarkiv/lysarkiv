@@ -5,7 +5,9 @@ const EXPOSURE: f64 = 1.0;
 /// A Develop section turned off and on again (#383): Light, with a
 /// brighter exposure, is switched off by its heading's switch. The heading
 /// and sliders dim and keep their values; switching it on brings the
-/// exposure back. Ends with Light on and the exposure as it was.
+/// exposure back. Then the switches in both themes, with Colour off and
+/// under the pointer on White Balance (#379). Ends with every section on
+/// and the exposure as it was.
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
     // Run alone (`--only section-switch`), the app starts in the grid.
@@ -49,6 +51,39 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "the switch turns Light back on",
     )?;
     client.screenshot("develop-section-switch-on")?;
+
+    // The switches' look (#379), in both themes: small and grey, shown on
+    // a changed section (Light) and a switched-off one (Colour), and on
+    // an unchanged one only under the pointer (White Balance).
+    let colour_open = widget(client, "develop.section.color")?["expanded"] == true;
+    client.execute(
+        "develop.section",
+        json!({ "section": "color", "expanded": true }),
+    )?;
+    show_panel_row(client, "develop.switch.color")?;
+    client.call("ui.click", json!({ "id": "develop.switch.color" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    show_panel_row(client, "develop.switch.light")?;
+    for theme in ["graphite", "warm"] {
+        client.call("ui.theme", json!({ "name": theme, "accent": "theme" }))?;
+        client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        client.screenshot(&format!("section-switch-{theme}"))?;
+        client.call("ui.hover", json!({ "id": "develop.section.white_balance" }))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        client.screenshot(&format!("section-switch-{theme}-hover"))?;
+    }
+    client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
+    client.call("ui.theme", json!({ "name": "graphite", "accent": "theme" }))?;
+    client.call("ui.click", json!({ "id": "develop.switch.color" }))?;
+    check(
+        widget(client, "develop.switch.color")?["checked"] == true,
+        "the switch turns Colour back on",
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "color", "expanded": colour_open }),
+    )?;
 
     client.execute("develop.set", json!({ "light.exposure": before }))?;
     client.execute(

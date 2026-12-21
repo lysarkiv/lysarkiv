@@ -633,6 +633,7 @@ component LensProfileCheck inherits HintedCheckBox {
 component ProfileSection inherits VerticalLayout {
     in property <bool> enabled;
     in property <bool> switched-off;
+    in property <bool> edited;
     in property <bool> dragging;
     callback drag-started();
     callback dragged(length);
@@ -678,6 +679,8 @@ component ProfileSection inherits VerticalLayout {
             section-label: "Profile";
             enabled: root.enabled;
             on: !root.switched-off;
+            edited: root.edited;
+            row-hovered: heading-row.hovered;
         }
     }
     body := SectionBody {
@@ -1049,6 +1052,7 @@ export component DevelopPanel inherits Rectangle {
                         if span.heading-id == "profile": ProfileSection {
                             enabled: root.enabled;
                             switched-off: root.sections-off[span.heading];
+                            edited: span.edited;
                             dragging: root.drag-section == span.heading-id;
                             drag-started => { root.start-drag(span.heading-id, place); }
                             dragged(y) => { root.drag-to(y); }
@@ -1135,6 +1139,8 @@ export component DevelopPanel inherits Rectangle {
                                     section-label: span.section;
                                     enabled: root.enabled;
                                     on: !switched-off;
+                                    edited: span.edited;
+                                    row-hovered: heading-row.hovered;
                                 }
                             }
                             // Keep the process requirement and action available when folded.
