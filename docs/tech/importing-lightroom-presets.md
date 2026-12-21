@@ -142,8 +142,12 @@ here. The originals are never changed.
 The scan and the import run on a thread of their own, so the window stays
 responsive with a folder of hundreds of profiles. While they run the
 review says how far they are ("Importing: 40 of 240…", `migrate`'s
-`busy`), Import is disabled and Cancel stops them before the next file;
-profiles already copied stay. `ui.settle` waits for them. The store's
+`busy`), Import is disabled and Cancel stops them before the next file,
+profile, preset or curve alike; what was already copied stays. After
+Cancel during an import the dialog closes at once, but the import counts
+as running until its thread has stopped: `ui.settle` waits, `migrate`
+shows `stopping`, no new review opens, and the status line then says
+what was copied ("…; stopped before the rest"). The store's
 files are read and hashed once per scan, not once per profile, and the
 import reuses that.
 

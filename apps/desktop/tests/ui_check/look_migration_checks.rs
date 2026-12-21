@@ -173,6 +173,49 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     ui.render();
     assert!(!crate::migrate::busy(&ui.editor));
     assert!(!ui.app.global::<MigrateState>().get_open());
+
+    // Cancel during an import: the dialog closes, but the import counts as
+    // running (ui.settle waits, no other import starts) until its worker
+    // has stopped and said what it copied.
+    for number in 0..20 {
+        write(
+            &found.join(format!("Develop Presets/More/Look {number}.lrtemplate")),
+            format!(
+                "s = {{ title = \"Synthetic Look {number}\", type = \"Develop\", value = {{ settings = {{ Exposure2012 = 0.{number} }} }} }}"
+            )
+            .as_bytes(),
+        );
+    }
+    run(
+        "migrate.open",
+        json!({ "path": found.to_str().expect("utf-8") }),
+    )
+    .expect("open to stop");
+    finish(&ui);
+    assert_eq!(review(&ui)["to_import"], 20);
+    run("migrate.import", Value::Null).expect("import to stop");
+    run("migrate.close", Value::Null).expect("stop");
+    ui.render();
+    assert!(!ui.app.global::<MigrateState>().get_open());
+    assert!(crate::migrate::busy(&ui.editor), "still stopping");
+    assert_eq!(review(&ui)["stopping"], true);
+    assert!(
+        run(
+            "migrate.open",
+            json!({ "path": found.to_str().expect("utf-8") }),
+        )
+        .is_err(),
+        "no new import while one is stopping"
+    );
+    assert!(run("migrate.import", Value::Null).is_err());
+    finish(&ui);
+    assert!(!crate::migrate::busy(&ui.editor));
+    assert!(review(&ui).is_null());
+    let status = ui.app.get_status_label().to_string();
+    assert!(
+        status.starts_with("Imported") || status.starts_with("Nothing new"),
+        "{status}"
+    );
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

@@ -634,11 +634,32 @@ pub struct Written {
 /// error that stopped it (the files written before it stay, so the caller
 /// can undo them).
 pub fn apply(plan: &Plan, store: &PresetStore) -> (Vec<Written>, Option<String>) {
+    apply_with(plan, store, &mut || true)
+}
+
+/// How many presets [`apply`] would write.
+pub fn to_write(plan: &Plan) -> usize {
+    plan.items
+        .iter()
+        .filter(|item| item.action.imports() && item.conversion.is_some())
+        .count()
+}
+
+/// [`apply`], asking `go_on` before each preset; it stops, writing
+/// nothing more, when that returns false.
+pub fn apply_with(
+    plan: &Plan,
+    store: &PresetStore,
+    go_on: &mut dyn FnMut() -> bool,
+) -> (Vec<Written>, Option<String>) {
     let mut written = Vec::new();
     for item in plan.items.iter().filter(|item| item.action.imports()) {
         let Some(conversion) = &item.conversion else {
             continue;
         };
+        if !go_on() {
+            break;
+        }
         let mut preset = conversion.preset.clone();
         let mut saved = store.save(&item.group, &preset, false);
         for count in 2..MAX_RETRIES {

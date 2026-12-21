@@ -26,7 +26,7 @@ use develop_settings::Section;
 use develop_settings::presets::PresetStore;
 
 use crate::plan::{
-    Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan, Written, apply, plan,
+    Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan, Written, apply_with, plan, to_write,
 };
 
 /// The group curves go into.
@@ -397,6 +397,8 @@ pub struct Imported {
     pub curves: Vec<Written>,
     /// Files that failed, and why.
     pub failed: Vec<(PathBuf, String)>,
+    /// Cancel stopped it before the rest.
+    pub stopped: bool,
 }
 
 impl Imported {
@@ -412,6 +414,9 @@ impl Imported {
         } else {
             format!("Imported {}", parts.join(", "))
         };
+        if self.stopped {
+            text.push_str("; stopped before the rest");
+        }
         if !self.failed.is_empty() {
             text.push_str(&format!("; {} failed", self.failed.len()));
         }
@@ -434,8 +439,9 @@ pub fn import(
     import_with(scan, selection, presets, profiles, &mut |_, _| true)
 }
 
-/// [`import`], calling `progress(done, total)` as it copies profiles; it
-/// stops before the next file (and the presets) when that returns false.
+/// [`import`], calling `progress(done, total)` before each profile,
+/// preset and curve it copies; when that returns false it stops there,
+/// writing nothing more, and says so ([`Imported::stopped`]).
 pub fn import_with(
     scan: &Scan,
     selection: Selection,
@@ -444,36 +450,59 @@ pub fn import_with(
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Imported {
     let mut imported = Imported::default();
-    if selection.profiles {
-        let mut known = scan.known.clone();
-        let new: Vec<_> = scan
-            .found
+    let new_profiles: Vec<_> = scan
+        .found
+        .iter()
+        .filter(|found| selection.profiles && found.kind == Kind::Profile && !found.already)
+        .collect();
+    let plans = [
+        (selection.presets, &scan.presets),
+        (selection.curves, &scan.curves),
+    ];
+    let total = new_profiles.len()
+        + plans
             .iter()
-            .filter(|found| found.kind == Kind::Profile && !found.already)
-            .collect();
-        for (done, found) in new.iter().enumerate() {
-            if !progress(done, new.len()) {
-                return imported;
-            }
-            match profiles.import_with(&found.path, &mut known) {
-                Ok(done) => imported.profiles += usize::from(done.added),
-                Err(error) => imported
-                    .failed
-                    .push((found.path.clone(), error.to_string())),
-            }
+            .filter(|(on, _)| *on)
+            .map(|(_, plan)| to_write(plan))
+            .sum::<usize>();
+    let mut done = 0;
+    let mut go_on = || {
+        let more = progress(done, total);
+        done += 1;
+        more
+    };
+    let mut known = scan.known.clone();
+    for found in new_profiles {
+        if !go_on() {
+            imported.stopped = true;
+            return imported;
+        }
+        match profiles.import_with(&found.path, &mut known) {
+            Ok(done) => imported.profiles += usize::from(done.added),
+            Err(error) => imported
+                .failed
+                .push((found.path.clone(), error.to_string())),
         }
     }
-    for (on, plan, target) in [
-        (selection.presets, &scan.presets, &mut imported.presets),
-        (selection.curves, &scan.curves, &mut imported.curves),
-    ] {
+    for (index, (on, plan)) in plans.into_iter().enumerate() {
         if !on {
             continue;
         }
-        let (written, error) = apply(plan, presets);
-        target.extend(written);
+        let (written, error) = apply_with(plan, presets, &mut || {
+            let more = go_on();
+            imported.stopped |= !more;
+            more
+        });
+        if index == 0 {
+            imported.presets.extend(written);
+        } else {
+            imported.curves.extend(written);
+        }
         if let Some(error) = error {
             imported.failed.push((PathBuf::new(), error));
+        }
+        if imported.stopped {
+            return imported;
         }
     }
     imported
@@ -692,5 +721,72 @@ mod tests {
         assert_eq!(again.count(Kind::Profile), (300, 0));
         assert_eq!(again.known.hashed(), 300);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Cancel stops the import at the next file, in the presets and
+    /// curves as in the profiles: nothing is written after that point.
+    #[test]
+    fn a_stopped_import_writes_nothing_more() {
+        for (profiles_on, stop_at, written) in [
+            // Profiles ticked: 3 profiles, then the preset, then the curve.
+            (true, 4, (3, 1, 0)),
+            (true, 3, (3, 0, 0)),
+            // Profiles unticked: the preset, then the curve.
+            (false, 1, (0, 1, 0)),
+            (false, 0, (0, 0, 0)),
+        ] {
+            let dir = workspace(&format!("stop-{profiles_on}-{stop_at}"));
+            let source = backup(&dir);
+            let user = dir.join("user");
+            let presets = PresetStore::new(user.join("Presets"), LutStore::in_dir(&user));
+            let profiles = ProfileStore::in_dir(&user);
+            let scanned = scan(std::slice::from_ref(&source), &presets, &profiles);
+            let selection = Selection {
+                profiles: profiles_on,
+                ..Selection::default()
+            };
+            let mut asked = Vec::new();
+            let imported = import_with(
+                &scanned,
+                selection,
+                &presets,
+                &profiles,
+                &mut |done, total| {
+                    asked.push((done, total));
+                    done < stop_at
+                },
+            );
+            let case = (profiles_on, stop_at);
+            assert!(imported.stopped, "{case:?}");
+            assert_eq!(asked.last().map(|ask| ask.0), Some(stop_at), "{case:?}");
+            assert_eq!(asked[0].1, if profiles_on { 5 } else { 2 });
+            assert_eq!(
+                (
+                    imported.profiles,
+                    imported.presets.len(),
+                    imported.curves.len()
+                ),
+                written,
+                "{case:?}"
+            );
+            assert_eq!(profiles.profiles().len(), written.0, "{case:?}");
+            assert!(
+                presets
+                    .find("Synthetic S Curve", Some(CURVES_GROUP))
+                    .is_err(),
+                "{case:?}"
+            );
+            assert_eq!(
+                presets
+                    .list()
+                    .iter()
+                    .map(|folder| folder.presets.len())
+                    .sum::<usize>(),
+                written.1,
+                "{case:?}"
+            );
+            assert!(imported.summary().contains("stopped before the rest"));
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

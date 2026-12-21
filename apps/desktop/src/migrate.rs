@@ -176,6 +176,9 @@ pub struct Review {
     selection: Selection,
     /// The scan or import running, if any.
     job: Option<Job>,
+    /// Cancelled during an import: the dialog is gone, but the review stays
+    /// (busy) until the worker has stopped and said what it copied.
+    closed: bool,
 }
 
 impl Review {
@@ -294,14 +297,20 @@ pub fn inspect(editor: &Editor) -> Value {
         .migrate
         .borrow()
         .as_ref()
-        .map_or(Value::Null, Review::inspect)
+        .map_or(Value::Null, |review| {
+            if review.closed {
+                json!({ "stopping": true, "busy": review.job.as_ref().map(|job| job.progress.clone()) })
+            } else {
+                review.inspect()
+            }
+        })
 }
 
 /// Shows the review (or closes it, without one).
 pub fn publish(app: &AppWindow, editor: &Editor) {
     let state = app.global::<MigrateState>();
     let review = editor.migrate.borrow();
-    let Some(review) = review.as_ref() else {
+    let Some(review) = review.as_ref().filter(|review| !review.closed) else {
         if state.get_open() {
             state.set_open(false);
             app.invoke_focus_current();
@@ -357,7 +366,7 @@ fn importing(editor: &Editor) -> bool {
 /// Opens the review and starts the scan; its rows fill in when it is done.
 fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), String> {
     if importing(editor) {
-        return Err("an import is running".to_owned());
+        return Err("an import is still running or stopping".to_owned());
     }
     let (presets, profiles) = stores(editor)?;
     let scan = Scan {
@@ -371,6 +380,7 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
         scan,
         selection: Selection::default(),
         job: Some(job),
+        closed: false,
     });
     publish(app, editor);
     Ok(())
@@ -492,9 +502,13 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
     let open_now = {
         let handle = ui.clone();
         move || {
-            handle
-                .live()
-                .is_some_and(|(_, editor)| editor.migrate.borrow().is_some())
+            handle.live().is_some_and(|(_, editor)| {
+                editor
+                    .migrate
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|review| !review.closed)
+            })
         }
     };
     let handle = ui.clone();
@@ -555,17 +569,26 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "migrate.close",
             "Close the Lightroom / Camera Raw Review",
-            "Closes the review without copying anything.",
+            "Closes the review. During an import it stops before the next file; what was \
+             copied stays, and ui.settle waits until the import has stopped.",
         ),
         open_now,
         move |_, _| {
             if let Some((app, editor)) = handle.live() {
-                let was_importing = importing(&editor);
-                // Dropping a running job stops it before its next file.
-                editor.migrate.borrow_mut().take();
-                if was_importing {
-                    refresh_stores(&app, &editor);
-                    app.set_status_label("Import stopped; what was copied stays.".into());
+                if importing(&editor) {
+                    // The worker stops before its next file; until it says
+                    // what it copied, the review stays, busy, and no other
+                    // import can start.
+                    if let Some(review) = editor.migrate.borrow_mut().as_mut() {
+                        review.closed = true;
+                        if let Some(job) = &review.job {
+                            job.stop.store(true, Ordering::Release);
+                        }
+                    }
+                    app.set_status_label("Stopping the import…".into());
+                } else {
+                    // A scan writes nothing: dropping it is enough.
+                    editor.migrate.borrow_mut().take();
                 }
                 publish(&app, &editor);
             }
