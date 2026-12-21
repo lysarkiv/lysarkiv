@@ -250,6 +250,13 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("lightroom.show");
                 activated => { Commands.run("lightroom.show", ""); }
             }
+            // Profiles, presets and curves made for Lightroom or Camera
+            // Raw, copied into the app's own folders after a review (#368).
+            MenuItem {
+                title: "Import from Lightroom / Camera Raw…";
+                enabled: Commands.is-enabled("migrate.open");
+                activated => { Commands.run("migrate.open", ""); }
+            }
             MenuSeparator { }
             // The Library selection, or the photo open in Develop (#62).
             MenuItem {

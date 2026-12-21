@@ -31,6 +31,7 @@ export global MigrateState {
     in property <string> import-label: "Import";
 
     callback toggle(string, bool);
+    callback choose();
     callback confirm();
     callback cancel();
 }
@@ -144,8 +145,16 @@ export component MigrateDialog inherits Rectangle {
 
                 HorizontalLayout {
                     vertical-stretch: 0;
-                    alignment: end;
                     spacing: Metrics.space-sm;
+                    // Look somewhere else, such as a backup.
+                    Button {
+                        focusable: true;
+                        compact: false;
+                        text: "Choose Folder…";
+                        accessible-id: "migrate.choose";
+                        clicked => { MigrateState.choose(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                     Button {
                         focusable: true;
                         compact: false;

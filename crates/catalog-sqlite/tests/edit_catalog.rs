@@ -691,8 +691,10 @@ fn lut_and_profile_uses_are_found_and_lut_names_follow_a_rename() {
 
     let photo = catalog.photo_for_source(&with_lut).expect("a");
     let mut document = EditDocument::default();
-    let mut looked = Adjustments::default();
-    looked.lut = develop_settings::LutAdjustments::with_lut(&id, "Old", Default::default());
+    let looked = Adjustments {
+        lut: develop_settings::LutAdjustments::with_lut(&id, "Old", Default::default()),
+        ..Adjustments::default()
+    };
     assert!(document.apply_adjustments(looked.clone(), "LUT"));
     let mut brighter = looked.clone();
     exposure().set(&mut brighter, 1.0).expect("set");
@@ -701,9 +703,11 @@ fn lut_and_profile_uses_are_found_and_lut_names_follow_a_rename() {
 
     let photo_b = catalog.photo_for_source(&with_profile).expect("b");
     let mut document_b = EditDocument::default();
-    let mut profiled = Adjustments::default();
-    profiled.profile = develop_settings::ProfileAdjustments::named("Film X");
-    profiled.lut = develop_settings::LutAdjustments::with_lut(&other, "Other", Default::default());
+    let profiled = Adjustments {
+        profile: develop_settings::ProfileAdjustments::named("Film X"),
+        lut: develop_settings::LutAdjustments::with_lut(&other, "Other", Default::default()),
+        ..Adjustments::default()
+    };
     assert!(document_b.apply_adjustments(profiled, "Profile"));
     catalog.save(&photo_b, &document_b).expect("save");
     let photo_c = catalog.photo_for_source(&plain).expect("c");

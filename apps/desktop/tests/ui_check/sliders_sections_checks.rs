@@ -187,6 +187,8 @@ fn sliders_colour_their_meaning_fill_from_the_default_and_grow_under_the_pointer
 fn sections_grow_open_and_shrink_shut() {
     let (workspace, mut ui) = workspace("sections");
     layout::install(&ui.app, &ui.editor.commands, None, || {});
+    // The headings collapsed by default (LUTs among them) shut at once.
+    ui.render();
     ui.app.global::<Appearance>().set_reduce_motion(false);
     ui.render();
     let commands = Rc::clone(&ui.editor.commands);

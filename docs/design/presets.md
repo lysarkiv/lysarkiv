@@ -224,27 +224,14 @@ Folder** is used. Unreadable or newer-format files are listed greyed with the
 reason, and are never rewritten. Writes go to a temporary file and are renamed
 into place, as export does.
 
-**LUTs across catalogs.** The LUT library (#81) stays per catalog, with the
-LUTs under `<catalog>.luts/` by content hash. So that a preset made in one
-catalog works in another, the app keeps a **LUT shelf** for presets,
-`Photo Workflow Lab/Preset LUTs/<sha256>.cube` beside the `Presets` folder,
-with a small index of names, input encodings and film-simulation tags:
-
-- Saving a preset that uses a LUT copies that LUT onto the shelf (once per
-  hash).
-- Applying a preset resolves its LUT in this order: the catalog's library
-  by hash (or by film-simulation tag); then the shelf, by hash or tag, in
-  which case the LUT is imported into the catalog's library first (same
-  hash, so idempotent), as #81's import does; else the preset applies
-  everything else and reports the missing LUT.
-- The shelf is the user's own local copy. It is never exported with a
-  preset or committed, so Fujifilm's LUTs are still never redistributed.
-  **Export…** writes only the JSON, which names the LUT by hash, name and
-  tag.
-
-Moving the whole LUT library to the per-user folder would be simpler still,
-but it changes #81's layout and its catalog-relative paths, so it is left as
-a follow-up question.
+**LUTs across catalogs.** Since #368 LUTs live in one app-wide store,
+`Photo Workflow Lab/LUTs/<folder>/<name>.cube` beside the `Presets` folder,
+and every catalog and preset uses it, by fingerprint (SHA-256). The earlier
+per-catalog `<catalog>.luts/` libraries and the presets' `Preset LUTs` shelf
+are moved into it, a file at a time once its copy is verified. The store is
+the user's own local copy: it is never exported with a preset or committed,
+so Fujifilm's LUTs are still never redistributed. **Export…** writes only
+the JSON, which names the LUT by fingerprint and name.
 
 ### The preset file
 

@@ -52,6 +52,8 @@ macOS are not allowed them anyway.
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.profile.summary`, `export.policy`, `export.sharpen`, `export.sharpen_level` (choices `export.sharpen.<n>`, `export.sharpen_level.<n>`), for Custom `slider.export.sharpen_amount`, `slider.export.sharpen_radius`, `slider.export.sharpen_threshold`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
+  | Lightroom / Camera Raw import (#368) | `migrate.dialog`, `migrate.rows`, `migrate.kind.<id>` (a kind's checkbox: `profiles`, `presets`, `curves`, …; disabled for kinds that are skipped), `migrate.problem`, `migrate.choose` (Choose Folder…), `migrate.cancel`, `migrate.import` |
+  | LUTs panel (#368) | `develop.section.luts`, `lut.filter`, `lut.actions` (the panel's ⋯), `lut.group.<n>`, `lut.row.<n>` (`n` its index in `ui.inspect`'s `luts_panel.rows`), `lut.menu.<n>`, `lut.rename`, `lut.empty`, `lut.dialog.*` |
   | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
@@ -165,7 +167,8 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    (`03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png`,
    `03-bw-off.png`, #130);
    imports a generated 17-point channel-swap `.cube` with
-   `develop.lut.import`, checks `ui.inspect` (`lut`, `luts`), the undo
+   `develop.lut.import` (into the app's LUTs store), checks `ui.inspect`
+   (`lut`, `luts`), the undo
    label and that only the final pass re-runs, and compares the export
    with the analytic swap of the plain export; then sets strength 0 (the
    export equals the plain one byte for byte), strength 50 and the F-Log2
@@ -272,7 +275,7 @@ See [Inspecting app state](control-inspect.md) for field details.
 | `ui.hover` | {id, x?, y?}: moves the pointer over a widget. |
 | `ui.drag` | {id, dx, dy, button?, x?, y?, release?, hold_ms?}: drags from a widget by dx, dy logical px, after holding still for hold_ms; with release false the button stays down, for a screenshot mid-drag, until ui.release. |
 | `ui.release` | {id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag. |
-| `ui.scroll` | {id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does. |
+| `ui.scroll` | {id, dx, dy, x?, y?, window?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does; `window: "settings"` scrolls the Settings window. |
 | `ui.inspect` | Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state. |
 | `ui.settle` | {timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect. |
 | `ui.screenshot` | {name?, settle?, timeout_ms?, window?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. window: settings captures Settings immediately. |

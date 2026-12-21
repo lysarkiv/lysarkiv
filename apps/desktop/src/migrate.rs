@@ -377,6 +377,14 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         }
     });
     let handle = ui.clone();
+    state.on_choose(move || {
+        if let Some((_, editor)) = handle.live() {
+            let _ = editor
+                .commands
+                .execute("migrate.open", &json!({ "pick": true }));
+        }
+    });
+    let handle = ui.clone();
     state.on_confirm(move || {
         if let Some((_, editor)) = handle.live() {
             let _ = editor.commands.execute("migrate.import", &Value::Null);

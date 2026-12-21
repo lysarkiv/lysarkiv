@@ -650,9 +650,8 @@ impl Live {
 
     fn find(&self, name: &str, group: Option<&str>) -> Result<LutEntry, String> {
         let found = self.editor.luts.borrow().find_named(name, group);
-        found.map_err(|error| {
-            let _ = self.fail(&error);
-            error
+        found.inspect_err(|error| {
+            let _ = self.fail(error);
         })
     }
 

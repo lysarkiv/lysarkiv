@@ -452,8 +452,10 @@ mod tests {
         let mut catalog = catalog_sqlite::EditCatalog::open(catalog).expect("catalog");
         let photo = catalog.photo_for_source(&source).expect("photo");
         let mut document = develop_settings::EditDocument::default();
-        let mut adjustments = develop_settings::Adjustments::default();
-        adjustments.lut = LutAdjustments::with_lut(id, lut_name, LutInput::Display);
+        let adjustments = develop_settings::Adjustments {
+            lut: LutAdjustments::with_lut(id, lut_name, LutInput::Display),
+            ..develop_settings::Adjustments::default()
+        };
         assert!(document.apply_adjustments(adjustments, "LUT"));
         catalog.save(&photo, &document).expect("save");
     }
