@@ -1122,6 +1122,7 @@ impl LibraryController {
                         self.add_problem(
                             format!("Couldn't add this folder to the catalog: {error}"),
                             path.display().to_string(),
+                            "Check that the folder still exists and that you can open it in Finder, then add it again.",
                         );
                     }
                 }

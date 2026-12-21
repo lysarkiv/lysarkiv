@@ -207,7 +207,11 @@ impl LibraryController {
         });
         if let Err(error) = result {
             self.sidecars.status = error.clone();
-            self.add_problem(error, "");
+            self.add_problem(
+                error,
+                "",
+                "Your edits are safe in the catalog. Check that the catalog's drive is connected, then turn \"Save sidecars automatically\" off and on to try again.",
+            );
             self.publish_sidecars();
         }
     }

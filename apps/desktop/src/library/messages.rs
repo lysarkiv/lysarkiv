@@ -85,7 +85,7 @@ impl Messages {
             } else {
                 (
                     format!("This folder couldn't be read: {}", plain(&problem.reason)),
-                    String::new(),
+                    "Check that you can open it in Finder, then open the folder again.".to_owned(),
                 )
             };
             self.add(Message {
@@ -120,7 +120,7 @@ impl Messages {
             self.add(Message {
                 title: format!("This folder couldn't be indexed: {}", plain(reason)),
                 detail: shown(root, root),
-                hint: String::new(),
+                hint: "Open the folder again to try once more. If it keeps failing, quit and reopen Photo Workflow Lab.".to_owned(),
                 folder: Some(root.to_path_buf()),
             });
         }
@@ -136,12 +136,17 @@ fn plain(reason: &str) -> &str {
 
 impl LibraryController {
     /// Adds a problem to the messages: `title` says what happened, `detail`
-    /// what it is about (a folder or photo, or "").
-    pub(super) fn add_problem(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+    /// what it is about (a folder or photo, or ""), and `hint` what to do.
+    pub(super) fn add_problem(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        hint: impl Into<String>,
+    ) {
         self.messages.add(Message {
             title: title.into(),
             detail: detail.into(),
-            hint: String::new(),
+            hint: hint.into(),
             folder: None,
         });
     }
@@ -252,6 +257,7 @@ mod tests {
             "This folder couldn't be indexed: the catalog is busy"
         );
         assert_eq!(messages.list[0].detail, "Trip");
+        assert!(messages.list[0].hint.contains("Open the folder again"));
 
         // Read again, the failure goes and a locked subfolder is named
         // from the folder's name on.
@@ -267,6 +273,11 @@ mod tests {
             "This folder couldn't be read: Permission denied"
         );
         assert_eq!(messages.list[0].detail, "Trip/Locked");
+        assert!(messages.list[0].hint.contains("Finder"));
+
+        // A folder the app may not read points to Privacy & Security.
+        messages.scan(root, ScanOutcome::NoAccess, None, Vec::new());
+        assert!(messages.list[0].hint.contains(ACCESS_HINT));
 
         messages.scan(root, ScanOutcome::Completed, None, Vec::new());
         assert!(messages.list.is_empty());
