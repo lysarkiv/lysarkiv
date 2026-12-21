@@ -74,6 +74,7 @@ pub(crate) fn sync_rows(app: &AppWindow, editor: &Editor, edits: &EditController
             group_opens_id: view.group_opens_id.into(),
             group_summary: view.group_summary.as_str().into(),
             group_edited: view.group_edited,
+            compact: view.compact,
         };
         if index >= editor.controls.row_count() {
             editor.controls.push(row);
