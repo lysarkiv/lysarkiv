@@ -340,9 +340,9 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "develop.lut.import",
             "Import LUT…",
-            "Copies a .cube 3D LUT into the catalog's LUT library (keyed by its \
-             content, so the original may move) and applies it to the photo, as one \
-             step. Without `path`, asks for the file.",
+            "Copies a .cube 3D LUT into the app's LUTs folder (keyed by its content, \
+             so the original may move) and applies it to the photo, as one step. \
+             Without `path`, asks for the file.",
         )
         .param(ParamSpec::optional(
             "path",
@@ -370,7 +370,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "develop.lut.set",
             "Set LUT",
-            "Chooses the photo's LUT from the catalog's library (by id, unique id \
+            "Chooses the photo's LUT from the LUTs folder (by id, unique id \
              prefix or unique name; null or \"none\" for none) and/or sets its strength \
              (0–100 %) and input encoding, as one step.",
         )

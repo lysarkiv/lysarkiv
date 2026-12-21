@@ -6,6 +6,7 @@ import { Accent, Appearance, DialogMetrics, LibraryMetrics, Metrics, Palette, Th
 import { OverlaySize, OverlayStyle } from "info-overlay.slint";
 import { PanelScrollView } from "primitives.slint";
 import { SidecarSettings } from "sidecar-settings.slint";
+import { ProfileSettings } from "profile-settings.slint";
 
 export global PreferencesState {
     in-out property <bool> launch-import: false;
@@ -576,6 +577,13 @@ export component SettingsWindow inherits Window {
                 Section {
                     title: "This catalog";
                     SidecarSettings {
+                        run(id, params) => { root.run(id, params); }
+                    }
+                }
+                // Camera profiles (#368).
+                Section {
+                    title: "Profiles";
+                    ProfileSettings {
                         run(id, params) => { root.run(id, params); }
                     }
                 }

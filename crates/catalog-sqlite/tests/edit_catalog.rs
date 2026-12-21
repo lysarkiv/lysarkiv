@@ -676,3 +676,79 @@ fn newer_component_schema_and_corrupt_documents_are_rejected() {
         Err(CatalogError::NewerSchema { .. })
     ));
 }
+
+/// #368: which photos use a LUT or profile, and LUT names kept in step with
+/// the store, without changing anything else.
+#[test]
+fn lut_and_profile_uses_are_found_and_lut_names_follow_a_rename() {
+    let workspace = Workspace::new("lut-uses");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let with_lut = workspace.source("a.pef");
+    let with_profile = workspace.source("b.pef");
+    let plain = workspace.source("c.pef");
+    let id = "ab".repeat(32);
+    let other = "cd".repeat(32);
+
+    let photo = catalog.photo_for_source(&with_lut).expect("a");
+    let mut document = EditDocument::default();
+    let mut looked = Adjustments::default();
+    looked.lut = develop_settings::LutAdjustments::with_lut(&id, "Old", Default::default());
+    assert!(document.apply_adjustments(looked.clone(), "LUT"));
+    let mut brighter = looked.clone();
+    exposure().set(&mut brighter, 1.0).expect("set");
+    assert!(document.apply_adjustments(brighter.clone(), "Exposure"));
+    catalog.save(&photo, &document).expect("save");
+
+    let photo_b = catalog.photo_for_source(&with_profile).expect("b");
+    let mut document_b = EditDocument::default();
+    let mut profiled = Adjustments::default();
+    profiled.profile = develop_settings::ProfileAdjustments::named("Film X");
+    profiled.lut = develop_settings::LutAdjustments::with_lut(&other, "Other", Default::default());
+    assert!(document_b.apply_adjustments(profiled, "Profile"));
+    catalog.save(&photo_b, &document_b).expect("save");
+    let photo_c = catalog.photo_for_source(&plain).expect("c");
+    let mut document_c = EditDocument::default();
+    let mut exposed = Adjustments::default();
+    exposure().set(&mut exposed, -1.0).expect("set");
+    assert!(document_c.apply_adjustments(exposed, "Exposure"));
+    catalog.save(&photo_c, &document_c).expect("save");
+
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap();
+    assert_eq!(
+        catalog.photos_using_lut(&id).unwrap(),
+        vec![canonical(&with_lut)]
+    );
+    assert_eq!(
+        catalog.photos_using_profile("Film X").unwrap(),
+        vec![canonical(&with_profile)]
+    );
+    assert!(catalog.photos_using_profile("Film").unwrap().is_empty());
+
+    let changed = catalog
+        .rename_luts(|lut, _| (lut == id).then(|| "New".to_owned()))
+        .expect("rename");
+    assert_eq!(changed, 1);
+    let mut restored = catalog.load(&photo).expect("load");
+    let mut expected = brighter.clone();
+    expected.lut.name = "New".to_owned();
+    assert_eq!(restored.committed().adjustments, expected);
+    // The history follows, so undoing the exposure keeps the new name.
+    assert!(restored.undo());
+    assert_eq!(restored.committed().adjustments.lut.name, "New");
+    assert_eq!(
+        catalog
+            .load(&photo_b)
+            .unwrap()
+            .committed()
+            .adjustments
+            .lut
+            .name,
+        "Other"
+    );
+    assert_eq!(
+        catalog
+            .rename_luts(|lut, _| (lut == id).then(|| "New".to_owned()))
+            .unwrap(),
+        0
+    );
+}

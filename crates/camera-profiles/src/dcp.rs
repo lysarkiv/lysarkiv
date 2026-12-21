@@ -476,6 +476,8 @@ pub struct DcpHeader {
     pub name: String,
     /// UniqueCameraModel.
     pub camera_model: String,
+    /// ProfileCopyright; empty when the file has none.
+    pub copyright: String,
 }
 
 /// Reads a profile's name and camera from its file without reading its
@@ -523,6 +525,7 @@ pub fn read_header(path: &Path) -> Result<DcpHeader, DcpError> {
     Ok(DcpHeader {
         name: text(tag::PROFILE_NAME)?,
         camera_model: text(tag::UNIQUE_CAMERA_MODEL)?,
+        copyright: text(tag::PROFILE_COPYRIGHT)?,
     })
 }
 

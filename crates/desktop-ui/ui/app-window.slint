@@ -12,7 +12,9 @@ import { CatalogInfo, CatalogRecent, CatalogState } from "catalogs.slint";
 export { CatalogRecent, CatalogState, CatalogFailure } from "catalogs.slint";
 export { PreferencesState, SettingsWindow }
 import { CatalogSidecarState } from "sidecar-settings.slint";
+import { ProfileSettingsRow, ProfileSettingsState } from "profile-settings.slint";
 export { CatalogSidecarState }
+export { ProfileSettingsRow, ProfileSettingsState }
 export { Accent } from "theme.slint";
 import { Palette as StdPalette } from "std-widgets.slint";
 import { AvailabilityStatus } from "primitives.slint";
@@ -43,6 +45,7 @@ export { VersionsState }
 export { DropdownItem } from "dropdown.slint";
 import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow } from "offline.slint";
 import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
+import { LutDialog, LutPanelState, LutRow } from "luts.slint";
 import { PresetImportCount, PresetImportDialog, PresetImportRow, PresetImportState } from "preset-import.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
@@ -62,7 +65,7 @@ import { PanelLayoutState, PanelSection, SectionMenu } from "section-menu.slint"
 
 export { HistogramPaths } from "histogram.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryMessage, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PanelLayoutState, PanelSection, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryMessage, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutPanelState, LutRow, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PanelLayoutState, PanelSection, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Photo Workflow Lab";
@@ -1215,6 +1218,11 @@ export component AppWindow inherits Window {
     }
 
     if PresetState.dialog != "": PresetDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if LutPanelState.dialog != "": LutDialog {
         width: root.width;
         height: root.height;
     }

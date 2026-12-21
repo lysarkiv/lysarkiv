@@ -444,6 +444,8 @@ pub fn install_library(
     settings_sync::install(app, library, editor);
     presets::install(app, library, editor);
     presets::install_panel(app, library, editor);
+    lut::install_panel(app, editor);
+    camera_profile::store::install(app, editor);
     help::install(app, &editor.commands);
     let catalogs = catalogs::install(app, editor, library);
     Installed {
@@ -500,10 +502,7 @@ fn run_window(
     window_session::follow_events(&app, window_session.as_ref());
 
     let editor = Rc::new(Editor::new(&app, catalog_path));
-    editor
-        .presets
-        .borrow_mut()
-        .set_root(presets_root.as_deref());
+    editor.set_data_root(presets_root.as_deref());
     app.set_controls(editor.controls.clone().into());
     editor.sync_ui(&app);
     install_edit_callbacks(&app, &editor);
@@ -663,8 +662,10 @@ pub struct Editor {
     profiles_listener: RefCell<Option<Box<dyn Fn()>>>,
     /// Every user action, for menus, keys and the control channel (#32).
     pub commands: Rc<commands::Registry>,
-    /// The catalog's imported LUTs (#81).
+    /// The app-wide LUT store and the LUTs panel (#81, #368).
     pub luts: RefCell<lut::LutLibrary>,
+    /// The app-wide camera profile store and Settings › Profiles (#368).
+    pub profiles: RefCell<camera_profile::store::ProfileSettings>,
     /// The per-user presets (#188); none until [`run_window`] sets the
     /// folder, so tests choose their own.
     pub presets: RefCell<presets::PresetController>,
@@ -725,6 +726,7 @@ impl Editor {
             profiles_listener: RefCell::new(None),
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
+            profiles: RefCell::default(),
             presets: RefCell::new(presets::PresetController::default()),
             mixer: RefCell::new(colour_mixer::MixerUi::default()),
             grading_view: Cell::new(colour_grading::GradingView::default()),
@@ -1079,6 +1081,18 @@ impl Editor {
         }
     }
 
+    /// Uses the per-user data folder `root` (or none, as in `--commands`)
+    /// for presets and LUTs (#368).
+    pub fn set_data_root(&self, root: Option<&Path>) {
+        self.presets.borrow_mut().set_root(root);
+        self.luts.borrow_mut().set_root(root);
+        self.presets.borrow_mut().refresh();
+        self.profiles.borrow_mut().set_root(root);
+        if let Some(app) = self.app.upgrade() {
+            camera_profile::store::publish(&app, self);
+        }
+    }
+
     pub fn sync_ui(&self, app: &AppWindow) {
         let edits = self.edits.borrow();
         develop::panel::sync_rows(app, self, &edits);
@@ -1104,6 +1118,7 @@ impl Editor {
         edits::sync_process_and_history(app, &edits);
         drop(edits);
         presets::sync_state(app, self);
+        lut::publish_rows(app, self);
     }
 }
 

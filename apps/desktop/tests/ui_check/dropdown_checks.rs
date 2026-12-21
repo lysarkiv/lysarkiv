@@ -1,12 +1,12 @@
 use super::*;
 
 /// A long dropdown list (#264 review): at most `Metrics.dropdown-max-rows`
-/// rows show and the rest scroll, so the last of 50 LUTs can be reached and
-/// chosen with the wheel and with the keys, which keep the highlighted row
-/// in view.
+/// rows show and the rest scroll, so the last of 50 camera profiles can be
+/// reached and chosen with the wheel and with the keys, which keep the
+/// highlighted row in view. (LUTs were the long list until #368 moved
+/// them to their own panel.)
 pub(super) fn long_dropdown_lists_scroll_by_wheel_and_keys() {
     use crate::control::widgets;
-    use image_domain::Lut3d;
     const COUNT: usize = 50;
     let workspace =
         std::env::temp_dir().join(format!("desktop-long-dropdown-{}", std::process::id()));
@@ -18,30 +18,26 @@ pub(super) fn long_dropdown_lists_scroll_by_wheel_and_keys() {
     let mut ui = Harness::new(&catalog, &source);
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
     let app = ui.app.clone_strong();
-    let state = app.global::<LutState>();
+    let state = app.global::<ProfileState>();
     let commands = Rc::clone(&ui.editor.commands);
     let run = |command: &str, params: serde_json::Value| {
         commands.execute(command, &params).expect(command);
     };
-    for index in 0..COUNT {
-        let gain = 0.3 + index as f32 / 100.0;
-        let lut = Lut3d::from_fn(2, |[r, g, b]| [r * gain, g, b]).expect("lut");
-        let path = workspace.join(format!("Look {index:02}.cube"));
-        std::fs::write(&path, lut.to_cube()).expect("cube");
-        run(
-            "develop.lut.import",
-            serde_json::json!({ "path": path.to_str().expect("utf-8") }),
-        );
-    }
-    run("develop.lut.set", serde_json::json!({ "id": null }));
-    run("develop.section", serde_json::json!({ "section": "lut" }));
+    run(
+        "develop.section",
+        serde_json::json!({ "section": "profile" }),
+    );
+    // Stand-in profiles: only the list matters here.
+    let names: Vec<slint::SharedString> = std::iter::once("None".into())
+        .chain((0..COUNT).map(|index| format!("Profile {index:02}").into()))
+        .collect();
+    let params: Vec<slint::SharedString> = names.iter().map(|_| "{}".into()).collect();
+    state.set_names(slint::ModelRc::new(slint::VecModel::from(names)));
+    state.set_params(slint::ModelRc::new(slint::VecModel::from(params)));
+    state.set_index(0);
     ui.render();
-    let names = state.get_names();
-    assert_eq!(names.row_count(), COUNT + 1, "None and every LUT");
     let last = COUNT;
-    let last_name = names.row_data(last).expect("last").to_string();
-    let lut_name = |ui: &Harness| ui.editor.edits.borrow().lut().name.clone();
-    let row = |index: usize| format!("develop.lut.choice.{index}");
+    let row = |index: usize| format!("develop.profile.choice.{index}");
     let shown = |ui: &mut Harness, id: &str| {
         ui.render();
         widgets::find(&ui.app, id).is_ok()
@@ -50,8 +46,8 @@ pub(super) fn long_dropdown_lists_scroll_by_wheel_and_keys() {
     assert!(max_rows < COUNT);
 
     // The list opens on None with as many rows as fit the cap.
-    scroll_panel_to(&mut ui, "develop.lut.import");
-    click_widget(&mut ui, "develop.lut.choice");
+    scroll_panel_to(&mut ui, "develop.profile.choice");
+    click_widget(&mut ui, "develop.profile.choice");
     assert!(shown(&mut ui, &row(0)), "the list is open");
     assert!(shown(&mut ui, &row(max_rows - 1)));
     assert!(!shown(&mut ui, &row(max_rows + 1)), "the rest scroll");
@@ -75,14 +71,12 @@ pub(super) fn long_dropdown_lists_scroll_by_wheel_and_keys() {
     click_widget(&mut ui, &row(last));
     assert!(!shown(&mut ui, &row(last)), "the list closed");
     assert_eq!(state.get_index(), last as i32);
-    assert_eq!(lut_name(&ui), last_name);
 
     // Back to None; the keys walk down to the last row, keeping the
     // highlighted one in view, and Return chooses it.
-    run("develop.lut.set", serde_json::json!({ "id": null }));
+    state.set_index(0);
     ui.render();
-    assert_eq!(state.get_index(), 0);
-    click_widget(&mut ui, "develop.lut.choice");
+    click_widget(&mut ui, "develop.profile.choice");
     assert!(shown(&mut ui, &row(0)));
     for _ in 0..last {
         ui.press_key(Key::DownArrow);
@@ -102,7 +96,6 @@ pub(super) fn long_dropdown_lists_scroll_by_wheel_and_keys() {
     ui.press_key(Key::Return);
     assert!(!shown(&mut ui, &row(last)), "the list closed");
     assert_eq!(state.get_index(), last as i32);
-    assert_eq!(lut_name(&ui), last_name);
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);

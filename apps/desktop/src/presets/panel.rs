@@ -227,7 +227,6 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor) {
         .iter()
         .map(|group| group.to_string())
         .collect();
-    let library = editor.luts.borrow().dir().map(std::path::Path::to_path_buf);
     let mut presets = editor.presets.borrow_mut();
     let visible = visible_rows(&presets.folders, &presets.panel.filter, &collapsed);
     let store = presets.store.clone();
@@ -267,7 +266,7 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor) {
                     .into();
                 let missing = store
                     .as_ref()
-                    .is_some_and(|store| !store.lut_available(preset, library.as_deref()));
+                    .is_some_and(|store| !store.lut_available(preset));
                 if missing && let Some(lut) = preset.lut() {
                     shown.warning =
                         format!("LUT “{}” not found: the rest applies", lut.name).into();
@@ -805,15 +804,7 @@ impl Live {
         let Ok(preset) = entry.preset else {
             return Ok(());
         };
-        let library = self
-            .editor
-            .luts
-            .borrow()
-            .dir()
-            .map(std::path::Path::to_path_buf);
-        let available = self
-            .store()
-            .is_ok_and(|store| store.lut_available(&preset, library.as_deref()));
+        let available = self.store().is_ok_and(|store| store.lut_available(&preset));
         let preset = if available {
             preset
         } else {
@@ -1249,17 +1240,6 @@ impl Live {
         let preset = presets::Preset::capture(&entry.name, &source, &groups);
         if let Err(error) = store.save(&entry.group, &preset, true) {
             return self.fail(error);
-        }
-        let library = self
-            .editor
-            .luts
-            .borrow()
-            .dir()
-            .map(std::path::Path::to_path_buf);
-        if let Some(library) = library
-            && let Err(warning) = store.shelve_lut(&preset, &library)
-        {
-            eprintln!("photo-workflow warning: {warning}");
         }
         self.refresh();
         self.report(format!("Updated preset “{}”", entry.name));

@@ -457,6 +457,50 @@ fn camera_profiles_are_carried_by_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lightroom shows Adobe's raw profiles (Adobe Color…) as a Look on top
+/// of Adobe Standard (#368): the Look's name is kept as the profile, so
+/// Develop says calmly that Lightroom used it; another Look is a creative
+/// profile PWL cannot read.
+#[test]
+fn an_adobe_look_is_kept_by_name_as_the_profile() {
+    let adobe = preset(
+        "CameraProfile = \"Adobe Standard\", \
+         Look = { Name = \"Adobe Color\", Amount = 1 }",
+    );
+    assert!(matches!(
+        outcome(&adobe, "LookName"),
+        Outcome::Approximated { to, .. } if to == "Profile ▸ Adobe Color"
+    ));
+    assert!(matches!(
+        outcome(&adobe, "CameraProfile"),
+        Outcome::Ignored(_)
+    ));
+    assert!(matches!(outcome(&adobe, "Look"), Outcome::Ignored(_)));
+    assert_eq!(
+        adobe.preset.apply_to(&Adjustments::default()).profile,
+        ProfileAdjustments::named("Adobe Color")
+    );
+    assert!(adobe.missing_tools().is_empty());
+
+    let creative = preset("Look = { Name = \"Synthetic Look\", Amount = 1 }");
+    assert!(matches!(
+        outcome(&creative, "LookName"),
+        Outcome::Skipped(Skip::MissingTool(Tool::CreativeProfiles))
+    ));
+    assert!(creative.preset.parts().is_empty());
+
+    let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Exposure2012="+0.20">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Synthetic</rdf:li></rdf:Alt></crs:Name>
+   <crs:Look><rdf:Description crs:Name="Adobe Color" crs:Amount="1"/></crs:Look>
+  </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let settings = crate::fields::read_xmp_preset(xmp).expect("xmp");
+    assert_eq!(
+        settings.get("LookName"),
+        Some(&crate::fields::FieldValue::Text("Adobe Color".to_owned()))
+    );
+}
+
 #[test]
 fn colour_grading_and_split_toning_reach_the_grading_controls() {
     let graded = preset(

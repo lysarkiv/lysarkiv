@@ -19,6 +19,8 @@ use slint::{ComponentHandle, Model, SharedString, VecModel};
 use crate::edits::EditController;
 use crate::{AppWindow, Editor, ProfileState};
 
+pub mod store;
+
 /// What `develop.profile.set` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileRequest<'a> {
@@ -131,17 +133,87 @@ pub fn missing(profile: &ProfileAdjustments, camera: Option<&str>) -> bool {
     }
 }
 
+/// Why the photo's profile is missing (#368), for the note under the menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub kind: NoteKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    /// One of Adobe's own profiles: the app's colour stands in, calmly.
+    Adobe,
+    /// A profile installed for other cameras, not this one.
+    OtherCamera,
+    /// Not installed on this Mac.
+    NotInstalled,
+}
+
+impl NoteKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Adobe => "adobe",
+            Self::OtherCamera => "other_camera",
+            Self::NotInstalled => "not_installed",
+        }
+    }
+
+    /// Calm notes are not warnings: nothing the user can install helps.
+    pub fn calm(self) -> bool {
+        matches!(self, Self::Adobe | Self::OtherCamera)
+    }
+}
+
+/// The note for a missing profile (`None` when it is not missing): calm
+/// for one of Adobe's or one made for other cameras, else "Profile not
+/// installed".
+pub fn note(profile: &ProfileAdjustments, camera: Option<&str>) -> Option<Note> {
+    if !missing(profile, camera) {
+        return None;
+    }
+    let name = profile.name.as_str();
+    let (kind, text) = if camera_profiles::is_adobe_profile_name(name) {
+        (
+            NoteKind::Adobe,
+            format!("Lightroom used {name}; shown with PWL colour."),
+        )
+    } else if camera_profiles::has_profile_named(name) {
+        (
+            NoteKind::OtherCamera,
+            format!(
+                "{name} is not made for this camera ({}); shown with PWL colour.",
+                camera.unwrap_or_default()
+            ),
+        )
+    } else {
+        (
+            NoteKind::NotInstalled,
+            format!(
+                "Profile not installed: {name}. Shown with PWL colour until it is imported \
+                 (Settings › Profiles)."
+            ),
+        )
+    };
+    Some(Note { kind, text })
+}
+
 /// The photo's profile for `ui.inspect`: null for no choice; `name` null
 /// and `embedded` true or false for *Embedded* or *None* (#293).
 pub fn inspect(profile: &ProfileAdjustments, camera: Option<&str>) -> serde_json::Value {
     if profile.is_default() {
         return serde_json::Value::Null;
     }
+    let note = note(profile, camera);
     serde_json::json!({
         "name": (!profile.name.is_empty()).then_some(profile.name.as_str()),
         "hash": (!profile.hash.is_empty()).then_some(profile.hash.as_str()),
         "embedded": profile.embedded,
-        "missing": missing(profile, camera),
+        "missing": note.is_some(),
+        "note": note.as_ref().map(|note| serde_json::json!({
+            "kind": note.kind.id(),
+            "text": note.text,
+        })),
     })
 }
 
@@ -196,7 +268,10 @@ pub fn sync(app: &AppWindow, edits: &EditController, camera: Option<&str>, embed
     state.set_index(i32::try_from(menu.index).unwrap_or_default());
     state.set_has_profile(menu.summary.is_some());
     state.set_summary(menu.summary.unwrap_or_default().into());
-    state.set_missing(missing(profile, camera));
+    let note = note(profile, camera);
+    state.set_missing(note.is_some());
+    state.set_note_calm(note.as_ref().is_some_and(|note| note.kind.calm()));
+    state.set_note(note.map(|note| note.text).unwrap_or_default().into());
     state.set_loading(!ready);
 }
 
@@ -520,6 +595,7 @@ mod tests {
                 "hash": null,
                 "embedded": false,
                 "missing": false,
+                "note": null,
             })
         );
     }

@@ -52,6 +52,28 @@ impl EditDocument {
         &self.history
     }
 
+    /// Gives the LUT with fingerprint `id` the name `name` in the
+    /// committed and live settings and the history, without a step: the
+    /// LUT was renamed in the store (#368), and its look is unchanged.
+    /// Whether anything changed.
+    pub fn rename_lut(&mut self, id: &str, name: &str) -> bool {
+        let mut changed = false;
+        let mut rename = |settings: &mut DevelopSettings| {
+            let lut = &mut settings.adjustments.lut;
+            if lut.id.as_deref() == Some(id) && lut.name != name {
+                lut.name = name.chars().take(LutAdjustments::MAX_NAME_CHARS).collect();
+                changed = true;
+            }
+        };
+        rename(&mut self.committed);
+        rename(&mut self.live);
+        for entry in self.history.entries_mut() {
+            rename(&mut entry.before);
+            rename(&mut entry.after);
+        }
+        changed
+    }
+
     pub fn has_uncommitted_preview(&self) -> bool {
         self.live != self.committed
     }

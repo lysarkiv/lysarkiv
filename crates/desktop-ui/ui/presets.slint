@@ -27,8 +27,8 @@ export struct PresetRow {
     // What the preset sets, in short ("Tone, Colour +3") and in full.
     summary: string,
     detail: string,
-    // Why it may not apply whole (its LUT is on neither the catalog nor
-    // the presets' LUT shelf), or why it cannot be read at all; `status`
+    // Why it may not apply whole (its LUT is not in the app's LUT store),
+    // or why it cannot be read at all; `status`
     // says so in a word or two in place of the summary.
     warning: string,
     error: string,
@@ -126,7 +126,7 @@ export global PresetState {
 }
 
 // A small icon button on the section's heading, as tall as the heading.
-component HeadingButton inherits Rectangle {
+export component HeadingButton inherits Rectangle {
     // A Phosphor icon (`Icons.<name>`).
     in property <string> icon;
     in property <string> hint;

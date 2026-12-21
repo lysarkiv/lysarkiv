@@ -6,7 +6,7 @@ use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{ComplexText, Item, SimpleText};
 use i_slint_core::layout::Orientation;
 use serde_json::json;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::ComponentHandle;
 
 use super::{Harness, scroll_panel_to};
 use crate::control::widgets;
@@ -147,8 +147,7 @@ fn develop_noise_title_and_slider_labels_fit_with_process_notice() {
     // On a folded LUT, its full name remains available without taking the header's space.
     let name = "FLog2_to_Velvia_33grid_V.1.00_really_long_V.2.00";
     let lut = ui.app.global::<LutState>();
-    lut.set_names(ModelRc::new(VecModel::from(vec![SharedString::from(name)])));
-    lut.set_index(0);
+    lut.set_name(name.into());
     lut.set_name_prefix("FLog2_to_Velvia_33grid_V.1.00_really_long_".into());
     lut.set_name_suffix("V.2.00".into());
     lut.set_has_lut(true);

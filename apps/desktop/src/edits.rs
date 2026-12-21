@@ -503,6 +503,9 @@ fn heading_of(spec: &ControlSpec) -> PanelHeading {
 /// The Presets section's heading (#188): first in the scrolling content,
 /// so second here; ui/adjustments.slint places the section.
 pub const PRESETS_HEADING: &str = "presets";
+/// The LUTs panel's heading (#368), after Presets; ui/adjustments.slint
+/// places the section.
+pub const LUTS_HEADING: &str = "luts";
 /// The Profile section's heading id (#254), after Calibration.
 pub const PROFILE_HEADING: &str = "profile";
 
@@ -518,6 +521,10 @@ pub fn panel_headings() -> Vec<PanelHeading> {
         PanelHeading {
             id: PRESETS_HEADING.to_owned(),
             label: "Presets",
+        },
+        PanelHeading {
+            id: LUTS_HEADING.to_owned(),
+            label: "LUTs",
         },
     ];
     for spec in CONTROLS {
@@ -1129,6 +1136,45 @@ impl EditController {
     /// The live photo's LUT (#81).
     pub fn lut(&self) -> &LutAdjustments {
         &self.document.live().adjustments.lut
+    }
+
+    /// The committed photo's LUT, without a preview.
+    pub fn committed_lut(&self) -> &LutAdjustments {
+        &self.document.committed().adjustments.lut
+    }
+
+    /// Shows `lut` on the photo as the live preview, recording nothing (a
+    /// LUT under the pointer in the LUTs panel, #368). Like a preset's
+    /// preview, any other edit drops it first.
+    pub fn preview_lut(&mut self, lut: LutAdjustments) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
+        let before = self.document.live().clone();
+        let mut adjustments = self.document.committed().adjustments.clone();
+        adjustments.lut = lut;
+        self.document.preview_adjustments(adjustments);
+        self.white_balance_preview = false;
+        self.preset_preview = self.document.has_uncommitted_preview();
+        if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
+    /// Gives the open photo's LUT the name `names` picks (the LUT was
+    /// renamed or moved in the store, #368), without a step; the catalog
+    /// is updated separately. Whether it changed.
+    pub fn rename_lut(&mut self, names: impl Fn(&str, &str) -> Option<String>) -> bool {
+        let lut = &self.document.committed().adjustments.lut;
+        let Some(id) = lut.id.clone() else {
+            return false;
+        };
+        match names(&id, &lut.name) {
+            Some(name) => self.document.rename_lut(&id, &name),
+            None => false,
+        }
     }
 
     /// Replaces the LUT as one step labelled `label`: a LUT chosen (or
@@ -1886,6 +1932,7 @@ mod tests {
             [
                 ("histogram", "Histogram"),
                 ("presets", "Presets"),
+                ("luts", "LUTs"),
                 ("white_balance", "White Balance"),
                 ("light", "Light"),
                 ("color", "Colour"),

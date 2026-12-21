@@ -76,7 +76,7 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
     }
     assert!(failed(run("develop.preset.list", Value::Null)));
     assert_eq!(inspect(&ui)["root"], Value::Null);
-    ui.editor.presets.borrow_mut().set_root(Some(&root));
+    ui.editor.set_data_root(Some(&root));
     run("develop.preset.list", Value::Null).expect("list");
     assert_eq!(status(), "No presets yet");
 
@@ -201,8 +201,8 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
         json!({ "name": "Nope" })
     )));
 
-    // A preset's LUT follows it: saved onto the shelf, and imported again
-    // into a library that lacks it (as another catalog's would).
+    // A preset's LUT is the app's (#368): no copy of its own, and renaming
+    // the LUT keeps the preset's look, its stored name following.
     let cube = image_domain::Lut3d::from_fn(5, |[r, g, b]| [b, r, g])
         .expect("lut")
         .to_cube();
@@ -215,15 +215,20 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
         json!({ "name": "Rotate", "groups": "lut" }),
     )
     .expect("save LUT preset");
-    assert!(luts::has_lut(&root.join("Preset LUTs"), &id));
-    let library_dir = luts::library_dir_for(&catalog);
-    std::fs::remove_dir_all(&library_dir).expect("forget the catalog's LUTs");
-    ui.editor.luts.borrow_mut().refresh();
+    assert!(root.join("LUTs/Rotate.cube").is_file());
+    assert!(!root.join("Preset LUTs").exists(), "no shelf");
+    run(
+        "develop.luts.rename",
+        json!({ "name": "Rotate", "to": "Rotate Look" }),
+    )
+    .expect("rename LUT");
+    let presets = develop_settings::presets::PresetStore::in_dir(&root);
+    assert_eq!(presets.using_lut(&id).len(), 1);
     run("develop.reset_all", Value::Null).expect("reset all");
     run("develop.preset.apply", json!({ "name": "Rotate" })).expect("apply LUT preset");
-    assert!(luts::has_lut(&library_dir, &id), "imported from the shelf");
-    assert!(status().contains("imported"), "{}", status());
     assert_eq!(committed(&ui).lut.id.as_deref(), Some(id.as_str()));
+    assert_eq!(committed(&ui).lut.name, "Rotate Look");
+    assert!(!committed(&ui).lut.is_missing());
 
     // In the Library: the selection, one grouped step, Amount 100 only.
     run("view.grid", Value::Null).expect("grid");

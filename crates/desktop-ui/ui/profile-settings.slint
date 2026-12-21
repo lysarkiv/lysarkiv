@@ -1,0 +1,166 @@
+// Settings › Profiles (#368): the camera profiles imported into the app's
+// profile store, by camera, with Import Profile… (a file or a folder) and
+// removal, which first says which photos and presets use the profile; and
+// whether Adobe's profile folders are also read in place (off by default).
+//
+// Self-contained so it can move with Settings: it only runs commands
+// through `run` and reads ProfileSettingsState, which the app fills (and
+// copies into the Settings window).
+
+import { Button } from "button.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export struct ProfileSettingsRow {
+    // "camera" (a heading) or "profile".
+    kind: string,
+    camera: string,
+    // A profile's name; a camera's model.
+    name: string,
+    // A profile's `profiles.remove` parameters.
+    params: string,
+}
+
+export global ProfileSettingsState {
+    // There is a profile store (a per-user data folder).
+    in property <bool> available;
+    in property <[ProfileSettingsRow]> rows;
+    in property <bool> adobe-folders;
+    in property <string> status;
+    // The row whose removal waits for confirmation (-1 for none), and what
+    // removing it would affect.
+    in property <int> confirm-index: -1;
+    in property <string> confirm-note;
+    in property <string> confirm-params;
+}
+
+component ProfileRowView inherits HorizontalLayout {
+    in property <ProfileSettingsRow> item;
+    in property <int> index;
+    callback run(string, string);
+    property <bool> camera: root.item.kind == "camera";
+    spacing: 8px;
+    padding-left: root.camera ? 0px : 16px;
+    min-height: 28px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.item.name;
+        color: root.camera ? Palette.muted : Palette.text;
+        font-weight: root.camera ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-id: (root.camera ? "settings.profiles.camera." : "settings.profiles.row.") + root.index;
+    }
+    if !root.camera: Button {
+        text: "Remove…";
+        compact: true;
+        focusable: true;
+        accessible-label: "Remove " + root.item.name;
+        accessible-id: "settings.profiles.remove." + root.index;
+        clicked => { root.run("profiles.remove", root.item.params); }
+    }
+}
+
+export component ProfileSettings inherits VerticalLayout {
+    callback run(string, string);
+    spacing: 8px;
+    Text {
+        text: "Camera profiles you import are kept by the app, by camera, so every catalog can use them, also once Lightroom or Camera Raw is gone. Adobe's own profiles are not copied: photos that used them show the app's colour.";
+        color: Palette.muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: "Import Profile…";
+            accessible-id: "settings.profiles.import";
+            enabled: ProfileSettingsState.available;
+            focusable: true;
+            compact: false;
+            clicked => { root.run("profiles.import", ""); }
+        }
+        Button {
+            text: "Import Folder…";
+            accessible-id: "settings.profiles.import_folder";
+            enabled: ProfileSettingsState.available;
+            focusable: true;
+            compact: false;
+            clicked => { root.run("profiles.import", "{\"folder\":true}"); }
+        }
+        Button {
+            text: "Show Profiles Folder";
+            accessible-id: "settings.profiles.reveal";
+            enabled: ProfileSettingsState.available;
+            focusable: true;
+            compact: false;
+            clicked => { root.run("profiles.reveal", ""); }
+        }
+    }
+    if ProfileSettingsState.rows.length == 0: Text {
+        text: "No profiles imported yet.";
+        color: Palette.faint;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-id: "settings.profiles.empty";
+    }
+    for row[index] in ProfileSettingsState.rows: VerticalLayout {
+        spacing: 4px;
+        ProfileRowView {
+            item: row;
+            index: index;
+            run(id, params) => { root.run(id, params); }
+        }
+        if ProfileSettingsState.confirm-index == index: VerticalLayout {
+            padding-left: 16px;
+            spacing: 6px;
+            Text {
+                text: ProfileSettingsState.confirm-note;
+                color: Palette.text;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-id: "settings.profiles.confirm_note";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button {
+                    text: "Remove";
+                    accessible-id: "settings.profiles.confirm";
+                    focusable: true;
+                    compact: true;
+                    clicked => { root.run("profiles.remove", ProfileSettingsState.confirm-params); }
+                }
+                Button {
+                    text: "Cancel";
+                    accessible-id: "settings.profiles.cancel";
+                    focusable: true;
+                    compact: true;
+                    clicked => { root.run("profiles.remove", "{\"cancel\":true}"); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Also read Adobe's profile folders in place";
+            accessible-id: "settings.profiles.adobe_folders";
+            focusable: true;
+            compact: false;
+            checkable: true;
+            checked: ProfileSettingsState.adobe-folders;
+            clicked => { root.run("profiles.adobe_folders", ProfileSettingsState.adobe-folders ? "{\"enabled\":false}" : "{\"enabled\":true}"); }
+        }
+    }
+    if ProfileSettingsState.status != "": Text {
+        text: ProfileSettingsState.status;
+        color: Palette.muted;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: self.text;
+        accessible-id: "settings.profiles.status";
+    }
+}

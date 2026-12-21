@@ -404,7 +404,6 @@ const INFORMATION: &[&str] = &[
     "ToneCurveName",
     "ToneCurveName2012",
     "CameraProfileDigest",
-    "LookName",
     "ConverterName",
     "OverrideLookVignette",
     "AlreadyApplied",
@@ -628,6 +627,10 @@ impl Builder<'_> {
             },
             "PostCropVignetteStyle" => self.vignette_style(value),
             "CameraProfile" => self.camera_profile(value),
+            "LookName" => self.look_name(value),
+            "Look" if self.settings.has("LookName") => {
+                Outcome::Ignored("read through its name (LookName)")
+            }
             "Look" => Outcome::Skipped(Skip::MissingTool(Tool::CreativeProfiles)),
             _ => self.unmapped(field, value),
         }
@@ -839,6 +842,9 @@ impl Builder<'_> {
                 "a profile built into Lightroom, not a DCP file",
             ));
         }
+        if self.adobe_look().is_some() {
+            return Outcome::Ignored("Lightroom showed its Look (LookName) as the profile");
+        }
         self.source.profile = ProfileAdjustments::named(name);
         self.part(Section::Profile);
         let to = format!("{} ▸ {name}", Section::Profile.label());
@@ -850,6 +856,40 @@ impl Builder<'_> {
                 note: "no DCP of this name is installed; photos render without it until one is"
                     .to_owned(),
             }
+        }
+    }
+
+    /// The preset's Look when it is one of Adobe's profiles (Adobe Color,
+    /// Camera Matching, creative), which Lightroom shows as the profile.
+    fn adobe_look(&self) -> Option<&str> {
+        match self.settings.get("LookName") {
+            Some(FieldValue::Text(name)) if camera_profiles::is_adobe_profile_name(name) => {
+                Some(name.trim())
+            }
+            _ => None,
+        }
+    }
+
+    /// `LookName` (#368): one of Adobe's profiles (Adobe Color…) is kept
+    /// by name, so Develop says calmly that Lightroom used it and shows
+    /// the app's own colour; any other Look is a creative profile in
+    /// Adobe's `.xmp` format, which PWL does not read.
+    fn look_name(&mut self, value: &FieldValue) -> Outcome {
+        let Some(name) = value
+            .as_text()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return Outcome::Neutral;
+        };
+        if !camera_profiles::is_adobe_profile_name(name) {
+            return Outcome::Skipped(Skip::MissingTool(Tool::CreativeProfiles));
+        }
+        self.source.profile = ProfileAdjustments::named(name);
+        self.part(Section::Profile);
+        Outcome::Approximated {
+            to: format!("{} ▸ {name}", Section::Profile.label()),
+            note: "Adobe's own profile: photos keep its name and show PWL colour".to_owned(),
         }
     }
 
