@@ -333,6 +333,25 @@ pub(super) fn commands_are_listed_and_drive_the_library_and_develop() {
     );
     app.global::<ExportState>().invoke_close_dialog();
 
+    // A dialog closing over Settings (#423) gives the keys back to
+    // Settings, not to the view hidden under it.
+    let view = app.global::<LayoutState>().get_view();
+    let (rating, flag) = (state_of(1).rating, state_of(1).flag);
+    run("app.settings", json!({ "shown": true })).expect("settings");
+    ui.render();
+    run("export.open", Value::Null).expect("export over Settings");
+    app.global::<ExportState>().invoke_close_dialog();
+    ui.render();
+    ui.key('5');
+    ui.key('x');
+    assert_eq!(state_of(1).rating, rating);
+    assert_eq!(state_of(1).flag, flag);
+    assert_eq!(crate::preferences::inspect()["visible"], true);
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert_eq!(crate::preferences::inspect()["visible"], false);
+    assert_eq!(app.global::<LayoutState>().get_view(), view);
+
     run("view.grid", Value::Null).expect("grid");
     assert!(app.global::<LibraryState>().get_active());
 

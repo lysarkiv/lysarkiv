@@ -170,7 +170,11 @@ export component AppWindow inherits Window {
     }
 
     public function focus-current() {
-        if (LibraryState.active) {
+        // Settings shows over the view: a dialog closing over it gives the
+        // keys back to Settings, not to the hidden view (#423).
+        if (PreferencesState.open) {
+            settings.focus-settings();
+        } else if (LibraryState.active) {
             library.report-viewport();
             library.focus-grid();
         } else {
