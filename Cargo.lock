@@ -1069,6 +1069,7 @@ name = "develop-settings"
 version = "0.1.0"
 dependencies = [
  "camera-profiles",
+ "icu_normalizer",
  "image-domain",
  "serde",
  "serde_json",

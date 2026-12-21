@@ -98,11 +98,13 @@ a status line), a second deletes, and every other publish of the rows
 disarms it: an edit, Amount, inverting, another mask or photo, a view
 change or another preset action. A rename that only changes case
 (on macOS's case-insensitive disk, the same file) rewrites the file in
-place and renames it, as develop presets do. A new file name is also
-free only when the disk has no other file there, so a name the disk
-takes as the same (APFS: "Café" with a combining accent and with "é")
-gets a number instead of writing over the other preset. The name field is a fresh
-editor each time it opens (#424), and
+place and renames it, as develop presets do. Names and file names
+compare case aside and in Unicode NFC (`presets::fold`, with
+`icu_normalizer`), so "Café" typed with "é" and with a combining accent
+is one name, as it is one file on APFS: a save or rename to the other
+spelling is refused as a duplicate. As a safety net, a file name the
+disk already has for another file is never written over. The name field
+is a fresh editor each time it opens (#424), and
 Esc in it runs `develop.mask.preset.close` before the tool's own Esc.
 `ui.inspect`'s `mask_presets` lists the groups, the open name field and
 the preset last applied or saved.

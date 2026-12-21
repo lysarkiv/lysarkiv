@@ -1258,36 +1258,62 @@ fn a_case_only_rename_keeps_the_preset() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// "Café" with a combining accent (NFD) and with "é" (NFC) differ as text
-/// but are one file on macOS's APFS: saving or renaming another preset to
-/// the other spelling must not write over the first.
+/// "Café" typed with "é" (NFC) and with a combining accent (NFD) is one
+/// name, as it is one file on macOS's APFS: saving or renaming another
+/// preset to the other spelling is refused, never written over the first.
 #[test]
-fn a_name_differing_only_in_unicode_form_keeps_both_presets() {
+fn a_name_differing_only_in_unicode_form_is_the_same_name() {
     let root = temp_dir("nfd");
     let store = store(&root);
     let nfd = "Cafe\u{301}";
     let nfc = "Caf\u{e9}";
+    assert!(same_name(nfd, &nfc.to_uppercase()));
     let first = Preset::capture(nfd, &edited(), &PresetGroup::defaults());
     let first_path = store.save(DEFAULT_GROUP, &first, false).expect("first");
     let second = Preset::capture(nfc, &edited(), &[PresetGroup::Tone]);
-    let second_path = store.save(DEFAULT_GROUP, &second, false).expect("second");
-    assert_ne!(second_path, first_path);
+    assert!(matches!(
+        store.save(DEFAULT_GROUP, &second, false),
+        Err(PresetError::Exists { .. })
+    ));
+    assert_eq!(store.find(nfd, None).expect("found").path, first_path);
+    let other = Preset::capture("Other", &edited(), &[PresetGroup::Tone]);
+    store.save(DEFAULT_GROUP, &other, false).expect("other");
+    let entry = store.find("Other", None).expect("found");
+    assert!(matches!(
+        store.rename(&entry, nfc, None),
+        Err(PresetError::Exists { .. })
+    ));
     let (read, _) =
         Preset::decode(&fs::read_to_string(&first_path).expect("kept")).expect("readable");
-    assert_eq!(read.name(), nfd, "a save leaves the first untouched");
-    // A rename to the other spelling, where only the NFD one is.
-    let kept = store.save("Travel", &first, false).expect("again");
-    let other = Preset::capture("Other", &edited(), &[PresetGroup::Tone]);
-    store.save("Travel", &other, false).expect("other");
-    let entry = store.find("Other", Some("Travel")).expect("found");
-    store.rename(&entry, nfc, None).expect("rename");
-    let (read, _) = Preset::decode(&fs::read_to_string(&kept).expect("kept")).expect("readable");
-    assert_eq!(read.name(), nfd, "a rename leaves it untouched");
+    assert_eq!(read.name(), nfd, "the first is untouched");
+    assert!(entry.path.exists(), "the refused rename keeps Other");
+    assert_eq!(store.unique_name(DEFAULT_GROUP, nfc), format!("{nfc} 2"));
+    // Replacing on purpose writes the first preset's own file.
+    let replaced = store.save(DEFAULT_GROUP, &second, true).expect("replace");
+    assert_eq!(replaced, first_path);
     let count = store
         .list()
         .into_iter()
         .map(|folder| folder.presets.len())
         .sum::<usize>();
-    assert_eq!(count, 4);
+    assert_eq!(count, 2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A file name in the other Unicode form is taken whatever the disk does
+/// with it (a case- and form-sensitive disk keeps both files).
+#[test]
+fn unique_path_takes_a_file_name_in_another_unicode_form() {
+    let root = temp_dir("nfd-path");
+    fs::create_dir_all(&root).expect("dir");
+    fs::write(root.join("Cafe\u{301}.json"), "{}").expect("write");
+    let path = super::unique_path(&root, "CAF\u{c9}", None);
+    assert_eq!(path, root.join("CAF\u{c9} 2.json"));
+    let own = root.join("Cafe\u{301}.json");
+    assert_eq!(
+        super::unique_path(&root, "Caf\u{e9}", Some(&own)),
+        root.join("Caf\u{e9}.json"),
+        "its own file name may be reused"
+    );
     let _ = fs::remove_dir_all(&root);
 }

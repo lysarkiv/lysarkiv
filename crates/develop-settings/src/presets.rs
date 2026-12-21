@@ -1596,15 +1596,15 @@ pub fn file_stem_for(name: &str) -> String {
 }
 
 /// `dir/<stem>.json`, or `dir/<stem> N.json` for the first N that no other
-/// file uses (file names compare without case, as on macOS); `own` may be
-/// reused.
+/// file uses (file names compare without case and in NFC, as on macOS,
+/// and a name the disk already has is taken); `own` may be reused.
 pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
     let taken: Vec<String> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|item| own.is_none_or(|own| !same_file(&item.path(), own)))
-        .filter_map(|item| item.file_name().to_str().map(str::to_lowercase))
+        .filter_map(|item| item.file_name().to_str().map(fold))
         .collect();
     let mut count = 1;
     loop {
@@ -1613,13 +1613,13 @@ pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf
         } else {
             format!("{stem} {count}.json")
         };
-        // The disk has the last word: macOS's APFS also takes "Café"
-        // spelt with a combining accent (NFD) and with "é" (NFC) as one
-        // file, which no text comparison here sees.
+        // The disk has the last word too: whatever else it takes as the
+        // same file name (beyond case and Unicode form) is never written
+        // over.
         let path = dir.join(&file);
         let on_disk =
             fs::symlink_metadata(&path).is_ok() && own.is_none_or(|own| !same_file(&path, own));
-        if !taken.contains(&file.to_lowercase()) && !on_disk {
+        if !taken.contains(&fold(&file)) && !on_disk {
             return path;
         }
         count += 1;
@@ -1642,7 +1642,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        fold(&a.to_string_lossy()) == fold(&b.to_string_lossy())
     }
 }
 
@@ -1673,10 +1673,19 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::files::write_atomically(path, bytes, crate::files::Flush::Durable)
 }
 
-/// Whether a store takes two preset names as one (case aside, Unicode
-/// lowercased): a group holds one preset of each.
+/// Whether a store takes two preset names as one: a group holds one
+/// preset of each. Case aside, and in one Unicode form: "Café" typed with
+/// "é" (NFC) and with a combining accent (NFD) is one name, as it is one
+/// file name on macOS's APFS.
 pub fn same_name(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    fold(a) == fold(b)
+}
+
+/// `name` as names and file names compare: NFC, then lowercased.
+pub(crate) fn fold(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name)
+        .to_lowercase()
 }
 
 fn is_preset_file(path: &Path) -> bool {
