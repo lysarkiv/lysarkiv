@@ -12,7 +12,7 @@ use std::{cell::RefCell, future::Future, rc::Rc, task::Poll};
 pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     choose(
         "Open",
-        "Choose a folder of RAW photos. Originals are only read unless you move them to the Trash.",
+        "Choose a folder of photos.",
         Choose::Folder { can_create: false },
         None,
     )
@@ -22,7 +22,7 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
 pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Open",
-        "Choose a Photo Workflow Lab catalog (.sqlite3).",
+        "Choose a Photo Workflow Lab catalog.",
         Choose::File,
         None,
     )
@@ -32,7 +32,7 @@ pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
 pub async fn pick_new_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Create",
-        "Create a new Photo Workflow Lab catalog. Existing files are never replaced.",
+        "Create a new Photo Workflow Lab catalog.",
         Choose::Save,
         None,
     )
@@ -43,10 +43,11 @@ pub async fn pick_new_catalog() -> Result<Option<PathBuf>, String> {
 pub async fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
-        "Choose a folder or memory card to import photos from. Originals are only read unless you move them to the Trash.",
+        "Choose a folder or memory card to import from.",
         Choose::Folder { can_create: false },
         start,
-    ).await
+    )
+    .await
 }
 
 /// Asks the user where Import's Copy puts the copies (#305), starting in
@@ -54,7 +55,7 @@ pub async fn pick_import_folder(start: Option<&Path>) -> Result<Option<PathBuf>,
 pub async fn pick_import_destination(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
-        "Choose the folder Import copies photos into. Nothing there is overwritten.",
+        "Choose where to copy the photos.",
         Choose::Folder { can_create: true },
         start,
     )
@@ -70,7 +71,7 @@ pub async fn pick_relink_folder(
 ) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
-        &format!("Choose the folder that now holds “{name}”. Nothing on disk is changed."),
+        &format!("Find the folder that now holds “{name}”."),
         Choose::Folder { can_create: false },
         start,
     )
@@ -82,7 +83,7 @@ pub async fn pick_relink_folder(
 pub async fn pick_export_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
-        "Choose the folder the exported JPEGs are written to.",
+        "Choose where to save the exported JPEGs.",
         Choose::Folder { can_create: true },
         start,
     )
@@ -94,7 +95,7 @@ pub async fn pick_export_folder(start: Option<&Path>) -> Result<Option<PathBuf>,
 pub async fn pick_lut_file() -> Result<Option<PathBuf>, String> {
     choose(
         "Import",
-        "Choose a 3D LUT (.cube) to import. It is copied into the catalog.",
+        "Choose a .cube LUT to import.",
         Choose::File,
         None,
     )
@@ -106,7 +107,7 @@ pub async fn pick_lut_file() -> Result<Option<PathBuf>, String> {
 pub async fn pick_lightroom_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
-        "Choose a Lightroom Classic catalog (.lrcat). It is only read, never changed.",
+        "Choose a Lightroom Classic catalog. It is only read.",
         Choose::File,
         None,
     )
@@ -121,7 +122,7 @@ pub async fn pick_replacement_root(
 ) -> Result<Option<PathBuf>, String> {
     choose(
         "Choose",
-        &format!("Choose the folder that now holds Lightroom's folder “{name}”."),
+        &format!("Find the folder that now holds Lightroom's “{name}”."),
         Choose::Folder { can_create: false },
         start,
     )
@@ -133,9 +134,7 @@ pub async fn pick_replacement_root(
 pub async fn pick_presets() -> Result<Option<PathBuf>, String> {
     choose(
         "Review",
-        "Choose a preset (PWL, Lightroom .lrtemplate or Camera Raw .xmp, whatever its \
-         extension) or a folder of them. They are read, never changed; you review the \
-         import before anything is written.",
+        "Choose a preset file or a folder of presets. You'll review the import first.",
         Choose::FileOrFolder,
         None,
     )
@@ -146,7 +145,7 @@ pub async fn pick_presets() -> Result<Option<PathBuf>, String> {
 pub async fn pick_preset_export_folder() -> Result<Option<PathBuf>, String> {
     choose(
         "Export",
-        "Choose the folder the preset (.json) is written to.",
+        "Choose where to save the preset.",
         Choose::Folder { can_create: true },
         None,
     )
