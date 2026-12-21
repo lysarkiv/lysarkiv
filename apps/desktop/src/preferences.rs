@@ -474,6 +474,9 @@ impl Controller {
             });
             window
                 .global::<PreferencesState>()
+                .on_normalize_template(|text| template_line(&text).into());
+            window
+                .global::<PreferencesState>()
                 .on_preview(|first, second, third, _| {
                     info_overlay::preview(&[first.into(), second.into(), third.into()]).into()
                 });
