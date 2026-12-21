@@ -126,6 +126,8 @@ export global MaskState {
     // The preset last applied, while it holds the selected mask's edits:
     // the row Delete removes, else -1.
     in property <int> chosen-preset: -1;
+    // Delete was clicked once: a second click deletes (there is no undo).
+    in property <bool> delete-armed;
     // The name field: "save" or "rename" while open, else "", with its
     // label. Each time it opens, `name-editor` is a new one-item model,
     // so the field starts with a fresh editor (#424).
@@ -740,10 +742,11 @@ export component MasksPanel inherits VerticalLayout {
                             kind: ButtonKind.icon;
                             icon: Icons.x;
                             enabled: MaskState.chosen-preset >= 0;
+                            highlighted: MaskState.delete-armed;
                             accessible-label: "Delete Mask Preset";
-                            accessible-description: "Deletes the preset just applied";
+                            accessible-description: "Deletes the preset just applied, on a second click";
                             accessible-id: "mask.preset.delete";
-                            hint: "Delete the preset just applied";
+                            hint: MaskState.delete-armed ? "Click again to delete it" : "Delete the preset just applied";
                             hint-align: HintAlign.end;
                             clicked => { MaskState.preset-delete(); }
                         }
@@ -910,7 +913,7 @@ export component MasksPanel inherits VerticalLayout {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it\nPresets: + saves the edits · a click applies one · × deletes it · double-click renames";
+                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it\nPresets: + saves the edits · a click applies one · × twice deletes it · double-click renames";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

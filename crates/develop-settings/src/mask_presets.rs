@@ -18,7 +18,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::presets::{PresetError, clean_name, file_stem_for, group_name, same_name, unique_path};
+use crate::presets::{
+    PresetError, clean_name, file_stem_for, group_name, move_rewritten, same_file, same_name,
+    unique_path,
+};
 use crate::{MASK_EDITS, Mask, MaskEdits, MaskShape};
 
 /// The `format` of a mask preset file.
@@ -282,19 +285,17 @@ impl MaskPresetStore {
         }
         let group = group.unwrap_or(&entry.group);
         let dir = self.group_dir(group);
-        if read_group(&dir, group)
-            .iter()
-            .any(|other| other.path != entry.path && same_name(&other.name, preset.name()))
-        {
+        if read_group(&dir, group).iter().any(|other| {
+            !same_file(&other.path, &entry.path) && same_name(&other.name, preset.name())
+        }) {
             return Err(PresetError::Exists {
                 name: preset.name().to_owned(),
                 group: group_name(group),
             });
         }
         let path = unique_path(&dir, &file_stem_for(preset.name()), Some(&entry.path));
-        write(&path, &preset.encode())?;
-        if path != entry.path {
-            fs::remove_file(&entry.path)?;
+        move_rewritten(&entry.path, &path, preset.encode().as_bytes())?;
+        if path.parent() != entry.path.parent() {
             remove_if_empty(entry.path.parent(), &self.dir);
         }
         Ok(path)
@@ -522,6 +523,38 @@ mod tests {
         store.delete(&broken).expect("delete");
         store.delete(&moved).expect("delete");
         assert_eq!(store.list().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On a case-insensitive disk "dodge" and "Dodge" are one file; a
+    /// rename that only changes case must keep it.
+    #[test]
+    fn a_case_only_rename_keeps_the_preset() {
+        let (dir, store) = store("case-rename");
+        let dodge = MaskPreset::new("dodge", burn().edits());
+        store.save("vsco", &dodge, false).expect("save");
+        let entry = store.find("dodge", Some("vsco")).expect("found");
+        let path = store.rename(&entry, "Dodge", None).expect("rename");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("Dodge.json")
+        );
+        let entry = store.find("Dodge", Some("vsco")).expect("kept");
+        assert_eq!(entry.name, "Dodge");
+        assert_eq!(
+            entry.preset.as_ref().expect("readable").edits(),
+            burn().edits()
+        );
+        store
+            .rename(&entry, "Dodge", Some("VSCO"))
+            .expect("regroup");
+        let names: Vec<String> = store
+            .list()
+            .into_iter()
+            .flat_map(|folder| folder.presets)
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["Dodge"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

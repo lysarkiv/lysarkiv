@@ -90,8 +90,8 @@ dodge or a sky darkening. With a mask selected, **+** saves its edits
 (Exposure, Contrast, Temp and the rest, not its shape or Amount) under a
 name; **Enter** saves, **Esc** closes the name without saving. A click on
 a preset applies it to the selected mask, as one undo step. Double-click
-a preset to rename it, and **×** deletes the preset just applied or
-saved. Mask presets are kept for the whole app, in **Mask Presets** in
+a preset to rename it. **×** deletes the preset just applied or saved,
+on a second click (the first only asks, as a delete cannot be undone). Mask presets are kept for the whole app, in **Mask Presets** in
 Photo Workflow Lab's folder (next to the develop presets), so they work
 in every catalog; presets in a group fold under its heading, and a click
 on a heading opens or closes it. Lightroom's local adjustment presets

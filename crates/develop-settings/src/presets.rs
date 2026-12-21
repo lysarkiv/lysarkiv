@@ -1399,10 +1399,9 @@ impl PresetStore {
         }
         let group = group.unwrap_or(&entry.group);
         let dir = self.group_dir(group);
-        if read_group(&dir, group)
-            .iter()
-            .any(|other| other.path != entry.path && same_name(&other.name, preset.name()))
-        {
+        if read_group(&dir, group).iter().any(|other| {
+            !same_file(&other.path, &entry.path) && same_name(&other.name, preset.name())
+        }) {
             return Err(PresetError::Exists {
                 name: preset.name().to_owned(),
                 group: group_name(group),
@@ -1410,10 +1409,7 @@ impl PresetStore {
         }
         let stem = file_stem_for(preset.name());
         let path = unique_path(&dir, &stem, Some(&entry.path));
-        write_atomically(&path, preset.encode().as_bytes())?;
-        if path != entry.path {
-            fs::remove_file(&entry.path)?;
-        }
+        move_rewritten(&entry.path, &path, preset.encode().as_bytes())?;
         Ok(path)
     }
 
@@ -1607,7 +1603,7 @@ pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|item| own.is_none_or(|own| item.path() != own))
+        .filter(|item| own.is_none_or(|own| !same_file(&item.path(), own)))
         .filter_map(|item| item.file_name().to_str().map(str::to_lowercase))
         .collect();
     let mut count = 1;
@@ -1622,6 +1618,47 @@ pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf
         }
         count += 1;
     }
+}
+
+/// Whether `a` and `b` name one file: the same path, or, on a
+/// case-insensitive disk, paths that differ only in case.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+}
+
+/// Writes `bytes` as `to`, a renamed `from`, and removes `from`. On a
+/// case-insensitive disk (macOS's usual APFS) a path that differs only in
+/// case is the same file: writing `to` overwrites `from`, and removing
+/// `from` then would delete the only copy. So such a rename rewrites
+/// `from` in place and renames it, which changes the case on any disk.
+pub(crate) fn move_rewritten(from: &Path, to: &Path, bytes: &[u8]) -> io::Result<()> {
+    let durable = crate::files::Flush::Durable;
+    if from == to {
+        return crate::files::write_atomically(to, bytes, durable);
+    }
+    if same_file(from, to) {
+        crate::files::write_atomically(from, bytes, durable)?;
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        return fs::rename(from, to);
+    }
+    crate::files::write_atomically(to, bytes, durable)?;
+    fs::remove_file(from)
 }
 
 /// Writes `bytes` beside `path` and renames them into place, so a reader

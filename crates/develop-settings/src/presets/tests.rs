@@ -1225,3 +1225,35 @@ fn unknown_tone_curve_parts_are_skipped() {
         Err(PresetError::Malformed(_))
     ));
 }
+
+/// Renaming "dodge" to "Dodge" (or its group "film" to "Film") is the same
+/// file on a case-insensitive disk: the rename must keep it, not write
+/// the new name over it and then delete it.
+#[test]
+fn a_case_only_rename_keeps_the_preset() {
+    let root = temp_dir("case-rename");
+    let store = store(&root);
+    let preset = Preset::capture("dodge", &edited(), &PresetGroup::defaults());
+    store.save("film", &preset, false).expect("save");
+    let entry = store.find("dodge", Some("film")).expect("found");
+    let renamed = store.rename(&entry, "Dodge", None).expect("rename");
+    assert_eq!(
+        renamed.file_name().and_then(|name| name.to_str()),
+        Some("Dodge.json")
+    );
+    let entry = store.find("Dodge", Some("film")).expect("kept");
+    assert_eq!(entry.name, "Dodge");
+    assert!(entry.preset.is_ok(), "still readable");
+    let moved = store
+        .rename(&entry, "Dodge", Some("Film"))
+        .expect("regroup");
+    assert!(moved.exists(), "the group's case changes, the file stays");
+    let names: Vec<String> = store
+        .list()
+        .into_iter()
+        .flat_map(|folder| folder.presets)
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(names, ["Dodge"]);
+    let _ = fs::remove_dir_all(&root);
+}

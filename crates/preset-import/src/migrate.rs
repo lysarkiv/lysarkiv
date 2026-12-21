@@ -37,7 +37,7 @@ use crate::plan::{
 pub const CURVES_GROUP: &str = "Curves";
 
 /// The mask preset group of a local adjustment preset straight in
-/// Lightroom's own folder (not in a pack's folder).
+/// Lightroom's own folder or the folder scanned (not in a pack's folder).
 pub const LOCAL_GROUP: &str = "Lightroom";
 
 /// Lightroom's folder of local adjustment presets.
@@ -191,13 +191,7 @@ impl Scan {
         counts.sort();
         counts
             .into_iter()
-            .map(|(name, count)| {
-                if count == 1 {
-                    name
-                } else {
-                    format!("{name} ({count})")
-                }
-            })
+            .map(|(name, count)| format!("{name} ({count})"))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -441,7 +435,7 @@ pub fn scan_with(
         }
         if let Some(read) = local {
             result.masks.push(PlannedMask {
-                group: local_group(&path),
+                group: local_group(&path, sources),
                 source: path.clone(),
                 read,
                 already: false,
@@ -484,9 +478,19 @@ pub fn scan_with(
 }
 
 /// A local adjustment preset's group: its pack's folder, or
-/// [`LOCAL_GROUP`] straight in Lightroom's own folder.
-fn local_group(path: &Path) -> String {
-    path.parent()
+/// [`LOCAL_GROUP`] straight in Lightroom's own folder or in a scanned
+/// folder (never that folder's name).
+fn local_group(path: &Path, sources: &[PathBuf]) -> String {
+    // A file straight in a chosen folder ("Backup", "Downloads") is not
+    // in a group of that name; one in a folder inside it is.
+    let parent = path.parent();
+    let inside = |source: &PathBuf| {
+        parent.is_some_and(|parent| parent != source.as_path() && parent.starts_with(source))
+    };
+    if !sources.iter().any(inside) {
+        return LOCAL_GROUP.to_owned();
+    }
+    parent
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .map(str::trim)
@@ -957,13 +961,56 @@ mod tests {
             "straight in Lightroom's folder"
         );
         assert_eq!(scanned.masks[0].read.preset.name(), "Dodge 2");
-        assert_eq!(scanned.masks_not_carried(), "Dehaze");
+        assert_eq!(scanned.masks_not_carried(), "Dehaze (1)");
         let imported = import(&scanned, Selection::default(), &stores);
         assert_eq!(imported.masks[0].name, "Dodge 2");
         let again = scan(&[source], &stores);
         assert!(again.masks[0].already);
         assert!(!again.has_new());
         assert_eq!(again.masks_not_carried(), "");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A chosen folder ("Downloads") is not a group: a template straight
+    /// in it goes to "Lightroom", one in a pack's folder to that pack.
+    #[test]
+    fn a_scanned_folder_never_names_a_group() {
+        let dir = workspace("mask-groups");
+        let source = dir.join("Downloads");
+        let template = |title: &str| {
+            format!(
+                "s = {{ title = \"{title}\", type = \"LocalizedAdjustmentPreset\", \
+                 value = {{ local_Sharpness = 0.2, local_Exposure2012 = 0.1 }} }}"
+            )
+        };
+        write(
+            &source.join("Loose.lrtemplate"),
+            template("Loose").as_bytes(),
+        );
+        write(
+            &source.join("Soft Pack/Glow.lrtemplate"),
+            template("Glow").as_bytes(),
+        );
+        write(
+            &source.join("Soft Pack/Haze.lrtemplate"),
+            template("Haze").as_bytes(),
+        );
+        let stores = stores(&dir.join("user"));
+        let scanned = scan(std::slice::from_ref(&source), &stores);
+        let groups: Vec<(&str, &str)> = scanned
+            .masks
+            .iter()
+            .map(|planned| (planned.group.as_str(), planned.read.preset.name()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (LOCAL_GROUP, "Loose"),
+                ("Soft Pack", "Glow"),
+                ("Soft Pack", "Haze")
+            ]
+        );
+        assert_eq!(scanned.masks_not_carried(), "Sharpness (3)");
         let _ = fs::remove_dir_all(&dir);
     }
 

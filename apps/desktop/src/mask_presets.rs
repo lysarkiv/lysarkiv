@@ -42,6 +42,8 @@ pub struct MaskPresets {
     chosen: Option<(String, String)>,
     /// Its row, when it is shown and holds them.
     chosen_row: Option<usize>,
+    /// The row Delete was clicked once for; a second click deletes it.
+    armed: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,10 +162,15 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor, edits: Option<MaskEdits>) 
     let items = presets.masks.items(edits);
     let naming = presets.masks.naming.clone();
     let chosen = presets.masks.chosen_row;
+    if presets.masks.armed != chosen {
+        presets.masks.armed = None;
+    }
+    let armed = presets.masks.armed.is_some();
     drop(presets);
     let state = app.global::<MaskState>();
     crate::masks::set_rows(state.get_presets(), items, |rows| state.set_presets(rows));
     state.set_chosen_preset(chosen.and_then(|row| i32::try_from(row).ok()).unwrap_or(-1));
+    state.set_delete_armed(armed);
     let (kind, label) = match naming {
         None => ("", String::new()),
         Some(Naming::Save) => ("save", "Name for these edits".to_owned()),
@@ -189,7 +196,11 @@ fn republish(app: &AppWindow, editor: &Editor) {
 /// Opens the name field with `text`, in a fresh editor, or closes it.
 fn open_name(app: &AppWindow, editor: &Editor, naming: Option<Naming>, text: &str) {
     let open = naming.is_some();
-    editor.presets.borrow_mut().masks.naming = naming;
+    {
+        let mut presets = editor.presets.borrow_mut();
+        presets.masks.naming = naming;
+        presets.masks.armed = None;
+    }
     let model: Vec<slint::SharedString> = if open { vec![text.into()] } else { Vec::new() };
     app.global::<MaskState>()
         .set_name_editor(ModelRc::new(VecModel::from(model)));
@@ -496,6 +507,7 @@ fn install_panel(app: &AppWindow, editor: &Rc<Editor>) {
             if let (Some(app), Some(editor)) = (ui.upgrade(), weak.upgrade())
                 && let Some(row) = row(&editor, index)
             {
+                editor.presets.borrow_mut().masks.armed = None;
                 action(&app, &editor, row);
             }
         }
@@ -534,11 +546,21 @@ fn install_panel(app: &AppWindow, editor: &Rc<Editor>) {
             return;
         };
         let chosen = app.global::<MaskState>().get_chosen_preset();
-        if let Some(Row::Preset { group, name }) = row(&editor, chosen) {
+        let Some(Row::Preset { group, name }) = row(&editor, chosen) else {
+            return;
+        };
+        let at = usize::try_from(chosen).ok();
+        let armed = editor.presets.borrow().masks.armed;
+        if armed.is_some() && armed == at {
             let _ = editor.commands.execute(
                 "develop.mask.preset.delete",
                 &json!({ "name": name, "group": group }),
             );
+        } else {
+            // There is no undo: the first click only asks.
+            editor.presets.borrow_mut().masks.armed = at;
+            app.set_status_label(format!("Click × again to delete mask preset “{name}”").into());
+            republish(&app, &editor);
         }
     });
     let ui = app.as_weak();

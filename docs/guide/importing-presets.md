@@ -80,8 +80,10 @@ kind, with how many are new: tick **Camera profiles**, **Develop
 presets**, **Curves** and **Local adjustment presets** to import them
 (curves become presets in a **Curves** group; local adjustment presets
 become [mask presets](masks.md#mask-presets), in a group named after
-their folder). The review names the local adjustments PWL's masks do not
-have yet, such as Dehaze or Sharpness, which are left out. Some things
+the folder they are in, or **Lightroom** when they sit straight in the
+folder you chose). The review names the local adjustments PWL's masks do
+not have yet, with how many presets use each, such as "Dehaze (3),
+Sharpness (1)"; those are left out. Some things
 are listed but not imported, with why: Adobe's `.xmp` profiles and Looks
 (a format PWL does not read), Adobe's own profiles and other files. Nothing is copied until you click **Import**; the originals
 are never changed, and running it again imports only what is new.

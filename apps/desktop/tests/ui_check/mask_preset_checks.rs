@@ -127,9 +127,20 @@ pub(super) fn mask_presets_save_apply_rename_and_delete_in_the_panel() {
     click_widget(&mut ui, "mask.preset.row.0");
     assert_eq!(labels(&state), [DEFAULT_GROUP, "Burn"]);
 
-    // × deletes the preset just applied (and renamed).
+    // × deletes the preset just applied (and renamed), but only on a
+    // second click: there is no undo. Anything else in between disarms it.
     assert_eq!(state.get_chosen_preset(), 1);
     click_widget(&mut ui, "mask.preset.delete");
+    assert!(state.get_delete_armed(), "the first click asks");
+    assert!(store.find("Burn", None).is_ok(), "and deletes nothing");
+    assert!(ui.app.get_status_label().contains("again"));
+    click_widget(&mut ui, "mask.preset.row.0");
+    click_widget(&mut ui, "mask.preset.row.0");
+    assert!(!state.get_delete_armed(), "a group toggle disarms it");
+    click_widget(&mut ui, "mask.preset.delete");
+    assert!(store.find("Burn", None).is_ok());
+    click_widget(&mut ui, "mask.preset.delete");
+    assert!(!state.get_delete_armed());
     assert!(store.list().is_empty());
     assert!(state.get_presets().iter().next().is_none());
     assert_eq!(state.get_chosen_preset(), -1);

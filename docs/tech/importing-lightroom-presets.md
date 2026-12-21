@@ -128,18 +128,23 @@ extension, and nothing is written until `migrate.import`:
 | Curves | an `.xmp` that sets only tone curves | a curves-only preset in the group "Curves" |
 | Adobe .xmp profiles and Looks | an `.xmp` marked `Profile` or `Look`, or with colour tables | skipped: "Adobe profile format: not supported" |
 | Adobe's own profiles | copyright Adobe, or inside an app | skipped |
-| Local adjustment presets | a `LocalizedAdjustmentPreset` template | a mask preset (#417), in a group named after its folder ("Lightroom" straight in `Local Adjustment Presets`) |
+| Local adjustment presets | a `LocalizedAdjustmentPreset` template | a mask preset (#417), in a group named after its folder inside the scanned one ("Lightroom" straight in the scanned folder or in `Local Adjustment Presets`) |
 | Other files | anything else | skipped, with why |
 
 A local adjustment preset (`preset_import::local`) is read like a develop
 template: its `value` (or `value.settings`) keys are the XMP `Local…`
-fields in lower camel case, so `exposure2012` maps as
+fields, as Lightroom writes them (`local_Exposure2012`) or in lower camel
+case, so `local_Exposure2012` and `exposure2012` map as
 `LocalExposure2012` and `exposure` as process 2010's `LocalExposure`, on
 the same mapping as masks read from XMP (`mapping::photo`). Lightroom
 stores them from −1 to 1 (exposure in quarters of the ±4 EV slider); they
 are scaled to the mask sliders and clamped. Values PWL's masks lack, such
 as Dehaze, Blacks, Sharpness or a curve, are left out and named in the
-review ("as mask presets; not carried: Dehaze (3), Sharpness"). A mask
+review with how many presets use each ("as mask presets; not carried:
+Dehaze (3), Sharpness (1)"). A localised title (`$$$/Key=Text`) is its
+text. The synthetic `tests/local-fixtures/Synthetic Lift.lrtemplate` uses
+Lightroom's own key names; it sits apart from `tests/fixtures`, which the
+develop preset tests scan whole. A mask
 preset with the same name and edits is already there; one with the same
 name and other edits is saved as "Name 2". Mask presets are written last,
 with the same stop check before each.
@@ -169,6 +174,6 @@ import reuses that.
 **Licensing.** Third-party presets (VSCO's and others') are never
 committed, nor any value copied or derived from them; the tests and the
 control demo use synthetic presets written for this project
-(`crates/preset-import/tests/fixtures`). Field names are learnt from
+(`crates/preset-import/tests/fixtures` and `tests/local-fixtures`). Field names are learnt from
 presets on the maintainer's machine, read as copies, and Adobe's public
 XMP namespace; see the technology register.

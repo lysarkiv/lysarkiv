@@ -93,7 +93,12 @@ read. The panel's PRESETS section and the commands
 `develop.mask.preset.{list,save,apply,rename,delete,close}` are in
 `apps/desktop/src/mask_presets.rs`; applying is one undo step ("Apply
 Mask Preset ‘Name’") and does nothing when the edits are already the
-preset's. The name field is a fresh editor each time it opens (#424), and
+preset's. Delete asks first: one click arms it (`MaskState.delete-armed`,
+a status line), a second deletes, and any other preset action or a
+change of the preset in use disarms it. A rename that only changes case
+(on macOS's case-insensitive disk, the same file) rewrites the file in
+place and renames it, as develop presets do. The name field is a fresh
+editor each time it opens (#424), and
 Esc in it runs `develop.mask.preset.close` before the tool's own Esc.
 `ui.inspect`'s `mask_presets` lists the groups, the open name field and
 the preset last applied or saved.

@@ -88,7 +88,7 @@ pub fn read_local_preset(text: &str, fallback: &str) -> Result<LocalPreset, Stri
     let title = ["title", "internalName"]
         .into_iter()
         .filter_map(|key| table.get(key).and_then(LuaValue::as_str))
-        .map(str::trim)
+        .map(shown)
         .find(|title| !title.is_empty())
         .unwrap_or(fallback);
     let title = if title.trim().is_empty() {
@@ -101,6 +101,15 @@ pub fn read_local_preset(text: &str, fallback: &str) -> Result<LocalPreset, Stri
         missing,
         clamped: read.clamped,
     })
+}
+
+/// A title as Lightroom shows it: a localised `$$$/Key=Text` is its text.
+fn shown(title: &str) -> &str {
+    let title = title.trim();
+    title
+        .strip_prefix("$$$/")
+        .and_then(|keyed| keyed.split_once('='))
+        .map_or(title, |(_, text)| text.trim())
 }
 
 /// A template key as Camera Raw's field: `exposure2012` →
@@ -182,6 +191,38 @@ mod tests {
         assert_eq!(read.missing, ["Blacks", "Dehaze"]);
         assert!(!read.clamped);
         assert_eq!(read.note(), "Blacks, Dehaze not carried");
+    }
+
+    /// Lightroom's own key names, `local_…` straight in `value`.
+    const LIFT: &str = include_str!("../tests/local-fixtures/Synthetic Lift.lrtemplate");
+
+    #[test]
+    fn lightrooms_local_keys_scale_onto_the_mask_sliders() {
+        let read = read_local_preset(LIFT, "Stem").expect("read");
+        let edits = read.preset.edits();
+        assert_eq!(read.preset.name(), "Synthetic Lift");
+        let near = |value: f32, expected: f32| (value - expected).abs() < 1e-4;
+        // Exposure is in quarters of the ±4 EV slider; the rest −1..1.
+        assert!(near(edits.exposure, 0.5), "{}", edits.exposure);
+        assert!(near(edits.contrast, 20.0), "{}", edits.contrast);
+        assert!(near(edits.clarity, -15.0), "{}", edits.clarity);
+        assert!(near(edits.temperature, 10.0), "{}", edits.temperature);
+        assert!(near(edits.tint, -5.0), "{}", edits.tint);
+        assert!(near(edits.saturation, 30.0), "{}", edits.saturation);
+        assert!(near(edits.highlights, -40.0), "{}", edits.highlights);
+        assert_eq!(
+            read.missing,
+            ["Dehaze", "Luminance Noise", "Sharpness", "Toning Luminance"]
+        );
+        assert!(!read.clamped);
+    }
+
+    #[test]
+    fn a_localised_title_is_its_text() {
+        let text = "s = { title = \"$$$/AgPreset/Synthetic=Soft Glow\", \
+                    type = \"LocalizedAdjustmentPreset\", value = { local_Clarity2012 = -0.2 } }";
+        let read = read_local_preset(text, "Stem").expect("read");
+        assert_eq!(read.preset.name(), "Soft Glow");
     }
 
     #[test]
