@@ -66,17 +66,12 @@ fn an_unreadable_folder_is_a_message_and_a_package_is_skipped() {
         message["detail"].as_str().unwrap().ends_with("Trip/Locked"),
         "{message}"
     );
+    let text = |field: &str| message[field].as_str().unwrap_or_default().to_owned();
     assert!(
-        message["title"]
-            .as_str()
-            .unwrap()
-            .contains("couldn't be read")
-            || message["hint"]
-                .as_str()
-                .unwrap()
-                .contains("System Settings"),
-        "a plain reason or a hint: {message}"
+        text("title").contains("couldn't") || text("title").contains("isn't allowed"),
+        "a plain reason: {message}"
     );
+    assert!(!text("hint").is_empty(), "a hint: {message}");
     assert!(!message.to_string().contains("os error"), "{message}");
     let label = ui
         .app

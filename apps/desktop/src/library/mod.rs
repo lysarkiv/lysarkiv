@@ -1175,7 +1175,11 @@ impl LibraryController {
             }
             VolumeEvent::Failed(message) => {
                 eprintln!("library: {message}");
-                self.add_problem(message, "");
+                self.add_problem(
+                    message,
+                    "",
+                    "Try again. If it keeps failing, quit and reopen Photo Workflow Lab.",
+                );
                 (true, false)
             }
         }
@@ -2756,7 +2760,11 @@ impl LibraryController {
             && let Err(error) = self.commit_pending()
         {
             eprintln!("photo-workflow warning: {error}");
-            self.add_problem(error, "");
+            self.add_problem(
+                error,
+                "",
+                "What you typed wasn't saved. Select the photos and type it again.",
+            );
         }
         let state = app.global::<LibraryState>();
         state.set_has_source(self.source.is_some());
@@ -3211,7 +3219,11 @@ impl LibraryController {
                 if gone == 1 { "photo" } else { "photos" },
             );
             eprintln!("photo-workflow warning: {error}");
-            self.add_problem(error, "");
+            self.add_problem(
+                error,
+                "",
+                "Nothing to fix: those photos were removed from the catalog while you typed.",
+            );
         }
         Ok(targets)
     }
