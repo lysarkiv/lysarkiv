@@ -21,7 +21,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use camera_profiles::{ProfileStore, is_adobe_own};
+use camera_profiles::{KnownFiles, ProfileStore, is_adobe_own};
 use develop_settings::Section;
 use develop_settings::presets::PresetStore;
 
@@ -122,6 +122,9 @@ pub struct Scan {
     pub curves: Plan,
     /// A limit stopped the walk.
     pub truncated: bool,
+    /// The profile store's files by hash, read once for the whole scan
+    /// and reused by [`import`].
+    pub known: KnownFiles,
 }
 
 impl Scan {
@@ -205,7 +208,7 @@ fn adobe_profile_format(text: &str) -> bool {
 }
 
 /// Sorts one file by its content.
-fn classify(path: &Path, profiles: &ProfileStore) -> (Kind, String, bool) {
+fn classify(path: &Path, profiles: &ProfileStore, known: &mut KnownFiles) -> (Kind, String, bool) {
     let other = |why: &str| (Kind::Other, why.to_owned(), false);
     let is_dcp = camera_profiles::store::is_dcp_path(path);
     if is_dcp {
@@ -216,7 +219,13 @@ fn classify(path: &Path, profiles: &ProfileStore) -> (Kind, String, bool) {
                 false,
             ),
             Ok(header) => {
-                let already = already_in(profiles, path, &header.camera_model);
+                let already = fs::read(path).is_ok_and(|bytes| {
+                    profiles.holds(
+                        known,
+                        &header.camera_model,
+                        &camera_profiles::hash_of(&bytes),
+                    )
+                });
                 let name = if header.name.is_empty() {
                     path.file_stem()
                         .map(|stem| stem.to_string_lossy().into_owned())
@@ -294,22 +303,20 @@ fn preset_kind(path: &Path, settings: &crate::LightroomSettings) -> (Kind, Strin
     (kind, name, false)
 }
 
-/// Whether the store's folder for `camera` already holds this file.
-fn already_in(profiles: &ProfileStore, path: &Path, camera: &str) -> bool {
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let hash = camera_profiles::hash_of(&bytes);
-    profiles.profiles().iter().any(|stored| {
-        camera_profiles::normalise_model(&stored.camera_model)
-            == camera_profiles::normalise_model(camera)
-            && fs::read(&stored.path).is_ok_and(|bytes| camera_profiles::hash_of(&bytes) == hash)
-    })
-}
-
 /// The dry run: sorts every file under `sources` and plans the presets'
 /// and curves' import against the stores. Nothing is written.
 pub fn scan(sources: &[PathBuf], presets: &PresetStore, profiles: &ProfileStore) -> Scan {
+    scan_with(sources, presets, profiles, &mut |_, _| true)
+}
+
+/// [`scan`], calling `progress(done, total)` as it sorts the files; the
+/// scan stops early (and is incomplete) when it returns false.
+pub fn scan_with(
+    sources: &[PathBuf],
+    presets: &PresetStore,
+    profiles: &ProfileStore,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Scan {
     let mut files = Vec::new();
     let mut truncated = false;
     for source in sources {
@@ -320,8 +327,12 @@ pub fn scan(sources: &[PathBuf], presets: &PresetStore, profiles: &ProfileStore)
         truncated,
         ..Scan::default()
     };
-    for path in files {
-        let (kind, detail, already) = classify(&path, profiles);
+    let total = files.len();
+    for (done, path) in files.into_iter().enumerate() {
+        if !progress(done, total) {
+            break;
+        }
+        let (kind, detail, already) = classify(&path, profiles, &mut result.known);
         match kind {
             Kind::Preset | Kind::Curves => {
                 let target = if kind == Kind::Curves {
@@ -420,14 +431,31 @@ pub fn import(
     presets: &PresetStore,
     profiles: &ProfileStore,
 ) -> Imported {
+    import_with(scan, selection, presets, profiles, &mut |_, _| true)
+}
+
+/// [`import`], calling `progress(done, total)` as it copies profiles; it
+/// stops before the next file (and the presets) when that returns false.
+pub fn import_with(
+    scan: &Scan,
+    selection: Selection,
+    presets: &PresetStore,
+    profiles: &ProfileStore,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Imported {
     let mut imported = Imported::default();
     if selection.profiles {
-        for found in scan
+        let mut known = scan.known.clone();
+        let new: Vec<_> = scan
             .found
             .iter()
             .filter(|found| found.kind == Kind::Profile && !found.already)
-        {
-            match profiles.import(&found.path) {
+            .collect();
+        for (done, found) in new.iter().enumerate() {
+            if !progress(done, new.len()) {
+                return imported;
+            }
+            match profiles.import_with(&found.path, &mut known) {
                 Ok(done) => imported.profiles += usize::from(done.added),
                 Err(error) => imported
                     .failed
@@ -614,6 +642,55 @@ mod tests {
         assert_eq!(imported.profiles, 3);
         assert!(imported.presets.is_empty() && imported.curves.is_empty());
         assert!(presets.list().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Hundreds of profiles: the store's files are hashed once per scan,
+    /// not once per profile looked at, and the import reuses that.
+    #[test]
+    fn a_large_profile_folder_reads_the_store_once() {
+        let dir = workspace("many-profiles");
+        let source = dir.join("Profiles");
+        let user = dir.join("user");
+        let presets = PresetStore::new(user.join("Presets"), LutStore::in_dir(&user));
+        let profiles = ProfileStore::in_dir(&user);
+        let cameras = ["Test Camera A", "Test Camera B", "Test Camera C"];
+        for number in 0..300_u16 {
+            let camera = cameras[usize::from(number) % cameras.len()];
+            let parts = camera_profiles::synthetic_parts(
+                &format!("Synthetic {number}"),
+                camera,
+                1.0 + f32::from(number) / 1000.0,
+            );
+            let path = source.join(format!("Synthetic {number}.dcp"));
+            write(&path, &camera_profiles::write(&parts));
+            if number < 60 {
+                profiles.import(&path).expect("stored first");
+            }
+        }
+
+        let mut calls = 0;
+        let scanned = scan_with(
+            std::slice::from_ref(&source),
+            &presets,
+            &profiles,
+            &mut |_, total| {
+                calls += 1;
+                assert_eq!(total, 300);
+                true
+            },
+        );
+        assert_eq!(calls, 300);
+        assert_eq!(scanned.count(Kind::Profile), (300, 240));
+        assert_eq!(scanned.known.hashed(), 60, "each stored file hashed once");
+
+        let imported = import(&scanned, Selection::default(), &presets, &profiles);
+        assert!(imported.failed.is_empty(), "{:?}", imported.failed);
+        assert_eq!(imported.profiles, 240);
+
+        let again = scan(std::slice::from_ref(&source), &presets, &profiles);
+        assert_eq!(again.count(Kind::Profile), (300, 0));
+        assert_eq!(again.known.hashed(), 300);
         let _ = fs::remove_dir_all(&dir);
     }
 }

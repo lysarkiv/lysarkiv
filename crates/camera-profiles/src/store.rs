@@ -9,9 +9,11 @@
 //! profiles are never copied: one whose ProfileCopyright names Adobe, or
 //! that sits inside an application bundle, is refused.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dcp::{self, DcpError, DcpHeader, MAX_DCP_BYTES};
 use crate::library::hash_of;
@@ -20,6 +22,8 @@ use crate::library::hash_of;
 pub const PROFILES_DIR: &str = "Profiles";
 /// How deep a folder import looks.
 const MAX_DEPTH: usize = 6;
+/// How many file names ("Name", "Name 2", …) an import tries.
+const MAX_NAMES: usize = 1000;
 
 /// A profile in the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +136,41 @@ fn safe_name(name: &str) -> String {
     }
 }
 
+/// The store's files by content hash, each camera folder read once: an
+/// import or scan of many profiles hashes every stored file at most once,
+/// not once per profile it looks at. Kept up to date by
+/// [`ProfileStore::import_with`].
+#[derive(Clone, Debug, Default)]
+pub struct KnownFiles {
+    folders: HashMap<PathBuf, HashMap<String, PathBuf>>,
+    hashed: usize,
+}
+
+impl KnownFiles {
+    /// How many stored files were read and hashed.
+    pub fn hashed(&self) -> usize {
+        self.hashed
+    }
+
+    fn folder(&mut self, folder: &Path) -> &mut HashMap<String, PathBuf> {
+        if !self.folders.contains_key(folder) {
+            let mut files = HashMap::new();
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if !is_dcp_path(&path) || entry.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&path) {
+                    self.hashed += 1;
+                    files.entry(hash_of(&bytes)).or_insert(path);
+                }
+            }
+            self.folders.insert(folder.to_path_buf(), files);
+        }
+        self.folders.get_mut(folder).expect("just read")
+    }
+}
+
 /// The app's profile store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileStore {
@@ -184,11 +223,35 @@ impl ProfileStore {
         profiles
     }
 
+    /// The folder of `camera`'s profiles.
+    pub fn camera_folder(&self, camera: &str) -> PathBuf {
+        self.dir.join(safe_name(camera))
+    }
+
+    /// Whether `camera`'s folder holds a file with content hash `hash`.
+    pub fn holds(&self, known: &mut KnownFiles, camera: &str, hash: &str) -> bool {
+        known
+            .folder(&self.camera_folder(camera))
+            .get(hash)
+            .is_some_and(|path| path.is_file())
+    }
+
     /// Copies the profile at `source` into its camera's folder, unless the
     /// same file is already there. A different file of the same file name
-    /// is kept apart ("Name 2.dcp"). The copy is written beside its place,
-    /// checked by hash, then moved into place.
+    /// is kept apart ("Name 2.dcp").
     pub fn import(&self, source: &Path) -> Result<ImportedProfile, StoreError> {
+        self.import_with(source, &mut KnownFiles::default())
+    }
+
+    /// [`Self::import`], looking for the same file in `known` (and adding
+    /// the copy to it). The copy is written and checked under a name of
+    /// its own, then linked into a free name, which fails rather than
+    /// replacing a file another app instance put there meanwhile.
+    pub fn import_with(
+        &self,
+        source: &Path,
+        known: &mut KnownFiles,
+    ) -> Result<ImportedProfile, StoreError> {
         let length = fs::metadata(source)?.len();
         if length > MAX_DCP_BYTES {
             return Err(DcpError::TooLarge.into());
@@ -203,9 +266,14 @@ impl ProfileStore {
             return Err(StoreError::NoCamera);
         }
         let hash = hash_of(&bytes);
-        let folder = self.dir.join(safe_name(&header.camera_model));
+        let folder = self.camera_folder(&header.camera_model);
         fs::create_dir_all(&folder)?;
-        if let Some(existing) = same_file_in(&folder, &hash) {
+        if let Some(existing) = known
+            .folder(&folder)
+            .get(&hash)
+            .filter(|path| path.is_file())
+            .cloned()
+        {
             let header = dcp::read_header(&existing)?;
             return Ok(ImportedProfile {
                 profile: stored(&existing, header),
@@ -216,23 +284,51 @@ impl ProfileStore {
             .file_stem()
             .map(|stem| safe_name(&stem.to_string_lossy()))
             .unwrap_or_else(|| safe_name(&header.name));
-        let mut target = folder.join(format!("{stem}.dcp"));
-        let mut number = 2;
-        while target.exists() {
-            target = folder.join(format!("{stem} {number}.dcp"));
-            number += 1;
-        }
-        let temporary = folder.join(format!(".{stem}.importing"));
-        fs::write(&temporary, &bytes)?;
-        let written = fs::read(&temporary)?;
-        if hash_of(&written) != hash {
-            let _ = fs::remove_file(&temporary);
-            return Err(StoreError::Io(io::Error::other(
-                "the copy does not match the original",
-            )));
-        }
-        fs::File::open(&temporary)?.sync_all()?;
-        fs::rename(&temporary, &target)?;
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let temporary = folder.join(format!(
+            ".{stem}.{}.{}.importing",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let placed = (|| {
+            {
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temporary)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+            }
+            if hash_of(&fs::read(&temporary)?) != hash {
+                return Err(io::Error::other("the copy does not match the original"));
+            }
+            for number in 1..=MAX_NAMES {
+                let target = if number == 1 {
+                    folder.join(format!("{stem}.dcp"))
+                } else {
+                    folder.join(format!("{stem} {number}.dcp"))
+                };
+                match fs::hard_link(&temporary, &target) {
+                    Ok(()) => {
+                        if let Ok(dir) = fs::File::open(&folder) {
+                            let _ = dir.sync_all();
+                        }
+                        return Ok(target);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "no free name for the profile",
+            ))
+        })();
+        // Only the temporary file is ever removed.
+        let _ = fs::remove_file(&temporary);
+        let target = placed?;
+        known.folder(&folder).insert(hash, target.clone());
         Ok(ImportedProfile {
             profile: stored(&target, header),
             added: true,
@@ -246,10 +342,11 @@ impl ProfileStore {
     ) -> Vec<(PathBuf, Result<ImportedProfile, StoreError>)> {
         let mut files = Vec::new();
         collect_dcps(folder, 0, &mut files);
+        let mut known = KnownFiles::default();
         files
             .into_iter()
             .map(|path| {
-                let outcome = self.import(&path);
+                let outcome = self.import_with(&path, &mut known);
                 (path, outcome)
             })
             .collect()
@@ -281,15 +378,6 @@ fn stored(path: &Path, header: DcpHeader) -> StoredProfile {
         camera_model: header.camera_model,
         path: path.to_path_buf(),
     }
-}
-
-/// The file in `folder` whose content hashes to `hash`.
-fn same_file_in(folder: &Path, hash: &str) -> Option<PathBuf> {
-    fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
-        let path = entry.path();
-        (is_dcp_path(&path) && fs::read(&path).is_ok_and(|bytes| hash_of(&bytes) == hash))
-            .then_some(path)
-    })
 }
 
 /// Every `.dcp` file in `dir` and its folders (not hidden ones), sorted.

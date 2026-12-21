@@ -780,6 +780,9 @@ impl Host {
         if app.global::<LightroomState>().get_busy() {
             waiting.push("the Lightroom catalog".to_string());
         }
+        if crate::migrate::busy(&self.editor) {
+            waiting.push("the Lightroom / Camera Raw scan or import".to_string());
+        }
         // A closing section's rows still show until it is shut (#264).
         if crate::motion::sections_moving(app) {
             waiting.push("the Develop panel's sections to finish moving".to_string());

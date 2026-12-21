@@ -47,8 +47,13 @@ leaves the old folder only once its copy is on the disk and hashes to the
 same fingerprint. A file that fails stays where it was and is reported
 (`ui.inspect`'s `luts_store.migration`); a later run tries again, and a
 store file of the same name but different content gets the next free name
-("Name 2") rather than being overwritten. The old folder is removed once
-it is empty.
+("Name 2") rather than being overwritten. A copy is written under a
+hidden name of its own, checked, and then linked into its free name; the
+link fails if a file already has that name, say one another copy of the
+app put there a moment earlier, and the copy tries the next name. Nothing
+but that hidden file is ever deleted. While a file is still in the old
+folder because its copy failed, photos and presets that use it keep
+finding it there. The old folder is removed once it is empty.
 
 **Where it applies.** The final pass is
 

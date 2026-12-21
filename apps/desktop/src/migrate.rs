@@ -4,22 +4,178 @@
 //! anything is skipped, and copies what is ticked into the app's own
 //! stores. Nothing is written until `migrate.import`, and a second run
 //! imports nothing new.
+//!
+//! The scan and the import run on a thread of their own, so the window
+//! stays responsive with a folder of hundreds of profiles: the review shows
+//! how far they are, and Cancel stops them before the next file.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
-use preset_import::migrate::{self, Kind, Scan, Selection};
+use camera_profiles::ProfileStore;
+use develop_settings::presets::PresetStore;
+use preset_import::migrate::{self, Imported, Kind, Scan, Selection};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params};
 use crate::{AppWindow, Editor, MigrateRow, MigrateState};
 
+/// How often a running scan or import reports how far it is.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+/// What the worker thread sends back.
+enum Message {
+    Progress(String),
+    Scanned(Scan),
+    Imported(Imported),
+}
+
+/// A scan or import running on its thread. Dropping it (closing or
+/// replacing the review) stops the thread before its next file.
+#[derive(Debug)]
+struct Job {
+    messages: Receiver<Message>,
+    stop: Arc<AtomicBool>,
+    importing: bool,
+    progress: String,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+thread_local! {
+    /// The window and editor, for the worker's wake-up on the UI thread.
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+/// Asks the UI thread to take the worker's messages.
+fn wake() {
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some((app, editor)) = UI.with(|ui| ui.borrow().as_ref().and_then(Ui::live)) {
+            pump(&app, &editor, false);
+        }
+    });
+}
+
+/// Starts `work` on its thread with a progress callback that reports at
+/// most every [`PROGRESS_EVERY`] and says whether to go on.
+fn start(
+    importing: bool,
+    label: &'static str,
+    work: impl FnOnce(&mut dyn FnMut(usize, usize) -> bool) -> Message + Send + 'static,
+) -> Result<Job, String> {
+    let (sender, messages): (Sender<Message>, _) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    std::thread::Builder::new()
+        .name("migrate".to_owned())
+        .spawn(move || {
+            let mut last: Option<Instant> = None;
+            let mut progress = |done: usize, total: usize| {
+                if stopped.load(Ordering::Acquire) {
+                    return false;
+                }
+                if last.is_none_or(|last| last.elapsed() >= PROGRESS_EVERY) {
+                    last = Some(Instant::now());
+                    let _ = sender.send(Message::Progress(format!("{label} {done} of {total}…")));
+                    wake();
+                }
+                true
+            };
+            let message = work(&mut progress);
+            if sender.send(message).is_ok() {
+                wake();
+            }
+        })
+        .map_err(|error| format!("cannot start the {label}: {error}"))?;
+    Ok(Job {
+        messages,
+        stop,
+        importing,
+        progress: format!("{label}…"),
+    })
+}
+
+/// Takes the worker's messages: progress updates the review, a finished
+/// scan fills it, a finished import closes it. With `block`, waits until
+/// the job is done (tests, which have no event loop to wake).
+pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
+    loop {
+        let message = {
+            let review = editor.migrate.borrow();
+            let Some(job) = review.as_ref().and_then(|review| review.job.as_ref()) else {
+                break;
+            };
+            if block {
+                job.messages.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                job.messages.try_recv()
+            }
+        };
+        match message {
+            Ok(Message::Progress(text)) => {
+                if let Some(job) = editor
+                    .migrate
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|review| review.job.as_mut())
+                {
+                    job.progress = text;
+                }
+            }
+            Ok(Message::Scanned(scan)) => {
+                if let Some(review) = editor.migrate.borrow_mut().as_mut() {
+                    review.scan = scan;
+                    review.job = None;
+                }
+            }
+            Ok(Message::Imported(imported)) => {
+                editor.migrate.borrow_mut().take();
+                refresh_stores(app, editor);
+                report(app, &imported);
+            }
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                let importing = editor
+                    .migrate
+                    .borrow_mut()
+                    .take()
+                    .and_then(|review| review.job)
+                    .is_some_and(|job| job.importing);
+                if importing {
+                    refresh_stores(app, editor);
+                }
+                app.set_status_label("The Lightroom / Camera Raw import stopped.".into());
+            }
+        }
+    }
+    publish(app, editor);
+}
+
+/// Whether a scan or import is running.
+pub fn busy(editor: &Editor) -> bool {
+    editor
+        .migrate
+        .try_borrow()
+        .is_ok_and(|review| review.as_ref().is_some_and(|review| review.job.is_some()))
+}
+
 /// The review while it is open.
 #[derive(Debug)]
 pub struct Review {
     scan: Scan,
     selection: Selection,
+    /// The scan or import running, if any.
+    job: Option<Job>,
 }
 
 impl Review {
@@ -54,7 +210,9 @@ impl Review {
     }
 
     fn problem(&self) -> String {
-        if self.scan.found.is_empty() {
+        if let Some(job) = &self.job {
+            job.progress.clone()
+        } else if self.scan.found.is_empty() {
             "Nothing found: no profiles, presets or curves.".to_owned()
         } else if !self.scan.has_new() {
             "Nothing new to import: everything found is already here or skipped.".to_owned()
@@ -125,6 +283,7 @@ impl Review {
             "truncated": self.scan.truncated,
             "to_import": self.to_import(),
             "problem": self.problem(),
+            "busy": self.job.as_ref().map(|job| job.progress.clone()),
         })
     }
 }
@@ -171,7 +330,7 @@ fn default_sources() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), String> {
+fn stores(editor: &Editor) -> Result<(PresetStore, ProfileStore), String> {
     let presets = editor
         .presets
         .borrow()
@@ -184,36 +343,75 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
         .store()
         .cloned()
         .ok_or("there is no profile store")?;
-    let scan = migrate::scan(&sources, &presets, &profiles);
+    Ok((presets, profiles))
+}
+
+fn importing(editor: &Editor) -> bool {
+    editor
+        .migrate
+        .borrow()
+        .as_ref()
+        .is_some_and(|review| review.job.as_ref().is_some_and(|job| job.importing))
+}
+
+/// Opens the review and starts the scan; its rows fill in when it is done.
+fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), String> {
+    if importing(editor) {
+        return Err("an import is running".to_owned());
+    }
+    let (presets, profiles) = stores(editor)?;
+    let scan = Scan {
+        sources: sources.clone(),
+        ..Scan::default()
+    };
+    let job = start(false, "Looking at files:", move |progress| {
+        Message::Scanned(migrate::scan_with(&sources, &presets, &profiles, progress))
+    })?;
     *editor.migrate.borrow_mut() = Some(Review {
         scan,
         selection: Selection::default(),
+        job: Some(job),
     });
     publish(app, editor);
     Ok(())
 }
 
+/// Starts copying what the review ticks; the review closes when it is done.
 fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
-    let Some(review) = editor.migrate.borrow_mut().take() else {
-        return Err("no import is being reviewed".to_owned());
+    let (scan, selection) = {
+        let review = editor.migrate.borrow();
+        let review = review.as_ref().ok_or("no import is being reviewed")?;
+        let problem = review.problem();
+        if !problem.is_empty() {
+            return Err(problem);
+        }
+        (review.scan.clone(), review.selection)
     };
-    let problem = review.problem();
-    if !problem.is_empty() {
-        *editor.migrate.borrow_mut() = Some(review);
-        return Err(problem);
+    let (presets, profiles) = stores(editor)
+        .map_err(|_| "the app's preset and profile folders are not available".to_owned())?;
+    let job = start(true, "Importing:", move |progress| {
+        Message::Imported(migrate::import_with(
+            &scan, selection, &presets, &profiles, progress,
+        ))
+    })?;
+    if let Some(review) = editor.migrate.borrow_mut().as_mut() {
+        review.job = Some(job);
     }
-    let presets = editor.presets.borrow().store().cloned();
-    let profiles = editor.profiles.borrow().store().cloned();
-    let (Some(presets), Some(profiles)) = (presets, profiles) else {
-        return Err("the app's preset and profile folders are not available".to_owned());
-    };
-    let imported = migrate::import(&review.scan, review.selection, &presets, &profiles);
+    publish(app, editor);
+    Ok(())
+}
+
+/// Shows the stores' new contents after an import (or part of one).
+fn refresh_stores(app: &AppWindow, editor: &Editor) {
     editor.presets.borrow_mut().refresh();
     crate::presets::publish_rows(app, editor);
     editor.profiles.borrow_mut().refresh();
     camera_profiles::rescan();
     crate::camera_profile::store::publish(app, editor);
-    publish(app, editor);
+}
+
+/// Puts what an import did in the status line.
+fn report(app: &AppWindow, imported: &Imported) {
     let mut summary = imported.summary();
     for (path, why) in &imported.failed {
         let name = path
@@ -222,12 +420,10 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
             .unwrap_or_default();
         summary.push_str(&format!("\n{name}: {why}"));
     }
-    app.set_status_label(summary.clone().into());
-    if imported.failed.is_empty() {
-        Ok(())
-    } else {
-        Err(summary)
+    if !imported.failed.is_empty() {
+        eprintln!("migrate: {summary}");
     }
+    app.set_status_label(summary.into());
 }
 
 #[derive(Clone)]
@@ -248,6 +444,7 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         app: app.as_weak(),
         editor: Rc::downgrade(editor),
     };
+    UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
     let registry = &editor.commands;
     let handle = ui.clone();
     registry.register(
@@ -257,7 +454,8 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
             "Finds camera profiles, develop presets and curves in Lightroom's and Camera \
              Raw's user folders (or `path`, such as a backup), sorts them by their content \
              and opens the review: each kind with how many were found and are new, and \
-             why anything is skipped. Nothing is written until migrate.import.",
+             why anything is skipped. The scan runs in the background (ui.settle waits for \
+             it); nothing is written until migrate.import.",
         )
         .param(ParamSpec::optional(
             "path",
@@ -322,6 +520,9 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
             {
                 let mut review = editor.migrate.borrow_mut();
                 let review = review.as_mut().ok_or("no import is being reviewed")?;
+                if review.job.is_some() {
+                    return Err("wait for the scan or import to finish".to_owned());
+                }
                 match Kind::from_id(id) {
                     Some(Kind::Profile) => review.selection.profiles = on,
                     Some(Kind::Preset) => review.selection.presets = on,
@@ -338,8 +539,8 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "migrate.import",
             "Import the Reviewed Looks",
-            "Copies the ticked kinds' new files into the app's profile and preset stores \
-             and closes the review.",
+            "Copies the ticked kinds' new files into the app's profile and preset stores, \
+             in the background, and closes the review when it is done.",
         ),
         open_now.clone(),
         move |_, _| {
@@ -359,7 +560,13 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         open_now,
         move |_, _| {
             if let Some((app, editor)) = handle.live() {
+                let was_importing = importing(&editor);
+                // Dropping a running job stops it before its next file.
                 editor.migrate.borrow_mut().take();
+                if was_importing {
+                    refresh_stores(&app, &editor);
+                    app.set_status_label("Import stopped; what was copied stays.".into());
+                }
                 publish(&app, &editor);
             }
             Ok(())

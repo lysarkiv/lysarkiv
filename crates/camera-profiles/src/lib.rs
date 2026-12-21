@@ -20,8 +20,8 @@ pub use library::{
     try_stage_for, warm,
 };
 pub use store::{
-    ImportedProfile, PROFILES_DIR, ProfileStore, StoreError, StoredProfile, is_adobe_own,
-    is_adobe_profile_name,
+    ImportedProfile, KnownFiles, PROFILES_DIR, ProfileStore, StoreError, StoredProfile,
+    is_adobe_own, is_adobe_profile_name,
 };
 
 use image_domain::{HsvTable, ProfileCalibration, ProfileParts};

@@ -52,6 +52,9 @@ pub const MAX_INTERNED_BYTES: usize = 256 * 1024 * 1024;
 /// The LUT store's folder in the per-user data folder.
 pub const STORE_DIR: &str = "LUTs";
 
+/// How many names an add tries when other processes keep taking them.
+const MAX_PLACE_ATTEMPTS: usize = 1000;
+
 /// How deep a folder given to [`LutStore::import_folder`] is searched.
 pub const MAX_IMPORT_DEPTH: usize = 4;
 
@@ -159,6 +162,9 @@ impl From<LutError> for LutLibraryError {
 #[derive(Default)]
 struct Registry {
     stores: Vec<PathBuf>,
+    /// Pre-#368 libraries (`<id>.cube` files) whose LUTs could not all be
+    /// moved into a store, looked in last so those LUTs still render.
+    legacy: Vec<PathBuf>,
     interned: HashMap<String, &'static Lut3d>,
     interned_bytes: usize,
     missing: HashMap<String, Instant>,
@@ -199,6 +205,18 @@ pub fn register_store(dir: impl Into<PathBuf>) {
     });
 }
 
+/// Adds the pre-#368 library `dir` (its `<id>.cube` files) as a last
+/// place LUT ids resolve in, for the LUTs a migration left behind.
+pub fn register_legacy(dir: impl Into<PathBuf>) {
+    let dir = dir.into();
+    with_registry(|registry| {
+        if !registry.legacy.contains(&dir) {
+            registry.legacy.push(dir);
+        }
+        registry.missing.clear();
+    });
+}
+
 /// Forgets every missing LUT, so the next [`resolve`] looks again.
 pub fn recheck_missing() {
     with_registry(|registry| registry.missing.clear());
@@ -231,16 +249,23 @@ pub fn resolve(id: &str) -> Option<&'static Lut3d> {
         {
             return Err(None);
         }
-        Ok(registry.stores.clone())
+        Ok((registry.stores.clone(), registry.legacy.clone()))
     });
-    let stores = match stores {
+    let (stores, legacy) = match stores {
         Ok(stores) => stores,
         Err(known) => return known,
     };
-    let found = stores.iter().find_map(|dir| {
-        let entry = LutStore::new(dir.clone()).find_id(id)?;
-        load_verified(&entry.path, id)
-    });
+    let found = stores
+        .iter()
+        .find_map(|dir| {
+            let entry = LutStore::new(dir.clone()).find_id(id)?;
+            load_verified(&entry.path, id)
+        })
+        .or_else(|| {
+            legacy
+                .iter()
+                .find_map(|dir| load_verified(&dir.join(format!("{id}.cube")), id))
+        });
     with_registry(|registry| match found {
         Some(lut) => registry.intern(id, lut),
         None => {
@@ -564,18 +589,73 @@ impl LutStore {
         group: &str,
         input: LutInput,
     ) -> Result<LutEntry, LutLibraryError> {
+        self.add_with(bytes, id, name, group, input, |_| {})
+    }
+
+    /// [`Self::add`], calling `before_place` with each name chosen just
+    /// before the copy is placed there (tests use it to race another
+    /// process).
+    fn add_with(
+        &self,
+        bytes: &[u8],
+        id: &str,
+        name: &str,
+        group: &str,
+        input: LutInput,
+        mut before_place: impl FnMut(&Path),
+    ) -> Result<LutEntry, LutLibraryError> {
         let dir = self.group_dir(group);
         fs::create_dir_all(&dir)?;
-        let path = Self::free_path(&dir, &file_stem_for(name), None);
-        files::write_atomically(&path, bytes, Flush::Durable)?;
-        let written = read_bounded(&path)?;
-        if id_of(&written) != id {
-            let _ = fs::remove_file(&path);
-            return Err(LutLibraryError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the copy does not match the original's fingerprint",
-            )));
-        }
+        // The store lock is per process: another app instance may add to
+        // the same folder at once. So the copy is written and checked under
+        // a name of this call's own, then linked into a free name, which
+        // fails rather than replacing a file that appeared meanwhile. Only
+        // that temporary file is ever removed.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp = dir.join(format!(
+            ".{}.{}.{}.tmp",
+            &id[..id.len().min(16)],
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let placed = (|| {
+            {
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+            }
+            if id_of(&read_bounded(&temp)?) != id {
+                return Err(LutLibraryError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the copy does not match the original's fingerprint",
+                )));
+            }
+            let stem = file_stem_for(name);
+            for _ in 0..MAX_PLACE_ATTEMPTS {
+                let path = Self::free_path(&dir, &stem, Some(&temp));
+                before_place(&path);
+                match fs::hard_link(&temp, &path) {
+                    Ok(()) => {
+                        if let Ok(folder) = fs::File::open(&dir) {
+                            let _ = folder.sync_all();
+                        }
+                        return Ok(path);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(LutLibraryError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "no free name for the LUT",
+            )))
+        })();
+        let _ = fs::remove_file(&temp);
+        let path = placed?;
         self.set_input(id, input);
         let name = path
             .file_stem()
@@ -694,7 +774,27 @@ impl LutStore {
             });
         }
         fs::create_dir_all(&dir)?;
-        fs::rename(&entry.path, &target)?;
+        if same_name(&entry.path.to_string_lossy(), &target.to_string_lossy()) {
+            // A change of case only: the same file.
+            fs::rename(&entry.path, &target)?;
+        } else {
+            // Linked first, so a file another app instance put there
+            // meanwhile is never replaced.
+            match fs::hard_link(&entry.path, &target) {
+                Ok(()) => fs::remove_file(&entry.path)?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(LutLibraryError::Exists {
+                        name: stem,
+                        group: if dir == self.dir {
+                            String::new()
+                        } else {
+                            file_stem_for(group)
+                        },
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let renamed = self
             .scan()
             .into_iter()
@@ -826,7 +926,10 @@ impl LutStore {
                 Err(error) => migration.failed.push((name, error.to_string())),
             }
         }
-        if migration.failed.is_empty() {
+        if !migration.failed.is_empty() {
+            // What is left there still renders until a later run moves it.
+            register_legacy(legacy);
+        } else {
             let left = fs::read_dir(legacy)
                 .into_iter()
                 .flatten()
@@ -1031,6 +1134,48 @@ mod tests {
     }
 
     #[test]
+    fn a_file_another_instance_places_meanwhile_is_never_replaced() {
+        let root = temp_dir("race");
+        let store = LutStore::in_dir(&root);
+        let mine = cube("race-mine", 0.8);
+        let theirs = cube("race-theirs", 0.6);
+        let id = id_of(mine.as_bytes());
+        let _lock = store_lock();
+        // Another app instance writes its "Look.cube" between this add
+        // choosing the name and placing the copy there.
+        let mut raced = false;
+        let entry = store
+            .add_with(
+                mine.as_bytes(),
+                &id,
+                "Look",
+                "",
+                LutInput::Display,
+                |path| {
+                    if !raced {
+                        raced = true;
+                        fs::write(path, &theirs).unwrap();
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(entry.name, "Look 2");
+        assert_eq!(
+            fs::read_to_string(root.join(STORE_DIR).join("Look.cube")).unwrap(),
+            theirs
+        );
+        assert_eq!(fs::read_to_string(&entry.path).unwrap(), mine);
+        // No temporary file is left behind.
+        let hidden = fs::read_dir(root.join(STORE_DIR))
+            .unwrap()
+            .flatten()
+            .filter(|item| item.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(hidden, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn invalid_files_are_not_imported() {
         let root = temp_dir("invalid");
         let store = LutStore::in_dir(&root);
@@ -1211,6 +1356,29 @@ mod tests {
         let ids_in_store: HashSet<String> =
             store.entries().into_iter().map(|entry| entry.id).collect();
         assert!(ids.iter().all(|id| ids_in_store.contains(id)));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_lut_whose_copy_failed_still_renders_from_its_old_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("migrate-fails");
+        let store = LutStore::in_dir(&root);
+        let legacy = root.join("cat.pwlcat.luts");
+        let look = cube("migrate-fails-look", 0.75);
+        let ids =
+            write_legacy_library(&legacy, &[("Look", look.as_bytes(), LutInput::Display)]).unwrap();
+        // The store's folder cannot be written to, so the copy fails.
+        fs::create_dir_all(store.dir()).unwrap();
+        fs::set_permissions(store.dir(), fs::Permissions::from_mode(0o555)).unwrap();
+        store.register();
+        let migration = store.migrate_library(&legacy);
+        fs::set_permissions(store.dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(migration.failed.len(), 1, "{migration:?}");
+        assert!(legacy.join(format!("{}.cube", ids[0])).is_file(), "kept");
+        let resolved = resolve(&ids[0]).expect("still resolves");
+        assert!(*resolved == Lut3d::parse_cube(look.as_bytes()).unwrap());
         let _ = fs::remove_dir_all(root);
     }
 

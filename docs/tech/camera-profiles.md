@@ -154,7 +154,9 @@ Folder** (`profiles.reveal`) and each profile's **Remove…**
 (`profiles.remove {camera, name, confirm?}`). An import validates the
 file, refuses Adobe's own (copyright Adobe, or inside an app), files it
 under the camera it is for, skips a file already there (same bytes) and
-gives a different file of the same name the next free name. Remove asks
+gives a different file of the same name the next free name. The copy is
+written under a hidden name, checked, then linked into its free name, so
+it never replaces a file another copy of the app put there. Remove asks
 first and says which photos in **this catalog** and which presets name a
 profile of that name, and that other catalogs were not checked.
 `ui.inspect`'s `profiles_store` reports the store, its profiles, a

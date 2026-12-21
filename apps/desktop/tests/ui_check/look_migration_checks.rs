@@ -63,12 +63,15 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     let commands = Rc::clone(&ui.editor.commands);
     let run = |id: &str, params: Value| commands.execute(id, &params);
     let review = |ui: &Harness| crate::migrate::inspect(&ui.editor);
+    // The scan and the import run on a thread; wait for them.
+    let finish = |ui: &Harness| crate::migrate::pump(&ui.app, &ui.editor, true);
 
     run(
         "migrate.open",
         json!({ "path": found.to_str().expect("utf-8") }),
     )
     .expect("open");
+    finish(&ui);
     ui.render();
     assert!(ui.app.global::<MigrateState>().get_open());
     assert!(widgets::find(&ui.app, "migrate.dialog").is_ok());
@@ -110,6 +113,7 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
         "skipped kinds cannot be ticked"
     );
     run("migrate.import", Value::Null).expect("import");
+    finish(&ui);
     ui.render();
     assert!(!ui.app.global::<MigrateState>().get_open());
     assert_eq!(ui.app.get_status_label(), "Imported 2 profiles");
@@ -134,16 +138,19 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
         json!({ "path": found.to_str().expect("utf-8") }),
     )
     .expect("again");
+    finish(&ui);
     let again = review(&ui);
     assert_eq!(kind(&again, "profiles")["new"], 0, "{again}");
     assert_eq!(kind(&again, "presets")["new"], 1, "{again}");
     run("migrate.import", Value::Null).expect("presets");
+    finish(&ui);
     assert_eq!(ui.app.get_status_label(), "Imported 1 preset");
     run(
         "migrate.open",
         json!({ "path": found.to_str().expect("utf-8") }),
     )
     .expect("third");
+    finish(&ui);
     ui.render();
     assert_eq!(
         review(&ui)["problem"],
@@ -154,6 +161,18 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     ui.render();
     assert!(!ui.app.global::<MigrateState>().get_open());
     assert!(widgets::find(&ui.app, "migrate.dialog").is_err());
+
+    // Cancel while the scan runs: the review closes at once and its
+    // thread stops; nothing is left running.
+    run(
+        "migrate.open",
+        json!({ "path": found.to_str().expect("utf-8") }),
+    )
+    .expect("open to cancel");
+    run("migrate.close", Value::Null).expect("cancel");
+    ui.render();
+    assert!(!crate::migrate::busy(&ui.editor));
+    assert!(!ui.app.global::<MigrateState>().get_open());
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

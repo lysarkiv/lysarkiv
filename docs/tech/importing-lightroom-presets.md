@@ -139,6 +139,14 @@ a second run finds nothing to import. `ui.inspect`'s `migrate` reports
 the kinds and every file with its kind, detail and whether it is already
 here. The originals are never changed.
 
+The scan and the import run on a thread of their own, so the window stays
+responsive with a folder of hundreds of profiles. While they run the
+review says how far they are ("Importing: 40 of 240…", `migrate`'s
+`busy`), Import is disabled and Cancel stops them before the next file;
+profiles already copied stay. `ui.settle` waits for them. The store's
+files are read and hashed once per scan, not once per profile, and the
+import reuses that.
+
 **Licensing.** Third-party presets (VSCO's and others') are never
 committed, nor any value copied or derived from them; the tests and the
 control demo use synthetic presets written for this project
