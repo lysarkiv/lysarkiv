@@ -60,6 +60,12 @@ fn every_develop_heading_has_an_icon() {
         .collect();
     assert!(missing.is_empty(), "no icon for {missing:?} (of {ids:?})");
     assert!(icons.invoke_of("no_such_section".into()).is_empty());
+    // Detail's three headings each have their own (#379).
+    let detail = ["sharpening", "presence", "noise_reduction"].map(|id| icons.invoke_of(id.into()));
+    assert!(
+        detail[0] != detail[1] && detail[1] != detail[2] && detail[0] != detail[2],
+        "Sharpening, Presence and Noise Reduction share an icon"
+    );
     let _ = std::fs::remove_dir_all(workspace);
 }
 

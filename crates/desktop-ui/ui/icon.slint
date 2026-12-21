@@ -39,7 +39,11 @@ export global HeadingIcons {
         if id == "tone_curve" { return Icons.chart-line; }
         if id == "black_white" { return Icons.circle-half; }
         if id == "lut" { return Icons.squares-four; }
-        if id == "detail" || id == "sharpening" || id == "presence" || id == "noise_reduction" { return Icons.magnifying-glass-plus; }
+        // Detail's three headings, each its own (#379).
+        if id == "sharpening" { return Icons.crosshair-simple; }
+        if id == "presence" { return Icons.gradient; }
+        if id == "noise_reduction" { return Icons.circle-dashed; }
+        if id == "detail" { return Icons.magnifying-glass-plus; }
         if id == "transform" { return Icons.ruler; }
         if id == "effects" { return Icons.sparkle; }
         if id == "calibration" { return Icons.sliders-horizontal; }
