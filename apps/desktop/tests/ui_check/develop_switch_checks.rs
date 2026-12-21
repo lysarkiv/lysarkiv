@@ -22,12 +22,16 @@ fn develop_switch_retains_values_and_undo_and_reopen_restore_the_state() {
     // A changed section's switch stays shown; an unchanged one's shows on
     // hover only (#379).
     let edited = |ui: &Harness, section: &str| {
-        ui.app
+        let span = ui
+            .app
             .get_sections()
             .iter()
             .find(|span| span.heading_id == section)
+            .unwrap();
+        ui.app
+            .get_sections_edited()
+            .row_data(usize::try_from(span.heading).unwrap())
             .unwrap()
-            .edited
     };
     assert!(edited(&ui, "light"));
     assert!(!edited(&ui, "white_balance"));

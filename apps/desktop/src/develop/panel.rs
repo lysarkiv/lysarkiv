@@ -239,6 +239,25 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                 rows[first..first + count].iter().any(|row| !row.is_default)
             })
     };
+    // Apart from the spans, so a value change rebuilds no section's rows
+    // (#264).
+    let sections_edited: Vec<bool> = headings
+        .iter()
+        .map(|heading| {
+            let run = placed
+                .iter()
+                .find(|(id, _)| *id == heading.id)
+                .and_then(|(_, run)| *run);
+            edited(&heading.id, run)
+        })
+        .collect();
+    if app
+        .get_sections_edited()
+        .iter()
+        .ne(sections_edited.iter().copied())
+    {
+        app.set_sections_edited(Rc::new(VecModel::from(sections_edited)).into());
+    }
     let span_of =
         |place: usize, id: &str, run: Option<(usize, usize)>, model: slint::ModelRc<ControlRow>| {
             let leading = place == 0;
@@ -262,7 +281,6 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                     hosts_disclosure: -1,
                     rows: model,
                     leading,
-                    edited: edited(id, None),
                     ..SectionSpan::default()
                 };
             };
@@ -288,7 +306,6 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
                 disclosure_description: head.disclosure_description.clone(),
                 rows: model,
                 leading,
-                edited: edited(id, run),
             }
         };
     let Some(spans) = spans else {

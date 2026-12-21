@@ -745,6 +745,8 @@ export component DevelopPanel inherits Rectangle {
     // Its headings' rows, one span each (sections B, #264).
     in property <[SectionSpan]> sections;
     in property <[bool]> sections-off;
+    // A section with a setting off its default keeps its switch shown (#379).
+    in property <[bool]> sections-edited;
     property <string> option-drag: Platform.os == OperatingSystemType.macos ? "⌥-drag" : "Alt-drag";
     in property <bool> enabled: false;
     in property <bool> can-undo: false;
@@ -1124,7 +1126,7 @@ export component DevelopPanel inherits Rectangle {
                         if span.heading-id == "profile": ProfileSection {
                             enabled: root.enabled;
                             switched-off: root.sections-off[span.heading];
-                            edited: span.edited;
+                            edited: root.sections-edited[span.heading];
                             dragging: root.drag-section == span.heading-id;
                             drag-started => { root.start-drag(span.heading-id, place); }
                             dragged(y) => { root.drag-to(y); }
@@ -1211,7 +1213,7 @@ export component DevelopPanel inherits Rectangle {
                                     section-label: span.section;
                                     enabled: root.enabled;
                                     on: !switched-off;
-                                    edited: span.edited;
+                                    edited: root.sections-edited[span.heading];
                                     row-hovered: heading-row.hovered;
                                 }
                             }
@@ -1546,6 +1548,10 @@ export component DevelopPanel inherits Rectangle {
                         wrap: word-wrap;
                         accessible-id: "develop.edit_warning";
                     }
+                    // Room below the last section, so the panel's end
+                    // scrolls up to the filmstrip's top, not the window's
+                    // edge.
+                    Rectangle { height: LibraryMetrics.filmstrip-height; }
                     Rectangle { vertical-stretch: 1; }
                   }
                 }
