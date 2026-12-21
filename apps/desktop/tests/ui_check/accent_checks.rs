@@ -314,16 +314,87 @@ fn drag_settings(id: &str, from: (f32, f32), to: (f32, f32)) {
 }
 
 fn press_settings_key(key: slint::platform::Key) {
+    settings_keystroke(key.into(), false);
+}
+
+fn settings_keystroke(text: slint::SharedString, control: bool) {
     preferences::with_window(|window| {
-        let text: slint::SharedString = key.into();
-        window
-            .window()
-            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
-        window
-            .window()
-            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+        let window = window.window();
+        if control {
+            window.dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Control.into(),
+            });
+        }
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        if control {
+            window.dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Control.into(),
+            });
+        }
     })
     .expect("Settings");
+}
+
+#[test]
+fn accent_field_can_undo_after_committing_normalized_text() {
+    check_accent_field_undo("theme", "", "#FFAA00 ", "#ffaa00");
+}
+
+#[test]
+fn accent_field_can_undo_after_committing_a_swatch_name() {
+    check_accent_field_undo("#ffaa00", "#ffaa00", "pink", "pink");
+}
+
+fn check_accent_field_undo(before: &str, original: &str, typed: &str, saved: &str) {
+    let dir = std::env::temp_dir().join(format!("pwl-accent-undo-{saved}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let mut ui = Harness::start(&catalog);
+    let commands = ui.editor.commands.clone();
+    layout::install(&ui.app, &commands, Some(&catalog), || {});
+    commands.execute("app.settings", &json!({})).unwrap();
+    size_settings();
+    let id = "settings.accent.custom-field";
+    let value = || {
+        preferences::with_window(|window| {
+            window.window().take_snapshot().expect("render Settings");
+            widgets::find(window, id).expect("accent field").to_json()["value"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .unwrap()
+    };
+    commands
+        .execute("appearance.accent", &json!({"name": before}))
+        .unwrap();
+    ui.render();
+    assert_eq!(value(), original);
+    click_setting(id);
+    settings_keystroke("a".into(), true);
+    for ch in typed.chars() {
+        settings_keystroke(ch.into(), false);
+    }
+    press_settings_key(Key::Return);
+    ui.render();
+    assert_eq!(preferences::inspect()["accent"], saved);
+    settings_keystroke("z".into(), true);
+    assert_eq!(value(), "");
+    if !original.is_empty() {
+        settings_keystroke("z".into(), true);
+        assert_eq!(value(), original);
+    }
+
+    commands
+        .execute("appearance.accent", &json!({"name": "#aaffee"}))
+        .unwrap();
+    ui.render();
+    click_setting(id);
+    settings_keystroke("z".into(), true);
+    assert_eq!(value(), "#aaffee");
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -476,16 +476,7 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
             .unwrap()
             .contains("overlay.show=always\n")
     );
-    if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
-        preferences::with_window(|window| {
-            let frame = window.window().take_snapshot().expect("snapshot");
-            let path = format!(
-                "{}-settings-info-overlay.png",
-                PathBuf::from(prefix).display()
-            );
-            crate::control::write_png(Path::new(&path), &frame).unwrap();
-        });
-    }
+    snapshot_info_overlay_settings("settings-info-overlay");
 
     // An emptied line leaves no gap, and the file keeps it empty.
     commands
@@ -519,4 +510,138 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
 
 fn app_mode(ui: &Harness) -> i32 {
     ui.app.global::<InfoOverlayState>().get_mode()
+}
+
+#[test]
+fn info_overlay_settings_undo_after_committing_trimmed_text() {
+    let (mut ui, library, workspace) = overlay_library("trimmed-undo");
+    let commands = Rc::clone(&ui.editor.commands);
+    commands
+        .execute("app.settings", &json!({}))
+        .expect("settings");
+    size_settings();
+
+    let field = "settings.info1.line1";
+    let value = || {
+        preferences::with_window(|window| {
+            widgets::find(window, field).expect("field").to_json()["value"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .expect("Settings")
+    };
+    let rects = || {
+        preferences::with_window(|window| {
+            window.window().take_snapshot().expect("render Settings");
+            [1, 2].map(|info| {
+                [1, 2, 3].map(|line| {
+                    widgets::find(window, &format!("settings.info{info}.line{line}"))
+                        .expect("field")
+                        .rect()
+                })
+            })
+        })
+        .expect("Settings")
+    };
+    let press = |key: char, control: bool| {
+        preferences::with_window(|settings| {
+            let window = settings.window();
+            if control {
+                window.dispatch_event(WindowEvent::KeyPressed {
+                    text: Key::Control.into(),
+                });
+            }
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            if control {
+                window.dispatch_event(WindowEvent::KeyReleased {
+                    text: Key::Control.into(),
+                });
+            }
+        })
+        .expect("Settings");
+    };
+    let initial = rects();
+    super::preferences_checks::click_setting(field);
+    press('a', true);
+    press(Key::Backspace.into(), false);
+    let empty = rects();
+    snapshot_info_overlay_settings("empty-field");
+    for letter in "× ·  ".chars() {
+        press(letter, false);
+    }
+    press(Key::Return.into(), false);
+    ui.render();
+    assert_eq!(preferences::inspect()["info_overlay"]["info1"][0], "× ·");
+
+    // Saving trims the persisted value, not the editor's undo buffer.
+    press('z', true);
+    assert_eq!(value(), "");
+    press(Key::Tab.into(), false);
+    ui.render();
+    assert_eq!(preferences::inspect()["info_overlay"]["info1"][0], "");
+
+    // A long literal expands the preview's natural width, not the fields.
+    super::preferences_checks::click_setting(field);
+    for letter in "A long template that would otherwise grow the first preview".chars() {
+        press(letter, false);
+    }
+    assert_eq!(rects(), initial);
+    assert_eq!(empty, initial);
+    let (_, _, width, height) = initial[0][0];
+    for (left, right) in initial[0].into_iter().zip(initial[1]) {
+        assert_eq!((left.1, left.3), (right.1, right.3));
+        assert_eq!((left.2, left.3), (width, height));
+        assert_eq!((right.2, right.3), (width, height));
+    }
+
+    // A command replacing the text must discard the previous editor's undo history.
+    commands
+        .execute(
+            "info_overlay.template",
+            &json!({ "info": 1, "line": 1, "template": "{filename}" }),
+        )
+        .expect("replace template");
+    ui.render();
+    super::preferences_checks::click_setting(field);
+    press('z', true);
+    assert_eq!(value(), "{filename}");
+
+    press('a', true);
+    press('X', false);
+    press(Key::Escape.into(), false);
+    preferences::with_window(|window| {
+        // The native window reports activation loss after being hidden.
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    })
+    .expect("Settings");
+    ui.render();
+    let saved = preferences::inspect();
+    assert_eq!(saved["visible"], false);
+    assert_eq!(saved["info_overlay"]["info1"][0], "X");
+
+    commands
+        .execute("app.settings", &json!({}))
+        .expect("reopen");
+    size_settings();
+    assert_eq!(value(), "X");
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+fn snapshot_info_overlay_settings(suffix: &str) {
+    if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
+        preferences::with_window(|window| {
+            let frame = window.window().take_snapshot().expect("snapshot Settings");
+            let path = format!("{}-{suffix}.png", PathBuf::from(prefix).display());
+            crate::control::write_png(Path::new(&path), &frame).expect("write Settings snapshot");
+        })
+        .expect("Settings");
+    }
 }

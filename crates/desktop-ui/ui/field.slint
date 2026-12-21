@@ -17,6 +17,7 @@ export component Field inherits Rectangle {
     in property <length> font-size: Metrics.font-body;
     in property <bool> enabled: true;
     in property <InputType> input-type: InputType.text;
+    in property <color> selection-background-color: Palette.selected;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback accepted(string);
@@ -74,7 +75,7 @@ export component Field inherits Rectangle {
             enabled: root.enabled;
             input-type: root.input-type;
             color: root.enabled ? Palette.text : Palette.faint;
-            selection-background-color: Palette.selected;
+            selection-background-color: root.selection-background-color;
             selection-foreground-color: Palette.on-selected;
             font-size: root.font-size;
             vertical-alignment: center;

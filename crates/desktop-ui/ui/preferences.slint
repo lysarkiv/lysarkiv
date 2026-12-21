@@ -14,6 +14,8 @@ export global PreferencesState {
     // The custom accent as `#rrggbb` while it is chosen, else empty (#94),
     // and why a typed one was refused.
     in property <string> custom-accent;
+    in property <string> accent-name: "theme";
+    pure callback normalize-accent(string) -> string;
     in property <string> accent-problem;
     // The accent picker (#386): open, its hue (degrees), saturation and
     // brightness (0 to 1), the colour it shows (`#rrggbb`) and why that
@@ -33,6 +35,7 @@ export global PreferencesState {
     in property <[string]> info1: ["", "", ""];
     in property <[string]> info2: ["", "", ""];
     in property <bool> overlay-briefly: true;
+    pure callback normalize-template(string) -> string;
     // Its size (#344), which the previews show.
     in property <OverlaySize> overlay-size: OverlaySize.medium;
     // The photo the previews describe, and a count that changes with its
@@ -102,34 +105,80 @@ component AccentSwatch inherits Rectangle {
 
 // A custom accent (#94): shows the chosen one, and offers a typed one on
 // Return.
-component AccentField inherits Field {
-    in property <string> value;
+component AccentField inherits Rectangle {
+    property <[string]> editor: [""];
+    property <string> draft;
+    property <string> saved: PreferencesState.accent-name;
     callback commit(string);
-    text: root.value;
-    font-size: Metrics.font-sm;
-    placeholder-text: "Custom colour, #rrggbb";
+
+    min-width: Metrics.text-field-min-width;
     min-height: Metrics.text-field-height;
-    changed value => { self.text = self.value; }
-    accepted(text) => { root.commit(text); }
+    preferred-height: Metrics.text-field-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+
+    changed saved => {
+        // A successful save must leave Slint's undo buffer intact.
+        if PreferencesState.normalize-accent(self.draft) != self.saved {
+            self.draft = PreferencesState.custom-accent;
+            self.editor = [self.draft];
+        }
+    }
+    for initial in root.editor: Field {
+        width: parent.width;
+        height: parent.height;
+        text: initial;
+        font-size: Metrics.font-sm;
+        placeholder-text: "Custom colour, #rrggbb";
+        accessible-label: "Custom accent colour";
+        accessible-id: "settings.accent.custom-field";
+        edited(text) => { root.draft = text; }
+        accepted(text) => { root.commit(text); }
+    }
 }
 
 // A template line: shows the saved template, and saves it on Return or
 // when it loses focus.
-component TemplateField inherits Field {
+component TemplateField inherits Rectangle {
     in property <string> value;
+    in property <string> label;
+    in property <string> field-id;
+    out property <string> text;
+    property <[string]> editor: [""];
+    property <string> normalized: PreferencesState.normalize-template(root.text);
     callback commit(string);
-    text: root.value;
-    font-size: Metrics.font-sm;
-    placeholder-text: "No line";
-    changed value => { self.text = self.value; }
-    accepted(text) => {
-        if text != root.value {
-            root.commit(text);
+
+    height: Metrics.text-field-height;
+    changed value => {
+        if self.normalized != self.value {
+            self.editor = [self.value];
+            self.text = self.value;
         }
     }
-    changed has-focus => {
-        if !self.has-focus && self.text != root.value {
-            root.commit(self.text);
+    function save() {
+        if root.normalized != root.value {
+            root.commit(root.normalized);
+        }
+    }
+
+    // Saving must not rewrite the editor underneath Slint's undo history.
+    // A genuinely different saved value instead starts a fresh editor.
+    for initial in root.editor: Field {
+        width: parent.width;
+        height: parent.height;
+        text: initial;
+        font-size: Metrics.font-sm;
+        placeholder-text: self.has-focus ? "" : "No line";
+        // On macOS, Slint takes the caret colour from the selection.
+        selection-background-color: self.text == "" ? Palette.focus-ring : Palette.selected;
+        accessible-label: root.label;
+        accessible-id: root.field-id;
+        edited(text) => { root.text = text; }
+        accepted => { root.save(); }
+        changed has-focus => {
+            if !self.has-focus && initial == root.editor[0] {
+                root.save();
+            }
         }
     }
 }
@@ -140,6 +189,8 @@ component InfoSet inherits VerticalLayout {
     in property <[string]> lines;
     callback commit(int, string);
     spacing: 6px;
+    min-width: Metrics.text-field-min-width;
+    preferred-width: Metrics.text-field-min-width;
     horizontal-stretch: 1;
     Text {
         text: "Info " + root.info;
@@ -148,29 +199,32 @@ component InfoSet inherits VerticalLayout {
     }
     first := TemplateField {
         value: root.lines[0];
-        accessible-label: "Info " + root.info + " line 1";
-        accessible-id: "settings.info" + root.info + ".line1";
+        label: "Info " + root.info + " line 1";
+        field-id: "settings.info" + root.info + ".line1";
         commit(text) => { root.commit(1, text); }
     }
     second := TemplateField {
         value: root.lines[1];
-        accessible-label: "Info " + root.info + " line 2";
-        accessible-id: "settings.info" + root.info + ".line2";
+        label: "Info " + root.info + " line 2";
+        field-id: "settings.info" + root.info + ".line2";
         commit(text) => { root.commit(2, text); }
     }
     third := TemplateField {
         value: root.lines[2];
-        accessible-label: "Info " + root.info + " line 3";
-        accessible-id: "settings.info" + root.info + ".line3";
+        label: "Info " + root.info + " line 3";
+        field-id: "settings.info" + root.info + ".line3";
         commit(text) => { root.commit(3, text); }
     }
     // As the overlay shows it, at its size, as the templates are typed.
-    Rectangle {
+    preview := Rectangle {
         property <string> lines: PreferencesState.preview(first.text, second.text,
             third.text, PreferencesState.preview-revision);
+        property <[string]> rendered-lines: PreferencesState.preview-lines(first.text,
+            second.text, third.text, PreferencesState.preview-revision);
         background: Palette.viewport-chip;
         border-radius: Metrics.radius-sm;
-        min-height: max(shown.preferred-height, empty.preferred-height + 2 * Metrics.space-xs);
+        min-height: shown.preferred-height;
+        vertical-stretch: 1;
         accessible-role: text;
         accessible-label: "Info " + root.info + " preview";
         accessible-value: self.lines;
@@ -183,9 +237,9 @@ component InfoSet inherits VerticalLayout {
             padding-top: OverlayStyle.padding-y(PreferencesState.overlay-size);
             padding-bottom: OverlayStyle.padding-y(PreferencesState.overlay-size);
             spacing: 0px;
-            for line[index] in PreferencesState.preview-lines(first.text, second.text,
-                third.text, PreferencesState.preview-revision): Text {
-                text: line;
+            // Reserve room for all three lines even if a template renders nothing.
+            for index in 3: Text {
+                text: index < preview.rendered-lines.length ? preview.rendered-lines[index] : " ";
                 color: index == 0 ? Palette.text : Palette.muted;
                 font-size: index == 0 ? OverlayStyle.lead-font(PreferencesState.overlay-size)
                     : OverlayStyle.font(PreferencesState.overlay-size);
@@ -363,10 +417,6 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             AccentField {
-                                horizontal-stretch: 1;
-                                value: PreferencesState.custom-accent;
-                                accessible-label: "Custom accent colour";
-                                accessible-id: "settings.accent.custom-field";
                                 commit(text) => { root.accent-committed(text); }
                             }
                             // Our own picker (#386), which previews live.
