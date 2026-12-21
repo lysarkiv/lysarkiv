@@ -1559,6 +1559,7 @@ impl LibraryController {
                 outcome,
                 progress,
                 message,
+                ..
             } => {
                 if let Ok(catalog) = self.catalog.as_mut()
                     && let Err(error) = catalog.finish_import(import)

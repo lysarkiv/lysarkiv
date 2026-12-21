@@ -72,9 +72,10 @@ pub use relink::{
     Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };
 pub use service::{
-    ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, ImportHandle, IndexConfig, IndexEvent,
-    IndexService, Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanProgress, SyncChange,
-    VolumeSync, normalize_exif_time, offline_message, photo_metadata, preview_store_dir,
+    ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, FolderProblem, ImportHandle, IndexConfig,
+    IndexEvent, IndexService, Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanProgress,
+    SyncChange, VolumeSync, normalize_exif_time, offline_message, photo_metadata,
+    preview_store_dir,
 };
 pub use thumbnail::{
     EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE,

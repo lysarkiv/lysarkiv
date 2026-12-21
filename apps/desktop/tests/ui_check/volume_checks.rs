@@ -321,8 +321,12 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
     )
     .expect("answer");
     assert_eq!(library.borrow().volumes_report()["question"], Value::Null);
-    wait_until(&mut ui, &library, "the monitor's reply", |_| {
-        status().contains("no question is open")
+    // A volume's failure is a message (#411).
+    wait_until(&mut ui, &library, "the monitor's reply", |library| {
+        library
+            .inspect_messages()
+            .to_string()
+            .contains("no question is open")
     });
     assert!(
         run(

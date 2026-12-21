@@ -1063,7 +1063,9 @@ impl LibraryController {
                     outcome,
                     progress,
                     message,
+                    problems,
                 } => {
+                    self.scan_problems(&folder, outcome, message.as_deref(), problems);
                     eprintln!(
                         "library: synchronised {}: {outcome:?} ({} files, {} indexed{})",
                         folder.display(),
@@ -1116,10 +1118,11 @@ impl LibraryController {
                     }
                     Err(error) => {
                         eprintln!("library: could not add {}: {error}", path.display());
-                        self.notice = Some(format!(
-                            "Could not add {} to the catalog: {error}",
-                            super::folder_name(&path)
-                        ));
+                        self.notice = None;
+                        self.add_problem(
+                            format!("Couldn't add this folder to the catalog: {error}"),
+                            path.display().to_string(),
+                        );
                     }
                 }
                 self.folders_stale(true);

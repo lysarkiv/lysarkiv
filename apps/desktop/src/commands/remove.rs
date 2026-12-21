@@ -120,4 +120,28 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             finish(app, library, outcome)
         }),
     );
+    registry.register(
+        CommandSpec::new(
+            "library.message.dismiss",
+            "Dismiss Message",
+            "Dismisses the header's message `index` (newest first, #411); it does not \
+             come back this session.",
+        )
+        .param(ParamSpec::required(
+            "index",
+            ParamKind::Integer {
+                min: 0,
+                max: i32::MAX as i64,
+            },
+            "The zero-based message, newest first.",
+        )),
+        context.when(in_grid_view),
+        context.run(|app, library, _editor, params| {
+            let index = params.integer("index").unwrap_or_default();
+            let dismissed = library
+                .borrow_mut()
+                .dismiss_message(usize::try_from(index).unwrap_or(usize::MAX));
+            finish(app, library, dismissed)
+        }),
+    );
 }

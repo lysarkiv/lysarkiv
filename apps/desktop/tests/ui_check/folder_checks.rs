@@ -189,7 +189,6 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
         format!("sidebar.{volume_key}"),
         format!("sidebar.{rome_key}"),
         format!("sidebar.{day_key}"),
-        "header.source".to_owned(),
         "header.subfolders".to_owned(),
     ] {
         widgets::find(&app, &id).unwrap_or_else(|error| panic!("{error}"));
@@ -212,8 +211,9 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
     wait_for_grid(&mut ui, &library, 2);
     assert!(state.get_include_subfolders());
 
-    // A click on Day 2 shows it; the header names the folder and a click on
-    // it finds the row again once Rome is closed.
+    // A click on Day 2 shows it; the sidebar names the folder (the header
+    // no longer does, #411) and `reveal` finds its row again once Rome is
+    // closed.
     super::click_id(&mut ui, &format!("sidebar.{day_key}"));
     wait_for_grid(&mut ui, &library, 1);
     assert_eq!(source(&library)["kind"], "folder");
@@ -225,7 +225,7 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
     )
     .expect("close Rome");
     assert!(folder_row(&library.borrow(), "Day 2").is_none());
-    super::click_id(&mut ui, "header.source");
+    run("library.sidebar", json!({ "reveal": true })).expect("reveal");
     let day_row = folder_row(&library.borrow(), "Day 2").expect("revealed");
     assert_eq!(day_row["current"], true, "{day_row}");
 
