@@ -35,7 +35,7 @@ swatch shows the saved accent again. The checks in
 `tests/ui_check/accent_checks.rs` hold every swatch to 4.5:1 on all four
 surfaces of both themes (7:1 for its on-accent text), check that the
 neutral and semantic roles never change, and that a swatch click
-restyles the main and Settings windows live, is saved as
+restyles the app, Settings included, live, is saved as
 `appearance.accent` and comes back at the next launch. The command is
 `appearance.accent` (`{"name": …}`); `ui.theme` takes `accent` too, and
 `ui.inspect.appearance` reports `accent` and `accent_color`. The
@@ -221,13 +221,20 @@ The std widgets that remain draw no accent: `ScrollView` and `ListView`
 scroll with grey bars, and `VerticalBox` is layout only. `StdPalette`'s
 dark colour scheme stays for their bars.
 
-The app Settings window's Appearance section has Larger Text, `appearance.larger_text`
+Settings › Appearance has Larger Text, `appearance.larger_text`
 (`{"enabled": bool}`, toggling without it), saved as
 `appearance.text=larger` in the app-wide preferences file, and reported as
 `appearance.larger_text` in `ui.inspect`.
 
-**App preferences (#171).** `preferences.rs` owns the separate, sectioned
-`SettingsWindow` (`ui/preferences.slint`), opened by `app.settings` / Cmd-,.
+**App preferences (#171).** `preferences.rs` owns Settings, a sectioned
+`SettingsView` (`ui/preferences.slint`) shown in the main window over the
+current view (#423), opened by `app.settings` / Cmd-,. It is not in the
+view switcher. `app.settings` takes `{"shown": bool}` and toggles without
+it, so Cmd-, again, Esc or Done goes back to the view as it was; changing
+view also leaves it. A list down the left side scrolls to each section.
+Its controls are `Checkbox`, `Segmented` and `Radio` (`ui/choices.slint`),
+each with its explanation under it (`OptionNote`); the Info Overlay's
+tokens are in a pop-up from Tokens….
 Appearance, Larger Text and At Launch keep their existing command IDs.
 They save immediately using `develop_settings::files::write_atomically`
 with `Flush::Durable`, to `preferences` in `presets::user_data_dir()`
@@ -252,8 +259,10 @@ but never moves or removes muda-owned items (muda still tears them down
 when rebuilding). Other backends keep the
 Slint application menu. Former Settings photo-edit items are consolidated
 into the existing Photo menu; Before / After belongs to View.
-`ui.inspect.settings` reports the window; `ui.widgets`, `ui.screenshot`
-and `ui.click` accept `window: "settings"` to inspect, capture or click it.
+`ui.inspect.settings` reports whether Settings shows (`visible`); its
+widgets are the main window's, so `ui.widgets`, `ui.click` and
+`ui.screenshot` reach it as they do any view. Only the part scrolled into
+view is listed: click a `settings.nav.*` item first to go to a section.
 The `settings` control-demo step sends the native Cmd-, key equivalent,
 including after Crop's menu changes force rebuilds, and checks one open
 request per key equivalent.

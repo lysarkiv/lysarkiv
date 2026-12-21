@@ -1,4 +1,5 @@
 import { Button } from "button.slint";
+import { Checkbox, OptionNote } from "toggles.slint";
 import { Metrics, Palette } from "theme.slint";
 
 export global CatalogSidecarState {
@@ -13,47 +14,41 @@ export global CatalogSidecarState {
 
 export component SidecarSettings inherits VerticalLayout {
     callback run(string, string);
-    spacing: 8px;
-    Text {
-        text: "Save metadata to .xmp files next to your photos. Originals are never changed.";
-        color: Palette.muted;
-        wrap: word-wrap;
+    spacing: Metrics.space-xs;
+    Checkbox {
+        text: "Save sidecars automatically";
+        accessible-id: "settings.sidecars.auto";
+        enabled: CatalogSidecarState.available;
+        checked: CatalogSidecarState.auto-write;
+        toggled(on) => { root.run("library.sidecars.settings", on ? "{\"auto_write\":true}" : "{\"auto_write\":false}"); }
     }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: start;
-        Button {
-            text: "Save sidecars automatically";
-            accessible-id: "settings.sidecars.auto";
-            enabled: CatalogSidecarState.available;
-            focusable: true;
-            compact: false;
-            checkable: true;
-            checked: CatalogSidecarState.auto-write;
-            clicked => { root.run("library.sidecars.settings", self.checked ? "{\"auto_write\":false}" : "{\"auto_write\":true}"); }
-        }
-        Button {
-            text: "Merge changed sidecars";
-            accessible-id: "settings.sidecars.changed";
-            enabled: CatalogSidecarState.available;
-            focusable: true;
-            compact: false;
-            checkable: true;
-            checked: CatalogSidecarState.merge-changed;
-            clicked => { root.run("library.sidecars.settings", self.checked ? "{\"merge_changed\":false}" : "{\"merge_changed\":true}"); }
-        }
-        Button {
-            text: "Merge other apps' sidecars";
-            accessible-id: "settings.sidecars.existing";
-            enabled: CatalogSidecarState.available;
-            focusable: true;
-            compact: false;
-            checkable: true;
-            checked: CatalogSidecarState.merge-existing;
-            clicked => { root.run("library.sidecars.settings", self.checked ? "{\"merge_existing\":false}" : "{\"merge_existing\":true}"); }
-        }
+    OptionNote {
+        text: "Save metadata to .xmp files next to your photos. Originals are never changed.";
+    }
+    Rectangle { height: Metrics.space-sm; }
+    Checkbox {
+        text: "Merge changed sidecars";
+        accessible-id: "settings.sidecars.changed";
+        enabled: CatalogSidecarState.available;
+        checked: CatalogSidecarState.merge-changed;
+        toggled(on) => { root.run("library.sidecars.settings", on ? "{\"merge_changed\":true}" : "{\"merge_changed\":false}"); }
+    }
+    OptionNote {
+        text: "Changed sidecars are skipped unless you allow merging.";
+    }
+    Rectangle { height: Metrics.space-sm; }
+    Checkbox {
+        text: "Merge other apps' sidecars";
+        accessible-id: "settings.sidecars.existing";
+        enabled: CatalogSidecarState.available;
+        checked: CatalogSidecarState.merge-existing;
+        toggled(on) => { root.run("library.sidecars.settings", on ? "{\"merge_existing\":true}" : "{\"merge_existing\":false}"); }
+    }
+    OptionNote {
+        text: "When merging another app’s sidecar, we keep its other fields and make a backup once.";
     }
     if CatalogSidecarState.status != "": HorizontalLayout {
+        padding-top: Metrics.space-sm;
         spacing: 8px;
         Text {
             text: CatalogSidecarState.status;
@@ -72,11 +67,5 @@ export component SidecarSettings inherits VerticalLayout {
             compact: false;
             clicked => { root.run("library.sidecars.merge_conflicts", ""); }
         }
-    }
-    Text {
-        text: "Changed sidecars are skipped unless you allow merging. When merging another app’s sidecar, we keep its other fields and make a backup once.";
-        color: Palette.muted;
-        font-size: Metrics.font-sm;
-        wrap: word-wrap;
     }
 }

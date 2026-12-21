@@ -9,7 +9,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     appearance(client, &demo.dir.join("appearance"))
 }
 
-/// Settings window’s Appearance section (#94): Graphite by default; `ui.theme` switches
+/// Settings › Appearance (#94): Graphite by default; `ui.theme` switches
 /// to Warm live, and the Develop renderer's surround follows. Screenshots
 /// of Develop (histogram and black & white), the crop tool and the Library
 /// in Warm, then back to Graphite. The theme never reaches the photo: the
@@ -94,7 +94,7 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the photo is open in Develop again",
     )?;
 
-    // Settings window’s Appearance section, Larger Text (#264): the type one step larger,
+    // Settings › Appearance, Larger Text (#264): the type one step larger,
     // live; the buttons widen with their labels.
     let width = |client: &mut Client, id: &str| -> Result<f64, Box<dyn Error>> {
         let found = client.call("ui.widgets", json!({ "contains": id }))?;

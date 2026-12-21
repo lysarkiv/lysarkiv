@@ -8,14 +8,13 @@ use std::rc::Rc;
 use develop_settings::files::{Flush, write_atomically};
 use serde_json::json;
 use slint::ComponentHandle;
-use slint::winit_030::WinitWindowAccessor;
 
 use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::develop::histogram;
 use crate::develop::panel_layout::{self, PanelLayout};
 use crate::info_overlay::{self, LINES};
-use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState, SettingsWindow};
+use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState};
 
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 const PANEL_ORDER: &str = "develop.panel.order";
@@ -27,7 +26,9 @@ pub mod accent_picker;
 pub(crate) mod native_menu;
 
 thread_local! {
-    static WINDOW: RefCell<Option<slint::Weak<SettingsWindow>>> = const { RefCell::new(None) };
+    /// The window Settings shows in (#423), for [`inspect`] and
+    /// [`with_settings`].
+    static APP: RefCell<Option<slint::Weak<AppWindow>>> = const { RefCell::new(None) };
     static OPEN_REQUESTS: Cell<u64> = const { Cell::new(0) };
     static TEST_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
@@ -392,18 +393,8 @@ impl Preferences {
         app.global::<HistogramState>()
             .set_mode(self.histogram_type.name().into());
         panel_layout::publish(app, &self.panel);
-        with_window(|window| self.apply_window(window));
-    }
-
-    fn apply_window(&self, window: &SettingsWindow) {
-        window
-            .global::<Appearance>()
-            .set_theme(self.theme.to_slint());
-        accent_picker::shown(self.accent).show(&window.global::<Appearance>());
-        window
-            .global::<Appearance>()
-            .set_larger_text(self.larger_text);
-        let state = window.global::<PreferencesState>();
+        // What Settings shows (#423).
+        let state = app.global::<PreferencesState>();
         state.set_accent_name(self.accent.name().into());
         state.set_custom_accent(match self.accent {
             Accent::Custom(_) => self.accent.name().into(),
@@ -411,33 +402,42 @@ impl Preferences {
         });
         state.set_accent_problem(Default::default());
         state.set_picking(accent_picker::picking());
-        state.set_launch_import(self.launch_import);
-        state.set_auto_add_folders(self.auto_add_folders);
         state.set_overlay_briefly(self.overlay_briefly);
         state.set_overlay_size(self.overlay_size.to_slint());
-        let lines = |set: usize| -> slint::ModelRc<slint::SharedString> {
-            let lines: Vec<slint::SharedString> =
-                self.overlay[set].iter().map(|line| line.into()).collect();
-            slint::ModelRc::new(slint::VecModel::from(lines))
-        };
-        state.set_info1(lines(0));
-        state.set_info2(lines(1));
+        state.set_info1(lines(state.get_info1(), &self.overlay[0]));
+        state.set_info2(lines(state.get_info2(), &self.overlay[1]));
     }
 }
 
-pub fn with_window<T>(read: impl FnOnce(&SettingsWindow) -> T) -> Option<T> {
-    WINDOW.with(|slot| {
-        slot.borrow()
-            .as_ref()?
-            .upgrade()
-            .map(|window| read(&window))
-    })
+/// `shown` holding `lines`. Rows change in place, so Settings keeps its
+/// line fields, and their undo history, when a save trims what they hold.
+fn lines(
+    shown: slint::ModelRc<slint::SharedString>,
+    lines: &[String],
+) -> slint::ModelRc<slint::SharedString> {
+    use slint::Model;
+    if shown.row_count() != lines.len() {
+        let lines: Vec<slint::SharedString> = lines.iter().map(|line| line.into()).collect();
+        return slint::ModelRc::new(slint::VecModel::from(lines));
+    }
+    for (row, line) in lines.iter().enumerate() {
+        if shown.row_data(row).is_none_or(|old| old != line.as_str()) {
+            shown.set_row_data(row, line.into());
+        }
+    }
+    shown
+}
+
+/// Runs `read` with the main window while Settings shows in it (#423).
+pub fn with_settings<T>(read: impl FnOnce(&AppWindow) -> T) -> Option<T> {
+    APP.with(|slot| slot.borrow().as_ref()?.upgrade())
+        .filter(|app| app.global::<PreferencesState>().get_open())
+        .map(|app| read(&app))
 }
 
 struct Controller {
     preferences: Preferences,
     path: Option<PathBuf>,
-    window: Option<SettingsWindow>,
 }
 
 impl Controller {
@@ -462,113 +462,80 @@ impl Controller {
         Ok(())
     }
 
-    fn show(&mut self, app: &AppWindow) -> Result<(), String> {
-        if self.window.is_none() {
-            let window = SettingsWindow::new().map_err(|error| error.to_string())?;
-            let weak = app.as_weak();
-            window.on_run(move |id, params| {
-                if let Some(app) = weak.upgrade() {
-                    app.global::<Commands>().invoke_run(id, params);
-                }
-            });
-            let weak = app.as_weak();
-            window.on_template_committed(move |info, line, template| {
-                if let Some(app) = weak.upgrade() {
-                    let params = json!({"info": info, "line": line, "template": template.as_str()});
-                    app.global::<Commands>()
-                        .invoke_run("info_overlay.template".into(), params.to_string().into());
-                }
-            });
-            let (weak, settings) = (app.as_weak(), window.as_weak());
-            window
-                .global::<PreferencesState>()
-                .on_normalize_accent(|text| {
-                    Accent::parse(&text).map_or_else(|_| Default::default(), |a| a.name().into())
-                });
-            window.on_accent_committed(move |text| {
-                let (Some(app), Some(settings)) = (weak.upgrade(), settings.upgrade()) else {
-                    return;
-                };
-                // Checked here so the window can say why a colour is refused.
-                let state = settings.global::<PreferencesState>();
-                match Accent::parse(&text) {
-                    Ok(accent) => {
-                        state.set_accent_problem(Default::default());
-                        let params = json!({ "name": accent.name() });
-                        app.global::<Commands>()
-                            .invoke_run("appearance.accent".into(), params.to_string().into());
-                    }
-                    Err(problem) => state.set_accent_problem(problem.into()),
-                }
-            });
-            window
-                .global::<PreferencesState>()
-                .on_normalize_template(|text| template_line(&text).into());
-            window
-                .global::<PreferencesState>()
-                .on_preview(|first, second, third, _| {
-                    info_overlay::preview(&[first.into(), second.into(), third.into()]).into()
-                });
-            window
-                .global::<PreferencesState>()
-                .on_preview_lines(|first, second, third, _| {
-                    let lines: Vec<slint::SharedString> =
-                        info_overlay::preview_lines(&[first.into(), second.into(), third.into()])
-                            .into_iter()
-                            .map(Into::into)
-                            .collect();
-                    slint::ModelRc::new(slint::VecModel::from(lines))
-                });
-            accent_picker::install(app, &window);
-            let (weak, settings) = (app.as_weak(), window.as_weak());
-            window.on_dismiss(move || {
-                if let Some(app) = weak.upgrade() {
-                    accent_picker::cancel(&app);
-                }
-                if let Some(window) = settings.upgrade()
-                    && let Err(error) = window.hide()
-                {
-                    eprintln!("settings: cannot close window: {error}");
-                }
-            });
-            // Closing Settings while picking shows the saved accent again.
-            let weak = app.as_weak();
-            window.window().on_close_requested(move || {
-                if let Some(app) = weak.upgrade() {
-                    accent_picker::cancel(&app);
-                }
-                slint::CloseRequestResponse::HideWindow
-            });
-            WINDOW.with(|slot| *slot.borrow_mut() = Some(window.as_weak()));
-            self.window = Some(window);
-        }
-        let window = self.window.as_ref().expect("created");
-        self.preferences.apply_window(window);
-        crate::catalogs::sync_settings(window);
-        crate::library::sidecars::show_settings(app, window);
-        crate::camera_profile::store::show_settings(app, window);
+    /// Shows Settings over the view, which stays as it was under it.
+    fn show(&self, app: &AppWindow) {
+        crate::catalogs::sync_settings(app);
         info_overlay::publish_preview(app);
-        window
-            .global::<Appearance>()
-            .set_reduce_motion(app.global::<Appearance>().get_reduce_motion());
-        window.show().map_err(|error| error.to_string())?;
-        window
-            .window()
-            .with_winit_window(|window| window.focus_window());
-        window.invoke_focus_settings();
+        app.global::<PreferencesState>().set_open(true);
+        app.invoke_focus_settings();
+        // A menu that opened Settings gives focus back as it closes.
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let Some(app) = weak.upgrade()
+                && app.global::<PreferencesState>().get_open()
+            {
+                app.invoke_focus_settings();
+            }
+        });
         OPEN_REQUESTS.set(OPEN_REQUESTS.get().saturating_add(1));
-        Ok(())
     }
 }
 
-impl Drop for Controller {
-    fn drop(&mut self) {
-        if let Some(window) = &self.window
-            && let Err(error) = window.hide()
-        {
-            eprintln!("settings: cannot close window: {error}");
-        }
+/// Goes back from Settings to the view under it, as it was.
+pub(crate) fn close(app: &AppWindow) {
+    accent_picker::cancel(app);
+    let state = app.global::<PreferencesState>();
+    if state.get_open() {
+        state.set_open(false);
+        app.invoke_focus_current();
     }
+}
+
+/// Settings' own callbacks: its text fields, the accent picker and the
+/// Info Overlay previews.
+fn install_callbacks(app: &AppWindow) {
+    let state = app.global::<PreferencesState>();
+    let weak = app.as_weak();
+    state.on_template_committed(move |info, line, template| {
+        if let Some(app) = weak.upgrade() {
+            let params = json!({"info": info, "line": line, "template": template.as_str()});
+            app.global::<Commands>()
+                .invoke_run("info_overlay.template".into(), params.to_string().into());
+        }
+    });
+    state.on_normalize_accent(|text| {
+        Accent::parse(&text).map_or_else(|_| Default::default(), |a| a.name().into())
+    });
+    let weak = app.as_weak();
+    state.on_accent_committed(move |text| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        // Checked here so Settings can say why a colour is refused.
+        let state = app.global::<PreferencesState>();
+        match Accent::parse(&text) {
+            Ok(accent) => {
+                state.set_accent_problem(Default::default());
+                let params = json!({ "name": accent.name() });
+                app.global::<Commands>()
+                    .invoke_run("appearance.accent".into(), params.to_string().into());
+            }
+            Err(problem) => state.set_accent_problem(problem.into()),
+        }
+    });
+    state.on_normalize_template(|text| template_line(&text).into());
+    state.on_preview(|first, second, third, _| {
+        info_overlay::preview(&[first.into(), second.into(), third.into()]).into()
+    });
+    state.on_preview_lines(|first, second, third, _| {
+        let lines: Vec<slint::SharedString> =
+            info_overlay::preview_lines(&[first.into(), second.into(), third.into()])
+                .into_iter()
+                .map(Into::into)
+                .collect();
+        slint::ModelRc::new(slint::VecModel::from(lines))
+    });
+    accent_picker::install(app);
 }
 
 /// The Develop panel's layout commands (#382): show or hide a section,
@@ -680,6 +647,7 @@ pub fn install(
     changed: impl Fn() + 'static,
 ) -> bool {
     OPEN_REQUESTS.set(0);
+    APP.with(|slot| *slot.borrow_mut() = Some(app.as_weak()));
     let path = path();
     let migration_pending = catalog.is_some() && path.as_deref().is_none_or(|path| !path.exists());
     let loaded = path
@@ -698,10 +666,10 @@ pub fn install(
     });
     prefs.apply(app);
     changed();
+    install_callbacks(app);
     let controller = Rc::new(RefCell::new(Controller {
         preferences: prefs,
         path,
-        window: None,
     }));
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
@@ -732,23 +700,26 @@ pub fn install(
     register_panel_layout(app, registry, &controller);
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
-        CommandSpec::new("app.settings", "Settings…", "Open app-wide preferences.")
-            .menu("Photo Workflow Lab")
-            .param(ParamSpec::optional(
-                "shown",
-                ParamKind::Bool,
-                "Show (default) or close the Settings window.",
-            )),
+        CommandSpec::new(
+            "app.settings",
+            "Settings…",
+            "Show app-wide preferences in the main window, over the view, or go back to the \
+             view as it was (#423).",
+        )
+        .menu("Photo Workflow Lab")
+        .param(ParamSpec::optional(
+            "shown",
+            ParamKind::Bool,
+            "Show or close Settings; toggles when omitted.",
+        )),
         || true,
         move |_, params| {
             if let Some(app) = weak.upgrade() {
-                if params.bool("shown") == Some(false) {
-                    accent_picker::cancel(&app);
-                    if let Some(window) = handler.borrow().window.as_ref() {
-                        window.hide().map_err(|error| error.to_string())?;
-                    }
+                let open = app.global::<PreferencesState>().get_open();
+                if params.bool("shown").unwrap_or(!open) {
+                    handler.borrow().show(&app);
                 } else {
-                    handler.borrow_mut().show(&app)?;
+                    close(&app);
                 }
             }
             Ok(())
@@ -982,7 +953,6 @@ pub fn install(
                             .bool("enabled")
                             .unwrap_or(!prefs.adobe_profile_folders);
                     })?;
-                with_window(|window| crate::camera_profile::store::show_settings(&app, window));
             }
             Ok(())
         },
@@ -1014,39 +984,37 @@ pub fn install(
 }
 
 pub fn inspect() -> serde_json::Value {
-    with_window(|window| {
-        json!({
-            "visible": window.window().is_visible(),
-            "open_requests": OPEN_REQUESTS.get(),
-            "theme": match window.global::<Appearance>().get_theme() {
-                crate::Theme::Graphite => "graphite", crate::Theme::Warm => "warm",
+    let Some(app) = APP.with(|slot| slot.borrow().as_ref()?.upgrade()) else {
+        return json!({ "visible": false, "open_requests": OPEN_REQUESTS.get() });
+    };
+    let state = app.global::<PreferencesState>();
+    let lines = |lines: slint::ModelRc<slint::SharedString>| {
+        slint::Model::iter(&lines)
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+    };
+    json!({
+        "visible": state.get_open(),
+        "open_requests": OPEN_REQUESTS.get(),
+        "theme": match app.global::<Appearance>().get_theme() {
+            crate::Theme::Graphite => "graphite", crate::Theme::Warm => "warm",
+        },
+        "accent": Accent::of(&app.global::<Appearance>()).name(),
+        "picking": state.get_picking(),
+        "larger_text": app.global::<Appearance>().get_larger_text(),
+        "launch_import": state.get_launch_import(),
+        "auto_add_folders": state.get_auto_add_folders(),
+        "info_overlay": {
+            "show": if state.get_overlay_briefly() { "briefly" } else { "always" },
+            "info1": lines(state.get_info1()),
+            "info2": lines(state.get_info2()),
+            "size": match state.get_overlay_size() {
+                crate::OverlaySize::Small => "small",
+                crate::OverlaySize::Medium => "medium",
+                crate::OverlaySize::Large => "large",
             },
-            "accent": Accent::of(&window.global::<Appearance>()).name(),
-            "picking": window.global::<PreferencesState>().get_picking(),
-            "larger_text": window.global::<Appearance>().get_larger_text(),
-            "launch_import": window.global::<PreferencesState>().get_launch_import(),
-            "auto_add_folders": window.global::<PreferencesState>().get_auto_add_folders(),
-            "info_overlay": {
-                "show": if window.global::<PreferencesState>().get_overlay_briefly() {
-                    "briefly"
-                } else {
-                    "always"
-                },
-                "info1": slint::Model::iter(&window.global::<PreferencesState>().get_info1())
-                    .map(|line| line.to_string())
-                    .collect::<Vec<_>>(),
-                "info2": slint::Model::iter(&window.global::<PreferencesState>().get_info2())
-                    .map(|line| line.to_string())
-                    .collect::<Vec<_>>(),
-                "size": match window.global::<PreferencesState>().get_overlay_size() {
-                    crate::OverlaySize::Small => "small",
-                    crate::OverlaySize::Medium => "medium",
-                    crate::OverlaySize::Large => "large",
-                },
-            },
-        })
+        },
     })
-    .unwrap_or_else(|| json!({ "visible": false, "open_requests": OPEN_REQUESTS.get() }))
 }
 
 #[cfg(test)]

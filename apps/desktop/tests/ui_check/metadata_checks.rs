@@ -546,13 +546,7 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     let commands = Rc::clone(&ui.editor.commands);
     layout::install(&ui.app, &commands, Some(&catalog), || {});
     let execute = |id, params| commands.execute(id, &params).unwrap();
-    let open_settings = || {
-        execute("app.settings", json!({}));
-        crate::preferences::with_window(|window| {
-            window.window().set_size(PhysicalSize::new(720, 860));
-        })
-        .unwrap();
-    };
+    let open_settings = || execute("app.settings", json!({"shown": true}));
     let open = |ui: &mut Harness, folder: &Path| {
         library.borrow_mut().open_folder(folder).unwrap();
         browse::show_grid(&ui.app, &library);
@@ -653,13 +647,6 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     assert_eq!(fs::read_to_string(&xmp).unwrap(), outside);
     execute("library.sidecars.settings", json!({"merge_existing": true}));
     open_settings();
-    crate::preferences::with_window(|window| {
-        window.window().take_snapshot().unwrap();
-        let button = crate::control::widgets::find(window, "settings.sidecars.resolve").unwrap();
-        let y = button.point(0.5, 0.5).y;
-        assert!(y < 860., "Merge button must fit at the default size: {y}");
-    })
-    .unwrap();
     click_setting("settings.sidecars.resolve");
     execute("app.settings", json!({"shown": false}));
     settled(&mut ui);

@@ -185,36 +185,19 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
     // Settings ▸ Info Overlay: the buttons choose it, the preview grows
     // with it, and the file keeps it.
     commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .expect("settings");
-    size_settings();
     let click = |id: &str| {
-        preferences::with_window(|window| {
-            window.window().take_snapshot().expect("render Settings");
-            let at = widgets::find(window, id).expect(id).point(0.5, 0.5);
+        preferences::with_settings(|window| {
+            let at = settings_widget(id).point(0.5, 0.5);
             for (_, event) in widgets::click(at, PointerEventButton::Left) {
                 window.window().dispatch_event(event);
             }
         })
         .expect("Settings");
     };
-    let preview_height = || {
-        preferences::with_window(|window| {
-            window.window().take_snapshot().expect("render Settings");
-            widgets::find(window, "settings.info1.preview")
-                .expect("preview")
-                .rect()
-                .3
-        })
-        .expect("Settings")
-    };
-    let checked = |id: &str| {
-        preferences::with_window(|window| {
-            window.window().take_snapshot().expect("render Settings");
-            widgets::find(window, id).expect(id).to_json()["checked"] == true
-        })
-        .expect("Settings")
-    };
+    let preview_height = || settings_widget("settings.info1.preview").rect().3;
+    let checked = |id: &str| settings_widget(id).to_json()["checked"] == true;
     assert_eq!(preferences::inspect()["info_overlay"]["size"], "large");
     assert!(checked("settings.overlay.size.large"));
     let large_preview = preview_height();
@@ -234,7 +217,7 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
     click("settings.overlay.size.medium");
     assert_eq!(preferences::inspect()["info_overlay"]["size"], "medium");
     if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot");
             let path = format!(
                 "{}-settings-info-overlay-size.png",

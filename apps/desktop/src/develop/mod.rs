@@ -1454,7 +1454,7 @@ impl DevelopController {
         Some([r, g, b])
     }
 
-    /// The theme changed (Settings window’s Appearance section): the photo's surround
+    /// The theme changed (Settings › Appearance): the photo's surround
     /// follows it.
     pub fn theme_changed(&self) {
         if let Some(app) = self.app.upgrade() {

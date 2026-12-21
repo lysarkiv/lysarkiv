@@ -11,8 +11,11 @@ panel and the filmstrip.
 - Drag the edge of the side panel or the filmstrip to resize it.
 - The Library, Compare, the Loupe and Develop each remember their own
   panels and sizes, next to the catalog.
-- **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) opens a separate window
-  for app-wide preferences. Its **Appearance** section chooses **Graphite** (neutral
+- **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) shows Settings in the
+  main window, over the view you were in. **Esc**, **Done** or **Cmd-,**
+  again goes back to exactly where you were. The list on the left goes to
+  each section, and each option's explanation sits under it. Its
+  **Appearance** section chooses **Graphite** (neutral
   greys, the default) or **Warm** (warm charcoal with an amber accent).
 - **Accent**, in the same section, sets the colour that marks the current
   photo, primary buttons, a checked choice, changed values and the focus
@@ -38,10 +41,10 @@ panel and the filmstrip.
   fits a 13" MacBook's screen's width (the Develop panel scrolls for its
   lower sections). Like the theme, it applies at once and is
   remembered for every catalog.
-- **At Launch**, in the Settings window, chooses what a launch without a photo or
+- **At Launch**, in Settings, chooses what a launch without a photo or
   folder shows: **Reopen where I left off** (the default) or **Show the
   import screen**. See [Opening photos and the catalog](opening-photos.md#opening-photos-and-the-catalog).
-- **Info Overlay**, in the Settings window, sets the lines of the Loupe's
+- **Info Overlay**, in Settings, sets the lines of the Loupe's
   and Develop's [info overlay](info-panel.md#info-overlay), whether it shows briefly
   when changing photos or always, and its size: Small, Medium or Large.
 - These preferences live in

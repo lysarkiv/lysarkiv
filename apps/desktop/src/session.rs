@@ -3,7 +3,7 @@
 //! selection and the scroll) are kept in `CATALOG_PATH.session`, next to
 //! the panel layout: written whenever they change (checked every
 //! [`EVERY`]), so a crash still restores, and at quit. A launch without a
-//! photo or folder shows them again, unless Settings window’s At Launch section asks for
+//! photo or folder shows them again, unless Settings › At Launch asks for
 //! the Import sheet. The extra view state is restored only when its
 //! photos are still in the source (#369).
 
@@ -222,7 +222,7 @@ pub enum Launched {
     /// The last session, or All Photos with this note when its source is
     /// gone or offline.
     Reopened(Option<String>),
-    /// Settings window’s At Launch: Show the import screen.
+    /// Settings › At Launch: Show the import screen.
     Import,
     /// No session to reopen.
     Nothing,

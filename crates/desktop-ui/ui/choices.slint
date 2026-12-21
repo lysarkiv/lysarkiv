@@ -1,0 +1,162 @@
+// One-of-several choices (#423): a segmented control (one joined row of
+// buttons, one lit) for short labels, and radio buttons (one per line) for
+// longer ones. Like the Checkbox, neither changes itself: each shows the
+// choice its owner keeps and reports the one asked for. Each option is a
+// checkable button for accessibility.
+//
+// Radios are one component each, Segmented one `for` over its labels:
+// that's the smaller generated code for each (#338).
+
+import { Metrics, Palette } from "theme.slint";
+import { FocusRing } from "button.slint";
+
+// A segmented control: one joined row of options, one lit. Left and
+// right arrows choose the one beside it. Each option's accessible id and
+// label are at its index in `ids` and `names`.
+export component Segmented inherits Rectangle {
+    in property <[string]> labels;
+    in property <[string]> ids;
+    // Accessible labels; the visible labels unless set.
+    in property <[string]> names: root.labels;
+    in property <int> selected;
+    callback chose(int);
+
+    property <bool> keyboard-focus: false;
+
+    function choose(index: int) {
+        if index >= 0 && index < root.labels.length && index != root.selected {
+            root.chose(index);
+        }
+    }
+
+    height: Metrics.button-regular;
+    min-width: row.preferred-width;
+    preferred-width: row.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: Metrics.button-radius;
+    background: Palette.raised;
+
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow {
+                root.choose(root.selected - 1);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.choose(root.selected + 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    row := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for label[index] in root.labels: segment := Rectangle {
+            property <bool> on: index == root.selected;
+            border-radius: Metrics.button-radius - 2px;
+            background: self.on ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+            accessible-role: button;
+            accessible-label: index < root.names.length ? root.names[index] : label;
+            accessible-id: index < root.ids.length ? root.ids[index] : "";
+            accessible-checkable: true;
+            accessible-checked: self.on;
+            accessible-action-default => { root.choose(index); }
+            HorizontalLayout {
+                padding-left: Metrics.space-md;
+                padding-right: Metrics.space-md;
+                Text {
+                    text: label;
+                    color: segment.on ? Palette.on-selected : Palette.text;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-medium;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+            touch := TouchArea {
+                clicked => { root.choose(index); }
+            }
+        }
+    }
+    FocusRing {
+        shown: focus.has-focus && root.keyboard-focus;
+        radius: root.border-radius;
+    }
+}
+
+// A radio button: a ring, filled while checked, then its label. Space
+// chooses it.
+export component Radio inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback clicked();
+
+    property <bool> hovered: touch.has-hover;
+    property <bool> keyboard-focus: false;
+
+    function choose() {
+        if !root.checked {
+            root.clicked();
+        }
+    }
+
+    height: Metrics.button-regular;
+    min-width: Metrics.checkbox-size + Metrics.space-sm + label.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.choose(); }
+
+    ring := Rectangle {
+        x: 0px;
+        y: (root.height - self.height) / 2;
+        width: Metrics.checkbox-size;
+        height: Metrics.checkbox-size;
+        border-radius: self.width / 2;
+        border-width: Metrics.outline-width;
+        border-color: root.checked ? Palette.selected : root.hovered ? Palette.text : Palette.muted;
+        // Filled when chosen, as Checkbox is, with a dot that reads on it.
+        background: root.checked ? Palette.selected : transparent;
+        Rectangle {
+            width: parent.width * 0.4;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.checked ? Palette.on-selected : transparent;
+        }
+        FocusRing {
+            shown: focus.has-focus && root.keyboard-focus;
+            radius: parent.border-radius;
+        }
+    }
+    label := Text {
+        x: ring.width + Metrics.space-sm;
+        width: root.width - self.x;
+        height: root.height;
+        text: root.text;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == " " {
+                root.choose();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.choose(); }
+    }
+}

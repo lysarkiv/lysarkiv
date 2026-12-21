@@ -5,9 +5,10 @@
 //
 // Self-contained so it can move with Settings: it only runs commands
 // through `run` and reads ProfileSettingsState, which the app fills (and
-// copies into the Settings window).
+// shows in Settings).
 
 import { Button } from "button.slint";
+import { Checkbox, OptionNote } from "toggles.slint";
 import { Metrics, Palette } from "theme.slint";
 
 export struct ProfileSettingsRow {
@@ -143,17 +144,14 @@ export component ProfileSettings inherits VerticalLayout {
             }
         }
     }
-    HorizontalLayout {
-        alignment: start;
-        Button {
-            text: "Also read Adobe's profile folders in place";
-            accessible-id: "settings.profiles.adobe_folders";
-            focusable: true;
-            compact: false;
-            checkable: true;
-            checked: ProfileSettingsState.adobe-folders;
-            clicked => { root.run("profiles.adobe_folders", ProfileSettingsState.adobe-folders ? "{\"enabled\":false}" : "{\"enabled\":true}"); }
-        }
+    Checkbox {
+        text: "Also read Adobe's profile folders in place";
+        accessible-id: "settings.profiles.adobe_folders";
+        checked: ProfileSettingsState.adobe-folders;
+        toggled(on) => { root.run("profiles.adobe_folders", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
+    }
+    OptionNote {
+        text: "Uses Adobe's own profiles, such as Adobe Standard, without copying them.";
     }
     if ProfileSettingsState.status != "": Text {
         text: ProfileSettingsState.status;

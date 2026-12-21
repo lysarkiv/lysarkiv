@@ -1,5 +1,5 @@
 //! The accent colour (#94): every swatch reads on both themes, choosing one
-//! restyles the main and Settings windows live and is remembered, and the
+//! restyles the app, Settings included, live and is remembered, and the
 //! neutral and semantic roles never follow it.
 
 use super::*;
@@ -128,9 +128,8 @@ fn every_accent_reads_on_both_themes_and_neutral_roles_never_follow_it() {
 }
 
 fn click_setting(id: &str) {
-    preferences::with_window(|window| {
-        window.window().take_snapshot().expect("render Settings");
-        let at = widgets::find(window, id).expect("setting").point(0.5, 0.5);
+    preferences::with_settings(|window| {
+        let at = settings_widget(id).point(0.5, 0.5);
         for (_, event) in widgets::click(at, PointerEventButton::Left) {
             window.window().dispatch_event(event);
         }
@@ -140,7 +139,7 @@ fn click_setting(id: &str) {
 
 fn snapshot_settings(name: &str) {
     if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot Settings");
             let path = format!("{}-settings-{name}.png", PathBuf::from(prefix).display());
             crate::control::write_png(Path::new(&path), &frame).unwrap();
@@ -167,16 +166,16 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
 
     ui.editor
         .commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .unwrap();
-    size_settings();
     assert_eq!(preferences::inspect()["accent"], "theme");
-    let settings_accent =
-        || preferences::with_window(|window| rgb(window.global::<Palette>().get_accent())).unwrap();
+    let settings_accent = || {
+        preferences::with_settings(|window| rgb(window.global::<Palette>().get_accent())).unwrap()
+    };
     assert_eq!(settings_accent(), blue);
 
     let checked = |id: &str| {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             window.window().take_snapshot().expect("render Settings");
             widgets::find(window, id).expect("a swatch").to_json()["checked"].clone()
         })
@@ -209,10 +208,16 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
     snapshot_settings("accent-warm");
 
     // A typed colour: too dark is refused with a note, and nothing changes.
-    preferences::with_window(|window| window.invoke_accent_committed("#202020".into())).unwrap();
-    let problem =
-        preferences::with_window(|window| window.global::<PreferencesState>().get_accent_problem())
-            .unwrap();
+    preferences::with_settings(|window| {
+        window
+            .global::<PreferencesState>()
+            .invoke_accent_committed("#202020".into())
+    })
+    .unwrap();
+    let problem = preferences::with_settings(|window| {
+        window.global::<PreferencesState>().get_accent_problem()
+    })
+    .unwrap();
     assert!(problem.contains("too dark"), "{problem}");
     assert_eq!(accent(&ui), lime);
     assert!(saved().contains("appearance.accent=lime\n"));
@@ -222,11 +227,16 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
             .execute("appearance.accent", &json!({"name":"#202020"}))
             .is_err()
     );
-    preferences::with_window(|window| window.invoke_accent_committed(" #FFC0A0 ".into())).unwrap();
+    preferences::with_settings(|window| {
+        window
+            .global::<PreferencesState>()
+            .invoke_accent_committed(" #FFC0A0 ".into())
+    })
+    .unwrap();
     assert_eq!(accent(&ui), [0xff, 0xc0, 0xa0]);
     assert_eq!(preferences::inspect()["accent"], "#ffc0a0");
     assert!(saved().contains("appearance.accent=#ffc0a0\n"));
-    preferences::with_window(|window| {
+    preferences::with_settings(|window| {
         assert!(
             window
                 .global::<PreferencesState>()
@@ -291,9 +301,8 @@ fn choosing_an_accent_restyles_live_and_is_remembered() {
 }
 
 fn click_settings_at(id: &str, fx: f32, fy: f32) {
-    preferences::with_window(|window| {
-        window.window().take_snapshot().expect("render Settings");
-        let at = widgets::find(window, id).expect("setting").point(fx, fy);
+    preferences::with_settings(|window| {
+        let at = settings_widget(id).point(fx, fy);
         for (_, event) in widgets::click(at, PointerEventButton::Left) {
             window.window().dispatch_event(event);
         }
@@ -302,9 +311,8 @@ fn click_settings_at(id: &str, fx: f32, fy: f32) {
 }
 
 fn drag_settings(id: &str, from: (f32, f32), to: (f32, f32)) {
-    preferences::with_window(|window| {
-        window.window().take_snapshot().expect("render Settings");
-        let widget = widgets::find(window, id).expect("setting");
+    preferences::with_settings(|window| {
+        let widget = settings_widget(id);
         let (from, to) = (widget.point(from.0, from.1), widget.point(to.0, to.1));
         for (_, event) in widgets::drag(from, to, PointerEventButton::Left) {
             window.window().dispatch_event(event);
@@ -318,7 +326,7 @@ fn press_settings_key(key: slint::platform::Key) {
 }
 
 fn settings_keystroke(text: slint::SharedString, control: bool) {
-    preferences::with_window(|window| {
+    preferences::with_settings(|window| {
         let window = window.window();
         if control {
             window.dispatch_event(WindowEvent::KeyPressed {
@@ -353,11 +361,12 @@ fn check_accent_field_undo(before: &str, original: &str, typed: &str, saved: &st
     let mut ui = Harness::start(&catalog);
     let commands = ui.editor.commands.clone();
     layout::install(&ui.app, &commands, Some(&catalog), || {});
-    commands.execute("app.settings", &json!({})).unwrap();
-    size_settings();
+    commands
+        .execute("app.settings", &json!({"shown": true}))
+        .unwrap();
     let id = "settings.accent.custom-field";
     let value = || {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             window.window().take_snapshot().expect("render Settings");
             widgets::find(window, id).expect("accent field").to_json()["value"]
                 .as_str()
@@ -410,11 +419,12 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
     ui.render();
     let accent = |ui: &Harness| rgb(ui.app.global::<Palette>().get_accent());
-    let settings_accent =
-        || preferences::with_window(|window| rgb(window.global::<Palette>().get_accent())).unwrap();
+    let settings_accent = || {
+        preferences::with_settings(|window| rgb(window.global::<Palette>().get_accent())).unwrap()
+    };
     let picking = || preferences::inspect()["picking"] == json!(true);
     let state = || {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             let state = window.global::<PreferencesState>();
             (
                 [
@@ -436,30 +446,14 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
 
     ui.editor
         .commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .unwrap();
-    size_settings();
     click_setting("settings.accent.lime");
     let before = saved();
     assert!(before.contains("appearance.accent=lime\n"), "{before}");
 
-    // At Launch's buttons stay at the top of their card when the picker
-    // makes Appearance taller.
-    let launch_top = || {
-        preferences::with_window(|window| {
-            window.window().take_snapshot().expect("render Settings");
-            widgets::find(window, "settings.catalog.last")
-                .unwrap()
-                .rect()
-                .1
-        })
-        .unwrap()
-    };
-    let closed_top = launch_top();
-
     // It opens on the accent shown, with the square ready for arrow keys.
     click_setting("settings.accent.pick");
-    assert_eq!(launch_top(), closed_top, "At Launch stays at the top");
     assert!(picking());
     assert_eq!(wanted(), lime);
     assert_eq!(accent(&ui), lime);
@@ -486,7 +480,7 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
         assert_eq!(accent(&ui), picked, "{theme:?}: the main window, live");
         assert_eq!(settings_accent(), picked, "{theme:?}: and Settings");
         assert_eq!(
-            preferences::with_window(|window| rgb(window.global::<Palette>().get_accent_fill()))
+            preferences::with_settings(|window| rgb(window.global::<Palette>().get_accent_fill()))
                 .unwrap(),
             picked,
             "{theme:?}: buttons"
@@ -527,7 +521,7 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
     let (_, colour, note) = state();
     assert_eq!(colour, appearance::hex(shown));
     assert!(note.contains("too dark"), "{note}");
-    preferences::with_window(|window| {
+    preferences::with_settings(|window| {
         window.window().take_snapshot().expect("render Settings");
         assert!(widgets::find(window, "settings.accent.pick.note").is_ok());
     });
@@ -581,9 +575,8 @@ fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
     // And a swatch chosen while picking ends it.
     ui.editor
         .commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .unwrap();
-    size_settings();
     click_setting("settings.accent.pick");
     click_settings_at("settings.accent.pick.hue", 0.1, 0.5);
     click_setting("settings.accent.lime");

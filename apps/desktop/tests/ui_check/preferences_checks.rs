@@ -5,9 +5,8 @@ use i_slint_core::window::WindowInner;
 use serde_json::json;
 
 pub(super) fn click_setting(id: &str) {
-    preferences::with_window(|window| {
-        window.window().take_snapshot().expect("render Settings");
-        let at = widgets::find(window, id).expect("setting").point(0.5, 0.5);
+    preferences::with_settings(|window| {
+        let at = settings_widget(id).point(0.5, 0.5);
         for (_, event) in widgets::click(at, PointerEventButton::Left) {
             window.window().dispatch_event(event);
         }
@@ -17,7 +16,7 @@ pub(super) fn click_setting(id: &str) {
 
 fn snapshot_settings(theme: &str) {
     if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
-        preferences::with_window(|window| {
+        preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot Settings");
             let path = format!("{}-settings-{theme}.png", PathBuf::from(prefix).display());
             crate::control::write_png(Path::new(&path), &frame).unwrap();
@@ -65,14 +64,38 @@ fn histogram_type_uses_the_header_selector_and_is_remembered_across_catalogs() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The view switcher's modes: Settings is never one of them (#423).
+fn modes(ui: &Harness) -> Vec<String> {
+    widgets::list(&ui.app)
+        .into_iter()
+        .map(|widget| widget.id)
+        .filter(|id| id.starts_with("mode."))
+        .collect()
+}
+
+/// What Settings must leave as it was (#423).
+fn where_you_are(ui: &Harness) -> (String, bool, bool, bool, String) {
+    (
+        ui.app.global::<LayoutState>().get_view().to_string(),
+        ui.app.global::<LayoutState>().get_side_panel(),
+        ui.app.global::<LibraryState>().get_active(),
+        ui.app.global::<crate::FilmstripState>().get_shown(),
+        ui.app.get_file_label().to_string(),
+    )
+}
+
 #[test]
-fn settings_window_controls_apply_live_and_menus_separate_photo_and_view() {
-    let dir = std::env::temp_dir().join(format!("pwl-settings-window-{}", std::process::id()));
+fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
+    let dir = std::env::temp_dir().join(format!("pwl-settings-view-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let _ = std::fs::remove_file(catalog.with_extension("preferences"));
     let mut ui = Harness::start(&catalog);
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor
+        .commands
+        .execute("view.side_panel", &json!({"shown": false}))
+        .unwrap();
     ui.render();
     let titles: Vec<_> = widgets::list(&ui.app)
         .into_iter()
@@ -86,6 +109,8 @@ fn settings_window_controls_apply_live_and_menus_separate_photo_and_view() {
         1
     );
     assert!(!titles.iter().any(|title| title == "Settings"));
+    let switcher = modes(&ui);
+    assert_eq!(switcher, ["mode.library", "mode.loupe", "mode.develop"]);
     menu_item(&mut ui, "Photo", "Copy Settings…");
     ui.snapshot("photo-menu");
     assert!(popup_item(&ui, "Before / After  (Y)").is_none());
@@ -95,50 +120,130 @@ fn settings_window_controls_apply_live_and_menus_separate_photo_and_view() {
     menu_item(&mut ui, "View", "Before / After  (Y)");
     ui.snapshot("view-menu");
     WindowInner::from_pub(ui.app.window()).close_all_popups();
+    let before = where_you_are(&ui);
+
+    // Settings… opens it in the main window, over the view; it isn't a
+    // view of its own in the switcher.
     let (at, _) = menu_item(&mut ui, "Photo Workflow Lab", "Settings…");
     ui.click(at.x, at.y);
+    ui.render();
     assert_eq!(preferences::inspect()["visible"], true);
-    size_settings();
+    assert!(widgets::find(&ui.app, "settings").is_ok());
+    for section in [
+        "appearance",
+        "launch",
+        "info-overlay",
+        "catalog",
+        "folders",
+        "profiles",
+    ] {
+        assert!(widgets::find(&ui.app, &format!("settings.nav.{section}")).is_ok());
+    }
+    assert_eq!(modes(&ui), switcher);
     snapshot_settings("graphite");
-    let first = preferences::with_window(|window| window.as_weak()).unwrap();
-    ui.editor
-        .commands
-        .execute("app.settings", &json!({}))
-        .unwrap();
-    size_settings();
-    assert!(
-        preferences::with_window(|window| std::ptr::eq(
-            window.window(),
-            first.upgrade().unwrap().window()
-        ))
-        .unwrap()
-    );
 
+    // Escape goes back, as it was.
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert_eq!(preferences::inspect()["visible"], false);
+    assert_eq!(where_you_are(&ui), before);
+    assert!(widgets::find(&ui.app, "settings").is_err());
+
+    // Cmd-, (the menu item, which runs `app.settings` without `shown`)
+    // opens it, and again goes back.
+    let toggle = |ui: &Harness| {
+        ui.editor
+            .commands
+            .execute("app.settings", &json!({}))
+            .unwrap()
+    };
+    toggle(&ui);
+    assert_eq!(preferences::inspect()["visible"], true);
+    toggle(&ui);
+    assert_eq!(preferences::inspect()["visible"], false);
+    assert_eq!(where_you_are(&ui), before);
+
+    // Done goes back too.
+    toggle(&ui);
+    click_setting("settings.done");
+    ui.render();
+    assert_eq!(preferences::inspect()["visible"], false);
+    assert_eq!(where_you_are(&ui), before);
+
+    // A segmented choice, a checkbox and a radio choice apply at once.
+    toggle(&ui);
+    let checked = |id: &str| widgets::find(&ui.app, id).unwrap().to_json()["checked"] == true;
+    assert!(checked("settings.graphite") && !checked("settings.warm"));
     click_setting("settings.warm");
     assert_eq!(appearance::Theme::of(&ui.app), appearance::Theme::Warm);
     assert_eq!(preferences::inspect()["theme"], "warm");
+    assert!(checked("settings.warm") && !checked("settings.graphite"));
     snapshot_settings("warm");
+    assert!(!checked("settings.larger-text"));
     click_setting("settings.larger-text");
     assert!(ui.app.global::<Appearance>().get_larger_text());
     assert_eq!(preferences::inspect()["larger_text"], true);
+    assert!(checked("settings.larger-text"));
+    snapshot_settings("warm-larger-text");
+    assert!(checked("settings.reopen") && !checked("settings.import"));
     click_setting("settings.import");
     assert!(ui.app.global::<PreferencesState>().get_launch_import());
     assert_eq!(preferences::inspect()["launch_import"], true);
-    // Stable commands update the open window too.
+    assert!(checked("settings.import") && !checked("settings.reopen"));
+    // Commands change what Settings shows.
     ui.editor
         .commands
         .execute("appearance.theme", &json!({"name":"graphite"}))
         .unwrap();
     assert_eq!(preferences::inspect()["theme"], "graphite");
+    assert!(checked("settings.graphite"));
+    snapshot_settings("graphite-larger-text");
     click_setting("settings.reopen");
     assert!(!ui.app.global::<PreferencesState>().get_launch_import());
-    preferences::with_window(|window| window.invoke_dismiss()).unwrap();
-    assert_eq!(preferences::inspect()["visible"], false);
+    // Profiles' on/off option is a checkbox too.
+    let adobe = || {
+        ui.app
+            .global::<crate::ProfileSettingsState>()
+            .get_adobe_folders()
+    };
+    let was = adobe();
+    assert_eq!(
+        settings_widget("settings.profiles.adobe_folders").to_json()["role"],
+        "checkbox"
+    );
+    click_setting("settings.profiles.adobe_folders");
+    assert_eq!(adobe(), !was);
+    assert!(checked("settings.profiles.adobe_folders") == !was);
+    click_setting("settings.profiles.adobe_folders");
+    assert_eq!(adobe(), was);
+
+    // The list down the side scrolls to a section.
+    let folders = || {
+        preferences::with_settings(|app| {
+            app.window().take_snapshot().unwrap();
+            // Clipped out of view once Settings scrolls back up.
+            widgets::find(app, "settings.folders.auto-add")
+                .map_or(f32::MAX, |widget| widget.rect().1)
+        })
+        .unwrap()
+    };
+    let height = ui
+        .app
+        .window()
+        .size()
+        .to_logical(ui.app.window().scale_factor())
+        .height;
+    click_setting("settings.nav.folders");
+    let shown = folders();
+    assert!(shown > 0.0 && shown < height, "{shown} in {height}");
+    assert!(checked("settings.nav.folders"));
+    click_setting("settings.nav.appearance");
+    assert!(folders() > shown);
+
     ui.editor
         .commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .unwrap();
-    size_settings();
     assert_eq!(preferences::inspect()["larger_text"], true);
     ui.editor
         .commands

@@ -307,7 +307,7 @@ fn panel_parent_is_the_registered_library_window_with_settings_in_front() {
     let installed = crate::install_library(&ui.app, &library, &ui.editor);
     ui.editor
         .commands
-        .execute("app.settings", &json!({}))
+        .execute("app.settings", &json!({"shown": true}))
         .expect("Settings");
     assert_eq!(crate::preferences::inspect()["visible"], true);
 

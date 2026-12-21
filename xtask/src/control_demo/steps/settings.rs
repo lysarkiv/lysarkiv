@@ -51,26 +51,55 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
         }
     }
     #[cfg(not(target_os = "macos"))]
-    client.execute("app.settings", json!({}))?;
-    for theme in ["graphite", "warm"] {
+    client.execute("app.settings", json!({"shown": true}))?;
+    // Settings shows in the main window (#423), from its first section.
+    client.call("ui.click", json!({"id": "settings.nav.appearance"}))?;
+    for (theme, larger) in [
+        ("graphite", false),
+        ("warm", false),
+        ("warm", true),
+        ("graphite", true),
+    ] {
         client.execute("appearance.theme", json!({"name": theme}))?;
-        let shot = client.call(
-            "ui.screenshot",
-            json!({
-                "name": format!("settings-{theme}"), "window": "settings",
-            }),
-        )?;
+        client.execute("appearance.larger_text", json!({"enabled": larger}))?;
+        let name = if larger {
+            format!("settings-{theme}-larger-text")
+        } else {
+            format!("settings-{theme}")
+        };
+        let shot = client.call("ui.screenshot", json!({ "name": name }))?;
         check(
             shot["inspect"]["settings"]["visible"] == true
-                && shot["inspect"]["settings"]["theme"] == theme,
-            "Settings follows the live app theme",
+                && shot["inspect"]["settings"]["theme"] == theme
+                && shot["inspect"]["settings"]["larger_text"] == larger,
+            "Settings follows the live app theme and text size",
         )?;
     }
-    #[cfg(target_os = "macos")]
+    client.execute("appearance.larger_text", json!({"enabled": false}))?;
+    // The Info Overlay's tokens, in their pop-up.
+    client.call("ui.click", json!({"id": "settings.nav.info-overlay"}))?;
+    client.call("ui.click", json!({"id": "settings.overlay.tokens"}))?;
+    client.call("ui.screenshot", json!({"name": "settings-tokens"}))?;
+    client.call("ui.click", json!({"id": "settings.overlay.tokens"}))?;
     check(
-        client.call("ui.settings_shortcut", json!({}))?["handled"] == true,
-        "Cmd-, remains available while Settings is focused",
+        client.call("ui.inspect", json!({}))?["settings"]["visible"] == true,
+        "closing the tokens pop-up leaves Settings open",
     )?;
+    client.call("ui.click", json!({"id": "settings.nav.appearance"}))?;
+    #[cfg(target_os = "macos")]
+    {
+        // Cmd-, again goes back.
+        check(
+            client.call("ui.settings_shortcut", json!({}))?["handled"] == true,
+            "Cmd-, remains available while Settings is focused",
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.call("ui.inspect", json!({}))?["settings"]["visible"] == true {
+            check(Instant::now() < deadline, "Cmd-, again closes Settings")?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        client.execute("app.settings", json!({"shown": true}))?;
+    }
     for open in ["import", "reopen"] {
         client.execute("app.at_launch", json!({"open": open}))?;
         let inspected = client.call("ui.inspect", json!({}))?;

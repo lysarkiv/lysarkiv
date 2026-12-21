@@ -422,7 +422,7 @@ regardless of case, for the keyword completion and the filter bar's
 suggestions.
 
 **Sidecar writing (later, #171).** Writing the edits to `<name>.xmp`
-sidecars will be a per-catalog option in the Settings window, off by default.
+sidecars will be a per-catalog option in Settings, off by default.
 The desktop app already calls a `SidecarWriter` hook
 (`apps/desktop/src/library/describe.rs`) with every changed photo's path and
 effective descriptive metadata after each edit, undo and redo; it is not

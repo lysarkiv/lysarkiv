@@ -459,17 +459,6 @@ impl Host {
             )?)),
             "ui.widgets" => {
                 let (role, contains) = (text("role"), text("contains"));
-                if text("window") == Some("settings") {
-                    return crate::preferences::with_window(|window| {
-                        let widgets: Vec<Value> = widgets::list(window)
-                            .iter()
-                            .filter(|widget| widgets::matches(widget, role, contains))
-                            .map(widgets::Widget::to_json)
-                            .collect();
-                        Answer::Now(json!({ "widgets": widgets }))
-                    })
-                    .ok_or_else(|| "Settings is not open".into());
-                }
                 let size = app.window().size().to_logical(app.window().scale_factor());
                 let widgets: Vec<Value> = widgets::list(app)
                     .iter()
@@ -485,30 +474,6 @@ impl Host {
             }
             "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" | "ui.release" => {
                 let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
-                if text("window") == Some("settings") {
-                    if !matches!(method, "ui.click" | "ui.scroll") {
-                        return Err(format!("{method} cannot reach the Settings window"));
-                    }
-                    return crate::preferences::with_window(|window| {
-                        let widget = widgets::find(window, id)?;
-                        let at = widget.point(fraction("x"), fraction("y"));
-                        let events = if method == "ui.scroll" {
-                            let offset = |name: &str| {
-                                params.get(name).and_then(Value::as_f64).unwrap_or(0.0) as f32
-                            };
-                            widgets::scroll(at, offset("dx"), offset("dy"))
-                        } else {
-                            widgets::click(at, widgets::button(text("button"))?)
-                        };
-                        for (_, event) in events {
-                            window.window().dispatch_event(event);
-                        }
-                        Ok(Answer::Now(json!({
-                            "id": id, "window": "settings", "at": { "x": at.x, "y": at.y },
-                        })))
-                    })
-                    .unwrap_or_else(|| Err("Settings is not open".into()));
-                }
                 let widget = widgets::find(app, id)?;
                 let from = widget.point(fraction("x"), fraction("y"));
                 let button = widgets::button(text("button"))?;
@@ -602,15 +567,6 @@ impl Host {
                     None => format!("screenshot-{count}.png"),
                 };
                 let path = self.dir.join(name);
-                if text("window") == Some("settings") {
-                    let frame =
-                        crate::preferences::with_window(|window| window.window().take_snapshot())
-                            .ok_or("Settings is not open")?
-                            .map_err(|error| error.to_string())?;
-                    return self
-                        .save(app, &frame, &path, Duration::ZERO)
-                        .map(Answer::Now);
-                }
                 if params.get("settle").and_then(Value::as_bool) == Some(false) {
                     let frame = self.capture(app)?;
                     return self

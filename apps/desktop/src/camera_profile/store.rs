@@ -5,8 +5,7 @@
 //! presets use a profile of that name, and that other catalogs were not
 //! checked. The library searches the store before any other folder.
 //!
-//! The list is kept in the main window's `ProfileSettingsState` and copied
-//! into the Settings window whenever it changes.
+//! The list is kept in `ProfileSettingsState`, which Settings shows.
 
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -16,7 +15,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params};
-use crate::{AppWindow, Editor, ProfileSettingsRow, ProfileSettingsState, SettingsWindow};
+use crate::{AppWindow, Editor, ProfileSettingsRow, ProfileSettingsState};
 
 /// The store, its profiles as last listed, and a removal waiting for
 /// confirmation.
@@ -140,21 +139,6 @@ pub fn publish(app: &AppWindow, editor: &Editor) {
     state.set_confirm_index(confirm_index);
     state.set_confirm_note(note.into());
     state.set_confirm_params(params.into());
-    drop(settings);
-    crate::preferences::with_window(|window| show_settings(app, window));
-}
-
-/// Copies the main window's list into the Settings window.
-pub(crate) fn show_settings(app: &AppWindow, window: &SettingsWindow) {
-    let source = app.global::<ProfileSettingsState>();
-    let target = window.global::<ProfileSettingsState>();
-    target.set_available(source.get_available());
-    target.set_rows(source.get_rows());
-    target.set_adobe_folders(source.get_adobe_folders());
-    target.set_status(source.get_status());
-    target.set_confirm_index(source.get_confirm_index());
-    target.set_confirm_note(source.get_confirm_note());
-    target.set_confirm_params(source.get_confirm_params());
 }
 
 #[derive(Clone)]

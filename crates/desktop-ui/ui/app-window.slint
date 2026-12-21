@@ -7,10 +7,10 @@ import "../../../assets/fonts/inter/InterNum-Regular.ttf";
 import "../../../assets/fonts/inter/InterNum-Medium.ttf";
 import "../../../assets/fonts/inter/InterNum-SemiBold.ttf";
 import { Appearance, DevelopMetrics, DialogMetrics, LibraryMetrics, Metrics, Palette, Theme } from "theme.slint";
-import { PreferencesState, SettingsWindow } from "preferences.slint";
+import { PreferencesState, SettingsView } from "preferences.slint";
 import { CatalogInfo, CatalogRecent, CatalogState } from "catalogs.slint";
 export { CatalogRecent, CatalogState, CatalogFailure } from "catalogs.slint";
-export { PreferencesState, SettingsWindow }
+export { PreferencesState }
 import { CatalogSidecarState } from "sidecar-settings.slint";
 import { ProfileSettingsRow, ProfileSettingsState } from "profile-settings.slint";
 export { CatalogSidecarState }
@@ -164,8 +164,17 @@ export component AppWindow inherits Window {
         section-menu.show(x, y);
     }
 
+    // Settings (#423) takes the keys as it opens.
+    public function focus-settings() {
+        settings.focus-settings();
+    }
+
     public function focus-current() {
-        if (LibraryState.active) {
+        // Settings shows over the view: a dialog closing over it gives the
+        // keys back to Settings, not to the hidden view (#423).
+        if (PreferencesState.open) {
+            settings.focus-settings();
+        } else if (LibraryState.active) {
             library.report-viewport();
             library.focus-grid();
         } else {
@@ -190,6 +199,7 @@ export component AppWindow inherits Window {
     MenuBar {
         Menu {
             title: "Photo Workflow Lab";
+            // Opens Settings, or goes back from it (#423).
             MenuItem {
                 title: "Settings…";
                 shortcut: @keys(Control + ",");
@@ -1213,6 +1223,14 @@ export component AppWindow inherits Window {
         if ExportState.status-visible: ExportStatus { }
         if ImportState.status-visible || ImportState.offer-visible: ImportStatus { }
         if LightroomState.status-visible: LightroomStatus { }
+    }
+
+    // Settings (#423): over the view, which stays as it was under it, and
+    // under the dialogs, so one opened from Settings shows over it.
+    settings := SettingsView {
+        width: root.width;
+        height: root.height;
+        visible: PreferencesState.open;
     }
 
     if ExportState.dialog-open: ExportDialog {
