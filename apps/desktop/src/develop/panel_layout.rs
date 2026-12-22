@@ -68,12 +68,12 @@ impl PanelLayout {
             order: list(order),
             hidden: list(hidden),
         };
-        // The LUT section is part of LUTs since #437. In a layout that does
-        // not name LUTs (saved before them, or never reordered), LUTs take
-        // the LUT's place and a hidden LUT hides them; otherwise LUTs keep
-        // their own place and state, and the LUT goes.
-        let names_luts = |ids: &[String]| ids.iter().any(|id| id == LUTS_HEADING);
-        let migrate = !names_luts(&layout.order) && !names_luts(&layout.hidden);
+        // The LUT section is part of LUTs since #437. A saved order lists
+        // every section there was, so one without LUTs is from before them:
+        // LUTs take the LUT's place and a hidden LUT hides them. Otherwise,
+        // including the default order (saved before or after LUTs), the LUT
+        // goes and LUTs keep their own place and state.
+        let migrate = !layout.order.is_empty() && !layout.order.iter().any(|id| id == LUTS_HEADING);
         for ids in [&mut layout.order, &mut layout.hidden] {
             if migrate {
                 for id in ids.iter_mut().filter(|id| *id == OLD_LUT) {
@@ -365,9 +365,11 @@ mod tests {
         // Saved again, it no longer names the LUT.
         assert!(!layout.order_text().split(',').any(|id| id == "lut"));
         assert_eq!(layout.hidden_text(), "luts");
-        // Hidden in the default order: LUTs hide.
+        // Hidden in the default order, which may be from after LUTs: the
+        // LUT goes and LUTs show.
         let layout = PanelLayout::parse("", "light,lut");
-        assert!(!layout.shown(LUTS_HEADING) && !layout.shown("light"));
+        assert!(layout.shown(LUTS_HEADING) && !layout.shown("light"));
+        assert_eq!(layout.hidden_text(), "light");
         assert!(layout.order_text().is_empty());
     }
 
