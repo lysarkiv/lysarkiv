@@ -210,6 +210,7 @@ registry! {
         appearance: ("appearance", Develop, ["appearance"]);
         settings: ("settings", Develop, ["settings"]);
         settings_accent: ("settings_accent", Develop, ["settings", "appearance"]);
+        settings_previews: ("settings_previews", Develop, ["settings", "previews"]);
         value_contrast: ("value_contrast", Develop, ["value-contrast"]);
         develop_tips: ("develop_tips", Develop, ["develop-tips"]);
         export: ("04 export", None, []);

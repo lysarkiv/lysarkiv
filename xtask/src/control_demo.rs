@@ -200,6 +200,9 @@
 //!    stays neutral; a custom colour too dark to read is refused and a
 //!    light one taken; then back to the theme's accent (`--only settings`
 //!    or `--only appearance`);
+//!    `settings-previews.png`: Settings ▸ Previews (#441), with *All
+//!    photos* chosen, its space Unlimited and what previews use now; then
+//!    back to *Photos I've viewed* and 20 GB (`--only previews`);
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG, with the
 //!    title, keywords and city from step 1 embedded as XMP and IPTC (#191);

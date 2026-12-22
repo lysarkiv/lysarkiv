@@ -65,8 +65,8 @@ pub use mounts::{
 };
 pub use offline::{
     ESTIMATED_EMBEDDED_READ, ESTIMATED_PREVIEW_BYTES, ESTIMATED_RAW_READ, FREE_SPACE_FLOOR,
-    OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost, StoredView,
-    VolumePreviewStatus, WantedPreview, free_bytes,
+    LocalPreviewStatus, OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost,
+    StoredView, VolumePreviewStatus, WantedPreview, free_bytes,
 };
 pub use relink::{
     Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,

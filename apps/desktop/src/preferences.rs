@@ -993,6 +993,19 @@ pub fn inspect() -> serde_json::Value {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
     };
+    let previews = app.global::<crate::PreviewSettingsState>();
+    let local = ["off", "viewed", "all"]
+        .get(previews.get_local() as usize)
+        .copied()
+        .unwrap_or("viewed");
+    let previews = json!({
+        "available": previews.get_available(),
+        "local": local,
+        "unlimited": previews.get_unlimited(),
+        "budget_gb": previews.get_budget_gb().as_str(),
+        "usage": previews.get_usage().as_str(),
+        "clearable": previews.get_clearable().as_str(),
+    });
     json!({
         "visible": state.get_open(),
         "open_requests": OPEN_REQUESTS.get(),
@@ -1004,6 +1017,7 @@ pub fn inspect() -> serde_json::Value {
         "larger_text": app.global::<Appearance>().get_larger_text(),
         "launch_import": state.get_launch_import(),
         "auto_add_folders": state.get_auto_add_folders(),
+        "previews": previews,
         "info_overlay": {
             "show": if state.get_overlay_briefly() { "briefly" } else { "always" },
             "info1": lines(state.get_info1()),

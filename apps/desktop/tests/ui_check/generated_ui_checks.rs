@@ -14,8 +14,8 @@
 //! in `GENERATED_UI`, from build.rs). Raise the limit only for real new UI,
 //! and say so in the pull request.
 
-const MAX_BYTES: usize = 35_920_000;
-const MAX_BODIES: usize = 580;
+const MAX_BYTES: usize = 36_260_000;
+const MAX_BODIES: usize = 582;
 
 #[test]
 fn the_generated_ui_stays_within_its_size_limits() {

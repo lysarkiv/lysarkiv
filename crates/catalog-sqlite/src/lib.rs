@@ -116,9 +116,9 @@ pub use lightroom_tree::{
 };
 pub use photo_metadata::PhotoDetails;
 pub use previews::{
-    DEFAULT_PREVIEW_BUDGET, OfflineMark, PhotoFacts, PreviewCandidate, PreviewNeed, PreviewPolicy,
-    PreviewRules, PreviewScope, PreviewUsage, StoredPreview, ThumbnailKeeping, VolumePreviews,
-    months_before, need_for,
+    DEFAULT_PREVIEW_BUDGET, LocalPreviews, OfflineMark, PhotoFacts, PreviewCandidate, PreviewNeed,
+    PreviewPolicy, PreviewRules, PreviewScope, PreviewUsage, StoredPreview, ThumbnailKeeping,
+    UNLIMITED_PREVIEW_BUDGET, VolumePreviews, months_before, need_for,
 };
 pub use relink::{
     DestinationRow, MoveAlternative, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject,

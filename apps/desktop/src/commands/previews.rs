@@ -1,11 +1,12 @@
 //! Offline previews (#227, step 3): `library.previews.*`, the commands
-//! behind Library ▸ Offline Previews… and the Available Offline / Not
-//! Offline marks on FOLDERS, COLLECTIONS and sets.
+//! behind Library ▸ Offline Previews…, Settings ▸ Previews (#441) and the
+//! Available Offline / Not Offline marks on FOLDERS, COLLECTIONS and sets.
 
 use std::path::Path;
 
 use catalog_sqlite::{
-    OfflineMark, PreviewPolicy, PreviewRules, PreviewScope, ThumbnailKeeping, VolumeId,
+    LocalPreviews, OfflineMark, PreviewPolicy, PreviewRules, PreviewScope, ThumbnailKeeping,
+    UNLIMITED_PREVIEW_BUDGET, VolumeId,
 };
 
 use super::library::{Context, always};
@@ -93,24 +94,72 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.previews.budget",
-            "Offline Previews Budget",
-            "Sets how much disk viewed (unpinned) offline previews may take, in GB (20 by \
-             default, 1 at least). The least recently shown go first; none is evicted while \
-             its volume is offline.",
+            "Space for Previews",
+            "Sets how much disk stored previews that are not pinned may take, every drive's \
+             and this Mac's together: `gb` (20 by default, 1 at least) or `unlimited`. The \
+             least recently shown go first; none is evicted while its volume is offline.",
         )
-        .param(ParamSpec::required(
+        .param(ParamSpec::optional(
             "gb",
             ParamKind::Number {
                 min: 1.0,
-                max: 10_000.0,
+                max: 1_000_000.0,
             },
             "The budget in GB.",
+        ))
+        .param(ParamSpec::optional(
+            "unlimited",
+            ParamKind::Bool,
+            "true for no limit; false sets `gb`, or 20 GB without it.",
         )),
         context.when(always),
         context.run(|app, library, _, params| {
-            let gb = params.number("gb").ok_or("`gb` is the budget")?;
-            let bytes = (gb * 1e9).round() as u64;
+            let bytes = match (params.bool("unlimited"), params.number("gb")) {
+                (Some(true), _) => UNLIMITED_PREVIEW_BUDGET,
+                (_, Some(gb)) => (gb * 1e9).round() as u64,
+                (Some(false), None) => catalog_sqlite::DEFAULT_PREVIEW_BUDGET,
+                (None, None) => return Err("give `gb` or `unlimited`".to_owned()),
+            };
             let outcome = library.borrow_mut().set_preview_budget(bytes);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.local",
+            "Store Previews for Photos on This Mac",
+            "Which photos on this Mac's own disks keep a stored 2048 px preview (Settings ▸ \
+             Previews): `off`, `viewed` (photos shown large; the default) or `all` (made in \
+             the background while the space for previews has room). They count against the \
+             space for previews.",
+        )
+        .param(ParamSpec::required(
+            "store",
+            ParamKind::choice(&["off", "viewed", "all"]),
+            "Which photos.",
+        )),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let local = params
+                .text("store")
+                .and_then(LocalPreviews::parse)
+                .ok_or("`store` is off, viewed or all")?;
+            let outcome = library.borrow_mut().set_local_previews(local);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.clear",
+            "Clear Previews",
+            "Deletes every stored preview that is not pinned for offline use, this Mac's and \
+             every drive's (Settings ▸ Previews ▸ Clear Previews…).",
+        ),
+        context.when(always),
+        context.run(|app, library, _, _| {
+            let outcome = library.borrow_mut().clear_previews();
             super::collections::finish(app, library, outcome)
         }),
     );

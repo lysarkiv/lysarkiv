@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use catalog_sqlite::{
-    EditCatalog, Flag, Library, LibraryPhoto, PhotoFilter, PreviewKind, PreviewOrigin,
-    PreviewPolicy, PreviewScope, ScanOutcome, Storage, VolumeId, VolumeIdentity, VolumeState,
+    EditCatalog, Flag, Library, LibraryPhoto, LocalPreviews, PhotoFilter, PreviewKind,
+    PreviewOrigin, PreviewPolicy, PreviewScope, ScanOutcome, Storage, UNLIMITED_PREVIEW_BUDGET,
+    VolumeId, VolumeIdentity, VolumeKind, VolumeState,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use library_index::{
@@ -129,6 +130,22 @@ impl Setup {
             fixtures: fixtures.len(),
         };
         setup.scan();
+        setup
+    }
+
+    /// The fixtures on a disk of this Mac's own (#441).
+    fn local(name: &str) -> Self {
+        let setup = Self::new(name);
+        setup
+            .library()
+            .bind_volume(
+                setup.volume(),
+                &VolumeIdentity {
+                    kind: Some(VolumeKind::Internal),
+                    ..VolumeIdentity::default()
+                },
+            )
+            .unwrap();
         setup
     }
 
@@ -479,6 +496,160 @@ fn a_shown_photo_keeps_the_stand_in_it_was_shown_with() {
     previews.shown(&other.path);
     assert!(previews.wait_settled(SETTLE));
     assert!(setup.library().stored_preview(&other.id).unwrap().is_none());
+}
+
+fn save_exposure(setup: &Setup, photo: &LibraryPhoto, exposure: f32) {
+    let mut edits = EditCatalog::open(&setup.catalog()).unwrap();
+    let spec = control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::new(50));
+    document.preview(spec, exposure).expect("preview");
+    assert!(document.commit_control(spec));
+    edits.save(&photo.id, &document).unwrap();
+}
+
+fn show(previews: &OfflinePreviews, photo: &LibraryPhoto) {
+    let (width, height) = (300_u32, 200_u32);
+    previews.capture(
+        &photo.path,
+        width,
+        height,
+        vec![128; (width * height * 4) as usize],
+    );
+    previews.shown(&photo.path);
+    assert!(previews.wait_settled(SETTLE));
+}
+
+/// Photos on this Mac (#441): by default a photo shown large keeps its
+/// preview, which is redrawn in the background when its edits change.
+#[test]
+fn a_viewed_photo_on_this_mac_keeps_its_preview_and_follows_its_edits() {
+    let setup = Setup::local("local-viewed");
+    assert_eq!(
+        setup.library().local_previews().unwrap(),
+        LocalPreviews::Viewed
+    );
+    let previews = setup.previews(plenty);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 0, "none until a photo is viewed");
+    let photo = &setup.photos[1];
+    assert!(previews.may_keep(&photo.path));
+    show(&previews, photo);
+    let stored = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("viewed preview");
+    assert_eq!(stored.entry.origin, PreviewOrigin::Embedded);
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+    settle(&previews);
+    let status = previews.status();
+    assert!(status.volumes.is_empty(), "not an offline volume");
+    assert_eq!(
+        (status.local.photos, status.local.previews),
+        (3, 1),
+        "{:?}",
+        status.local
+    );
+    assert_eq!(status.unpinned_bytes, stored.entry.byte_size);
+    // Thumbnails stay where they were: only offline volumes' move.
+    assert_eq!(status.moved_thumbnails, 0);
+
+    save_exposure(&setup, photo, 0.5);
+    assert!(!previews.stored_view(&photo.path).expect("view").current);
+    settle(&previews);
+    let redrawn = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("redrawn");
+    assert_eq!(redrawn.entry.origin, PreviewOrigin::Developed);
+    assert!(!redrawn.stale);
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+    assert_eq!(setup.preview_files(), 1, "the old one is deleted");
+
+    // Shown before its stand-in is handed over: read from the file.
+    let first = &setup.photos[0];
+    previews.shown(&first.path);
+    assert!(previews.wait_settled(SETTLE));
+    let read = setup
+        .library()
+        .stored_preview(&first.id)
+        .unwrap()
+        .expect("read from the file");
+    assert_eq!(read.entry.origin, PreviewOrigin::Embedded);
+    assert_eq!(previews.status().local.previews, 2);
+
+    // Off: shown photos make none, and their stand-ins are not kept.
+    setup
+        .library()
+        .set_local_previews(LocalPreviews::Off)
+        .unwrap();
+    settle(&previews);
+    let other = &setup.photos[2];
+    assert!(!previews.may_keep(&other.path));
+    previews.shown(&other.path);
+    assert!(previews.wait_settled(SETTLE));
+    assert!(setup.library().stored_preview(&other.id).unwrap().is_none());
+    assert_eq!(previews.status().local.previews, 2, "made before, kept");
+}
+
+/// *All photos* (#441) makes every local photo's preview in the background
+/// while the budget has room; Clear Previews… deletes them.
+#[test]
+fn all_photos_on_this_mac_fill_the_budget_and_clear_deletes_them() {
+    let setup = Setup::local("local-all");
+    let previews = setup.previews(plenty);
+    let mut library = setup.library();
+    library
+        .set_preview_budget(UNLIMITED_PREVIEW_BUDGET)
+        .unwrap();
+    library.set_local_previews(LocalPreviews::All).unwrap();
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3);
+    let status = previews.status();
+    assert_eq!(status.local.previews, 3);
+    assert_eq!(status.unpinned_bytes, status.local.bytes);
+    assert_eq!(status.evicted, 0);
+
+    // Room for two: the least recently shown goes, and none is made again.
+    let ids: Vec<_> = setup.photos.iter().map(|photo| photo.id.clone()).collect();
+    for (at, id) in ids.iter().enumerate() {
+        library
+            .mark_previews_shown(std::slice::from_ref(id), 1_000 * (at as i64 + 1))
+            .unwrap();
+    }
+    let size = |index: usize| {
+        library
+            .stored_preview(&ids[index])
+            .unwrap()
+            .expect("preview")
+            .entry
+            .byte_size
+    };
+    let two = size(1) + size(2);
+    library.set_preview_budget(two).unwrap();
+    settle(&previews);
+    assert!(library.stored_preview(&ids[0]).unwrap().is_none());
+    assert_eq!(setup.preview_files(), 2);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 2, "no evict and make again");
+
+    previews.clear_unpinned();
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(setup.preview_files(), 0);
+    assert_eq!(previews.status().local.previews, 0);
+}
+
+#[test]
+fn clear_previews_keeps_pinned_ones() {
+    let setup = Setup::new("clear-pinned");
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3);
+    previews.clear_unpinned();
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(setup.preview_files(), 3);
 }
 
 #[test]

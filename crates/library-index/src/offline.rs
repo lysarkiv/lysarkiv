@@ -3,8 +3,11 @@
 //!
 //! - **What it does.** [`OfflinePreviews`] runs one thread at utility QoS.
 //!   Each pass reads the catalog's plan ([`Library::preview_candidates`])
-//!   for every network, external and unknown volume, then:
-//!   1. moves thumbnails of those volumes into the durable store (or back,
+//!   for every network, external and unknown volume, and for this Mac's
+//!   own disks (#441) unless Settings ▸ Previews has them off and none is
+//!   stored, then:
+//!   1. moves thumbnails of network, external and unknown volumes into the
+//!      durable store (or back,
 //!      under [`ThumbnailKeeping::Cache`]), embedded and developed, and
 //!      deletes durable developed thumbnails no photo uses any more;
 //!   2. marks previews stale whose photo's settings changed (the ↻ badge);
@@ -12,8 +15,9 @@
 //!      first, never one whose volume is not online (unless Free Space Now
 //!      asks);
 //!   4. makes the missing pinned previews and re-renders stale ones, for
-//!      online volumes, the focused folder first, until the free-disk guard
-//!      ([`FREE_SPACE_FLOOR`]) stops it.
+//!      online volumes, the focused folder first, then (Settings' *All
+//!      photos*) previews of this Mac's photos while the budget has room,
+//!      until the free-disk guard ([`FREE_SPACE_FLOOR`]) stops it.
 //! - **When.** On [`OfflinePreviews::poke`] (a policy, rule, mark or budget
 //!   changed, a volume came or went, a scan finished, settings changed);
 //!   a newer poke abandons the pass at the next photo and plans again, so
@@ -24,7 +28,8 @@
 //!   it calls [`OfflinePreviews::shown`], which stores that capture if the
 //!   policy wants it (one encode, no extra read) or just records the time
 //!   for the budget's eviction order. An edited photo's preview is rendered
-//!   from the file instead (decision 16).
+//!   from the file instead (decision 16), as is the embedded one of a photo
+//!   on this Mac shown before its stand-in was handed over (#441).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -36,9 +41,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use catalog_sqlite::{
-    Availability, CacheEntry, CatalogError, EditCatalog, Library, LibraryPhoto, OfflineMark,
-    PhotoId, PreviewCandidate, PreviewNeed, PreviewOrigin, PreviewPolicy, PreviewRules,
-    PreviewScope, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeState,
+    Availability, CacheEntry, CatalogError, EditCatalog, Library, LibraryPhoto, LocalPreviews,
+    OfflineMark, PhotoId, PreviewCandidate, PreviewNeed, PreviewOrigin, PreviewPolicy,
+    PreviewRules, PreviewScope, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeState,
 };
 use develop_settings::{DevelopSettings, RenderKey};
 use image::RgbImage;
@@ -291,16 +296,31 @@ pub struct VolumePreviewStatus {
     pub choices: [PolicyCost; 4],
 }
 
-/// The pass's state, for `ui.inspect` and Offline Previews….
+/// The stored previews of photos on this Mac's own disks (#441).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalPreviewStatus {
+    pub setting: LocalPreviews,
+    pub photos: u64,
+    pub previews: u64,
+    pub bytes: u64,
+    pub stale: u64,
+}
+
+/// The pass's state, for `ui.inspect`, Offline Previews… and Settings ▸
+/// Previews.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OfflineStatus {
     pub activity: PassActivity,
     pub message: Option<String>,
+    /// Network, external and unknown volumes.
     pub volumes: Vec<VolumePreviewStatus>,
+    pub local: LocalPreviewStatus,
     /// The budget for unpinned previews.
     pub budget: u64,
     /// What unpinned previews take now.
     pub unpinned_bytes: u64,
+    /// What every stored preview takes, pinned ones included.
+    pub preview_bytes: u64,
     pub keeping: ThumbnailKeeping,
     /// Free space on the store's disk when last checked.
     pub free_bytes: Option<u64>,
@@ -371,6 +391,8 @@ struct Requests {
     shown: Vec<PathBuf>,
     captures: VecDeque<Capture>,
     free_now: bool,
+    /// Clear Previews… (#441): every unpinned preview goes.
+    clear: bool,
     discard: Vec<PreviewScope>,
     /// The last [`OfflinePreviews::poke`]: a pass plans once a run of
     /// them (culling with auto-advance, say) has stopped.
@@ -389,6 +411,9 @@ struct Shared {
     /// Where the offline-capable volumes are mounted, as last planned:
     /// only stand-ins of photos there are captured.
     mounts: Mutex<Vec<PathBuf>>,
+    /// Where this Mac's own disks are mounted, while Settings stores their
+    /// photos' previews (#441).
+    local_mounts: Mutex<Vec<PathBuf>>,
     cancel: AtomicBool,
 }
 
@@ -413,6 +438,7 @@ impl OfflinePreviews {
             status: Mutex::new(OfflineStatus::default()),
             settled: AtomicU64::new(0),
             mounts: Mutex::new(Vec::new()),
+            local_mounts: Mutex::new(Vec::new()),
             cancel: AtomicBool::new(false),
         });
         let store = config.store.clone();
@@ -476,13 +502,18 @@ impl OfflinePreviews {
     }
 
     /// Whether `path` is on a network or external volume, whose photos
-    /// may have offline previews.
+    /// may have offline previews, or on this Mac while Settings stores
+    /// previews of its photos (#441).
     pub fn may_keep(&self, path: &Path) -> bool {
         self.shared.mounts.lock().is_ok_and(|mounts| {
             mounts
                 .iter()
                 .any(|mount| path.starts_with(mount) && mount.parent().is_some())
-        })
+        }) || self
+            .shared
+            .local_mounts
+            .lock()
+            .is_ok_and(|mounts| mounts.iter().any(|mount| path.starts_with(mount)))
     }
 
     /// The UI shows `path` large (the Loupe, Compare, Survey, Develop):
@@ -500,6 +531,16 @@ impl OfflinePreviews {
     /// included.
     pub fn free_space_now(&self) {
         self.request(|requests| {
+            requests.free_now = true;
+            requests.generation += 1;
+        });
+    }
+
+    /// Clear Previews… (#441): deletes every unpinned preview, offline
+    /// volumes' included. Pinned ones stay.
+    pub fn clear_unpinned(&self) {
+        self.request(|requests| {
+            requests.clear = true;
             requests.free_now = true;
             requests.generation += 1;
         });
@@ -536,6 +577,7 @@ impl OfflinePreviews {
             && requests.discard.is_empty()
             && !requests.handling
             && !requests.free_now
+            && !requests.clear
             && self.shared.settled.load(Ordering::Acquire) == requests.generation
     }
 
@@ -746,6 +788,9 @@ enum PassEnd {
 
 struct Plan {
     volume: Volume,
+    /// On this Mac's own disks (#441): no durable thumbnails, and Settings
+    /// decides its previews.
+    local: bool,
     candidates: Vec<PreviewCandidate>,
     settings: HashMap<PhotoId, DevelopSettings>,
 }
@@ -950,9 +995,6 @@ impl Pass {
         let Some(volume) = library.volume(volume_id)? else {
             return Ok(());
         };
-        if !volume.kind.offline_capable() {
-            return Ok(());
-        }
         let Some(fingerprint) = candidate.fingerprint.clone() else {
             return Ok(());
         };
@@ -990,6 +1032,11 @@ impl Pass {
                             )
                             .ok()
                     }),
+                // Shown before its stand-in was handed over: on this Mac,
+                // reading the embedded preview again is cheap (#441).
+                None if !volume.kind.offline_capable() => {
+                    self.render(&candidate.path, &fingerprint, &wanted).ok()
+                }
                 None => None,
             },
             WantedPreview::Developed { .. } if volume.state == VolumeState::Online => {
@@ -999,14 +1046,25 @@ impl Pass {
         };
         match made {
             Some(entry) => {
-                if self.record(&candidate, &entry, true)? && candidate.need != PreviewNeed::Pinned {
-                    // Over the budget now: a pass evicts the oldest.
-                    self.totals.unpinned_bytes += entry.byte_size;
-                    if self.totals.unpinned_bytes > self.totals.budget
-                        && let Ok(mut requests) = self.shared.requests.lock()
-                    {
-                        requests.generation += 1;
+                if self.record(&candidate, &entry, true)? {
+                    let old = existing.map_or(0, |entry| entry.byte_size);
+                    let grow =
+                        |total: u64| total.saturating_sub(old).saturating_add(entry.byte_size);
+                    self.totals.preview_bytes = grow(self.totals.preview_bytes);
+                    if !volume.kind.offline_capable() {
+                        self.totals.local.previews += u64::from(existing.is_none());
+                        self.totals.local.bytes = grow(self.totals.local.bytes);
                     }
+                    if candidate.need != PreviewNeed::Pinned {
+                        // Over the budget now: a pass evicts the oldest.
+                        self.totals.unpinned_bytes = grow(self.totals.unpinned_bytes);
+                        if self.totals.unpinned_bytes > self.totals.budget
+                            && let Ok(mut requests) = self.shared.requests.lock()
+                        {
+                            requests.generation += 1;
+                        }
+                    }
+                    self.publish();
                 }
             }
             None if existing.is_some() => {
@@ -1126,9 +1184,18 @@ impl Pass {
     fn plan(&mut self) -> Result<Vec<Plan>, CatalogError> {
         let now = now_ms();
         let (library, edits) = self.catalog.as_ref().expect("opened");
+        let local_setting = library.local_previews()?;
+        let usage = library.preview_usage()?;
         let mut plans = Vec::new();
         for volume in library.volumes()? {
-            if !volume.kind.offline_capable() {
+            let local = !volume.kind.offline_capable();
+            // Off, with none stored: nothing to make, evict or count.
+            if local
+                && local_setting == LocalPreviews::Off
+                && usage
+                    .get(&volume.id)
+                    .is_none_or(|usage| usage.previews == 0)
+            {
                 continue;
             }
             let candidates = library.preview_candidates(volume.id, now)?;
@@ -1143,6 +1210,7 @@ impl Pass {
             }
             plans.push(Plan {
                 volume,
+                local,
                 candidates,
                 settings,
             });
@@ -1150,20 +1218,34 @@ impl Pass {
         if let Ok(mut mounts) = self.shared.mounts.lock() {
             *mounts = plans
                 .iter()
+                .filter(|plan| !plan.local)
                 .map(|plan| plan.volume.mount_path.clone())
                 .collect();
         }
+        if let Ok(mut mounts) = self.shared.local_mounts.lock() {
+            *mounts = plans
+                .iter()
+                .filter(|plan| plan.local && local_setting != LocalPreviews::Off)
+                .map(|plan| plan.volume.mount_path.clone())
+                .collect();
+        }
+        self.totals.local.setting = local_setting;
         Ok(plans)
     }
 
     fn pass(&mut self, generation: u64) -> Result<PassEnd, Interrupt> {
         self.checkpoint(generation)?;
-        let free_now = self
+        let (free_now, clear) = self
             .shared
             .requests
             .lock()
-            .map(|mut requests| std::mem::take(&mut requests.free_now))
-            .unwrap_or(false);
+            .map(|mut requests| {
+                (
+                    std::mem::take(&mut requests.free_now),
+                    std::mem::take(&mut requests.clear),
+                )
+            })
+            .unwrap_or((false, false));
         if self.config.scans.as_ref().is_some_and(|scans| scans.busy()) {
             self.totals.activity = PassActivity::WaitingForScan;
             self.publish();
@@ -1197,10 +1279,13 @@ impl Pass {
 
         self.move_thumbnails(&plans, keeping, planned, generation)?;
         self.mark_stale(&plans);
-        self.evict(&mut plans, budget, free_now);
+        // Clearing evicts every unpinned preview, and so makes none of
+        // *All photos*' this pass.
+        let room = if clear { 0 } else { budget };
+        self.evict(&mut plans, room, free_now);
         self.summarize(&plans);
         self.publish();
-        let end = self.make(&plans, generation)?;
+        let end = self.make(&plans, room, generation)?;
         // The figures after making: plan once more (cheap next to making).
         if let Ok(plans) = self.plan() {
             self.summarize(&plans);
@@ -1275,7 +1360,7 @@ impl Pass {
             ThumbnailKeeping::Durable => Storage::Durable,
             ThumbnailKeeping::Cache => Storage::Cache,
         };
-        for plan in plans {
+        for plan in plans.iter().filter(|plan| !plan.local) {
             loop {
                 self.checkpoint(generation)?;
                 let batch =
@@ -1315,7 +1400,7 @@ impl Pass {
             }
         }
         let mut current = HashSet::new();
-        for plan in plans {
+        for plan in plans.iter().filter(|plan| !plan.local) {
             for candidate in &plan.candidates {
                 let Some(fingerprint) = candidate.fingerprint.as_deref() else {
                     continue;
@@ -1373,6 +1458,7 @@ impl Pass {
         let store = &self.config.store;
         let keep: HashSet<PathBuf> = plans
             .iter()
+            .filter(|plan| !plan.local)
             .flat_map(|plan| &plan.candidates)
             .filter(|candidate| candidate_without_preview(candidate))
             .map(|candidate| store.last_developed_path(&candidate.id))
@@ -1466,8 +1552,11 @@ impl Pass {
     }
 
     /// Step 4: the missing pinned previews, then stale ones, on online
-    /// volumes, the focused folder first.
-    fn make(&mut self, plans: &[Plan], generation: u64) -> Result<PassEnd, Interrupt> {
+    /// volumes, the focused folder first; then wanted ones (this Mac's
+    /// photos under *All photos*) while unpinned previews stay within
+    /// `budget`, leaving a twentieth of it for photos as they are viewed.
+    fn make(&mut self, plans: &[Plan], budget: u64, generation: u64) -> Result<PassEnd, Interrupt> {
+        let room = budget - budget / 20;
         let focus = self
             .shared
             .requests
@@ -1497,6 +1586,7 @@ impl Pass {
                     (PreviewNeed::Pinned, _) => 0,
                     // A viewed preview whose settings changed: re-render.
                     (_, Some(_)) => 1,
+                    (PreviewNeed::Wanted, None) => 2,
                     (_, None) => continue,
                 };
                 let focused = focus
@@ -1514,6 +1604,16 @@ impl Pass {
             }
             if self.config.scans.as_ref().is_some_and(|scans| scans.busy()) {
                 return Ok(PassEnd::WaitingForScan);
+            }
+            let wanted_only = candidate.need == PreviewNeed::Wanted && candidate.preview.is_none();
+            if wanted_only
+                && self
+                    .totals
+                    .unpinned_bytes
+                    .saturating_add(self.totals.average_preview_bytes)
+                    > room
+            {
+                continue;
             }
             let store_dir = self
                 .config
@@ -1534,8 +1634,20 @@ impl Pass {
             match self.render(&candidate.path, &fingerprint, &wanted) {
                 Ok(entry) => {
                     failures.remove(&plan.volume.id);
-                    if let Err(error) = self.record(candidate, &entry, false) {
-                        self.fail(&error);
+                    match self.record(candidate, &entry, false) {
+                        Ok(true) if candidate.need != PreviewNeed::Pinned => {
+                            let old = candidate
+                                .preview
+                                .as_ref()
+                                .map_or(0, |preview| preview.entry.byte_size);
+                            self.totals.unpinned_bytes = self
+                                .totals
+                                .unpinned_bytes
+                                .saturating_sub(old)
+                                .saturating_add(entry.byte_size);
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.fail(&error),
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -1560,14 +1672,40 @@ impl Pass {
             });
         let average = bytes.checked_div(count).unwrap_or(ESTIMATED_PREVIEW_BYTES);
         self.totals.average_preview_bytes = average;
+        self.totals.preview_bytes = bytes;
+        let mut local = LocalPreviewStatus {
+            setting: self.totals.local.setting,
+            ..LocalPreviewStatus::default()
+        };
+        for candidate in plans
+            .iter()
+            .filter(|plan| plan.local)
+            .flat_map(|plan| &plan.candidates)
+        {
+            local.photos += 1;
+            if let Some(preview) = &candidate.preview {
+                local.previews += 1;
+                local.bytes += preview.entry.byte_size;
+                local.stale += u64::from(preview.stale);
+            }
+        }
+        self.totals.local = local;
+        let mut unpinned = plans
+            .iter()
+            .filter(|plan| plan.local)
+            .flat_map(|plan| &plan.candidates)
+            .filter(|candidate| candidate.need != PreviewNeed::Pinned)
+            .filter_map(|candidate| candidate.preview.as_ref())
+            .map(|preview| preview.entry.byte_size)
+            .sum::<u64>();
         let settings = self
             .catalog
             .as_ref()
             .and_then(|(library, _)| library.volume_previews().ok())
             .unwrap_or_default();
-        let mut unpinned = 0;
         self.totals.volumes = plans
             .iter()
+            .filter(|plan| !plan.local)
             .map(|plan| {
                 let mut status = VolumePreviewStatus {
                     volume: plan.volume.id,
