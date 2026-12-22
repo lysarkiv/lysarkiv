@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use develop_settings::presets::{MAX_NAME_CHARS, Preset, PresetStore};
+use develop_settings::{Adjustments, ProfileAdjustments, Section};
 use preset_import::{
     Action, Existing, FALLBACK_GROUP, Format, Tool, apply, apply_with, find_files, plan,
     plan_found, read_file, read_preset, remove_written, report, restore_written, to_write,
@@ -165,6 +166,38 @@ fn importing_writes_presets_once_and_renames_clashes() {
         Action::Rename {
             from: "Synthetic Fade".to_owned()
         }
+    );
+}
+
+#[test]
+fn a_profile_typo_in_a_saved_preset_does_not_duplicate_on_import() {
+    let workspace = Workspace::new("profile-typo");
+    let store = workspace.store();
+    let source = workspace.0.join("Synthetic.lrtemplate");
+    fs::write(
+        &source,
+        br#"s = { title = "Synthetic", type = "Develop", value = { settings = { CameraProfile = "KAdobe Standard" } } }"#,
+    )
+    .expect("synthetic Lightroom preset");
+    let old = Preset::from_parts(
+        "Synthetic",
+        &[],
+        &[Section::Profile],
+        &Adjustments {
+            profile: ProfileAdjustments::named("KAdobe Standard"),
+            ..Adjustments::default()
+        },
+    );
+    let saved = store.save("My Looks", &old, false).expect("old preset");
+
+    let again = plan(&source, &store, Some("My Looks")).expect("re-import plan");
+    assert_eq!(again.items[0].action, Action::AlreadyImported);
+    let (written, failed) = apply(&again, &store);
+    assert_eq!(failed, None);
+    assert!(written.is_empty());
+    assert_eq!(
+        fs::read_to_string(saved).expect("saved preset"),
+        old.encode()
     );
 }
 

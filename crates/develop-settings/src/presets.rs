@@ -470,6 +470,13 @@ impl Preset {
             .then_some(&self.values.profile)
     }
 
+    /// Renames a named profile without changing which file it pins.
+    pub fn set_profile_name(&mut self, name: &str) {
+        if let Some(profile) = self.profile().filter(|_| !name.trim().is_empty()) {
+            self.values.profile = crate::ProfileAdjustments::from_file(name, &profile.hash);
+        }
+    }
+
     /// Gives its LUT the name `name` when its fingerprint is `id` (#368: the
     /// LUT was renamed in the store); whether it changed.
     pub fn rename_lut(&mut self, id: &str, name: &str) -> bool {

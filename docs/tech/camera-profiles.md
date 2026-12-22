@@ -173,6 +173,8 @@ with `kind`):
   colour." Calm: its collapsed heading names the profile, not "Missing".
   Imports correct `KAdobe Standard` to `Adobe Standard`; the note also
   corrects the spelling for existing catalog entries.
+  Re-importing an otherwise identical preset with the old spelling does
+  not create a duplicate or change the saved preset.
 - `other_camera`, a profile installed for other cameras only: "X is not
   made for this camera (C); shown with PWL colour." Calm too.
 - `not_installed`: "Profile not installed: X. Shown with PWL colour until
