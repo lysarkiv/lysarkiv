@@ -34,6 +34,7 @@ enum Done {
 /// The preset and profile stores, listed on the worker.
 struct Listed {
     presets: Vec<develop_settings::presets::PresetFolder>,
+    masks: Vec<develop_settings::mask_presets::MaskPresetFolder>,
     profiles: Vec<camera_profiles::StoredProfile>,
 }
 
@@ -41,6 +42,7 @@ impl Listed {
     fn read(stores: &Stores) -> Self {
         Self {
             presets: stores.presets.list(),
+            masks: stores.masks.list(),
             profiles: stores.profiles.profiles(),
         }
     }
@@ -359,7 +361,7 @@ pub fn importing(editor: &Editor) -> bool {
 
 /// Opens the review and starts the scan; its rows fill in when it is done.
 fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), String> {
-    if importing(editor) || crate::presets::writing_imports(editor) {
+    if crate::presets::import_writing(editor) {
         return Err("an import is still running or stopping".to_owned());
     }
     let stores = stores(editor)?;
@@ -382,7 +384,7 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
 
 /// Starts copying what the review ticks; the review closes when it is done.
 fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
-    if crate::presets::writing_imports(editor) {
+    if crate::presets::import_writing(editor) {
         return Err("an import is still running or stopping".to_owned());
     }
     let (scan, selection) = {
@@ -412,7 +414,10 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
 fn refresh_stores(app: &AppWindow, editor: &Editor, listed: Option<Listed>) {
     match listed {
         Some(listed) => {
-            editor.presets.borrow_mut().set_folders(listed.presets);
+            let mut presets = editor.presets.borrow_mut();
+            presets.set_folders(listed.presets);
+            presets.masks.set_folders(listed.masks);
+            drop(presets);
             editor.profiles.borrow_mut().set_profiles(listed.profiles);
         }
         None => {

@@ -75,6 +75,12 @@ impl MaskPresets {
         self.store.as_ref()
     }
 
+    /// Takes `folders` as the store's, listed off the UI thread (5,000
+    /// mask presets take about 0.1 s to read).
+    pub fn set_folders(&mut self, folders: Vec<MaskPresetFolder>) {
+        self.folders = folders;
+    }
+
     /// Reads the folder again.
     pub fn refresh(&mut self) {
         self.folders = self

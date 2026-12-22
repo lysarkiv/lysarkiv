@@ -40,7 +40,9 @@ why at the top of the review.
 A large folder takes a moment to read, and thousands of presets take a
 while to write: the review shows how far it is ("Importing: 800 of
 3,065…"), and **Cancel** stops before the next preset. The presets written
-before you cancel stay, and the status line says how many.
+before you cancel stay, and the status line says how many. Until the
+import is done, presets can't be saved, renamed or deleted, and no other
+import starts.
 
 **Import N Presets** writes them as normal PWL presets. A preset sets
 only what the Lightroom preset held, so a preset that only lifts the

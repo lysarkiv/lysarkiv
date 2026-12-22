@@ -5,6 +5,17 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The next thread's number, for [`temporary_path`].
+static THREADS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// This thread's number: two threads writing beside each other (an
+    /// import on a worker and a save on the UI thread) never share a
+    /// temporary file.
+    static THREAD: u64 = THREADS.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Whether the new bytes reach the disk before the rename.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +52,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8], flush: Flush) -> io::Result<(
 }
 
 /// Where [`write_atomically`] writes `path`'s bytes before the rename: a
-/// hidden file beside it, named for this process.
+/// hidden file beside it, named for this process and thread.
 pub fn temporary_path(path: &Path) -> PathBuf {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -51,7 +62,8 @@ pub fn temporary_path(path: &Path) -> PathBuf {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_owned());
-    dir.join(format!(".{name}.{}.tmp", std::process::id()))
+    let thread = THREAD.with(|thread| *thread);
+    dir.join(format!(".{name}.{}-{thread}.tmp", std::process::id()))
 }
 
 #[cfg(test)]
@@ -96,6 +108,26 @@ mod tests {
         write_atomically(&path, b"whole", Flush::Durable).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"whole");
         assert!(!temporary_path(&path).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn threads_writing_the_same_file_never_share_a_temporary_file() {
+        let dir = scratch("threads");
+        let path = dir.join("kept.json");
+        std::thread::scope(|scope| {
+            for thread in 0..8u8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        write_atomically(path, &[thread; 64], Flush::Cache).unwrap();
+                    }
+                });
+            }
+        });
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.len() == 64 && bytes.iter().all(|byte| *byte == bytes[0]));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
         fs::remove_dir_all(dir).unwrap();
     }
 }

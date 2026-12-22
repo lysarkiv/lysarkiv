@@ -1225,6 +1225,7 @@ impl Live {
     }
 
     fn update(&self, name: &str, group: Option<&str>) -> Result<(), String> {
+        self.writable()?;
         let (store, entry) = match self.find(name, group) {
             Ok(found) => found,
             Err(error) => return self.fail(error),
@@ -1247,6 +1248,7 @@ impl Live {
     }
 
     fn duplicate(&self, name: &str, group: Option<&str>) -> Result<(), String> {
+        self.writable()?;
         let (store, entry) = match self.find(name, group) {
             Ok(found) => found,
             Err(error) => return self.fail(error),

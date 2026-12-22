@@ -117,12 +117,16 @@ outcome, PWL control or why), the missing tools and **Into group**.
 the review when it is done. Meanwhile the review's problem line shows how
 far it is ("Reading presets: 1,200 of 3,074…", "Importing: 800 of
 3,065…"), `ui.inspect`'s `presets.import.busy` says the same, `ui.settle`
-waits, and no other import (this one, `develop.preset.import`, or
-`migrate.*`) starts. Cancel (`preset_import.close`) stops before the next
+waits. While either import writes (or stops), `presets::import_writing`
+holds: the other's Open and Import, `develop.preset.import`, and every
+preset save, rename, delete, update and duplicate are refused, and
+Library undo or redo of an Import Presets step waits, as the writer
+(`PresetBatch`) knows each group's names from when it started. Cancel (`preset_import.close`) stops before the next
 file: the presets written stay, as one undo step, and the status line
 says how many. Both workers share `crate::worker` with Import from
 Lightroom / Camera Raw…; the store is listed on the worker after an
-import, as listing thousands of presets takes about 0.2 s. `preset_import.group {group}`,
+import, as listing thousands of presets takes about 0.2 s (and 5 000
+mask presets about 0.1 s). `preset_import.group {group}`,
 `preset_import.toggle {row}`, `preset_import.import` and
 `preset_import.close` drive it; `ui.inspect`'s `presets.import` reports
 it. Importing is one Library step (`LibraryStep::PresetImport`), so the

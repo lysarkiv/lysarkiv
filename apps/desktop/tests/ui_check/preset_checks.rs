@@ -1213,3 +1213,145 @@ fn a_large_preset_import_shows_progress_and_stops_on_cancel() {
     drop(installed);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Import Presets and Import from Lightroom / Camera Raw… never write the
+/// presets at the same time, whichever starts first, even when the other's
+/// review was already open; while either writes, nothing saves, renames,
+/// deletes or duplicates a preset, and Library undo leaves an earlier
+/// Import Presets alone (the import knows each group's names from when it
+/// started).
+#[test]
+fn imports_and_preset_changes_never_write_the_presets_at_once() {
+    use std::sync::atomic::Ordering;
+
+    let workspace =
+        std::env::temp_dir().join(format!("pwl-preset-import-crossing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let templates = |dir: &Path, prefix: &str| {
+        std::fs::create_dir_all(dir).expect("pack");
+        for number in 0..3 {
+            std::fs::write(
+                dir.join(format!("{prefix} {number}.lrtemplate")),
+                format!(
+                    "s = {{ title = \"{prefix} {number}\", type = \"Develop\", \
+                     value = {{ settings = {{ Exposure2012 = 0.{number} }} }} }}"
+                ),
+            )
+            .expect("template");
+        }
+    };
+    let first = workspace.join("Pack A");
+    let second = workspace.join("Pack B");
+    let backup = workspace.join("Backup");
+    let later = workspace.join("Later Backup");
+    templates(&first, "Look A");
+    templates(&second, "Look B");
+    templates(&backup.join("Develop Presets/Moved"), "Look C");
+    templates(&later.join("Develop Presets/Later"), "Look D");
+    let catalog = workspace.join("catalog.sqlite3");
+    let root = workspace.join("user");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths);
+    ui.editor.set_data_root(Some(&root));
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    crate::camera_profile::store::install(&ui.app, &ui.editor);
+    crate::migrate::install(&ui.app, &ui.editor);
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let refused = |id: &str, params: Value| match run(id, params) {
+        Err(CommandError::Failed { reason, .. }) => {
+            assert_eq!(reason, "an import is still running or stopping", "{id}");
+        }
+        other => panic!("{id} was not refused: {other:?}"),
+    };
+    let count = |group: &str| {
+        std::fs::read_dir(root.join("Presets").join(group)).map_or(0, |files| files.count())
+    };
+    let status = || {
+        let state = app.global::<LibraryState>();
+        if state.get_active() {
+            state.get_status_label().to_string()
+        } else {
+            app.get_status_label().to_string()
+        }
+    };
+    let hooks = crate::worker::hooks();
+    let hold = |on: bool| hooks.hold.store(on, Ordering::Release);
+    let changes_refused = || {
+        let preset = json!({ "name": "Look A 0", "group": "Pack A" });
+        refused(
+            "develop.preset.rename",
+            json!({ "name": "Look A 0", "group": "Pack A", "to": "Look A 9" }),
+        );
+        refused("develop.preset.delete", preset.clone());
+        refused("develop.preset.duplicate", preset);
+        refused(
+            "develop.preset.import",
+            json!({ "path": second.join("Look B 0.lrtemplate") }),
+        );
+        // Library undo would remove Pack A while the import writes.
+        run("library.undo", json!({})).expect("undo runs");
+        assert_eq!(count("Pack A"), 3, "an earlier import stays");
+        assert_eq!(
+            status(),
+            "Wait for the import to finish: it is still writing presets"
+        );
+    };
+
+    // An earlier Import Presets, for Library undo.
+    run("preset_import.open", json!({ "path": first })).expect("open A");
+    crate::presets::pump_import(true);
+    run("preset_import.import", Value::Null).expect("import A");
+    crate::presets::pump_import(true);
+    assert_eq!(count("Pack A"), 3);
+
+    // Import Presets' review is read and open; the migration starts
+    // writing: Import Presets' Import is refused.
+    run("preset_import.open", json!({ "path": second })).expect("open B");
+    crate::presets::pump_import(true);
+    run("migrate.open", json!({ "path": backup })).expect("open migration");
+    crate::migrate::pump(&ui.app, &ui.editor, true);
+    hold(true);
+    run("migrate.import", Value::Null).expect("migration writes");
+    assert!(crate::presets::import_writing(&ui.editor));
+    refused("preset_import.import", Value::Null);
+    changes_refused();
+    hold(false);
+    crate::migrate::pump(&ui.app, &ui.editor, true);
+    assert_eq!(count("Moved"), 3);
+    assert_eq!(count("Pack B"), 0, "Import Presets wrote nothing meanwhile");
+
+    // And the other way round: the migration's review is read and open;
+    // Import Presets starts writing: the migration's Import is refused.
+    run("migrate.open", json!({ "path": later })).expect("open the later one");
+    crate::migrate::pump(&ui.app, &ui.editor, true);
+    hold(true);
+    run("preset_import.import", Value::Null).expect("Import Presets writes");
+    assert!(crate::presets::import_writing(&ui.editor));
+    refused("migrate.import", Value::Null);
+    refused("migrate.open", json!({ "path": later }));
+    changes_refused();
+    hold(false);
+    crate::presets::pump_import(true);
+    assert_eq!(count("Pack B"), 3);
+    assert_eq!(count("Later"), 0, "the migration wrote nothing meanwhile");
+    assert!(!crate::presets::import_writing(&ui.editor));
+
+    // Done: presets change again, and undo takes back Pack B.
+    run(
+        "develop.preset.rename",
+        json!({ "name": "Look A 0", "group": "Pack A", "to": "Look A 9" }),
+    )
+    .expect("rename");
+    run("library.undo", json!({})).expect("undo");
+    assert_eq!(count("Pack B"), 0);
+    assert_eq!(count("Pack A"), 3);
+
+    drop(installed);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

@@ -93,6 +93,14 @@ pub fn importing(editor: &Editor) -> bool {
     })
 }
 
+/// Whether an import writes into the stores (or is stopping): this one or
+/// File ▸ Import from Lightroom / Camera Raw…'s. While one does, no other
+/// import writes and no preset is saved, renamed or deleted: the import
+/// knows each group's names from when it started.
+pub fn writing(editor: &Editor) -> bool {
+    importing(editor) || crate::migrate::importing(editor)
+}
+
 /// The most presets a lone group shows open by itself: thousands of rows
 /// take a while to lay out, and nobody reads them all.
 const OPEN_AT_MOST: usize = 200;
@@ -670,7 +678,7 @@ impl Live {
     /// Refuses a second import while one writes (or stops), this one or
     /// File ▸ Import from Lightroom / Camera Raw…'s.
     pub(super) fn import_running(&self) -> Result<(), String> {
-        if importing(&self.editor) || crate::migrate::importing(&self.editor) {
+        if writing(&self.editor) {
             return Err("an import is still running or stopping".to_owned());
         }
         Ok(())
@@ -809,6 +817,7 @@ impl Live {
     /// Starts writing the presets the review imports; the review closes
     /// when it is done.
     fn confirm_import(&self, _: &crate::commands::Params) -> Result<(), String> {
+        self.import_running()?;
         let store = match self.store() {
             Ok(store) => store,
             Err(error) => return self.fail(error),
