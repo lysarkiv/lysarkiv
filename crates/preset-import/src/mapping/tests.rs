@@ -502,6 +502,29 @@ fn an_adobe_look_is_kept_by_name_as_the_profile() {
 }
 
 #[test]
+fn adobe_standard_typo_is_corrected_in_a_profile_or_look() {
+    let direct = preset("CameraProfile = \"KAdobe Standard\"");
+    let look = preset(
+        "CameraProfile = \"Synthetic Film\", Look = { Name = \"KAdobe Standard\", Amount = 1 }",
+    );
+    assert!(matches!(
+        outcome(&look, "CameraProfile"),
+        Outcome::Ignored(_)
+    ));
+    for (conversion, field) in [(&direct, "CameraProfile"), (&look, "LookName")] {
+        assert!(matches!(
+            outcome(conversion, field),
+            Outcome::Mapped { to } | Outcome::Approximated { to, .. } if to == "Profile ▸ Adobe Standard"
+        ));
+        assert_eq!(
+            conversion.preset.apply_to(&Adjustments::default()).profile,
+            ProfileAdjustments::named("Adobe Standard")
+        );
+        assert!(conversion.missing_tools().is_empty());
+    }
+}
+
+#[test]
 fn colour_grading_and_split_toning_reach_the_grading_controls() {
     let graded = preset(
         "SplitToningShadowHue = 200, SplitToningShadowSaturation = 15, \

@@ -21,7 +21,7 @@ pub use library::{
 };
 pub use store::{
     ImportedProfile, KnownFiles, PROFILES_DIR, ProfileStore, StoreError, StoredProfile,
-    is_adobe_own, is_adobe_profile_name,
+    canonical_profile_name, is_adobe_own, is_adobe_profile_name,
 };
 
 use image_domain::{HsvTable, ProfileCalibration, ProfileParts};

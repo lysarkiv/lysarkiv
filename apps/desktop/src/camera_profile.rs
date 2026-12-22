@@ -174,6 +174,7 @@ pub fn note(profile: &ProfileAdjustments, camera: Option<&str>) -> Option<Note> 
     }
     let name = profile.name.as_str();
     let (kind, text) = if camera_profiles::is_adobe_profile_name(name) {
+        let name = camera_profiles::canonical_profile_name(name);
         (
             NoteKind::Adobe,
             format!("Lightroom used {name}; shown with PWL colour."),
@@ -464,6 +465,15 @@ mod tests {
             }
             missing(profile, camera)
         };
+        let typo = ProfileAdjustments::named("KAdobe Standard");
+        assert!(settles(&typo, camera));
+        assert_eq!(
+            note(&typo, camera),
+            Some(Note {
+                kind: NoteKind::Adobe,
+                text: "Lightroom used Adobe Standard; shown with PWL colour.".to_owned(),
+            })
+        );
         assert!(!settles(
             &ProfileAdjustments::named("PWL Synthetic"),
             camera

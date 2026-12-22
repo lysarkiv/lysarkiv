@@ -521,6 +521,19 @@ fn name_key(group: &str, name: &str) -> (String, String) {
     (fold(&file_stem_for(group)), fold(name))
 }
 
+// Compare the alias without rewriting presets imported before it was corrected.
+fn comparison_encoding(preset: &Preset) -> String {
+    if let Some(profile) = preset.profile() {
+        let name = camera_profiles::canonical_profile_name(&profile.name);
+        if name != profile.name {
+            let mut canonical = preset.clone();
+            canonical.set_profile_name(name);
+            return canonical.encode();
+        }
+    }
+    preset.encode()
+}
+
 /// The presets already in a store, as [`Plan::regroup_with`] compares
 /// against them. Reading them is most of a regroup's time with thousands
 /// of presets, so a caller regrouping often (as the group is typed) can
@@ -536,7 +549,7 @@ impl Existing {
                 let encoded = entry
                     .preset
                     .as_ref()
-                    .map(Preset::encode)
+                    .map(comparison_encoding)
                     .unwrap_or_default();
                 names
                     .entry(name_key(&folder.group, &entry.name))
@@ -582,7 +595,7 @@ impl Plan {
                     .or_default()
                     .push((
                         conversion.preset.name().to_owned(),
-                        conversion.preset.encode(),
+                        comparison_encoding(&conversion.preset),
                     ));
             }
             settled.push(item);
@@ -619,7 +632,7 @@ fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
     let encoded_as = |name: &str| {
         let mut preset = mine.clone();
         preset.set_name(name);
-        preset.encode()
+        comparison_encoding(&preset)
     };
     // `Some(true)` when `name` is taken by the same preset, `Some(false)`
     // by another one, `None` when free.

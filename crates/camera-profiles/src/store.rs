@@ -90,12 +90,21 @@ pub fn is_adobe_own(path: &Path, header: &DcpHeader) -> bool {
         })
 }
 
+/// Corrects the known "KAdobe Standard" typo in Lightroom presets.
+pub fn canonical_profile_name(name: &str) -> &str {
+    if name.trim() == "KAdobe Standard" {
+        "Adobe Standard"
+    } else {
+        name
+    }
+}
+
 /// Whether `name` is one of Adobe's own profiles (which PWL never copies
 /// or remakes, #368): Adobe's (Adobe Color, Adobe Standard…), the Camera
 /// Matching ones ("Camera Standard", "Camera PROVIA/Standard"…) and the
 /// creative ones ("Artistic 01", "B&W 05", "Modern 02", "Vintage 07").
 pub fn is_adobe_profile_name(name: &str) -> bool {
-    let name = name.trim();
+    let name = canonical_profile_name(name).trim();
     if name.starts_with("Adobe ") || name.starts_with("Camera ") {
         return true;
     }
@@ -485,13 +494,21 @@ mod tests {
     fn adobe_profile_names_are_recognised() {
         for name in [
             "Adobe Color",
+            "KAdobe Standard",
+            " KAdobe Standard ",
             "Camera PROVIA/Standard",
             "Artistic 01",
             "B&W 05",
         ] {
             assert!(is_adobe_profile_name(name), "{name}");
         }
-        for name in ["Kodak Max 800 - SO", "Vintage", "Modern Film", "Cameraman"] {
+        for name in [
+            "Kodak Max 800 - SO",
+            "Vintage",
+            "Modern Film",
+            "Cameraman",
+            "KAdobe Standard Film",
+        ] {
             assert!(!is_adobe_profile_name(name), "{name}");
         }
     }
