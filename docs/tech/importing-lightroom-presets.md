@@ -119,7 +119,9 @@ far it is ("Reading presets: 1,200 of 3,074…", "Importing: 800 of
 3,065…"), `ui.inspect`'s `presets.import.busy` says the same, `ui.settle`
 waits. While either import writes (or stops), `presets::import_writing`
 holds: the other's Open and Import, `develop.preset.import`, and every
-preset save, rename, delete, update and duplicate are refused, and
+preset save, rename, delete, update and duplicate, and every LUT rename
+or move (`develop.luts.rename`, which rewrites the presets using it), are
+refused, and
 Library undo or redo of an Import Presets step waits, as the writer
 (`PresetBatch`) knows each group's names from when it started. Cancel (`preset_import.close`) stops before the next
 file: the presets written stay, as one undo step, and the status line

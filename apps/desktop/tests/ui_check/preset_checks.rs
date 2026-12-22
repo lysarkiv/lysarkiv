@@ -1280,6 +1280,23 @@ fn imports_and_preset_changes_never_write_the_presets_at_once() {
             app.get_status_label().to_string()
         }
     };
+    // A LUT: renaming or moving one rewrites the presets that use it.
+    let cube = workspace.join("Teal.cube");
+    let teal = image_domain::Lut3d::from_fn(2, |[r, g, b]| [g, b, r]).expect("lut");
+    std::fs::write(&cube, teal.to_cube()).expect("cube");
+    run("develop.luts.import", json!({ "path": cube })).expect("LUT");
+    let lut_names = |ui: &Harness| {
+        ui.editor
+            .luts
+            .borrow()
+            .entries()
+            .iter()
+            .map(|entry| (entry.group.clone(), entry.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    let luts_before = lut_names(&ui);
+    assert_eq!(luts_before.len(), 1);
+
     let hooks = crate::worker::hooks();
     let hold = |on: bool| hooks.hold.store(on, Ordering::Release);
     let changes_refused = || {
@@ -1294,6 +1311,20 @@ fn imports_and_preset_changes_never_write_the_presets_at_once() {
             "develop.preset.import",
             json!({ "path": second.join("Look B 0.lrtemplate") }),
         );
+        // Renaming or moving a LUT rewrites the presets that use it.
+        refused(
+            "develop.luts.rename",
+            json!({ "name": "Teal", "to": "Teal 2" }),
+        );
+        refused(
+            "develop.luts.rename",
+            json!({ "name": "Teal", "to_group": "Moved" }),
+        );
+        assert_eq!(
+            app.get_status_label(),
+            "LUTs: an import is still running or stopping"
+        );
+        assert_eq!(lut_names(&ui), luts_before, "the LUT kept its name");
         // Library undo would remove Pack A while the import writes.
         run("library.undo", json!({})).expect("undo runs");
         assert_eq!(count("Pack A"), 3, "an earlier import stays");
@@ -1351,6 +1382,11 @@ fn imports_and_preset_changes_never_write_the_presets_at_once() {
     run("library.undo", json!({})).expect("undo");
     assert_eq!(count("Pack B"), 0);
     assert_eq!(count("Pack A"), 3);
+    run(
+        "develop.luts.rename",
+        json!({ "name": "Teal", "to": "Teal 2" }),
+    )
+    .expect("LUT rename");
 
     drop(installed);
     let _ = std::fs::remove_dir_all(&workspace);
