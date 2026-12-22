@@ -5,11 +5,12 @@
 //! A file's format is read from its content, not its name (#255): a
 //! Lightroom template saved as `.json` is still a template.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use develop_settings::presets::{
-    DEFAULT_GROUP, MAX_NAME_CHARS, Preset, PresetError, PresetStore, file_stem_for, same_name,
+    DEFAULT_GROUP, MAX_NAME_CHARS, Preset, PresetError, PresetStore, file_stem_for, fold,
 };
 
 use crate::fields::{LightroomSettings, ReadError, read_lrtemplate, read_xmp_preset};
@@ -444,12 +445,38 @@ fn usable_group(group: &str) -> String {
 /// read from its content. Nothing is written.
 pub fn plan(path: &Path, store: &PresetStore, group: Option<&str>) -> Result<Plan, String> {
     let (files, truncated) = find_files(path)?;
+    Ok(plan_found(
+        path,
+        files,
+        truncated,
+        &Existing::read(store),
+        group,
+        &mut |_, _| true,
+    ))
+}
+
+/// [`plan`] for the `files` [`find_files`] found at `path`, against
+/// presets read before, calling `progress(done, total)` before each file;
+/// it stops, planning only the files read so far, when that returns
+/// false.
+pub fn plan_found(
+    path: &Path,
+    files: Vec<PathBuf>,
+    truncated: bool,
+    existing: &Existing,
+    group: Option<&str>,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Plan {
     let alone = path.is_file();
     let mut plan = Plan {
         items: Vec::new(),
         truncated,
     };
-    for file in files {
+    let total = files.len();
+    for (done, file) in files.into_iter().enumerate() {
+        if !progress(done, total) {
+            break;
+        }
         let stem = file
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -482,8 +509,43 @@ pub fn plan(path: &Path, store: &PresetStore, group: Option<&str>) -> Result<Pla
             conversion,
         });
     }
-    plan.regroup(store, group);
-    Ok(plan)
+    plan.regroup_with(existing, group);
+    plan
+}
+
+/// Presets by group folder and name as the store compares them (see
+/// [`develop_settings::presets::same_name`]), each with its own name and its encoding.
+type Names = HashMap<(String, String), Vec<(String, String)>>;
+
+fn name_key(group: &str, name: &str) -> (String, String) {
+    (fold(&file_stem_for(group)), fold(name))
+}
+
+/// The presets already in a store, as [`Plan::regroup_with`] compares
+/// against them. Reading them is most of a regroup's time with thousands
+/// of presets, so a caller regrouping often (as the group is typed) can
+/// read them once.
+#[derive(Clone, Debug, Default)]
+pub struct Existing(Names);
+
+impl Existing {
+    pub fn read(store: &PresetStore) -> Self {
+        let mut names = Names::new();
+        for folder in store.list() {
+            for entry in folder.presets {
+                let encoded = entry
+                    .preset
+                    .as_ref()
+                    .map(Preset::encode)
+                    .unwrap_or_default();
+                names
+                    .entry(name_key(&folder.group, &entry.name))
+                    .or_default()
+                    .push((entry.name, encoded));
+            }
+        }
+        Self(names)
+    }
 }
 
 impl Plan {
@@ -491,24 +553,14 @@ impl Plan {
     /// the names and actions again against `store`, without reading the
     /// files again.
     pub fn regroup(&mut self, store: &PresetStore, group: Option<&str>) {
+        self.regroup_with(&Existing::read(store), group);
+    }
+
+    /// [`Self::regroup`] against presets read before.
+    pub fn regroup_with(&mut self, existing: &Existing, group: Option<&str>) {
         let group = group.map(usable_group);
-        // Presets already in the store, by group folder, encoded for
-        // comparison.
-        let existing: Vec<(String, String, String)> = store
-            .list()
-            .into_iter()
-            .flat_map(|folder| {
-                let group = folder.group;
-                folder.presets.into_iter().map(move |entry| {
-                    let encoded = entry
-                        .preset
-                        .as_ref()
-                        .map(Preset::encode)
-                        .unwrap_or_default();
-                    (group.clone(), entry.name, encoded)
-                })
-            })
-            .collect();
+        // The presets settled so far that import.
+        let mut planned = Names::new();
         let mut settled: Vec<Planned> = Vec::with_capacity(self.items.len());
         for mut item in std::mem::take(&mut self.items) {
             item.group = group.clone().unwrap_or_else(|| item.pack.clone());
@@ -521,8 +573,17 @@ impl Plan {
                     Action::Import
                 };
                 if item.action.imports() {
-                    settle_name(&mut item, &existing, &settled);
+                    settle_name(&mut item, &existing.0, &planned);
                 }
+            }
+            if let Some(conversion) = item.conversion.as_ref().filter(|_| item.action.imports()) {
+                planned
+                    .entry(name_key(&item.group, &item.name))
+                    .or_default()
+                    .push((
+                        conversion.preset.name().to_owned(),
+                        conversion.preset.encode(),
+                    ));
             }
             settled.push(item);
         }
@@ -544,15 +605,10 @@ fn numbered(base: &str, count: usize) -> String {
     format!("{}{suffix}", base.trim_end())
 }
 
-/// Whether two group names are one group folder to the store.
-fn same_group(a: &str, b: &str) -> bool {
-    same_name(&file_stem_for(a), &file_stem_for(b))
-}
-
 /// Gives `item` a name free in its group, by the store's own rules (the
 /// name as stored, compared like [`PresetStore::save`] does), or marks it
 /// already imported when the group has the same preset by that name.
-fn settle_name(item: &mut Planned, existing: &[(String, String, String)], planned: &[Planned]) {
+fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
     let Some(conversion) = item.conversion.as_mut() else {
         return;
     };
@@ -568,26 +624,13 @@ fn settle_name(item: &mut Planned, existing: &[(String, String, String)], planne
     // `Some(true)` when `name` is taken by the same preset, `Some(false)`
     // by another one, `None` when free.
     let taken = |name: &str| -> Option<bool> {
+        let key = name_key(&group, name);
         existing
-            .iter()
-            .filter(|(known_group, known, _)| {
-                same_group(known_group, &group) && same_name(known, name)
-            })
-            .map(|(_, known, encoded)| *encoded == encoded_as(known))
-            .chain(
-                planned
-                    .iter()
-                    .filter(|other| {
-                        other.action.imports()
-                            && same_group(&other.group, &group)
-                            && same_name(&other.name, name)
-                    })
-                    .map(|other| {
-                        other.conversion.as_ref().is_some_and(|other| {
-                            other.preset.encode() == encoded_as(other.preset.name())
-                        })
-                    }),
-            )
+            .get(&key)
+            .into_iter()
+            .chain(planned.get(&key))
+            .flatten()
+            .map(|(known, encoded)| *encoded == encoded_as(known))
             .reduce(|a, b| a || b)
     };
     item.name = own.clone();
@@ -653,6 +696,7 @@ pub fn apply_with(
     go_on: &mut dyn FnMut() -> bool,
 ) -> (Vec<Written>, Option<String>) {
     let mut written = Vec::new();
+    let mut batch = store.batch();
     for item in plan.items.iter().filter(|item| item.action.imports()) {
         let Some(conversion) = &item.conversion else {
             continue;
@@ -661,13 +705,13 @@ pub fn apply_with(
             break;
         }
         let mut preset = conversion.preset.clone();
-        let mut saved = store.save(&item.group, &preset, false);
+        let mut saved = batch.save(&item.group, &preset);
         for count in 2..MAX_RETRIES {
             if !matches!(saved, Err(PresetError::Exists { .. })) {
                 break;
             }
             preset.set_name(&numbered(&item.name, count));
-            saved = store.save(&item.group, &preset, false);
+            saved = batch.save(&item.group, &preset);
         }
         match saved {
             Ok(path) => written.push(Written {

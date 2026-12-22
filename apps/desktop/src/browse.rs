@@ -388,6 +388,13 @@ pub(crate) fn library_undo(
     editor: &Editor,
     redo: bool,
 ) {
+    // An import knows each preset group's names from when it started, so
+    // presets imported earlier stay as they are until it is done.
+    if crate::presets::import_writing(editor) && library.borrow().next_step_imports_presets(redo) {
+        let message = "Wait for the import to finish: it is still writing presets";
+        tell(app, library, message.to_owned());
+        return;
+    }
     // An open crop commits first, so a group step skips its photo.
     editor.finish_crop();
     let current = Shown::before(app, library, editor);

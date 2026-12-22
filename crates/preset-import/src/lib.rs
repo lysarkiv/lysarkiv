@@ -30,7 +30,7 @@ pub use mapping::{
     not_carried,
 };
 pub use plan::{
-    Action, EXTENSIONS, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan,
-    Planned, ToolUse, Written, apply, find_files, plan, read_file, read_preset, remove_written,
-    report, restore_written,
+    Action, EXTENSIONS, Existing, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES,
+    MAX_FOLDER_DEPTH, Plan, Planned, ToolUse, Written, apply, apply_with, find_files, plan,
+    plan_found, read_file, read_preset, remove_written, report, restore_written, to_write,
 };

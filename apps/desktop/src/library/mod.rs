@@ -1843,6 +1843,17 @@ impl LibraryController {
         })
     }
 
+    /// Whether the step Undo (or with `redo`, Redo) would take is an
+    /// Import Presets, which writes or removes presets.
+    pub fn next_step_imports_presets(&self, redo: bool) -> bool {
+        let step = if redo {
+            self.history.redo_step()
+        } else {
+            self.history.undo_step()
+        };
+        matches!(step, Some(LibraryStep::PresetImport(_)))
+    }
+
     /// Undoes the last Library step: culling, or a multi-photo settings
     /// change. `Ok(None)` when there is nothing to undo.
     pub fn undo(&mut self) -> Result<Option<Undone>, String> {

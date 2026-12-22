@@ -35,6 +35,7 @@
 //! version and guides are never part of a preset: the target keeps its own
 //! ([`crate::EditDocument::apply_adjustments`]).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -1384,6 +1385,15 @@ impl PresetStore {
         Ok(path)
     }
 
+    /// A writer for many new presets in a row (an import): it reads each
+    /// group's folder once, where [`Self::save`] reads it for every preset.
+    pub fn batch(&self) -> PresetBatch<'_> {
+        PresetBatch {
+            store: self,
+            groups: HashMap::new(),
+        }
+    }
+
     /// Renames `entry` to `name` and moves it to `group` (when given) as
     /// one atomic write; the old file goes once the new one is written.
     pub fn rename(
@@ -1557,6 +1567,57 @@ impl PresetStore {
     }
 }
 
+/// Saves many new presets, reading each group's folder once ([`PresetStore::batch`]).
+/// It knows the names and files it wrote itself; one saved into a group
+/// by something else meanwhile is still never written over (the disk has
+/// the last word on file names), but its name may then be in the group
+/// twice.
+#[derive(Debug)]
+pub struct PresetBatch<'a> {
+    store: &'a PresetStore,
+    /// Per group folder: its presets' names and its file names, folded.
+    groups: HashMap<PathBuf, (HashSet<String>, HashSet<String>)>,
+}
+
+impl PresetBatch<'_> {
+    /// Saves `preset` in `group` like [`PresetStore::save`] without
+    /// `replace`: a preset of the same name in the group is
+    /// [`PresetError::Exists`].
+    pub fn save(&mut self, group: &str, preset: &Preset) -> Result<PathBuf, PresetError> {
+        if preset.name().is_empty() {
+            return Err(PresetError::EmptyName);
+        }
+        let dir = self.store.group_dir(group);
+        let (names, files) = self.groups.entry(dir.clone()).or_insert_with(|| {
+            let names = read_group(&dir, group)
+                .iter()
+                .map(|entry| fold(&entry.name))
+                .collect();
+            let files = fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|item| item.file_name().to_str().map(fold))
+                .collect();
+            (names, files)
+        });
+        let name = fold(preset.name());
+        if names.contains(&name) {
+            return Err(PresetError::Exists {
+                name: preset.name().to_owned(),
+                group: group_name(group),
+            });
+        }
+        let path = free_path(&dir, &file_stem_for(preset.name()), None, files);
+        write_atomically(&path, preset.encode().as_bytes())?;
+        names.insert(name);
+        if let Some(file) = path.file_name().and_then(|file| file.to_str()) {
+            files.insert(fold(file));
+        }
+        Ok(path)
+    }
+}
+
 /// A group's name as its folder is named.
 pub(crate) fn group_name(group: &str) -> String {
     let group = group.trim();
@@ -1599,13 +1660,19 @@ pub fn file_stem_for(name: &str) -> String {
 /// file uses (file names compare without case and in NFC, as on macOS,
 /// and a name the disk already has is taken); `own` may be reused.
 pub(crate) fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
-    let taken: Vec<String> = fs::read_dir(dir)
+    let taken: HashSet<String> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|item| own.is_none_or(|own| !same_file(&item.path(), own)))
         .filter_map(|item| item.file_name().to_str().map(fold))
         .collect();
+    free_path(dir, stem, own, &taken)
+}
+
+/// The first of `stem.json`, `stem 2.json`, … in `dir` that is not in
+/// `taken` (folded file names) nor on the disk.
+fn free_path(dir: &Path, stem: &str, own: Option<&Path>, taken: &HashSet<String>) -> PathBuf {
     let mut count = 1;
     loop {
         let file = if count == 1 {
@@ -1681,8 +1748,9 @@ pub fn same_name(a: &str, b: &str) -> bool {
     fold(a) == fold(b)
 }
 
-/// `name` as names and file names compare: NFC, then lowercased.
-pub(crate) fn fold(name: &str) -> String {
+/// `name` as names and file names compare: NFC, then lowercased; two
+/// names are [`same_name`] when these are equal.
+pub fn fold(name: &str) -> String {
     icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
         .normalize(name)
         .to_lowercase()

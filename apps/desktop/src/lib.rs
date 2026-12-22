@@ -46,6 +46,7 @@ pub mod test_support;
 pub mod tone_curve;
 mod window_chrome;
 pub mod window_session;
+pub mod worker;
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;

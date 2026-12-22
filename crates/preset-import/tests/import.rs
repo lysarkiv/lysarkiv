@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use develop_settings::presets::{MAX_NAME_CHARS, Preset, PresetStore};
 use preset_import::{
-    Action, FALLBACK_GROUP, Format, Tool, apply, plan, read_file, read_preset, remove_written,
-    report, restore_written,
+    Action, Existing, FALLBACK_GROUP, Format, Tool, apply, apply_with, find_files, plan,
+    plan_found, read_file, read_preset, remove_written, report, restore_written, to_write,
 };
 
 fn fixtures() -> PathBuf {
@@ -506,4 +506,56 @@ fn a_pwl_preset_chosen_alone_goes_into_my_looks() {
     assert_eq!(plan.items.len(), 1);
     assert_eq!(plan.items[0].format, None);
     assert!(matches!(plan.items[0].action, Action::Unreadable(_)));
+}
+
+#[test]
+fn reading_and_writing_report_progress_and_stop_when_asked() {
+    let workspace = Workspace::new("progress");
+    let source = workspace.0.join("Pack");
+    fs::create_dir_all(&source).expect("pack");
+    for number in 0..5 {
+        titled(
+            &source,
+            &format!("Look {number}.lrtemplate"),
+            &format!("Look {number}"),
+            number + 1,
+        );
+    }
+    let store = workspace.store();
+    let (files, truncated) = find_files(&source).expect("files");
+    let mut seen = Vec::new();
+    let partial = plan_found(
+        &source,
+        files.clone(),
+        truncated,
+        &Existing::read(&store),
+        None,
+        &mut |done, total| {
+            seen.push((done, total));
+            done < 3
+        },
+    );
+    assert_eq!(seen, [(0, 5), (1, 5), (2, 5), (3, 5)]);
+    assert_eq!(partial.items.len(), 3, "stops before the fourth file");
+
+    let whole = plan_found(
+        &source,
+        files,
+        truncated,
+        &Existing::read(&store),
+        None,
+        &mut |_, _| true,
+    );
+    assert_eq!(to_write(&whole), 5);
+    let mut asked = 0;
+    let (written, failed) = apply_with(&whole, &store, &mut || {
+        asked += 1;
+        asked <= 2
+    });
+    assert_eq!(
+        (written.len(), failed),
+        (2, None),
+        "stops before the third preset"
+    );
+    assert_eq!(store.list()[0].presets.len(), 2);
 }

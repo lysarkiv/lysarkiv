@@ -953,6 +953,11 @@ impl Live {
         to: Option<&str>,
         to_group: Option<&str>,
     ) -> Result<(), String> {
+        // A rename rewrites the presets that use the LUT; an import knows
+        // the presets it wrote by their bytes, so none change meanwhile.
+        if crate::presets::import_writing(&self.editor) {
+            return self.fail("an import is still running or stopping");
+        }
         let entry = self.find(name, group)?;
         let store = self.store()?;
         let renamed = match store.rename(&entry, to.unwrap_or(&entry.name), to_group) {

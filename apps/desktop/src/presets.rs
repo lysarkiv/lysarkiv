@@ -33,6 +33,7 @@ use std::rc::{Rc, Weak};
 mod import;
 mod panel;
 
+pub use import::{busy as import_busy, pump as pump_import, writing as import_writing};
 pub use panel::{install_panel, publish_rows, sync_state};
 
 use develop_settings::presets::{
@@ -98,6 +99,12 @@ impl PresetController {
         self.store
             .clone()
             .ok_or_else(|| "presets are not available: there is no presets folder".to_owned())
+    }
+
+    /// Takes `folders` as the store's, listed off the UI thread after an
+    /// import of thousands. The mask presets are left as they are.
+    pub fn set_folders(&mut self, folders: Vec<PresetFolder>) {
+        self.folders = folders;
     }
 
     /// Reads the folder again.
@@ -528,6 +535,15 @@ impl Live {
         self.editor.presets.borrow().require()
     }
 
+    /// Refuses to save, rename or delete a preset while an import writes
+    /// (see [`import::writing`]), saying why.
+    fn writable(&self) -> Result<(), String> {
+        match self.import_running() {
+            Ok(()) => Ok(()),
+            Err(error) => self.fail(error),
+        }
+    }
+
     fn refresh(&self) {
         self.editor.presets.borrow_mut().refresh();
         publish_rows(&self.app, &self.editor);
@@ -667,6 +683,7 @@ impl Live {
         groups: Option<&str>,
         replace: bool,
     ) -> Result<(), String> {
+        self.writable()?;
         let store = match self.store() {
             Ok(store) => store,
             Err(error) => return self.fail(error),
@@ -725,6 +742,7 @@ impl Live {
         to: Option<&str>,
         to_group: Option<&str>,
     ) -> Result<(), String> {
+        self.writable()?;
         let (store, entry) = match self.find(name, group) {
             Ok(found) => found,
             Err(error) => return self.fail(error),
@@ -742,6 +760,7 @@ impl Live {
     }
 
     fn delete(&self, name: &str, group: Option<&str>) -> Result<(), String> {
+        self.writable()?;
         let (store, entry) = match self.find(name, group) {
             Ok(found) => found,
             Err(error) => return self.fail(error),
@@ -758,6 +777,7 @@ impl Live {
     }
 
     fn import(&self, path: &Path, group: Option<&str>) -> Result<(), String> {
+        self.writable()?;
         let store = match self.store() {
             Ok(store) => store,
             Err(error) => return self.fail(error),

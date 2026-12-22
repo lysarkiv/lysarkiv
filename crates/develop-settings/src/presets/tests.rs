@@ -853,6 +853,49 @@ fn store(root: &Path) -> PresetStore {
 }
 
 #[test]
+fn a_batch_saves_like_save_reading_each_group_once() {
+    let root = temp_dir("batch");
+    let store = store(&root);
+    store
+        .save(
+            DEFAULT_GROUP,
+            &Preset::capture("Kept", &edited(), &[PresetGroup::Tone]),
+            false,
+        )
+        .expect("save");
+    let mut batch = store.batch();
+    let preset = Preset::capture("Warm / Fade: 1", &edited(), &PresetGroup::defaults());
+    let path = batch.save(DEFAULT_GROUP, &preset).expect("save");
+    assert_eq!(path, root.join("Presets/My Looks/Warm - Fade- 1.json"));
+    // Its own earlier preset and one already there are both taken.
+    for name in ["warm / fade: 1", "KEPT"] {
+        let mut again = preset.clone();
+        again.set_name(name);
+        assert!(
+            matches!(
+                batch.save(DEFAULT_GROUP, &again),
+                Err(PresetError::Exists { .. })
+            ),
+            "{name}"
+        );
+    }
+    // Another name with the same file name gets its own file.
+    let other = Preset::capture("Warm : Fade- 1", &edited(), &[PresetGroup::Tone]);
+    let other_path = batch.save(DEFAULT_GROUP, &other).expect("other");
+    assert_eq!(
+        other_path,
+        root.join("Presets/My Looks/Warm - Fade- 1 2.json")
+    );
+    let listed: Vec<String> = store.list()[0]
+        .presets
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+    assert_eq!(listed, ["Kept", "Warm / Fade: 1", "Warm : Fade- 1"]);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_store_saves_lists_renames_and_deletes() {
     let root = temp_dir("store");
     let store = store(&root);

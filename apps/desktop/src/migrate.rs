@@ -13,43 +13,43 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::TryRecvError;
 
 use preset_import::migrate::{self, Imported, Kind, Scan, Selection, Stores};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params};
+use crate::worker::{self, Message};
 use crate::{AppWindow, Editor, MigrateRow, MigrateState};
 
-/// How often a running scan or import reports how far it is.
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
-
-/// What the worker thread sends back.
-enum Message {
-    Progress(String),
+/// What a finished worker did.
+enum Done {
     Scanned(Scan),
-    Imported(Imported),
+    /// What was copied, and the stores' contents afterwards (listing
+    /// thousands of presets takes a while).
+    Imported(Imported, Listed),
 }
 
-/// A scan or import running on its thread. Dropping it (closing or
-/// replacing the review) stops the thread before its next file.
-#[derive(Debug)]
-struct Job {
-    messages: Receiver<Message>,
-    stop: Arc<AtomicBool>,
-    importing: bool,
-    progress: String,
+/// The preset and profile stores, listed on the worker.
+struct Listed {
+    presets: Vec<develop_settings::presets::PresetFolder>,
+    masks: Vec<develop_settings::mask_presets::MaskPresetFolder>,
+    profiles: Vec<camera_profiles::StoredProfile>,
 }
 
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+impl Listed {
+    fn read(stores: &Stores) -> Self {
+        Self {
+            presets: stores.presets.list(),
+            masks: stores.masks.list(),
+            profiles: stores.profiles.profiles(),
+        }
     }
 }
+
+/// A scan or import running on its thread ([`worker`]).
+type Job = worker::Job<Done>;
 
 thread_local! {
     /// The window and editor, for the worker's wake-up on the UI thread.
@@ -65,86 +65,13 @@ fn wake() {
     });
 }
 
-// Hooks for the UI checks, built only with the `check-hooks` feature,
-// which only the checks turn on: the app never has them.
-
-/// Makes the next worker panic before it starts its work.
-#[cfg(feature = "check-hooks")]
-pub static PANIC_NEXT_WORKER: AtomicBool = AtomicBool::new(false);
-/// While set, a worker waits before each file (and before it looks at
-/// the stop flag), so a check can act while it is mid-way.
-#[cfg(feature = "check-hooks")]
-pub static HOLD_WORKERS: AtomicBool = AtomicBool::new(false);
-/// How many workers have ended and asked for a wake-up.
-#[cfg(feature = "check-hooks")]
-pub static WORKERS_ENDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The worker's end of the channel. Dropped when the worker ends, however
-/// it ends (a panic too), it lets go of the channel and then wakes the UI
-/// thread, so the review always learns the worker is gone.
-struct WorkerEnd(Option<Sender<Message>>);
-
-impl WorkerEnd {
-    fn send(&self, message: Message) {
-        if let Some(sender) = &self.0 {
-            let _ = sender.send(message);
-        }
-    }
-}
-
-impl Drop for WorkerEnd {
-    fn drop(&mut self) {
-        self.0.take();
-        #[cfg(feature = "check-hooks")]
-        WORKERS_ENDED.fetch_add(1, Ordering::AcqRel);
-        wake();
-    }
-}
-
-/// Starts `work` on its thread with a progress callback that reports at
-/// most every [`PROGRESS_EVERY`] and says whether to go on.
+/// Starts `work` on the migrate thread.
 fn start(
     importing: bool,
     label: &'static str,
-    work: impl FnOnce(&mut dyn FnMut(usize, usize) -> bool) -> Message + Send + 'static,
+    work: impl FnOnce(&mut dyn FnMut(usize, usize) -> bool) -> Done + Send + 'static,
 ) -> Result<Job, String> {
-    let (sender, messages): (Sender<Message>, _) = mpsc::channel();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stop);
-    std::thread::Builder::new()
-        .name("migrate".to_owned())
-        .spawn(move || {
-            let end = WorkerEnd(Some(sender));
-            #[cfg(feature = "check-hooks")]
-            if PANIC_NEXT_WORKER.swap(false, Ordering::AcqRel) {
-                panic!("migrate: a panic asked for by a check");
-            }
-            let mut last: Option<Instant> = None;
-            let mut progress = |done: usize, total: usize| {
-                #[cfg(feature = "check-hooks")]
-                while HOLD_WORKERS.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                if stopped.load(Ordering::Acquire) {
-                    return false;
-                }
-                if last.is_none_or(|last| last.elapsed() >= PROGRESS_EVERY) {
-                    last = Some(Instant::now());
-                    end.send(Message::Progress(format!("{label} {done} of {total}…")));
-                    wake();
-                }
-                true
-            };
-            let message = work(&mut progress);
-            end.send(message);
-        })
-        .map_err(|error| format!("cannot start the {label}: {error}"))?;
-    Ok(Job {
-        messages,
-        stop,
-        importing,
-        progress: format!("{label}…"),
-    })
+    worker::start("migrate", importing, label, wake, work)
 }
 
 /// Takes the worker's messages: progress updates the review, a finished
@@ -157,11 +84,7 @@ pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
             let Some(job) = review.as_ref().and_then(|review| review.job.as_ref()) else {
                 break;
             };
-            if block {
-                job.messages.recv().map_err(|_| TryRecvError::Disconnected)
-            } else {
-                job.messages.try_recv()
-            }
+            job.take(block)
         };
         match message {
             Ok(Message::Progress(text)) => {
@@ -174,15 +97,15 @@ pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
                     job.progress = text;
                 }
             }
-            Ok(Message::Scanned(scan)) => {
+            Ok(Message::Done(Done::Scanned(scan))) => {
                 if let Some(review) = editor.migrate.borrow_mut().as_mut() {
                     review.scan = scan;
                     review.job = None;
                 }
             }
-            Ok(Message::Imported(imported)) => {
+            Ok(Message::Done(Done::Imported(imported, listed))) => {
                 editor.migrate.borrow_mut().take();
-                refresh_stores(app, editor);
+                refresh_stores(app, editor, Some(listed));
                 report(app, &imported);
             }
             Err(TryRecvError::Empty) => break,
@@ -192,9 +115,9 @@ pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
                     .borrow_mut()
                     .take()
                     .and_then(|review| review.job)
-                    .is_some_and(|job| job.importing);
+                    .is_some_and(|job| job.writes);
                 let text = if importing {
-                    refresh_stores(app, editor);
+                    refresh_stores(app, editor, None);
                     "The import stopped unexpectedly; what was copied stays."
                 } else {
                     "Looking for Lightroom and Camera Raw files stopped unexpectedly."
@@ -427,17 +350,18 @@ fn stores(editor: &Editor) -> Result<Stores, String> {
     })
 }
 
-fn importing(editor: &Editor) -> bool {
-    editor
-        .migrate
-        .borrow()
-        .as_ref()
-        .is_some_and(|review| review.job.as_ref().is_some_and(|job| job.importing))
+/// Whether an import writes (or is stopping).
+pub fn importing(editor: &Editor) -> bool {
+    editor.migrate.try_borrow().is_ok_and(|review| {
+        review
+            .as_ref()
+            .is_some_and(|review| review.job.as_ref().is_some_and(|job| job.writes))
+    })
 }
 
 /// Opens the review and starts the scan; its rows fill in when it is done.
 fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), String> {
-    if importing(editor) {
+    if crate::presets::import_writing(editor) {
         return Err("an import is still running or stopping".to_owned());
     }
     let stores = stores(editor)?;
@@ -446,7 +370,7 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
         ..Scan::default()
     };
     let job = start(false, "Looking at files:", move |progress| {
-        Message::Scanned(migrate::scan_with(&sources, &stores, progress))
+        Done::Scanned(migrate::scan_with(&sources, &stores, progress))
     })?;
     *editor.migrate.borrow_mut() = Some(Review {
         scan,
@@ -460,6 +384,9 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
 
 /// Starts copying what the review ticks; the review closes when it is done.
 fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
+    if crate::presets::import_writing(editor) {
+        return Err("an import is still running or stopping".to_owned());
+    }
     let (scan, selection) = {
         let review = editor.migrate.borrow();
         let review = review.as_ref().ok_or("no import is being reviewed")?;
@@ -472,7 +399,8 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
     let stores = stores(editor)
         .map_err(|_| "the app's preset and profile folders are not available".to_owned())?;
     let job = start(true, "Importing:", move |progress| {
-        Message::Imported(migrate::import_with(&scan, selection, &stores, progress))
+        let imported = migrate::import_with(&scan, selection, &stores, progress);
+        Done::Imported(imported, Listed::read(&stores))
     })?;
     if let Some(review) = editor.migrate.borrow_mut().as_mut() {
         review.job = Some(job);
@@ -481,12 +409,24 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
     Ok(())
 }
 
-/// Shows the stores' new contents after an import (or part of one).
-fn refresh_stores(app: &AppWindow, editor: &Editor) {
-    editor.presets.borrow_mut().refresh();
+/// Shows the stores' new contents after an import (or part of one): as
+/// the worker listed them, or read again.
+fn refresh_stores(app: &AppWindow, editor: &Editor, listed: Option<Listed>) {
+    match listed {
+        Some(listed) => {
+            let mut presets = editor.presets.borrow_mut();
+            presets.set_folders(listed.presets);
+            presets.masks.set_folders(listed.masks);
+            drop(presets);
+            editor.profiles.borrow_mut().set_profiles(listed.profiles);
+        }
+        None => {
+            editor.presets.borrow_mut().refresh();
+            editor.profiles.borrow_mut().refresh();
+        }
+    }
     crate::presets::publish_rows(app, editor);
     editor.publish_masks();
-    editor.profiles.borrow_mut().refresh();
     camera_profiles::rescan();
     crate::camera_profile::store::publish(app, editor);
 }
@@ -652,7 +592,7 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
                     if let Some(review) = editor.migrate.borrow_mut().as_mut() {
                         review.closed = true;
                         if let Some(job) = &review.job {
-                            job.stop.store(true, Ordering::Release);
+                            job.stop();
                         }
                     }
                     app.set_status_label("Stopping the import…".into());

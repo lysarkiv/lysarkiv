@@ -742,6 +742,9 @@ impl Host {
         if crate::migrate::busy(&self.editor) {
             waiting.push("the Lightroom / Camera Raw scan or import".to_string());
         }
+        if crate::presets::import_busy(&self.editor) {
+            waiting.push("Import Presets… (reading or writing presets)".to_string());
+        }
         // A closing section's rows still show until it is shut (#264).
         if crate::motion::sections_moving(app) {
             waiting.push("the Develop panel's sections to finish moving".to_string());
