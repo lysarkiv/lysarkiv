@@ -663,7 +663,8 @@ export component PresetsSection inherits VerticalLayout {
                 changed highlighted => {
                     if self.highlighted >= 0 {
                         let top = self.highlighted * root.row-height;
-                        self.viewport-y = min(0px, min(-top, max(self.viewport-y, self.height - top - root.row-height)));
+                        // Scroll only as far as needed to show the row.
+                        self.viewport-y = max(-top, min(self.viewport-y, self.height - top - root.row-height));
                         self.keep-in-bounds();
                     }
                 }

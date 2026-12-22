@@ -194,6 +194,41 @@ fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
         }
     }
     assert_eq!(widget(&ui, "preset.list").rect().1, list_y);
+    // Down moves the highlight without scrolling while its row shows, and
+    // scrolls just enough once it passes the bottom.
+    let row_y = |ui: &Harness, index: i32| {
+        widgets::find(&ui.app, &format!("preset.row.{index}"))
+            .unwrap()
+            .rect()
+            .1
+    };
+    let first_y = row_y(&ui, 6);
+    let rows = (default / 22.0) as i32;
+    let highlight = |ui: &mut Harness, index: i32| {
+        ui.app.global::<crate::PresetState>().set_highlighted(index);
+        ui.render();
+    };
+    for highlighted in 0..rows {
+        highlight(&mut ui, highlighted);
+        assert_eq!(row_y(&ui, 6), first_y, "row {highlighted} shows: no scroll");
+    }
+    highlight(&mut ui, rows);
+    assert_eq!(row_y(&ui, 6), first_y - 22.0, "one row past the bottom");
+    let last = row_y(&ui, rows);
+    assert_eq!(
+        last + 22.0,
+        list_y + default,
+        "the highlighted row ends the list"
+    );
+    highlight(&mut ui, rows - 1);
+    assert_eq!(
+        row_y(&ui, 6),
+        first_y - 22.0,
+        "going back up shows rows already in view"
+    );
+    highlight(&mut ui, 0);
+    assert!(widgets::find(&ui.app, "preset.group.0").is_ok());
+    assert_eq!(row_y(&ui, 6), first_y, "back at the top");
     let at = widget(&ui, "preset.resize").point(0.5, 0.5);
     let to = LogicalPosition::new(at.x, at.y - 88.0);
     ui.press(at.x, at.y);
