@@ -225,9 +225,10 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
         );
     }
     use std::sync::atomic::Ordering;
+    let hooks = crate::worker::hooks();
     // A worker asks for a wake-up when it ends, a panic too; the app's
     // event loop then pumps. Here: wait for that request, then pump.
-    let ended = || crate::migrate::WORKERS_ENDED.load(Ordering::Acquire);
+    let ended = || hooks.ended.load(Ordering::Acquire);
     let wait_ended = |before: usize| {
         for _ in 0..400 {
             if ended() > before {
@@ -248,7 +249,7 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     assert_eq!(review(&ui)["to_import"], 20);
     // The worker is held before its first file, so it is certainly still
     // running when Cancel comes.
-    crate::migrate::HOLD_WORKERS.store(true, Ordering::Release);
+    hooks.hold.store(true, Ordering::Release);
     run("migrate.import", Value::Null).expect("import to stop");
     run("migrate.close", Value::Null).expect("stop");
     ui.render();
@@ -264,7 +265,7 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
         run("migrate.close", Value::Null).is_err(),
         "already closing"
     );
-    crate::migrate::HOLD_WORKERS.store(false, Ordering::Release);
+    hooks.hold.store(false, Ordering::Release);
     finish(&ui);
     assert!(!crate::migrate::busy(&ui.editor));
     assert!(review(&ui).is_null());
@@ -294,7 +295,7 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     // scan's dialog closes, an import says so and keeps what it copied,
     // and Cancel after the panic finds it gone. A new import then works.
     let panic_next = || {
-        crate::migrate::PANIC_NEXT_WORKER.store(true, Ordering::Release);
+        hooks.panic_next.store(true, Ordering::Release);
     };
     panic_next();
     let before = ended();

@@ -39,6 +39,11 @@ impl ProfileSettings {
         self.refresh();
     }
 
+    /// Takes `profiles` as the store's, listed off the UI thread.
+    pub fn set_profiles(&mut self, profiles: Vec<StoredProfile>) {
+        self.profiles = profiles;
+    }
+
     pub fn refresh(&mut self) {
         self.profiles = self
             .store

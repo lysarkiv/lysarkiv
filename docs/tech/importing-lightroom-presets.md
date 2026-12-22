@@ -93,18 +93,36 @@ a name `PresetStore::save` refuses: the name as stored (cleaned, at most
 A preset whose converted values equal a preset already in that group with
 that name is **already imported**; another with the same name gets the
 next free name ("Look 2"); one that converts to nothing is **nothing to
-import**. Applying writes through `PresetStore` and returns what it wrote
+import**. Names are compared through maps keyed by group folder and
+folded name (`presets::fold`), so planning and regrouping stay linear;
+`Existing` holds the store's presets read once, which the review reuses as
+the group is typed. Applying writes through `PresetStore::batch`, which
+reads each group folder once rather than once a preset (thousands of
+presets took minutes), and returns what it wrote
 (`Written`: path, name and bytes), which `remove_written`/`restore_written` use
 for undo and redo: undo removes only files still byte-identical to what
 was written, and redo never overwrites. A name taken between the dry run
 and the import is numbered on rather than stopping the batch.
 
 **In the app.** `preset_import.open {path?, group?}` (a picker without
-`path`) reads and plans synchronously (about 1.4 s for a pack of ~3 800
-presets in release) and opens the review, a dialog like the Lightroom
-import's: counts, the groups (a pack opens with its presets, a preset
-with its fields: name, value, outcome, PWL control or why), the missing
-tools and **Into group**. `preset_import.group {group}`,
+`path`) lists the files at once (a path that cannot be read or holds no
+presets fails the command and opens the review with why), then opens the
+review while a worker thread reads and plans them (`preset_import::plan_found`;
+about 60 ms for 3 000 small templates in release). The review is a dialog
+like the Lightroom import's: counts, the groups (a lone pack of at most
+200 presets opens with its presets, a preset with its fields: name, value,
+outcome, PWL control or why), the missing tools and **Into group**.
+`preset_import.import` writes on a worker thread too (about 17 s for
+3 000 presets, nearly all of it each file's flush to the disk) and closes
+the review when it is done. Meanwhile the review's problem line shows how
+far it is ("Reading presets: 1,200 of 3,074…", "Importing: 800 of
+3,065…"), `ui.inspect`'s `presets.import.busy` says the same, `ui.settle`
+waits, and no other import (this one, `develop.preset.import`, or
+`migrate.*`) starts. Cancel (`preset_import.close`) stops before the next
+file: the presets written stay, as one undo step, and the status line
+says how many. Both workers share `crate::worker` with Import from
+Lightroom / Camera Raw…; the store is listed on the worker after an
+import, as listing thousands of presets takes about 0.2 s. `preset_import.group {group}`,
 `preset_import.toggle {row}`, `preset_import.import` and
 `preset_import.close` drive it; `ui.inspect`'s `presets.import` reports
 it. Importing is one Library step (`LibraryStep::PresetImport`), so the

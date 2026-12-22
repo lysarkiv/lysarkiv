@@ -33,6 +33,7 @@ use std::rc::{Rc, Weak};
 mod import;
 mod panel;
 
+pub use import::{busy as import_busy, importing as writing_imports, pump as pump_import};
 pub use panel::{install_panel, publish_rows, sync_state};
 
 use develop_settings::presets::{
@@ -98,6 +99,13 @@ impl PresetController {
         self.store
             .clone()
             .ok_or_else(|| "presets are not available: there is no presets folder".to_owned())
+    }
+
+    /// Takes `folders` as the store's, listed off the UI thread after an
+    /// import of thousands, and reads the mask presets again.
+    pub fn set_folders(&mut self, folders: Vec<PresetFolder>) {
+        self.folders = folders;
+        self.masks.refresh();
     }
 
     /// Reads the folder again.
@@ -758,6 +766,7 @@ impl Live {
     }
 
     fn import(&self, path: &Path, group: Option<&str>) -> Result<(), String> {
+        self.import_running()?;
         let store = match self.store() {
             Ok(store) => store,
             Err(error) => return self.fail(error),

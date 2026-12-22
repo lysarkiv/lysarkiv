@@ -6,6 +6,11 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         client,
         &demo.dir.join("preset-import"),
         &demo.dir.join("presets"),
+    )?;
+    many_presets(
+        client,
+        &demo.dir.join("preset-import-many"),
+        &demo.dir.join("presets"),
     )
 }
 
@@ -48,6 +53,8 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
     }
     let source = dir.to_str().ok_or("the preset folder is not UTF-8")?;
     client.execute("preset_import.open", json!({ "path": source }))?;
+    // The presets are read in the background.
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     // A pack open with its presets, and a preset with its fields.
     client.execute("preset_import.toggle", json!({ "row": 0 }))?;
     client.execute("preset_import.toggle", json!({ "row": 2 }))?;
@@ -96,5 +103,56 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
         "redo writes them again",
     )?;
     client.execute("library.undo", json!({}))?;
+    Ok(())
+}
+
+/// Importing many presets: a made-up pack of [`COUNT`] tiny templates is
+/// written in the background while the review shows how far it is
+/// (`03-preset-import-progress.png`, taken without settling); `ui.settle`
+/// waits for it, and undo takes the pack back out.
+fn many_presets(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box<dyn Error>> {
+    const COUNT: usize = 1_000;
+    const PACK: &str = "Demo Many Presets";
+    let pack = dir.join(PACK);
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(&pack)?;
+    for number in 0..COUNT {
+        fs::write(
+            pack.join(format!("Look {number}.lrtemplate")),
+            format!(
+                "s = {{ title = \"Synthetic Look {number}\", type = \"Develop\", \
+                 value = {{ settings = {{ Exposure2012 = 0.{number} }} }} }}"
+            ),
+        )?;
+    }
+    let source = pack.to_str().ok_or("the preset folder is not UTF-8")?;
+    client.execute("preset_import.open", json!({ "path": source }))?;
+    let read = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        read["inspect"]["presets"]["import"]["to_import"] == COUNT,
+        "the review reads every preset of a large pack",
+    )?;
+    client.call("ui.click", json!({ "id": "preset_import.import" }))?;
+    std::thread::sleep(Duration::from_millis(300));
+    let shot = client.call(
+        "ui.screenshot",
+        json!({ "name": "03-preset-import-progress.png", "settle": false }),
+    )?;
+    let busy = client.call("ui.inspect", json!({}))?["presets"]["import"]["busy"].clone();
+    eprintln!("preset import progress: {busy} ({})", shot["path"]);
+    check(
+        busy.as_str()
+            .is_some_and(|busy| busy.starts_with("Importing:") && busy.ends_with(" of 1,000…")),
+        "the review shows how far a large import is",
+    )?;
+    let done = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let group = root.join("Presets").join(PACK);
+    let written = fs::read_dir(&group).map(|files| files.count()).unwrap_or(0);
+    check(
+        done["inspect"]["presets"]["import"].is_null() && written == COUNT,
+        "ui.settle waits for the import, which writes every preset",
+    )?;
+    client.execute("library.undo", json!({}))?;
+    check(!group.exists(), "undo takes the large import back out")?;
     Ok(())
 }

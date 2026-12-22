@@ -5,7 +5,9 @@
 // the rows: a heading per pack (folder), its presets when open, each with
 // its format, and the fields of the one preset opened, each with what
 // became of it. Importing writes PWL presets, one Library undo step. A path
-// that cannot be read or holds no presets shows why as the problem.
+// that cannot be read or holds no presets shows why as the problem. Reading
+// and writing run in the background; meanwhile the problem line shows how
+// far they are and Cancel stops them.
 
 import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { DialogMetrics, Metrics, Palette } from "theme.slint";
@@ -56,8 +58,11 @@ export global PresetImportState {
     // The group to import into; "" imports each pack into its own.
     in-out property <string> group: "";
     in property <string> group-placeholder: "Each pack's own name";
-    // Why Import is disabled, or "".
+    // Why Import is disabled, or "". While busy, how far reading or
+    // writing the presets is ("Importing: 800 of 3,065…").
     in property <string> problem: "";
+    // The presets are being read or written: Cancel stops it.
+    in property <bool> busy: false;
     in property <string> import-label: "Import";
 
     callback toggle(int);
@@ -281,6 +286,7 @@ export component PresetImportDialog inherits Rectangle {
                     Field {
                         horizontal-stretch: 1;
                         text <=> PresetImportState.group;
+                        enabled: !PresetImportState.busy;
                         placeholder-text: PresetImportState.group-placeholder;
                         accessible-label: "Into Group";
                         accessible-id: "preset_import.group";
@@ -291,7 +297,7 @@ export component PresetImportDialog inherits Rectangle {
 
                 if PresetImportState.problem != "": Text {
                     text: PresetImportState.problem;
-                    color: Palette.danger;
+                    color: PresetImportState.busy ? Palette.muted : Palette.danger;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
                     accessible-role: text;

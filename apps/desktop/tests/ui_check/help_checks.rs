@@ -148,6 +148,7 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
 
     // And the preset import review that Import Presets… opens.
     run("preset_import.open", json!({ "path": presets })).expect("the review");
+    crate::presets::pump_import(true);
     ui.render();
     assert!(review.get_open());
     ui.press_key(Key::Escape);
@@ -161,6 +162,7 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
     );
 
     run("preset_import.open", json!({ "path": presets })).expect("the review again");
+    crate::presets::pump_import(true);
     ui.render();
     run("preset_import.close", Value::Null).expect("close the review");
     ui.render();

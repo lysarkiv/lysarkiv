@@ -703,6 +703,8 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     let run = |id: &str, params: Value| commands.execute(id, &params);
     let failed = |result| matches!(result, Err(CommandError::Failed { .. }));
     let review = |ui: &Harness| crate::presets::inspect(&ui.app, &ui.editor)["import"].clone();
+    // Reading and writing the presets run on a thread; wait for them.
+    let finish = || crate::presets::pump_import(true);
     let labels = |review: &Value| -> Vec<String> {
         review["rows"]
             .as_array()
@@ -745,6 +747,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 
     // The review: two packs, closed, a line each; nothing written yet.
     run("preset_import.open", json!({ "path": fixtures })).expect("open the review");
+    finish();
     assert!(state.get_open());
     let first = review(&ui);
     assert_eq!(first["to_import"], 3);
@@ -834,6 +837,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 
     // Import: the presets, as one Library step.
     run("preset_import.import", Value::Null).expect("import");
+    finish();
     assert!(!state.get_open());
     assert_eq!(review(&ui), Value::Null);
     for path in &imported {
@@ -856,6 +860,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 
     // A second review finds them imported already.
     run("preset_import.open", json!({ "path": fixtures })).expect("review again");
+    finish();
     assert_eq!(review(&ui)["to_import"], 0);
     assert!(failed(run("preset_import.import", Value::Null)));
     run("preset_import.close", Value::Null).expect("close");
@@ -884,6 +889,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     let mixed = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/preset-import/tests/mixed/Synthetic Mixed Pack");
     run("preset_import.open", json!({ "path": mixed })).expect("review the mix");
+    finish();
     let opened = review(&ui);
     let formats: Vec<(String, String)> = opened["items"]
         .as_array()
@@ -931,6 +937,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         json!({ "path": mixed.join("Synthetic Json Template.json") }),
     )
     .expect("review the template");
+    finish();
     assert!(state.get_open());
     assert_eq!(review(&ui)["items"][0]["format"], "lrtemplate");
     run("preset_import.close", Value::Null).expect("close the template");
@@ -1047,6 +1054,161 @@ fn the_amount_names_what_switches_at_any_amount() {
     assert_eq!(none["amount"], 0.0);
     assert_eq!(none["amount_note"], switched["amount_note"]);
     assert!(widgets::find(&app, "preset.amount.note").is_ok());
+
+    drop(installed);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Import Presets… with thousands of presets (synthetic, tiny): reading
+/// and writing them run on a thread while the review shows how far they
+/// are, `ui.settle` waits (the import counts as busy), nothing starts a
+/// second import, and Cancel stops before the next preset, keeping the
+/// presets written as one undo step.
+#[test]
+fn a_large_preset_import_shows_progress_and_stops_on_cancel() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use crate::{CullState, PresetImportState};
+
+    const COUNT: usize = 3_000;
+    let workspace =
+        std::env::temp_dir().join(format!("pwl-preset-import-many-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let pack = workspace.join("Synthetic Many");
+    std::fs::create_dir_all(&pack).expect("pack");
+    for number in 0..COUNT {
+        std::fs::write(
+            pack.join(format!("Look {number:04}.lrtemplate")),
+            format!(
+                "s = {{ title = \"Synthetic Look {number:04}\", type = \"Develop\", \
+                 value = {{ settings = {{ Exposure2012 = 0.{number} }} }} }}"
+            ),
+        )
+        .expect("template");
+    }
+    let catalog = workspace.join("catalog.sqlite3");
+    let root = workspace.join("user");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths);
+    ui.editor.presets.borrow_mut().set_root(Some(&root));
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let state = app.global::<PresetImportState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let review = |ui: &Harness| crate::presets::inspect(&ui.app, &ui.editor)["import"].clone();
+    let hooks = crate::worker::hooks();
+    // The worker reports, then waits before file `at`, so the review is
+    // certainly mid-way; the app's event loop pumps, here the check does.
+    let hold_at = |at: usize| {
+        hooks.hold_from.store(at, Ordering::Release);
+        hooks.hold.store(true, Ordering::Release);
+    };
+    let wait_for = |ui: &Harness, busy: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while review(ui)["busy"] != busy {
+            assert!(
+                Instant::now() < deadline,
+                "never {busy}: {}",
+                review(ui)["busy"]
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            crate::presets::pump_import(false);
+        }
+    };
+    let enabled =
+        |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).to_json()["enabled"] == true;
+    let group = root.join("Presets/Synthetic Many");
+    let written = || std::fs::read_dir(&group).map_or(0, |files| files.count());
+
+    // Reading: the review opens at once and says how far it is.
+    hold_at(1_200);
+    run("preset_import.open", json!({ "path": pack })).expect("open");
+    assert!(state.get_open());
+    wait_for(&ui, "Reading presets: 1,200 of 3,000…");
+    assert!(crate::presets::import_busy(&ui.editor), "ui.settle waits");
+    assert!(state.get_busy());
+    assert_eq!(state.get_problem(), "Reading presets: 1,200 of 3,000…");
+    ui.render();
+    assert!(!enabled(&ui, "preset_import.import"));
+    assert!(!enabled(&ui, "preset_import.group"));
+    assert!(enabled(&ui, "preset_import.close"));
+    assert!(run("preset_import.group", json!({ "group": "Other" })).is_err());
+    assert!(run("preset_import.import", Value::Null).is_err());
+    hooks.hold.store(false, Ordering::Release);
+    crate::presets::pump_import(true);
+    assert!(!crate::presets::import_busy(&ui.editor));
+    let read = review(&ui);
+    assert_eq!(read["to_import"], COUNT, "{}", read["problem"]);
+    assert_eq!(read["busy"], Value::Null);
+    assert_eq!(read["import_label"], "Import 3,000 Presets");
+    ui.render();
+    assert!(enabled(&ui, "preset_import.import"));
+    assert!(enabled(&ui, "preset_import.group"));
+
+    // Importing: the review stays open, says how far it is, and nothing
+    // starts a second import.
+    hold_at(800);
+    run("preset_import.import", Value::Null).expect("import");
+    wait_for(&ui, "Importing: 800 of 3,000…");
+    assert!(crate::presets::import_busy(&ui.editor), "ui.settle waits");
+    assert!(state.get_open() && state.get_busy());
+    ui.render();
+    ui.snapshot("preset-import-progress");
+    assert!(!enabled(&ui, "preset_import.import"));
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert!(run("preset_import.open", json!({ "path": pack })).is_err());
+    assert!(
+        run(
+            "develop.preset.import",
+            json!({ "path": pack.join("Look 0000.lrtemplate") })
+        )
+        .is_err()
+    );
+    assert!(run("preset_import.import", Value::Null).is_err());
+
+    // Cancel: the dialog closes, but the import stays busy until its
+    // worker has stopped before the next preset and said what it wrote.
+    run("preset_import.close", Value::Null).expect("cancel");
+    ui.render();
+    assert!(!state.get_open());
+    assert_eq!(review(&ui)["stopping"], true);
+    assert!(crate::presets::import_busy(&ui.editor), "still stopping");
+    assert!(run("preset_import.open", json!({ "path": pack })).is_err());
+    assert!(run("preset_import.close", Value::Null).is_err(), "closing");
+    hooks.hold.store(false, Ordering::Release);
+    hooks.hold_from.store(0, Ordering::Release);
+    crate::presets::pump_import(true);
+    assert!(!crate::presets::import_busy(&ui.editor));
+    assert_eq!(review(&ui), Value::Null);
+    assert_eq!(written(), 800, "the presets written before Cancel stay");
+    let status = if app.global::<LibraryState>().get_active() {
+        app.global::<LibraryState>().get_status_label()
+    } else {
+        app.get_status_label()
+    };
+    assert_eq!(
+        status,
+        "Imported 800 presets of 3,000; stopped before the rest"
+    );
+    assert_eq!(
+        app.global::<CullState>().get_undo_label(),
+        "Undo Import Presets (800)"
+    );
+    assert_eq!(
+        crate::presets::inspect(&ui.app, &ui.editor)["folders"][0]["presets"]
+            .as_array()
+            .map(Vec::len),
+        Some(800)
+    );
+    run("library.undo", json!({})).expect("undo");
+    assert_eq!(written(), 0);
 
     drop(installed);
     let _ = std::fs::remove_dir_all(&workspace);
