@@ -1,8 +1,6 @@
-//! The Develop panel's own layout (#382): the order of its sections and
-//! which of them are hidden. Dragging a heading's grip moves a section; the
-//! menu a right-click on a heading (or the panel) opens shows or hides each
-//! one, and Reset Panel Layout puts them back. It is kept app-wide with the
-//! preferences (`develop.panel.order`, `develop.panel.hidden`).
+//! The Develop panel's app-wide layout: section order and visibility
+//! (#382) and the Presets list height (#438). Drag a heading to move a
+//! section; its right-click menu shows, hides and resets sections.
 //!
 //! Only the panel changes: the processing order and the photo do not, and
 //! a hidden section's settings still apply. The histogram can be hidden but
@@ -13,10 +11,12 @@ use std::rc::Rc;
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::edits::{PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
+use crate::edits::{LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
 use crate::{AppWindow, PanelLayoutState, PanelSection};
 
 pub const HISTOGRAM: &str = "histogram";
+/// The LUT section's id before it joined LUTs (#437).
+pub(crate) const OLD_LUT: &str = "lut";
 
 /// The sections the panel lists, in their default order: Presets, each
 /// control section, then Profile (the headings from Presets to Profile).
@@ -48,6 +48,7 @@ pub struct PanelLayout {
     /// Section ids in the order chosen; unknown ids are ignored.
     order: Vec<String>,
     hidden: Vec<String>,
+    presets_height: Option<u16>,
 }
 
 impl PanelLayout {
@@ -65,7 +66,22 @@ impl PanelLayout {
         let mut layout = Self {
             order: list(order),
             hidden: list(hidden),
+            ..Self::default()
         };
+        // The LUT section is part of LUTs since #437. A saved order lists
+        // every section there was, so one without LUTs is from before them:
+        // LUTs take the LUT's place and a hidden LUT hides them. Otherwise,
+        // including the default order (saved before or after LUTs), the LUT
+        // goes and LUTs keep their own place and state.
+        let migrate = !layout.order.is_empty() && !layout.order.iter().any(|id| id == LUTS_HEADING);
+        for ids in [&mut layout.order, &mut layout.hidden] {
+            if migrate {
+                for id in ids.iter_mut().filter(|id| *id == OLD_LUT) {
+                    LUTS_HEADING.clone_into(id);
+                }
+            }
+            ids.retain(|id| id != OLD_LUT);
+        }
         layout.tidy();
         layout
     }
@@ -81,7 +97,19 @@ impl PanelLayout {
     }
 
     pub fn is_default(&self) -> bool {
-        self.order.is_empty() && self.hidden.is_empty()
+        self.order.is_empty() && self.hidden.is_empty() && self.presets_height.is_none()
+    }
+
+    pub fn set_presets_height(&mut self, height: u16) {
+        // Match the splitter's 3, 12 (default) and 30 row heights.
+        self.presets_height = match height {
+            0 | 264 => None,
+            height => Some(height.clamp(66, 660)),
+        };
+    }
+
+    pub fn presets_height(&self) -> u16 {
+        self.presets_height.unwrap_or_default()
     }
 
     /// Every section's id in the panel's order, hidden ones included. A
@@ -178,7 +206,7 @@ impl PanelLayout {
         self.order.clear();
         let arranged = Self {
             order,
-            hidden: Vec::new(),
+            ..Self::default()
         }
         .arranged();
         if arranged != defaults {
@@ -206,6 +234,8 @@ pub fn publish(app: &AppWindow, layout: &PanelLayout) {
         .collect();
     let state = app.global::<PanelLayoutState>();
     state.set_histogram_shown(layout.shown(HISTOGRAM));
+    state.set_presets_shown(layout.shown(PRESETS_HEADING));
+    state.set_presets_height(f32::from(layout.presets_height()));
     if state.get_sections().iter().ne(sections.iter().cloned()) {
         state.set_sections(Rc::new(VecModel::from(sections)).into());
         crate::motion::note_sections_moved();
@@ -321,6 +351,40 @@ mod tests {
         assert_eq!(shown[0], all[0]);
         assert_eq!(&shown[1], all.last().unwrap());
         assert_eq!(shown[2], all[2]);
+    }
+
+    #[test]
+    fn a_saved_lut_section_moves_into_luts() {
+        // Ordered and hidden with LUTs listed: the LUT goes and LUTs keep
+        // their own place and state.
+        let layout = PanelLayout::parse("presets,lut,light,luts", "lut");
+        let arranged = layout.arranged();
+        assert!(!arranged.contains(&"lut".to_owned()));
+        let at = |id: &str| arranged.iter().position(|placed| placed == id);
+        assert!(at("light") < at("luts"), "{arranged:?}");
+        assert!(layout.shown(LUTS_HEADING));
+        assert_eq!(layout.hidden_text(), "");
+        let layout = PanelLayout::parse("", "lut,luts");
+        assert!(!layout.shown(LUTS_HEADING));
+        assert_eq!(layout.hidden_text(), "luts");
+        // From before LUTs: they take the LUT's place, and hide with it.
+        let layout = PanelLayout::parse("light,lut,presets", "lut");
+        let arranged = layout.arranged();
+        let at = |id: &str| arranged.iter().position(|placed| placed == id);
+        assert!(
+            at("light") < at("luts") && at("luts") < at("presets"),
+            "{arranged:?}"
+        );
+        assert!(!layout.shown(LUTS_HEADING));
+        // Saved again, it no longer names the LUT.
+        assert!(!layout.order_text().split(',').any(|id| id == "lut"));
+        assert_eq!(layout.hidden_text(), "luts");
+        // Hidden in the default order, which may be from after LUTs: the
+        // LUT goes and LUTs show.
+        let layout = PanelLayout::parse("", "light,lut");
+        assert!(layout.shown(LUTS_HEADING) && !layout.shown("light"));
+        assert_eq!(layout.hidden_text(), "light");
+        assert!(layout.order_text().is_empty());
     }
 
     #[test]

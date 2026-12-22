@@ -19,6 +19,7 @@ use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState};
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 const PANEL_ORDER: &str = "develop.panel.order";
 const PANEL_HIDDEN: &str = "develop.panel.hidden";
+const PANEL_PRESETS_HEIGHT: &str = "develop.panel.presets_height";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
 const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
 
@@ -70,6 +71,7 @@ fn known_key(key: &str) -> bool {
             | HISTOGRAM_TYPE
             | PANEL_ORDER
             | PANEL_HIDDEN
+            | PANEL_PRESETS_HEIGHT
             | AUTO_ADD_FOLDERS
             | ADOBE_PROFILE_FOLDERS
             | "launch"
@@ -158,6 +160,7 @@ impl Preferences {
             ..Self::default()
         };
         let mut panel = (String::new(), String::new());
+        let mut presets_height = 0;
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let Some((key, value)) = line.split_once('=') else {
                 if version > 1 {
@@ -209,6 +212,13 @@ impl Preferences {
                 }
                 (PANEL_ORDER, ids) => panel.0 = ids.to_owned(),
                 (PANEL_HIDDEN, ids) => panel.1 = ids.to_owned(),
+                (PANEL_PRESETS_HEIGHT, height) => match height.parse::<u16>() {
+                    Ok(height) => presets_height = height,
+                    Err(_) => {
+                        presets_height = 0;
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 (AUTO_ADD_FOLDERS, "on") => prefs.auto_add_folders = true,
                 (AUTO_ADD_FOLDERS, "off") => prefs.auto_add_folders = false,
                 (AUTO_ADD_FOLDERS, _) => {
@@ -241,6 +251,7 @@ impl Preferences {
             }
         }
         prefs.panel = PanelLayout::parse(&panel.0, &panel.1);
+        prefs.panel.set_presets_height(presets_height);
         Ok(prefs)
     }
 
@@ -281,6 +292,13 @@ impl Preferences {
         let panel = [
             (PANEL_ORDER, self.panel.order_text()),
             (PANEL_HIDDEN, self.panel.hidden_text()),
+            (
+                PANEL_PRESETS_HEIGHT,
+                match self.panel.presets_height() {
+                    0 => String::new(),
+                    height => height.to_string(),
+                },
+            ),
         ];
         let panel: Vec<(&str, &str)> = panel
             .iter()
@@ -546,6 +564,21 @@ fn register_panel_layout(
     controller: &Rc<RefCell<Controller>>,
 ) {
     panel_layout::install_menu(app);
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    app.global::<crate::PanelLayoutState>()
+        .on_save_presets_height(move |height| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut handler = handler.borrow_mut();
+            if handler
+                .change(&app, PANEL_PRESETS_HEIGHT, |prefs| {
+                    prefs.panel.set_presets_height(height.round() as u16);
+                })
+                .is_err()
+            {
+                app.global::<crate::PanelLayoutState>()
+                    .set_presets_height(f32::from(handler.preferences.panel.presets_height()));
+            }
+        });
     let ids: Vec<String> = panel_layout::sections()
         .into_iter()
         .map(|section| section.id)
@@ -626,13 +659,18 @@ fn register_panel_layout(
         CommandSpec::new(
             "develop.panel.reset",
             "Reset Panel Layout",
-            "Puts the Develop panel's sections back in their default order, every one shown.",
+            "Restores the Develop panel's default section order, visibility and Presets height.",
         ),
         || true,
         move |_, _| {
             if let Some(app) = weak.upgrade() {
                 handler.borrow_mut().change(&app, PANEL_ORDER, |prefs| {
                     prefs.panel.reset();
+                    prefs.preserved.retain(|line| {
+                        !line.split_once('=').is_some_and(|(key, _)| {
+                            matches!(key.trim(), PANEL_HIDDEN | PANEL_PRESETS_HEIGHT)
+                        })
+                    });
                 })?;
             }
             Ok(())

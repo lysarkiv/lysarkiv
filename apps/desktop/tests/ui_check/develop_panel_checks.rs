@@ -563,8 +563,9 @@ pub(super) fn black_white_button_menu_and_filter_follow_the_photo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The LUT section (#81, #368): it starts collapsed and names the photo's
-/// LUT; an import copies the file into the app's LUTs folder and applies it
+/// The photo's LUT in the LUTs section (#81, #368, #437): it starts
+/// collapsed and names the photo's LUT; without one it shows no LUT
+/// settings; its switch is the LUT's; an import copies the file into the app's LUTs folder and applies it
 /// as one step; the strength slider (a drag is one step), the input menu,
 /// undo, × and Reset All follow; a LUT whose file is missing keeps its
 /// reference, warns, and comes back when the same file is imported again.
@@ -606,12 +607,17 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
         widgets::find(&ui.app, id).is_ok()
     };
 
-    // Collapsed at first: the heading only.
-    scroll_panel_to(&mut ui, "develop.section.lut");
+    // One LUT section (#437), collapsed at first: the heading only.
+    assert!(
+        !shown(&mut ui, "develop.section.lut"),
+        "no separate LUT section"
+    );
+    scroll_panel_to(&mut ui, "develop.section.luts");
     assert!(!shown(&mut ui, "develop.lut.name"));
-    run("develop.section", serde_json::json!({ "section": "lut" }));
-    scroll_panel_to(&mut ui, "develop.lut.name");
-    assert!(shown(&mut ui, "develop.lut.name"));
+    run("develop.section", serde_json::json!({ "section": "luts" }));
+    scroll_panel_to(&mut ui, "develop.section.luts");
+    // Without a LUT it is just the list.
+    assert!(!shown(&mut ui, "develop.lut.name"), "no LUT to name");
     assert!(!shown(&mut ui, "develop.lut.clear"), "nothing to clear");
     assert!(
         !shown(&mut ui, "develop.lut.input"),
@@ -642,8 +648,13 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     );
     assert_eq!(state.get_name(), "Swap Look");
     assert!(state.get_has_lut() && !state.get_missing());
+    assert!(shown(&mut ui, "develop.lut.name"));
     assert!(shown(&mut ui, "develop.lut.input"));
     assert!(shown(&mut ui, "develop.lut.clear"));
+    // Above the list.
+    let name = widgets::find(&ui.app, "develop.lut.name").expect("name");
+    let filter = widgets::find(&ui.app, "lut.filter").expect("filter");
+    assert!(name.rect().1 < filter.rect().1, "the photo's LUT is on top");
     assert!(ui.editor.edits.borrow().summary().contains("LUT Swap Look"));
     // The original may go: the photo keeps its look.
     std::fs::remove_file(&swap_path).expect("remove the original");
@@ -687,13 +698,41 @@ pub(super) fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     // Collapsed, the heading names the LUT.
     run(
         "develop.section",
-        serde_json::json!({ "section": "lut", "expanded": false }),
+        serde_json::json!({ "section": "luts", "expanded": false }),
     );
     assert!(!shown(&mut ui, "develop.lut.name"));
+    assert!(shown(&mut ui, "develop.luts.summary"));
     run(
         "develop.section",
-        serde_json::json!({ "section": "lut", "expanded": true }),
+        serde_json::json!({ "section": "luts", "expanded": true }),
     );
+
+    // The section's switch is the LUT's (#383): off keeps the LUT, one
+    // step.
+    let (step, _) = ui.steps();
+    run(
+        "develop.toggle_section",
+        serde_json::json!({ "section": "lut" }),
+    );
+    ui.render();
+    assert!(
+        !ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .section_enabled(develop_settings::SectionSwitch::Lut)
+    );
+    assert_eq!(lut(&ui).strength, weaker, "switching off keeps the LUT");
+    let switch = widgets::find(&ui.app, "develop.switch.lut").expect("switch");
+    assert_eq!(switch.to_json()["checked"], false, "{}", switch.to_json());
+    assert_eq!(ui.steps().0, step + 1);
+    ui.shortcut(&[Key::Control], 'z');
+    ui.render();
+    assert_eq!(ui.steps().0, step);
+    let switch = widgets::find(&ui.app, "develop.switch.lut").expect("switch");
+    assert_eq!(switch.to_json()["checked"], true, "{}", switch.to_json());
 
     // Reset All clears it.
     let change = ui.editor.edits.borrow_mut().reset_all();
