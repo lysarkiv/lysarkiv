@@ -8,7 +8,9 @@ import { Field } from "field.slint";
 import { DevelopMetrics, Metrics, Palette } from "theme.slint";
 import { HeadingIcons, Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
-import { HintAlign, HoverHint, LayoutState } from "layout.slint";
+import { HintAlign, HoverHint, LayoutState, Splitter } from "layout.slint";
+import { PanelScrollView } from "primitives.slint";
+import { PanelLayoutState } from "section-menu.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { SectionBody, SectionHeading, SectionHeadingRow, SectionNote } from "section.slint";
@@ -52,12 +54,20 @@ export struct PresetMenuGroup {
     presets: [PresetMenuItem],
 }
 
+struct PresetScrollBounds {
+    top: length,
+    height: length,
+    overflow: length,
+}
+
 export global PresetState {
     // The section's heading's index in LayoutState.collapsed.
     in property <int> heading: 1;
     // There is a presets folder.
     in property <bool> available: false;
     in property <[PresetRow]> rows;
+    in-out property <PresetScrollBounds> scroll-bounds;
+    in-out property <length> scroll-position;
     // Shown in place of the rows when there are none.
     in property <string> empty-text: "No presets folder";
     // The filter as Rust last set it (`develop.preset.filter`); the field
@@ -537,6 +547,10 @@ export component PresetsSection inherits VerticalLayout {
     property <bool> summary-hover: false;
     property <int> focus-request: PresetState.focus-request;
     changed focus-request => { filter.focus-filter(); }
+    property <length> row-height: DevelopMetrics.preset-row-height;
+    property <length> default-list-height: 12 * root.row-height;
+    property <length> list-height: PanelLayoutState.presets-height > 0px
+        ? PanelLayoutState.presets-height : root.default-list-height;
 
     spacing: 0px;
     // The heading's row (#378): one band under the pointer across the
@@ -621,53 +635,102 @@ export component PresetsSection inherits VerticalLayout {
         if body.mounted && root.filterable: Rectangle {
             height: Metrics.space-xs;
         }
-        // The list keeps its hover while the pointer passes over its rows, so
-        // leaving it (not passing to another preset) takes a preview the
-        // pointer showed off the photo at once, with no timer to wait for.
-        if body.mounted: TouchArea {
-            changed has-hover => {
-                if (!self.has-hover) {
-                    PresetState.hovered(-1);
+        if body.mounted: VerticalLayout {
+            spacing: 0px;
+            list := PanelScrollView {
+                height: min(root.list-height, rows.preferred-height);
+                viewport-height: rows.preferred-height;
+                viewport-y <=> PresetState.scroll-position;
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Presets list";
+                accessible-id: "preset.list";
+                property <PresetScrollBounds> bounds: {
+                    top: self.absolute-position.y,
+                    height: self.height,
+                    overflow: max(0px, self.viewport-height - self.height),
+                };
+                init => {
+                    self.viewport-y = 0px;
+                    PresetState.scroll-bounds = self.bounds;
+                }
+                changed bounds => { PresetState.scroll-bounds = self.bounds; }
+                changed viewport-height => { self.keep-in-bounds(); }
+                changed height => { self.keep-in-bounds(); }
+                function keep-in-bounds() {
+                    self.viewport-y = max(min(0px, self.height - self.viewport-height), min(0px, self.viewport-y));
+                }
+                property <int> highlighted: PresetState.highlighted;
+                changed highlighted => {
+                    if self.highlighted >= 0 {
+                        let top = self.highlighted * root.row-height;
+                        self.viewport-y = min(0px, min(-top, max(self.viewport-y, self.height - top - root.row-height)));
+                        self.keep-in-bounds();
+                    }
+                }
+                // Passing between rows keeps the preview; leaving the list ends it.
+                TouchArea {
+                    width: list.visible-width;
+                    height: rows.preferred-height;
+                    changed has-hover => {
+                        if (!self.has-hover) {
+                            PresetState.hovered(-1);
+                        }
+                    }
+                    rows := VerticalLayout {
+                        spacing: 0px;
+                        for row[index] in PresetState.rows: PresetRowView {
+                            item: row;
+                            index: index;
+                            enabled: root.enabled;
+                        }
+                        if PresetState.rows.length == 0: Text {
+                            min-height: DevelopMetrics.preset-row-height;
+                            text: PresetState.empty-text;
+                            color: Palette.faint;
+                            font-size: Metrics.font-sm;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                            accessible-id: "preset.empty";
+                        }
+                    }
                 }
             }
-            VerticalLayout {
-                spacing: 0px;
-                for row[index] in PresetState.rows: PresetRowView {
-                    item: row;
-                    index: index;
-                    enabled: root.enabled;
-                }
-                if PresetState.rows.length == 0: Text {
-                    min-height: DevelopMetrics.preset-row-height;
-                    text: PresetState.empty-text;
-                    color: Palette.faint;
-                    font-size: Metrics.font-sm;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                    accessible-label: self.text;
-                    accessible-id: "preset.empty";
-                }
+            // After applying, while it is the photo's latest step (#188).
+            if PresetState.amount-shown: ControlLine {
+                control: PresetState.amount;
+                enabled: root.enabled;
+                option-drag: root.option-drag;
+                latest-process: root.latest-process;
+                control-changed(_, value) => { PresetState.amount-changed(value); }
+                control-released(_) => { PresetState.amount-released(); }
+                control-reset(_) => { PresetState.amount-reset(); }
             }
-        }
-        // After applying, while it is the photo's latest step (#188).
-        if body.mounted && PresetState.amount-shown: ControlLine {
-            control: PresetState.amount;
-            enabled: root.enabled;
-            option-drag: root.option-drag;
-            latest-process: root.latest-process;
-            control-changed(_, value) => { PresetState.amount-changed(value); }
-            control-released(_) => { PresetState.amount-released(); }
-            control-reset(_) => { PresetState.amount-reset(); }
-        }
-        if body.mounted && PresetState.amount-shown && PresetState.amount-note != "": Text {
-            text: PresetState.amount-note;
-            color: Palette.muted;
-            font-size: Metrics.font-sm;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
-            accessible-id: "preset.amount.note";
+            if PresetState.amount-shown && PresetState.amount-note != "": Text {
+                text: PresetState.amount-note;
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-id: "preset.amount.note";
+            }
+            Splitter {
+                height: self.can-resize ? Metrics.splitter-hit-size : 0px;
+                visible: self.can-resize;
+                property <bool> can-resize: PresetState.rows.length > 3;
+                vertical: false;
+                leading: true;
+                size: list.height;
+                minimum: 3 * root.row-height;
+                maximum: min(30 * root.row-height, list.viewport-height);
+                label: "Presets list height";
+                accessible-id: "preset.resize";
+                dragged(size) => { PanelLayoutState.presets-height = size; }
+                resized(size) => { PanelLayoutState.save-presets-height(size); }
+                reset => { PanelLayoutState.save-presets-height(0px); }
+            }
         }
         // Then the next section's gap (sections B, #264).
     }

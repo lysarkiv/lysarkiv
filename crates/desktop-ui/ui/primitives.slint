@@ -125,8 +125,11 @@ export component PanelScrollView inherits Rectangle {
         }
         scroll-event(event) => {
             if (event.delta-y != 0) {
-                root.scroll-to(-flickable.viewport-y - event.delta-y);
-                return accept;
+                let before = flickable.viewport-y;
+                root.scroll-to(-before - event.delta-y);
+                if flickable.viewport-y != before {
+                    return accept;
+                }
             }
             reject
         }

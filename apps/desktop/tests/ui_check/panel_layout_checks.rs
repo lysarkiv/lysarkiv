@@ -94,6 +94,136 @@ fn choose(ui: &mut Harness, on: &str, title: &str) -> bool {
 }
 
 #[test]
+fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
+    use develop_settings::presets::{Preset, PresetStore};
+    use i_slint_core::input::{MouseEvent, TouchPhase};
+    use i_slint_core::lengths::LogicalPoint;
+    use i_slint_core::window::WindowInner;
+
+    crate::assert_test_mode();
+    let dir = std::env::temp_dir().join(format!("pwl-presets-height-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let catalog = dir.join("catalog.sqlite3");
+    let source = dir.join("photo.pef");
+    let root = dir.join("user");
+    std::fs::write(&source, b"raw").unwrap();
+    let store = PresetStore::in_dir(&root);
+    let mut batch = store.batch();
+    for index in 1..=24 {
+        let preset = Preset::capture(
+            &format!("Look {index:02}"),
+            &develop_settings::Adjustments::default(),
+            &[],
+        );
+        batch.save("Demo Looks", &preset).unwrap();
+    }
+    let open = || {
+        let mut ui = launch(&catalog, &source);
+        ui.resize(1440, 900);
+        ui.editor.presets.borrow_mut().set_root(Some(&root));
+        crate::presets::publish_rows(&ui.app, &ui.editor);
+        ui.editor
+            .commands
+            .execute(
+                "develop.section",
+                &json!({"section": "all", "expanded": true}),
+            )
+            .unwrap();
+        ui.render();
+        ui
+    };
+    let widget = |ui: &Harness, id| widgets::find(&ui.app, id).unwrap();
+    let height = |ui: &Harness| widget(ui, "preset.list").rect().3;
+    let scroll = |ui: &mut Harness, dy| {
+        let position = widget(ui, "preset.list").point(0.5, 0.5);
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y: dy,
+        });
+        for _ in 0..8 {
+            ui.wait(32);
+            ui.render();
+        }
+    };
+    let mut ui = open();
+    let default = height(&ui);
+    assert_eq!(default, 12.0 * 22.0);
+    let filter_y = widget(&ui, "preset.filter").rect().1;
+    let list_y = widget(&ui, "preset.list").rect().1;
+    assert!(widgets::find(&ui.app, "preset.row.20").is_err());
+    let at = widget(&ui, "preset.list").point(0.5, 0.5);
+    let window = WindowInner::from_pub(ui.app.window());
+    for (phase, delta_y) in [
+        (TouchPhase::Started, 0.0),
+        (TouchPhase::Moved, -600.0),
+        (TouchPhase::Ended, 0.0),
+    ] {
+        window.process_mouse_input(MouseEvent::Wheel {
+            position: LogicalPoint::new(at.x, at.y),
+            delta_x: 0.0,
+            delta_y,
+            phase,
+        });
+    }
+    for _ in 0..8 {
+        ui.wait(32);
+        ui.render();
+    }
+    assert_eq!(widget(&ui, "preset.filter").rect().1, filter_y);
+    assert!(widgets::find(&ui.app, "preset.row.24").is_ok());
+    assert!(widgets::find(&ui.app, "preset.row.1").is_err());
+    ui.wait(1_000);
+    ui.render();
+    scroll(&mut ui, -160.0);
+    assert!(
+        widget(&ui, "preset.list").rect().1 < list_y,
+        "a new gesture beyond the end scrolls the panel: {:?}, from y={list_y}",
+        widget(&ui, "preset.list").rect()
+    );
+    scroll(&mut ui, 600.0);
+    ui.wait(1_000);
+    ui.render();
+    scroll(&mut ui, 600.0);
+    assert_eq!(widget(&ui, "preset.filter").rect().1, filter_y);
+    assert!(widgets::find(&ui.app, "preset.row.1").is_ok());
+    let at = widget(&ui, "preset.resize").point(0.5, 0.5);
+    let to = LogicalPosition::new(at.x, at.y - 88.0);
+    ui.press(at.x, at.y);
+    ui.dispatch(WindowEvent::PointerMoved { position: to });
+    ui.render();
+    ui.release(to.x, to.y);
+    ui.render();
+    let resized = height(&ui);
+    assert_eq!(resized, default - 88.0);
+    ui.snapshot("presets-resized");
+    let at = heading_point(&ui, "presets", 0.5);
+    ui.click(at.x, at.y);
+    ui.render();
+    assert!(widgets::find(&ui.app, "preset.list").is_err());
+    drop(ui);
+
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut ui = open();
+                assert_eq!(height(&ui), resized);
+                choose(&mut ui, "presets", "Reset Panel Layout");
+                assert_eq!(height(&ui), default);
+            })
+            .join()
+            .expect("relaunch");
+        scope
+            .spawn(|| {
+                assert_eq!(height(&open()), default);
+            })
+            .join()
+            .expect("relaunch after reset");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn sections_move_by_a_held_drag_hide_from_the_menu_and_survive_a_restart() {
     crate::assert_test_mode();
     let dir = std::env::temp_dir().join(format!("pwl-panel-layout-{}", std::process::id()));

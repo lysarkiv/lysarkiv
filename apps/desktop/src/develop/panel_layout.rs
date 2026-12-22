@@ -1,8 +1,6 @@
-//! The Develop panel's own layout (#382): the order of its sections and
-//! which of them are hidden. Dragging a heading's grip moves a section; the
-//! menu a right-click on a heading (or the panel) opens shows or hides each
-//! one, and Reset Panel Layout puts them back. It is kept app-wide with the
-//! preferences (`develop.panel.order`, `develop.panel.hidden`).
+//! The Develop panel's app-wide layout: section order and visibility
+//! (#382) and the Presets list height (#438). Drag a heading to move a
+//! section; its right-click menu shows, hides and resets sections.
 //!
 //! Only the panel changes: the processing order and the photo do not, and
 //! a hidden section's settings still apply. The histogram can be hidden but
@@ -48,6 +46,7 @@ pub struct PanelLayout {
     /// Section ids in the order chosen; unknown ids are ignored.
     order: Vec<String>,
     hidden: Vec<String>,
+    presets_height: Option<u16>,
 }
 
 impl PanelLayout {
@@ -65,6 +64,7 @@ impl PanelLayout {
         let mut layout = Self {
             order: list(order),
             hidden: list(hidden),
+            ..Self::default()
         };
         layout.tidy();
         layout
@@ -81,7 +81,19 @@ impl PanelLayout {
     }
 
     pub fn is_default(&self) -> bool {
-        self.order.is_empty() && self.hidden.is_empty()
+        self.order.is_empty() && self.hidden.is_empty() && self.presets_height.is_none()
+    }
+
+    pub fn set_presets_height(&mut self, height: u16) {
+        // Match the splitter's 3, 12 (default) and 30 row heights.
+        self.presets_height = match height {
+            0 | 264 => None,
+            height => Some(height.clamp(66, 660)),
+        };
+    }
+
+    pub fn presets_height(&self) -> u16 {
+        self.presets_height.unwrap_or_default()
     }
 
     /// Every section's id in the panel's order, hidden ones included. A
@@ -178,7 +190,7 @@ impl PanelLayout {
         self.order.clear();
         let arranged = Self {
             order,
-            hidden: Vec::new(),
+            ..Self::default()
         }
         .arranged();
         if arranged != defaults {
@@ -206,6 +218,8 @@ pub fn publish(app: &AppWindow, layout: &PanelLayout) {
         .collect();
     let state = app.global::<PanelLayoutState>();
     state.set_histogram_shown(layout.shown(HISTOGRAM));
+    state.set_presets_shown(layout.shown(PRESETS_HEADING));
+    state.set_presets_height(f32::from(layout.presets_height()));
     if state.get_sections().iter().ne(sections.iter().cloned()) {
         state.set_sections(Rc::new(VecModel::from(sections)).into());
         crate::motion::note_sections_moved();
