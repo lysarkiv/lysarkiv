@@ -64,8 +64,7 @@ export component Splitter inherits Rectangle {
     function bounded(candidate: length) -> length {
         return max(root.minimum, min(root.maximum, candidate));
     }
-    // Moving the splitter away from its pane (left or up, or right for a
-    // leading pane) grows the pane.
+    // Moving the splitter away from its pane grows the pane.
     function step(grow: bool) {
         root.resized(root.bounded(root.size + (grow ? 1 : -1) * Metrics.splitter-key-step));
     }
@@ -121,7 +120,7 @@ export component Splitter inherits Rectangle {
                 return accept;
             }
             if !root.vertical && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
-                root.step(event.text == Key.UpArrow);
+                root.step((event.text == Key.UpArrow) != root.leading);
                 return accept;
             }
             reject

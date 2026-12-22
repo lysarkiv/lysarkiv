@@ -155,6 +155,11 @@ none to end), `new` (the Save dialog), `update`, `duplicate` and `reveal`;
 the dialog's Move, Update and Delete confirm before running `rename`,
 `update` and `delete`.
 
+Drag the bottom edge of the Presets section to set its list height. The list
+scrolls independently while the filter stays above it. The default fits
+12 rows (including group headings); shorter lists only use the space they
+need. The height is app-wide, and **Reset Panel Layout** restores it.
+
 A **preview** (resting on a row for `Metrics.preset-hover-delay`, 150 ms,
 or the arrow keys' highlight) is only the open photo's live state:
 `EditController::preview_preset` sets the live adjustments to the preset
