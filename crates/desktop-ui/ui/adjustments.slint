@@ -1562,6 +1562,25 @@ export component DevelopPanel inherits Rectangle {
                   }
                 }
                 }
+                // An outer Flickable grabs a trackpad gesture before its
+                // children see it. Give the visible part of the Presets
+                // list first chance at wheel input, without catching clicks.
+                Flickable {
+                    property <length> top: max(controls-scroll.absolute-position.y, PresetState.scroll-bounds.top);
+                    property <length> bottom: min(
+                        controls-scroll.absolute-position.y + controls-scroll.visible-height,
+                        PresetState.scroll-bounds.top + PresetState.scroll-bounds.height);
+                    x: Metrics.space-md;
+                    y: self.top - parent.absolute-position.y;
+                    width: max(0px, controls-scroll.visible-width - Metrics.space-md - Metrics.space-xs);
+                    height: max(0px, self.bottom - self.top);
+                    visible: PanelLayoutState.presets-shown && !LayoutState.collapsed[PresetState.heading]
+                        && PresetState.scroll-bounds.overflow > 0px && self.height > 0px;
+                    interactive: false;
+                    viewport-width: self.width;
+                    viewport-height: self.height + PresetState.scroll-bounds.overflow;
+                    viewport-y <=> PresetState.scroll-position;
+                }
             }
             // Crop & Straighten (#177): the crop tool's controls, the
             // corrections the crop must stay inside (Transform and Lens,

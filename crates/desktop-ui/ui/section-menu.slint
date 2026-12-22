@@ -15,6 +15,10 @@ export global PanelLayoutState {
     // Every section in the panel's order, hidden ones included.
     in property <[PanelSection]> sections;
     in property <bool> histogram-shown: true;
+    in property <bool> presets-shown: true;
+    // Zero uses the default. The splitter updates this live, then saves on release.
+    in-out property <length> presets-height;
+    callback save-presets-height(length);
     // The layout differs from the default: Reset Panel Layout can run.
     in property <bool> custom;
     // The hidden sections with changes on this photo, as a note ("" for
