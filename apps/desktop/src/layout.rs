@@ -378,6 +378,10 @@ impl Layout {
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         let mut version = 1;
+        // The LUT heading, folded or opened, before it joined LUTs (#437);
+        // and whether either list names LUTs.
+        let mut old_lut = None;
+        let mut names_luts = false;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             if key.trim() == "layout" {
                 version = value.trim().parse().unwrap_or(version);
@@ -422,6 +426,11 @@ impl Layout {
                 }
                 Some(("develop", which @ ("collapsed" | "expanded"))) => {
                     for id in value.split(',').map(str::trim) {
+                        if id == crate::develop::panel_layout::OLD_LUT {
+                            old_lut = Some(which == "expanded");
+                            continue;
+                        }
+                        names_luts |= id == crate::edits::LUTS_HEADING;
                         // Each list holds only the headings it can.
                         if collapsed_by_default(id) == (which == "expanded") {
                             layout.set_expanded(id, which == "expanded");
@@ -466,6 +475,9 @@ impl Layout {
                 }
                 _ => slot.shown = slot.shown.with(Panel::Side, true),
             }
+        }
+        if let Some(expanded) = old_lut.filter(|_| !names_luts) {
+            layout.set_expanded(crate::edits::LUTS_HEADING, expanded);
         }
         layout
     }
@@ -950,9 +962,9 @@ pub fn install(
         .param(ParamSpec::required(
             "section",
             ParamKind::choice(&ids),
-            "The heading: histogram, presets, white_balance, light, color, color_mixer, \
-             black_white, lut, sharpening, presence, transform, lens, effects, tone_curve, \
-             color_grading, calibration or all (lut, color_mixer, tone_curve, \
+            "The heading: histogram, presets, luts, white_balance, light, color, color_mixer, \
+             black_white, sharpening, presence, transform, lens, effects, tone_curve, \
+             color_grading, calibration or all (luts, color_mixer, tone_curve, \
              color_grading, calibration, effects, transform and others start collapsed).",
         ))
         .param(ParamSpec::optional(
@@ -1300,10 +1312,20 @@ mod tests {
         layout.set_expanded("luts", false);
         assert_eq!(layout, Layout::default());
 
-        // The LUT heading is gone (#437): the LUTs keep their own state,
-        // and a file that folded or opened it still reads.
+        // The LUT heading is gone (#437): one opened or folded in a file
+        // that does not name LUTs opens or folds them; otherwise LUTs keep
+        // their own state.
+        let opened = Layout::parse("develop.expanded=light,lut\n");
+        assert!(opened.expanded("luts"));
+        assert_eq!(opened.opened, ["luts"]);
+        assert!(opened.to_text().contains("develop.expanded=luts\n"));
         assert_eq!(
-            Layout::parse("develop.expanded=lut\ndevelop.collapsed=lut\n"),
+            Layout::parse("develop.collapsed=lut\n"),
+            Layout::default(),
+            "LUTs start folded"
+        );
+        assert_eq!(
+            Layout::parse("develop.expanded=lut\ndevelop.collapsed=luts\n"),
             Layout::default()
         );
         let opened = Layout::parse("develop.expanded=lut,luts\n");

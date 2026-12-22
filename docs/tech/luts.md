@@ -158,9 +158,11 @@ menu (`develop.lut.input`) and the Strength slider (`slider.lut.strength`)
 above the list; without one the section is just the list. The heading's
 switch is the LUT's (`develop.switch.lut`, `develop.toggle_section
 {"section": "lut"}`, #383); switched off, the section dims as others do.
-Saved panel layouts that name the old `lut` section still load: in an
-order from before the LUTs section, LUTs take its place; otherwise it is
-dropped, and a hidden or folded `lut` leaves LUTs as they were. `develop.lut.import {path?}` imports into the
+Saved panel layouts that name the old `lut` section still load. When the
+saved layout does not name `luts` (it is from before the LUTs section, or
+was never reordered), LUTs take the `lut` section's place, a hidden `lut`
+hides them, and a folded or opened `lut` folds or opens them. When it does
+name `luts`, LUTs keep their own place and state, and `lut` is dropped. `develop.lut.import {path?}` imports into the
 store and applies (without `path`, the dialog); `develop.lut.set {id,
 strength?, input?}` chooses one by id, a unique id prefix of six or more
 characters or a unique name (`id: null` or `"none"` clears it); choosing
