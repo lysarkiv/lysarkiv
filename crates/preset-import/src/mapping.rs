@@ -846,6 +846,7 @@ impl Builder<'_> {
         if self.adobe_look().is_some() {
             return Outcome::Ignored("Lightroom showed its Look (LookName) as the profile");
         }
+        let name = camera_profiles::canonical_profile_name(name);
         self.source.profile = ProfileAdjustments::named(name);
         self.part(Section::Profile);
         let to = format!("{} ▸ {name}", Section::Profile.label());
@@ -886,6 +887,7 @@ impl Builder<'_> {
         if !camera_profiles::is_adobe_profile_name(name) {
             return Outcome::Skipped(Skip::MissingTool(Tool::CreativeProfiles));
         }
+        let name = camera_profiles::canonical_profile_name(name);
         self.source.profile = ProfileAdjustments::named(name);
         self.part(Section::Profile);
         Outcome::Approximated {

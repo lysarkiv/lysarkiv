@@ -171,6 +171,8 @@ with `kind`):
 - `adobe`, one of Adobe's own (Adobe Color, Adobe Standard, Camera …,
   Artistic/B&W/Modern/Vintage NN): "Lightroom used X; shown with PWL
   colour." Calm: its collapsed heading names the profile, not "Missing".
+  Imports correct `KAdobe Standard` to `Adobe Standard`; the note also
+  corrects the spelling for existing catalog entries.
 - `other_camera`, a profile installed for other cameras only: "X is not
   made for this camera (C); shown with PWL colour." Calm too.
 - `not_installed`: "Profile not installed: X. Shown with PWL colour until
