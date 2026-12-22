@@ -102,7 +102,8 @@ develop policy's "edited here" check and the undo step's before-state all
 see those edits. The write step holds SQLite's write lock until it commits
 or rolls back. `Library::import_lightroom_observed`
 marks it as a long write (`LongWrite`), and the UI thread is marked
-`fail_fast_during_long_writes`: its busy handler then gives up at once and
+`fail_fast_during_long_writes` for the active catalog: its busy handler
+gives up at once for that catalog's import, not another catalog's, and
 the error reads `LONG_WRITE_BUSY` ("Saving edits is paused while the
 Lightroom import saves"), instead of freezing the UI for
 the 5 s busy timeout and then failing with "database is locked". Other

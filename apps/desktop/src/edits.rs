@@ -2519,7 +2519,7 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap();
         gate.store(true, Ordering::Release);
-        catalog_sqlite::fail_fast_during_long_writes();
+        catalog_sqlite::fail_fast_during_long_writes(&workspace.0.join("nested/catalog.sqlite3"));
         // Opening an existing photo in Develop must still load its settings.
         assert!(workspace.open().is_persistent());
         let started = std::time::Instant::now();

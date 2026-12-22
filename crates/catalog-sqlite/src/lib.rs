@@ -71,10 +71,11 @@ mod smart;
 mod versions;
 mod volumes;
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use develop_settings::SettingsError;
@@ -139,48 +140,57 @@ pub use volumes::{
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(5);
 
-/// Write transactions that hold the catalog's write lock for long (a
-/// Lightroom import's, #364) open in this process now.
-static LONG_WRITES: AtomicUsize = AtomicUsize::new(0);
+static LONG_WRITES: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 thread_local! {
-    /// This thread (the app's UI) must not wait for a long write.
-    static FAIL_FAST: Cell<bool> = const { Cell::new(false) };
+    static UI_CATALOG: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// Marks the calling thread as one that must not wait for a long write:
-/// while one is open, its writes fail at once with [`LONG_WRITE_BUSY`]
-/// rather than freezing it for the busy timeout and then failing.
-pub fn fail_fast_during_long_writes() {
-    FAIL_FAST.with(|flag| flag.set(true));
+/// Marks the UI thread's active catalog. A long write on that catalog
+/// interrupts the normal busy wait; imports into other catalogs do not.
+pub fn fail_fast_during_long_writes(path: &Path) {
+    UI_CATALOG.replace(Some(catalog_key(path)));
 }
 
 /// What a write refused because of a long write says.
 pub const LONG_WRITE_BUSY: &str = "Saving edits is paused while the Lightroom import saves";
 
-/// Whether a long write is open in this process.
-pub fn long_write_open() -> bool {
-    LONG_WRITES.load(Ordering::Acquire) > 0
+fn catalog_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Holds [`LONG_WRITES`] up while a long write transaction is open.
-pub(crate) struct LongWrite;
+/// Holds a catalog's marker while a long write transaction is open.
+pub(crate) struct LongWrite(PathBuf);
 
 impl LongWrite {
-    pub(crate) fn start() -> Self {
-        LONG_WRITES.fetch_add(1, Ordering::AcqRel);
-        Self
+    pub(crate) fn start(connection: &Connection) -> Option<Self> {
+        let key = catalog_key(Path::new(connection.path()?));
+        *LONG_WRITES
+            .lock()
+            .expect("long writes")
+            .entry(key.clone())
+            .or_default() += 1;
+        Some(Self(key))
     }
 }
 
 impl Drop for LongWrite {
     fn drop(&mut self) {
-        LONG_WRITES.fetch_sub(1, Ordering::AcqRel);
+        let mut writes = LONG_WRITES.lock().expect("long writes");
+        let count = writes.get_mut(&self.0).expect("registered long write");
+        *count -= 1;
+        if *count == 0 {
+            writes.remove(&self.0);
+        }
     }
 }
 
 fn fails_fast() -> bool {
-    long_write_open() && FAIL_FAST.with(Cell::get)
+    UI_CATALOG.with_borrow(|path| {
+        path.as_ref()
+            .is_some_and(|path| LONG_WRITES.lock().expect("long writes").contains_key(path))
+    })
 }
 
 /// SQLite's busy handler: retries every [`BUSY_RETRY`] for up to

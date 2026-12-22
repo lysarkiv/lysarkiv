@@ -553,7 +553,11 @@ fn snapshot_photos(connection: &Connection, ids: &[PhotoId]) -> Result<Snapshot,
 /// gone keeps no scan. A photo that cannot come back (another is
 /// catalogued at its place) is reported by file name, and the rows keyed
 /// by it stay out with it.
-fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, CatalogError> {
+fn restore(
+    connection: &Connection,
+    snapshot: &Snapshot,
+    originals_put_back: bool,
+) -> Result<Restored, CatalogError> {
     let mut restored = Restored::default();
     let mut deleted = connection
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM permanently_deleted WHERE photo_id = ?1)")?;
@@ -589,18 +593,29 @@ fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<Restored, Cat
                 continue;
             }
             let mut row = row.clone();
-            if rows.table == "photos"
-                && let Some(position) = seen_scan
-            {
+            if rows.table == "photos" {
                 // A scan already walking may have listed the folder while
                 // the photo was away (in the Trash or holding folder). Count
                 // the photo as seen by the latest scan so that scan does not
                 // mark it missing; the next scan checks it again.
-                row[position] = connection
-                    .query_row("SELECT MAX(id) FROM scans", [], |row| {
-                        row.get::<_, Option<i64>>(0)
-                    })?
-                    .map_or(Value::Null, Value::Integer);
+                if let Some(position) = seen_scan {
+                    row[position] = connection
+                        .query_row("SELECT MAX(id) FROM scans", [], |row| {
+                            row.get::<_, Option<i64>>(0)
+                        })?
+                        .map_or(Value::Null, Value::Integer);
+                }
+                if originals_put_back {
+                    // A scan can also finish between the file move and the
+                    // catalog removal, leaving a missing row in the snapshot.
+                    for (column, value) in rows.columns.iter().zip(&mut row) {
+                        match column.as_str() {
+                            "availability" => *value = Value::Text("online".to_owned()),
+                            "missing_unix_ms" => *value = Value::Null,
+                            _ => {}
+                        }
+                    }
+                }
             }
             let inserted = statement.execute(params_from_iter(row.iter())).is_ok();
             if rows.table != "photos" {
@@ -1112,7 +1127,7 @@ impl Library {
                 ])?;
             back += moved;
         }
-        restore(&transaction, &record.removed)?;
+        restore(&transaction, &record.removed, false)?;
         for (folder, mark) in &record.folders {
             transaction.execute(
                 "UPDATE folders SET missing_unix_ms = ?2 WHERE id = ?1",
@@ -1546,7 +1561,7 @@ impl Library {
             )?;
             let snapshot = serde_json::from_str(&snapshot)
                 .map_err(|_| CatalogError::Corrupt("deleted photo snapshot"))?;
-            restored = restore(&transaction, &snapshot)?;
+            restored = restore(&transaction, &snapshot, true)?;
             if !restored.conflicts.is_empty() {
                 return Ok(restored);
             }
@@ -1750,6 +1765,20 @@ impl Library {
     /// everything keyed by them, and lets their files in again. Says how
     /// many came back, and which could not.
     pub fn restore_removed(&mut self, removed: &RemovedPhotos) -> Result<Restored, CatalogError> {
+        self.restore_removal(removed, false)
+    }
+
+    /// Restores the catalog rows of photos whose original files were put
+    /// back from Trash or a share's holding folder.
+    pub fn restore_trashed(&mut self, removed: &RemovedPhotos) -> Result<Restored, CatalogError> {
+        self.restore_removal(removed, true)
+    }
+
+    fn restore_removal(
+        &mut self,
+        removed: &RemovedPhotos,
+        originals_put_back: bool,
+    ) -> Result<Restored, CatalogError> {
         let transaction = self.connection.transaction()?;
         for left in &removed.left_out {
             transaction.execute(
@@ -1772,7 +1801,7 @@ impl Library {
                 )?;
             }
         }
-        let restored = restore(&transaction, &removed.snapshot)?;
+        let restored = restore(&transaction, &removed.snapshot, originals_put_back)?;
         transaction.commit()?;
         Ok(restored)
     }

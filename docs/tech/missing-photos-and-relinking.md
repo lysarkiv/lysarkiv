@@ -125,7 +125,9 @@ being touched. Nothing on disk is changed.
     free; the same file already back, after Finder's Put Back or an undo
     whose catalog half failed, counts as back) and restores just those
     photos with `RemovedPhotos::only`; what could not come back is in the
-    status line. Redo moves them to the Trash again. Move to Trash
+    status line. Undo and Deleted Photos mark verified returned originals
+    online, even if a scan marked them missing between the file move and
+    the catalog removal. Redo moves them to the Trash again. Move to Trash
     removes with `remove_photos` (no exclusion: the files are gone).
   - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
     run on a `library-trash` thread; `drain_trash` shows "k of N files"

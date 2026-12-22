@@ -1430,7 +1430,7 @@ impl LibraryController {
                 .map_err(|error| format!("the Library is unavailable: {error}"))
                 .and_then(|catalog| {
                     catalog
-                        .restore_removed(&removed.only(&ids))
+                        .restore_trashed(&removed.only(&ids))
                         .map(|restored| restored.conflicts)
                         .map_err(|error| {
                             format!(

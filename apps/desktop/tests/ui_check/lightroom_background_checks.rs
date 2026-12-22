@@ -23,16 +23,16 @@ struct HeldWrite {
 
 impl HeldWrite {
     fn start(path: &Path) -> Self {
-        let path = path.to_owned();
+        let worker_path = path.to_owned();
         let (entered, waiting) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let mut catalog = catalog_sqlite::Library::open(&path).unwrap();
+            let mut catalog = catalog_sqlite::Library::open(&worker_path).unwrap();
             let mut checkpoints = 0;
             catalog
                 .import_lightroom_observed(
                     &catalog_sqlite::LightroomImport {
-                        catalog_path: path.with_extension("lrcat"),
+                        catalog_path: worker_path.with_extension("lrcat"),
                         policy: "fill-empty".into(),
                         summary_json: "{}".into(),
                         ..Default::default()
@@ -52,7 +52,7 @@ impl HeldWrite {
                 .unwrap();
         });
         waiting.recv_timeout(Duration::from_secs(30)).unwrap();
-        catalog_sqlite::fail_fast_during_long_writes();
+        catalog_sqlite::fail_fast_during_long_writes(path);
         Self {
             release: Some(release),
             thread: Some(thread),
