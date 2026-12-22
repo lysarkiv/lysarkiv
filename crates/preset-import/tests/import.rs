@@ -50,6 +50,72 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn a_review_without_catalog_cameras_keeps_available_film_and_can_restore_a_missing_reference() {
+    use preset_import::profiles::{Choice, Inventory, Problem, ProfileReview};
+
+    let workspace = Workspace::new("profile-options");
+    let store = workspace.store();
+    let profiles = camera_profiles::ProfileStore::in_dir(&workspace.0);
+    let source = workspace.0.join("pack");
+    fs::create_dir(&source).expect("pack");
+    let film = source.join("Film.dcp");
+    let parts = camera_profiles::synthetic_parts("Synthetic Film", "Test Camera", 1.0);
+    fs::write(&film, camera_profiles::write(&parts)).expect("profile");
+    for (name, profile) in [("A", "Synthetic Film"), ("B", "Absent")] {
+        fs::write(
+            source.join(format!("{name}.lrtemplate")),
+            format!(
+                "s = {{ title = \"{name}\", type = \"Develop\", value = {{ settings = \
+                 {{ Contrast2012 = 7, CameraProfile = \"{profile}\" }} }} }}"
+            ),
+        )
+        .expect("preset");
+    }
+    let mut plan = plan(&source, &store, None).expect("plan");
+    let inventory = Inventory::read(Vec::new(), Some(&profiles), [film.clone()]);
+    let mut review = ProfileReview::new(&plan, &inventory, true);
+    assert_eq!(review.rows[&Problem::Uncovered].choice, Choice::Keep);
+    let existing = Existing::read(&store);
+    plan.regroup_reviewed(&existing, None, &review);
+    assert_eq!(
+        inventory
+            .needed_sources(&plan)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [film.as_path()]
+    );
+    let target = Adjustments {
+        profile: ProfileAdjustments::embedded(),
+        ..Adjustments::default()
+    };
+    let preset = &plan.items[1]
+        .conversion
+        .as_ref()
+        .expect("conversion")
+        .preset;
+    let edits = preset.apply_to(&target);
+    assert_eq!(
+        edits.profile, target.profile,
+        "omit the missing profile rather than clearing the photo's choice"
+    );
+    assert_ne!(edits, target, "keep the preset's other edits");
+
+    review.choose("missing", "keep").expect("choice");
+    plan.regroup_reviewed(&existing, None, &review);
+    assert_eq!(
+        plan.items[1]
+            .conversion
+            .as_ref()
+            .expect("conversion")
+            .preset
+            .profile()
+            .expect("named")
+            .name,
+        "Absent"
+    );
+}
+
+#[test]
 fn a_template_and_its_camera_raw_twin_convert_alike() {
     let template =
         read_file(&fixtures().join("Synthetic Pack/Synthetic Film.lrtemplate")).expect("template");

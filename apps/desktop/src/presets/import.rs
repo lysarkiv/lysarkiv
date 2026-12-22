@@ -24,19 +24,21 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 
 use develop_settings::presets::PresetFolder;
+use preset_import::profiles::{Choice, Inventory, Problem, ProfileReview};
 use preset_import::{Action, Existing, Outcome, Plan, Planned, Written};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{Live, Ui};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
+use crate::import_profiles;
 use crate::worker::{self, Message, thousands};
 use crate::{AppWindow, Editor, PresetImportCount, PresetImportRow, PresetImportState};
 
 /// What a finished worker did.
 enum Done {
-    /// The presets read, and the store's presets they were settled against.
-    Planned(Plan, Existing),
+    Planned(Result<Box<Scanned>, String>),
+    Replanned(Plan, ProfileReview),
     /// The presets written; the error that stopped the import, if one did;
     /// how many it was to write, the groups, and the store's presets
     /// afterwards (listing thousands takes a while).
@@ -46,7 +48,15 @@ enum Done {
         total: usize,
         groups: Vec<String>,
         folders: Vec<PresetFolder>,
+        profiles: Option<Vec<camera_profiles::StoredProfile>>,
     },
+}
+
+struct Scanned {
+    plan: Plan,
+    existing: Existing,
+    inventory: Inventory,
+    profiles: ProfileReview,
 }
 
 /// Reading or writing the presets, on its thread.
@@ -122,6 +132,8 @@ pub struct Review {
     /// The store's presets when they were read, to regroup against as the
     /// group is typed.
     existing: Existing,
+    inventory: Inventory,
+    profiles: ProfileReview,
     /// Reading or writing the presets, while it runs.
     job: Option<Job>,
     /// Cancelled during the import: the dialog is gone, but the review
@@ -147,6 +159,8 @@ impl Review {
             open_groups: Vec::new(),
             open_preset: None,
             existing: Existing::default(),
+            inventory: Inventory::default(),
+            profiles: ProfileReview::default(),
             job: None,
             closed: false,
         }
@@ -155,9 +169,19 @@ impl Review {
     /// Fills the review with the presets read: one group opens with its
     /// presets (unless it has more than [`OPEN_AT_MOST`]), and a lone
     /// preset with its fields; many stay closed, a line each.
-    fn planned(&mut self, plan: Plan, existing: Existing) {
+    fn planned(
+        &mut self,
+        Scanned {
+            plan,
+            existing,
+            inventory,
+            profiles,
+        }: Scanned,
+    ) {
         self.plan = plan;
         self.existing = existing;
+        self.inventory = inventory;
+        self.profiles = profiles;
         self.open_groups.clear();
         self.open_preset = None;
         if let [only] = self.groups().as_slice()
@@ -221,15 +245,34 @@ impl Review {
                 rows.push((Row::Preset(index), preset_row(item, open)));
                 if let Some(conversion) = item.conversion.as_ref().filter(|_| open) {
                     for field in &conversion.fields {
+                        let changed_profile =
+                            matches!(field.field.as_str(), "CameraProfile" | "LookName")
+                                && matches!(
+                                    field.outcome,
+                                    Outcome::Mapped { .. } | Outcome::Approximated { .. }
+                                );
+                        let (status, detail) = if changed_profile {
+                            match self.profiles.decision(item) {
+                                Some((Problem::Adobe, Choice::Without)) => {
+                                    ("mapped", "Use PWL colour".to_owned())
+                                }
+                                Some((_, Choice::Without)) => {
+                                    ("skipped", "Import without the profile".to_owned())
+                                }
+                                _ => (field.outcome.kind(), field.outcome.detail()),
+                            }
+                        } else {
+                            (field.outcome.kind(), field.outcome.detail())
+                        };
                         rows.push((
                             Row::Field,
                             PresetImportRow {
                                 kind: "field".into(),
                                 label: field.field.as_str().into(),
                                 value: field.value.as_str().into(),
-                                status: field.outcome.kind().into(),
-                                detail: field.outcome.detail().into(),
-                                warn: matches!(field.outcome, Outcome::Skipped(_)),
+                                status: status.into(),
+                                detail: detail.into(),
+                                warn: status == "skipped",
                                 ..PresetImportRow::default()
                             },
                         ));
@@ -292,6 +335,9 @@ impl Review {
                 "only tools PWL does not have yet, or nothing",
                 |action| matches!(action, Action::Empty),
             ),
+            ("Skipped", "by profile choice", |action| {
+                matches!(action, Action::ProfileSkipped)
+            }),
             ("Cannot read", "see their rows", |action| {
                 matches!(action, Action::Unreadable(_))
             }),
@@ -300,6 +346,14 @@ impl Review {
             if found > 0 {
                 counts.push(count(label, found, detail.to_owned()));
             }
+        }
+        let profiles = self.inventory.needed_sources(&self.plan).len();
+        if profiles > 0 {
+            counts.push(count(
+                "Profiles to copy",
+                profiles,
+                "for the presets being imported".to_owned(),
+            ));
         }
         if self.plan.truncated {
             counts.push(PresetImportCount {
@@ -334,6 +388,13 @@ impl Review {
             .all(|item| matches!(item.action, Action::Unreadable(_)))
         {
             "Nothing to import: these files cannot be read as presets (see their rows).".to_owned()
+        } else if self
+            .plan
+            .items
+            .iter()
+            .any(|item| item.action == Action::ProfileSkipped)
+        {
+            "Nothing to import with these profile choices.".to_owned()
         } else {
             "Nothing to import: these presets are imported already, or hold nothing PWL has."
                 .to_owned()
@@ -369,6 +430,7 @@ fn preset_row(item: &Planned, open: bool) -> PresetImportRow {
         Action::Rename { from } => ("import", format!("as “{}”, not “{from}” · ", item.name)),
         Action::AlreadyImported => ("already imported", String::new()),
         Action::Empty => ("nothing to import", String::new()),
+        Action::ProfileSkipped => ("skipped by profile choice", String::new()),
         Action::Unreadable(why) => ("cannot read", why.clone()),
     };
     if let Some(conversion) = &item.conversion {
@@ -448,6 +510,7 @@ pub fn publish(app: &AppWindow, editor: &Editor) {
     state.set_source_name(source_name.into());
     state.set_source_path(source_path.into());
     state.set_counts(ModelRc::new(VecModel::from(review.counts())));
+    state.set_profiles(import_profiles::rows(&review.profiles));
     state.set_rows(ModelRc::new(VecModel::from(rows)));
     state.set_missing(ModelRc::new(VecModel::from(missing)));
     if state.get_group().as_str() != review.group {
@@ -536,6 +599,7 @@ pub fn inspect(editor: &Editor) -> Value {
         "groups": review.plan.groups(),
         "items": items,
         "rows": rows,
+        "profiles": import_profiles::inspect(&review.profiles),
         "missing_tools": review.plan.missing_tools().iter().map(|usage| json!({
             "tool": usage.tool.label(),
             "presets": usage.presets,
@@ -548,6 +612,17 @@ pub fn inspect(editor: &Editor) -> Value {
 /// Registers the `preset_import.*` commands.
 pub(super) fn register(ui: &Ui, registry: &Registry) {
     UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
+    let reviewing = ui.when(|app| app.global::<PresetImportState>().get_open());
+    registry.register(
+        import_profiles::command("preset_import.profile_choice"),
+        ui.when(|app| app.global::<PresetImportState>().get_open()),
+        ui.run(|ui, params| {
+            ui.import_profile_choice(
+                params.text("problem").unwrap_or_default(),
+                params.text("choice").unwrap_or_default(),
+            )
+        }),
+    );
     registry.register(
         CommandSpec::new(
             "preset_import.open",
@@ -585,7 +660,6 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
             ui.open_import(&path, params.text("group"))
         }),
     );
-    let reviewing = ui.when(|app| app.global::<PresetImportState>().get_open());
     registry.register(
         CommandSpec::new(
             "preset_import.group",
@@ -657,6 +731,17 @@ pub(super) fn install(app: &AppWindow, ui: &Ui) {
         }
     });
     let handle = ui.clone();
+    state.on_profile_chosen(move |problem, choice| {
+        if let Some(live) = handle.live() {
+            let _ = live.run(
+                "preset_import.profile_choice",
+                &json!({
+                    "problem": problem.as_str(), "choice": choice.as_str()
+                }),
+            );
+        }
+    });
+    let handle = ui.clone();
     state.on_confirm(move || {
         if let Some(live) = handle.live() {
             let _ = live.run("preset_import.import", &Value::Null);
@@ -686,55 +771,113 @@ impl Live {
 
     /// Opens the review and starts reading the presets; its rows fill in
     /// when they are read. A path that cannot be read or holds no presets
-    /// opens it with why at once.
+    /// leaves the review open with why.
     pub(super) fn open_import(&self, path: &Path, group: Option<&str>) -> Result<(), String> {
         self.import_running()?;
         let store = match self.store() {
             Ok(store) => store,
             Err(error) => return self.fail(error),
         };
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = path.to_path_buf();
         let group = group.map(str::trim).unwrap_or_default().to_owned();
         let mut review = Review::new(path.clone(), group.clone());
-        match preset_import::find_files(&path) {
-            Ok((files, _)) if files.is_empty() => {
-                review.error = Some(format!(
-                    "No presets found in {}: it has no .json, .lrtemplate or .xmp files.",
-                    path.display()
-                ));
-            }
-            Ok((files, truncated)) => {
-                let job = worker::start(
-                    "preset-import",
-                    false,
-                    "Reading presets:",
-                    wake,
-                    move |progress| {
-                        let existing = Existing::read(&store);
-                        let asked = Some(group.as_str()).filter(|group| !group.is_empty());
-                        let plan = preset_import::plan_found(
-                            &path, files, truncated, &existing, asked, progress,
-                        );
-                        Done::Planned(plan, existing)
-                    },
-                );
-                match job {
-                    Ok(job) => review.job = Some(job),
-                    Err(error) => review.error = Some(error),
-                }
-            }
-            Err(error) => review.error = Some(format!("Cannot read {error}")),
+        let catalog = self.library.borrow().catalog_path().map(Path::to_path_buf);
+        let profile_store = self.editor.profiles.borrow().store().cloned();
+        match worker::start(
+            "preset-import",
+            false,
+            "Reading presets:",
+            wake,
+            move |progress| {
+                Done::Planned((|| {
+                    let path = path.canonicalize().unwrap_or(path);
+                    let (files, mut sources, truncated) = preset_import::find_pack(&path)
+                        .map_err(|error| format!("Cannot read {error}"))?;
+                    if files.is_empty() {
+                        return Err(format!(
+                            "No presets found in {}: it has no .json, .lrtemplate or .xmp files.",
+                            path.display()
+                        ));
+                    }
+                    let existing = Existing::read(&store);
+                    let asked = Some(group.as_str()).filter(|group| !group.is_empty());
+                    if profile_store.is_none() {
+                        sources.clear();
+                    }
+                    let presets = files.len();
+                    let work = presets + sources.len();
+                    let mut plan = preset_import::plan_found(
+                        &path,
+                        files,
+                        truncated,
+                        &existing,
+                        asked,
+                        &mut |done, _| progress(done, work),
+                    );
+                    let (inventory, profiles) =
+                        if plan.items.iter().any(|item| item.profile_name().is_some()) {
+                            let inventory = Inventory::read(
+                                import_profiles::cameras(catalog.as_deref())?,
+                                profile_store.as_ref(),
+                                sources
+                                    .into_iter()
+                                    .enumerate()
+                                    .take_while(|(index, _)| progress(presets + index, work))
+                                    .map(|(_, path)| path),
+                            );
+                            let profiles = ProfileReview::new(&plan, &inventory, true);
+                            plan.regroup_reviewed(&existing, asked, &profiles);
+                            (inventory, profiles)
+                        } else {
+                            (Inventory::default(), ProfileReview::default())
+                        };
+                    Ok(Box::new(Scanned {
+                        plan,
+                        existing,
+                        inventory,
+                        profiles,
+                    }))
+                })())
+            },
+        ) {
+            Ok(job) => review.job = Some(job),
+            Err(error) => review.error = Some(error),
         }
         let error = review.error.clone();
         // Replacing a review drops its job: a scan stops before its next
         // file.
         self.editor.presets.borrow_mut().import = Some(review);
         self.publish_import();
-        // The review says why; the command fails for scripts.
         if let Some(error) = error {
             self.show(format!("Import Presets: {error}"));
             return Err(error);
         }
+        Ok(())
+    }
+
+    fn import_profile_choice(&self, problem: &str, choice: &str) -> Result<(), String> {
+        let mut presets = self.editor.presets.borrow_mut();
+        let review = presets.import.as_mut().ok_or("the review is not open")?;
+        if review.job.is_some() {
+            return Err("wait for the presets to be reviewed or written".to_owned());
+        }
+        let mut profiles = review.profiles.clone();
+        profiles.choose(problem, choice)?;
+        let mut plan = review.plan.clone();
+        let existing = review.existing.clone();
+        let group = review.group().map(str::to_owned);
+        review.job = Some(worker::start(
+            "preset-import",
+            false,
+            "Updating review:",
+            wake,
+            move |_| {
+                plan.regroup_reviewed(&existing, group.as_deref(), &profiles);
+                Done::Replanned(plan, profiles)
+            },
+        )?);
+        drop(presets);
+        self.publish_import();
         Ok(())
     }
 
@@ -748,7 +891,9 @@ impl Live {
         }
         review.group = group.to_owned();
         let asked = review.group().map(str::to_owned);
-        review.plan.regroup_with(&review.existing, asked.as_deref());
+        review
+            .plan
+            .regroup_reviewed(&review.existing, asked.as_deref(), &review.profiles);
         let groups: Vec<String> = review.groups().into_iter().map(str::to_owned).collect();
         review.open_groups.retain(|open| groups.contains(open));
         if let [only] = groups.as_slice()
@@ -836,23 +981,38 @@ impl Live {
         }
         let mut plan = review.plan.clone();
         let asked = review.group().map(str::to_owned);
+        let profile_store = self.editor.profiles.borrow().store().cloned();
+        let profiles = review.profiles.clone();
+        let inventory = review.inventory.clone();
         let job = worker::start("preset-import", true, "Importing:", wake, move |progress| {
             // The presets folder may have changed since the review
             // opened.
-            plan.regroup(&store, asked.as_deref());
+            plan.regroup_reviewed(&Existing::read(&store), asked.as_deref(), &profiles);
             let total = preset_import::to_write(&plan);
+            let sources = inventory.needed_sources(&plan);
+            let work = total + sources.len();
             let mut done = 0;
-            let (written, failed) = preset_import::apply_with(&plan, &store, &mut || {
-                let go_on = progress(done, total);
+            let mut next = || {
+                let more = progress(done, work);
                 done += 1;
-                go_on
-            });
+                more
+            };
+            let (copied, result) = Self::copy_profiles(profile_store.as_ref(), sources, &mut next);
+            let (written, failed) = match result {
+                Ok(true) => preset_import::apply_with(&plan, &store, &mut next),
+                Ok(false) => (Vec::new(), None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            let profiles = profile_store
+                .filter(|_| copied)
+                .map(|store| store.profiles());
             Done::Applied {
                 written,
                 failed,
                 total,
                 groups: plan.groups(),
                 folders: store.list(),
+                profiles,
             }
         });
         match job {
@@ -895,18 +1055,31 @@ impl Live {
                     publish_progress(&self.app, &self.editor);
                     continue;
                 }
-                Ok(Message::Done(Done::Planned(plan, existing))) => self.planned(plan, existing),
+                Ok(Message::Done(Done::Planned(result))) => self.planned(result),
+                Ok(Message::Done(Done::Replanned(plan, profiles))) => {
+                    if let Some(review) = self.editor.presets.borrow_mut().import.as_mut() {
+                        review.plan = plan;
+                        review.profiles = profiles;
+                        review.job = None;
+                    }
+                }
                 Ok(Message::Done(Done::Applied {
                     written,
                     failed,
                     total,
                     groups,
                     folders,
+                    profiles,
                 })) => {
                     let mut presets = self.editor.presets.borrow_mut();
                     presets.import = None;
                     presets.set_folders(folders);
                     drop(presets);
+                    if let Some(profiles) = profiles {
+                        self.editor.profiles.borrow_mut().set_profiles(profiles);
+                        camera_profiles::rescan();
+                        crate::camera_profile::store::publish(&self.app, &self.editor);
+                    }
                     self.imported(written, failed, total, &groups);
                 }
                 Err(TryRecvError::Empty) => break,
@@ -934,19 +1107,54 @@ impl Live {
     }
 
     /// The presets are read: the review shows them.
-    fn planned(&self, plan: Plan, existing: Existing) {
+    fn planned(&self, result: Result<Box<Scanned>, String>) {
         let mut presets = self.editor.presets.borrow_mut();
         let Some(review) = presets.import.as_mut() else {
             return;
         };
         review.job = None;
-        review.planned(plan, existing);
+        match result {
+            Ok(scanned) => review.planned(*scanned),
+            Err(error) => {
+                review.error = Some(error.clone());
+                drop(presets);
+                let _ = self.fail(error);
+                return;
+            }
+        }
         let found = review.plan.items.len();
         drop(presets);
         self.report(format!(
             "Import Presets: {} to review",
             counted(found, "preset", "presets")
         ));
+    }
+
+    fn copy_profiles<'a>(
+        store: Option<&camera_profiles::ProfileStore>,
+        files: impl IntoIterator<Item = &'a Path>,
+        next: &mut dyn FnMut() -> bool,
+    ) -> (bool, Result<bool, String>) {
+        let mut copied = false;
+        let mut known = camera_profiles::KnownFiles::default();
+        for path in files {
+            if !next() {
+                return (copied, Ok(false));
+            }
+            let Some(store) = store else {
+                return (copied, Err("the profile store is not available".to_owned()));
+            };
+            match store.import_with(path, &mut known) {
+                Ok(done) => copied |= done.added,
+                Err(error) => {
+                    return (
+                        copied,
+                        Err(format!("Could not copy {}: {error}", path.display())),
+                    );
+                }
+            }
+        }
+        (copied, Ok(true))
     }
 
     /// The import is done or stopped: the presets written are one Library
