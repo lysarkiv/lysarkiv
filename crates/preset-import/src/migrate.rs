@@ -19,6 +19,7 @@
 //! | Local adjustment preset | a `LocalizedAdjustmentPreset` template | a mask preset, by its folder (#417) |
 //! | Anything else | | skipped, with why |
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -30,8 +31,10 @@ use develop_settings::presets::{PresetError, PresetStore, file_stem_for, same_na
 use crate::local::{LocalPreset, read_local_preset};
 
 use crate::plan::{
-    Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan, Written, apply_with, plan, to_write,
+    Existing, Format, MAX_FILE_BYTES, MAX_FILES, MAX_FOLDER_DEPTH, Plan, Written, apply_with,
+    plan_found, to_write,
 };
+use crate::profiles::ProfileReview;
 
 /// The group curves go into.
 pub const CURVES_GROUP: &str = "Curves";
@@ -164,8 +167,45 @@ impl Scan {
     pub fn count(&self, kind: Kind) -> (usize, usize) {
         let of_kind = self.found.iter().filter(|found| found.kind == kind);
         let total = of_kind.clone().count();
-        let new = of_kind.filter(|found| !found.already).count();
+        let new = match kind {
+            Kind::Preset => self.presets.to_import(),
+            Kind::Curves => self.curves.to_import(),
+            _ => of_kind.filter(|found| !found.already).count(),
+        };
         (total, new)
+    }
+
+    pub fn regroup_presets(&mut self, existing: &Existing, profiles: &ProfileReview) {
+        self.presets.regroup_reviewed(existing, None, profiles);
+        self.update_already();
+    }
+
+    fn update_already(&mut self) {
+        let presets: HashMap<_, _> = self
+            .presets
+            .items
+            .iter()
+            .chain(&self.curves.items)
+            .map(|item| {
+                (
+                    &item.source,
+                    matches!(item.action, crate::Action::AlreadyImported),
+                )
+            })
+            .collect();
+        let masks: HashMap<_, _> = self
+            .masks
+            .iter()
+            .map(|item| (&item.source, item.already))
+            .collect();
+        for found in &mut self.found {
+            let already = match found.kind {
+                Kind::Preset | Kind::Curves => presets.get(&found.path),
+                Kind::LocalAdjustment => masks.get(&found.path),
+                _ => continue,
+            };
+            found.already = already.copied().unwrap_or(false);
+        }
     }
 
     /// Whether there is anything new to import.
@@ -404,6 +444,16 @@ pub fn scan_with(
     stores: &Stores,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Scan {
+    scan_review(sources, stores, &Existing::read(&stores.presets), progress)
+}
+
+/// Scans against presets already read, for callers that will regroup the review.
+pub fn scan_review(
+    sources: &[PathBuf],
+    stores: &Stores,
+    existing: &Existing,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Scan {
     let mut files = Vec::new();
     let mut truncated = false;
     for source in sources {
@@ -427,9 +477,15 @@ pub fn scan_with(
                 } else {
                     &mut result.presets
                 };
-                if let Ok(planned) = plan(&path, &stores.presets, None) {
-                    target.items.extend(planned.items);
-                }
+                let planned = plan_found(
+                    &path,
+                    vec![path.clone()],
+                    false,
+                    &Existing::default(),
+                    None,
+                    &mut |_, _| true,
+                );
+                target.items.extend(planned.items);
             }
             _ => {}
         }
@@ -448,32 +504,10 @@ pub fn scan_with(
             already,
         });
     }
-    result.presets.regroup(&stores.presets, None);
-    result.curves.regroup(&stores.presets, Some(CURVES_GROUP));
+    result.presets.regroup_with(existing, None);
+    result.curves.regroup_with(existing, Some(CURVES_GROUP));
     settle_masks(&mut result.masks, &stores.masks);
-    // A preset, curve or mask preset is already there when its plan says
-    // so.
-    for found in &mut result.found {
-        found.already = match found.kind {
-            Kind::Preset | Kind::Curves => {
-                let plan = if found.kind == Kind::Preset {
-                    &result.presets
-                } else {
-                    &result.curves
-                };
-                plan.items
-                    .iter()
-                    .find(|item| item.source == found.path)
-                    .is_none_or(|item| !item.action.imports())
-            }
-            Kind::LocalAdjustment => result
-                .masks
-                .iter()
-                .find(|planned| planned.source == found.path)
-                .is_none_or(|planned| planned.already),
-            _ => continue,
-        };
-    }
+    result.update_already();
     result
 }
 

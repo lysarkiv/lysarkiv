@@ -8,6 +8,7 @@ import { Button, ButtonKind, DialogKeys } from "button.slint";
 import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Checkbox } from "toggles.slint";
 import { PanelScrollView } from "primitives.slint";
+import { ImportProfileRow, ImportProfiles } from "import-profiles.slint";
 
 export struct MigrateRow {
     // The kind's id ("profiles", "presets", "curves", "adobe_own", …).
@@ -26,11 +27,14 @@ export global MigrateState {
     // Where it looked.
     in property <string> sources: "";
     in property <[MigrateRow]> rows: [];
+    in property <[ImportProfileRow]> profiles: [];
+    in property <bool> busy: false;
     // Why Import is disabled ("Nothing new to import"), or "".
     in property <string> problem: "";
     in property <string> import-label: "Import";
 
     callback toggle(string, bool);
+    callback profile-chosen(string, string);
     callback choose();
     callback confirm();
     callback cancel();
@@ -44,7 +48,7 @@ component KindRow inherits HorizontalLayout {
     Checkbox {
         text: root.item.label;
         checked: root.item.checked;
-        enabled: root.item.importable;
+        enabled: root.item.importable && !MigrateState.busy;
         width: DialogMetrics.lightroom-label-width;
         accessible-id: "migrate.kind." + root.item.id;
         toggled(on) => { MigrateState.toggle(root.item.id, on); }
@@ -130,6 +134,12 @@ export component MigrateDialog inherits Rectangle {
                         spacing: Metrics.space-xs;
                         alignment: start;
                         for row in MigrateState.rows: KindRow { item: row; }
+                        if MigrateState.profiles.length > 0: ImportProfiles {
+                            id: "migrate.profiles";
+                            rows: MigrateState.profiles;
+                            enabled: !MigrateState.busy;
+                            chosen(problem, choice) => { MigrateState.profile-chosen(problem, choice); }
+                        }
                     }
                 }
 

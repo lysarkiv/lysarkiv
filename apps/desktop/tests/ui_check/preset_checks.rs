@@ -728,10 +728,12 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 
     // A folder without presets: the review says so, and imports nothing.
     std::fs::create_dir_all(workspace.join("empty")).expect("empty");
-    assert!(failed(run(
+    run(
         "preset_import.open",
-        json!({ "path": workspace.join("empty") })
-    )));
+        json!({ "path": workspace.join("empty") }),
+    )
+    .expect("start reading");
+    finish();
     assert!(state.get_open());
     let empty = review(&ui);
     assert!(
@@ -826,7 +828,18 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     ui.render();
 
     // One group for all of them, then back to a group per pack.
+    super::click_widget(&mut ui, "preset_import.group");
+    super::type_text(&ui, "A much longer typed group");
+    assert_eq!(review(&ui)["group"], "A much longer typed group");
     run("preset_import.group", json!({ "group": "Film Looks" })).expect("one group");
+    ui.render();
+    super::click_widget(&mut ui, "preset_import.group");
+    ui.shortcut(&[slint::platform::Key::Control], 'z');
+    assert_eq!(
+        review(&ui)["group"],
+        "Film Looks",
+        "the new editor has no old undo history"
+    );
     let grouped = review(&ui);
     assert_eq!(grouped["groups"], json!(["Film Looks"]));
     // The .xmp twin of Synthetic Film holds the same values: in one
@@ -1259,7 +1272,6 @@ fn imports_and_preset_changes_never_write_the_presets_at_once() {
     ui.editor.set_data_root(Some(&root));
     let installed = install_library(&ui.app, &library, &ui.editor);
     crate::camera_profile::store::install(&ui.app, &ui.editor);
-    crate::migrate::install(&ui.app, &ui.editor);
     let app = ui.app.clone_strong();
     let commands = Rc::clone(&ui.editor.commands);
     let run = |id: &str, params: Value| commands.execute(id, &params);

@@ -11,24 +11,38 @@
 //! how far they are, and Cancel stops them before the next file.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::TryRecvError;
 
+use preset_import::Existing;
 use preset_import::migrate::{self, Imported, Kind, Scan, Selection, Stores};
+use preset_import::profiles::{Inventory, ProfileReview};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params};
+use crate::import_profiles;
+use crate::library::LibraryController;
 use crate::worker::{self, Message};
 use crate::{AppWindow, Editor, MigrateRow, MigrateState};
 
 /// What a finished worker did.
 enum Done {
-    Scanned(Scan),
+    Scanned(Result<Box<Scanned>, String>),
+    Replanned(Box<Scanned>),
     /// What was copied, and the stores' contents afterwards (listing
     /// thousands of presets takes a while).
     Imported(Imported, Listed),
+}
+
+#[derive(Clone, Debug, Default)]
+struct Scanned {
+    scan: Scan,
+    existing: Existing,
+    inventory: Inventory,
+    profiles: ProfileReview,
 }
 
 /// The preset and profile stores, listed on the worker.
@@ -94,14 +108,26 @@ pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
                     .as_mut()
                     .and_then(|review| review.job.as_mut())
                 {
-                    job.progress = text;
+                    job.progress = text.clone();
+                    if app.global::<MigrateState>().get_open() {
+                        app.global::<MigrateState>().set_problem(text.into());
+                    }
                 }
+                continue;
             }
-            Ok(Message::Done(Done::Scanned(scan))) => {
+            Ok(Message::Done(Done::Scanned(Ok(scanned)) | Done::Replanned(scanned))) => {
                 if let Some(review) = editor.migrate.borrow_mut().as_mut() {
-                    review.scan = scan;
+                    review.scanned = *scanned;
                     review.job = None;
                 }
+            }
+            Ok(Message::Done(Done::Scanned(Err(error)))) => {
+                if let Some(review) = editor.migrate.borrow_mut().as_mut() {
+                    review.error = Some(error.clone());
+                    review.job = None;
+                }
+                eprintln!("migrate: {error}");
+                app.set_status_label(error.into());
             }
             Ok(Message::Done(Done::Imported(imported, listed))) => {
                 editor.migrate.borrow_mut().take();
@@ -126,8 +152,8 @@ pub fn pump(app: &AppWindow, editor: &Editor, block: bool) {
                 app.set_status_label(text.into());
             }
         }
+        publish(app, editor);
     }
-    publish(app, editor);
 }
 
 /// Whether a scan or import is running.
@@ -141,8 +167,10 @@ pub fn busy(editor: &Editor) -> bool {
 /// The review while it is open.
 #[derive(Debug)]
 pub struct Review {
-    scan: Scan,
+    scanned: Scanned,
     selection: Selection,
+    choices: BTreeMap<String, String>,
+    error: Option<String>,
     /// The scan or import running, if any.
     job: Option<Job>,
     /// Cancelled during an import: the dialog is gone, but the review stays
@@ -160,8 +188,31 @@ impl Review {
     fn reason(&self, kind: Kind) -> String {
         match kind {
             Kind::Other => "skipped: not a profile or preset".to_owned(),
+            Kind::Preset => {
+                let mut details = Vec::new();
+                let skipped = self
+                    .scanned
+                    .scan
+                    .presets
+                    .items
+                    .iter()
+                    .filter(|item| item.action == preset_import::Action::ProfileSkipped)
+                    .count();
+                if skipped != 0 {
+                    details.push(format!("{skipped} skipped by profile choice"));
+                }
+                let tools = self.scanned.scan.presets.missing_tools();
+                if !tools.is_empty() {
+                    let names: Vec<_> = tools
+                        .iter()
+                        .map(|usage| format!("{} ({})", usage.tool.label(), usage.presets))
+                        .collect();
+                    details.push(format!("not carried: {}", names.join(", ")));
+                }
+                details.join("; ")
+            }
             Kind::LocalAdjustment => {
-                let lost = self.scan.masks_not_carried();
+                let lost = self.scanned.scan.masks_not_carried();
                 if lost.is_empty() {
                     "as mask presets".to_owned()
                 } else {
@@ -177,7 +228,7 @@ impl Review {
         Kind::ALL
             .into_iter()
             .map(|kind| {
-                let (total, new) = self.scan.count(kind);
+                let (total, new) = self.scanned.scan.count(kind);
                 (kind, total, new)
             })
             .filter(|(_, total, _)| *total > 0)
@@ -196,9 +247,11 @@ impl Review {
     fn problem(&self) -> String {
         if let Some(job) = &self.job {
             job.progress.clone()
-        } else if self.scan.found.is_empty() {
+        } else if let Some(error) = &self.error {
+            error.clone()
+        } else if self.scanned.scan.found.is_empty() {
             "Nothing found: no profiles, presets, curves or local adjustment presets.".to_owned()
-        } else if !self.scan.has_new() {
+        } else if !self.scanned.scan.has_new() {
             "Nothing new to import: everything found is already here or skipped.".to_owned()
         } else if self.to_import() == 0 {
             "Tick something to import.".to_owned()
@@ -208,10 +261,11 @@ impl Review {
     }
 
     fn sources(&self) -> String {
-        if self.scan.sources.is_empty() {
+        if self.scanned.scan.sources.is_empty() {
             return "No Lightroom or Camera Raw folders were found.".to_owned();
         }
         let list: Vec<String> = self
+            .scanned
             .scan
             .sources
             .iter()
@@ -243,8 +297,10 @@ impl Review {
     }
 
     fn inspect(&self) -> Value {
+        let scan = &self.scanned.scan;
         json!({
-            "sources": self.scan.sources.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+            "sources": scan.sources.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+            "profiles": import_profiles::inspect(&self.scanned.profiles),
             "kinds": self.kinds().into_iter().map(|(kind, total, new)| json!({
                 "id": kind.id(),
                 "label": kind.label(),
@@ -254,20 +310,20 @@ impl Review {
                 "checked": self.checked(kind),
                 "reason": self.reason(kind),
             })).collect::<Vec<_>>(),
-            "masks": self.scan.masks.iter().map(|planned| json!({
+            "masks": scan.masks.iter().map(|planned| json!({
                 "path": planned.source.display().to_string(),
                 "group": planned.group,
                 "name": planned.read.preset.name(),
                 "not_carried": planned.read.missing,
                 "already": planned.already,
             })).collect::<Vec<_>>(),
-            "files": self.scan.found.iter().map(|found| json!({
+            "files": scan.found.iter().map(|found| json!({
                 "path": found.path.display().to_string(),
                 "kind": found.kind.id(),
                 "detail": found.detail,
                 "already": found.already,
             })).collect::<Vec<_>>(),
-            "truncated": self.scan.truncated,
+            "truncated": scan.truncated,
             "to_import": self.to_import(),
             "problem": self.problem(),
             "busy": self.job.as_ref().map(|job| job.progress.clone()),
@@ -303,6 +359,8 @@ pub fn publish(app: &AppWindow, editor: &Editor) {
     };
     state.set_sources(review.sources().into());
     state.set_rows(ModelRc::new(VecModel::from(review.rows())));
+    state.set_profiles(import_profiles::rows(&review.scanned.profiles));
+    state.set_busy(review.job.is_some());
     state.set_problem(review.problem().into());
     let count = review.to_import();
     state.set_import_label(
@@ -360,7 +418,12 @@ pub fn importing(editor: &Editor) -> bool {
 }
 
 /// Opens the review and starts the scan; its rows fill in when it is done.
-fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), String> {
+fn open(
+    app: &AppWindow,
+    editor: &Editor,
+    sources: Vec<PathBuf>,
+    catalog: Option<PathBuf>,
+) -> Result<(), String> {
     if crate::presets::import_writing(editor) {
         return Err("an import is still running or stopping".to_owned());
     }
@@ -370,11 +433,45 @@ fn open(app: &AppWindow, editor: &Editor, sources: Vec<PathBuf>) -> Result<(), S
         ..Scan::default()
     };
     let job = start(false, "Looking at files:", move |progress| {
-        Done::Scanned(migrate::scan_with(&sources, &stores, progress))
+        Done::Scanned((|| {
+            let existing = Existing::read(&stores.presets);
+            let mut scan = migrate::scan_review(&sources, &stores, &existing, progress);
+            let (inventory, profiles) = if scan
+                .presets
+                .items
+                .iter()
+                .any(|item| item.profile_name().is_some())
+            {
+                let cameras = import_profiles::cameras(catalog.as_deref())?;
+                let paths = scan
+                    .found
+                    .iter()
+                    .filter(|file| file.kind == Kind::Profile)
+                    .map(|file| file.path.clone());
+                let inventory =
+                    Inventory::read(cameras, camera_profiles::indexed_profiles(), paths);
+                let profiles = ProfileReview::new(&scan.presets, &inventory, true);
+                scan.regroup_presets(&existing, &profiles);
+                (inventory, profiles)
+            } else {
+                (Inventory::default(), ProfileReview::default())
+            };
+            Ok(Box::new(Scanned {
+                scan,
+                existing,
+                inventory,
+                profiles,
+            }))
+        })())
     })?;
     *editor.migrate.borrow_mut() = Some(Review {
-        scan,
+        scanned: Scanned {
+            scan,
+            ..Scanned::default()
+        },
         selection: Selection::default(),
+        choices: BTreeMap::new(),
+        error: None,
         job: Some(job),
         closed: false,
     });
@@ -394,7 +491,7 @@ fn import(app: &AppWindow, editor: &Editor) -> Result<(), String> {
         if !problem.is_empty() {
             return Err(problem);
         }
-        (review.scan.clone(), review.selection)
+        (review.scanned.scan.clone(), review.selection)
     };
     let stores = stores(editor)
         .map_err(|_| "the app's preset and profile folders are not available".to_owned())?;
@@ -451,19 +548,29 @@ fn report(app: &AppWindow, imported: &Imported) {
 struct Ui {
     app: slint::Weak<AppWindow>,
     editor: Weak<Editor>,
+    library: Weak<RefCell<LibraryController>>,
 }
 
 impl Ui {
     fn live(&self) -> Option<(AppWindow, Rc<Editor>)> {
         Some((self.app.upgrade()?, self.editor.upgrade()?))
     }
+
+    fn catalog(&self) -> Option<PathBuf> {
+        self.library
+            .upgrade()?
+            .borrow()
+            .catalog_path()
+            .map(Path::to_path_buf)
+    }
 }
 
 /// Registers the `migrate.*` commands and connects the review.
-pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
+pub fn install(app: &AppWindow, editor: &Rc<Editor>, library: &Rc<RefCell<LibraryController>>) {
     let ui = Ui {
         app: app.as_weak(),
         editor: Rc::downgrade(editor),
+        library: Rc::downgrade(library),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
     let registry = &editor.commands;
@@ -495,16 +602,17 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
             let Some((app, editor)) = handle.live() else {
                 return Ok(());
             };
+            let catalog = handle.catalog();
             if let Some(path) = params.text("path") {
-                return open(&app, &editor, vec![PathBuf::from(path)]);
+                return open(&app, &editor, vec![PathBuf::from(path)], catalog);
             }
             if !params.bool("pick").unwrap_or(false) {
-                return open(&app, &editor, default_sources());
+                return open(&app, &editor, default_sources(), catalog);
             }
             let picker_app = app.clone_strong();
             crate::library::picker::run(&picker_app, async move {
                 match crate::library::picker::pick_migrate_folder().await {
-                    Ok(Some(path)) => open(&app, &editor, vec![path]),
+                    Ok(Some(path)) => open(&app, &editor, vec![path], catalog),
                     Ok(None) => Ok(()),
                     Err(error) => Err(error),
                 }
@@ -550,9 +658,70 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
                 if review.job.is_some() {
                     return Err("wait for the scan or import to finish".to_owned());
                 }
-                if !Kind::from_id(id).is_some_and(|kind| review.selection.set(kind, on)) {
+                let mut selection = review.selection;
+                let Some(kind) = Kind::from_id(id).filter(|&kind| selection.set(kind, on)) else {
                     return Err(format!("{id} cannot be imported"));
+                };
+                if kind == Kind::Profile
+                    && review.selection.profiles != on
+                    && review
+                        .scanned
+                        .scan
+                        .presets
+                        .items
+                        .iter()
+                        .any(|item| item.profile_name().is_some())
+                {
+                    let mut scanned = review.scanned.clone();
+                    let choices = review.choices.clone();
+                    review.job = Some(start(false, "Updating review:", move |_| {
+                        scanned.profiles =
+                            ProfileReview::new(&scanned.scan.presets, &scanned.inventory, on);
+                        for row in scanned.profiles.rows.values_mut() {
+                            if let Some(choice) = choices
+                                .get(row.problem.id())
+                                .and_then(|choice| preset_import::profiles::Choice::from_id(choice))
+                            {
+                                row.choice = choice;
+                            }
+                        }
+                        scanned
+                            .scan
+                            .regroup_presets(&scanned.existing, &scanned.profiles);
+                        Done::Replanned(Box::new(scanned))
+                    })?);
                 }
+                review.selection = selection;
+            }
+            publish(&app, &editor);
+            Ok(())
+        },
+    );
+    let handle = ui.clone();
+    registry.register(
+        import_profiles::command("migrate.profile_choice"),
+        open_now.clone(),
+        move |_, params: &Params| {
+            let Some((app, editor)) = handle.live() else {
+                return Ok(());
+            };
+            let problem = params.text("problem").unwrap_or_default();
+            let choice = params.text("choice").unwrap_or_default();
+            {
+                let mut review = editor.migrate.borrow_mut();
+                let review = review.as_mut().ok_or("no import is being reviewed")?;
+                if review.job.is_some() {
+                    return Err("wait for the review or import to finish".to_owned());
+                }
+                let mut scanned = review.scanned.clone();
+                scanned.profiles.choose(problem, choice)?;
+                review.job = Some(start(false, "Updating review:", move |_| {
+                    scanned
+                        .scan
+                        .regroup_presets(&scanned.existing, &scanned.profiles);
+                    Done::Replanned(Box::new(scanned))
+                })?);
+                review.choices.insert(problem.to_owned(), choice.to_owned());
             }
             publish(&app, &editor);
             Ok(())
@@ -615,6 +784,17 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
             let _ = editor.commands.execute(
                 "migrate.toggle",
                 &json!({ "kind": kind.as_str(), "on": on }),
+            );
+        }
+    });
+    let handle = ui.clone();
+    state.on_profile_chosen(move |problem, choice| {
+        if let Some((_, editor)) = handle.live() {
+            let _ = editor.commands.execute(
+                "migrate.profile_choice",
+                &json!({
+                    "problem": problem.as_str(), "choice": choice.as_str()
+                }),
             );
         }
     });

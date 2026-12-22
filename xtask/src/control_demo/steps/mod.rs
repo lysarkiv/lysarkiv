@@ -198,6 +198,7 @@ registry! {
         presets: ("presets", Develop, []);
         presets_height: ("presets_height", Develop, ["presets-height"]);
         preset_import: ("preset_import", Develop, ["presets-help"]);
+        preset_profiles: ("preset profiles", Develop, ["preset-profiles"]);
         looks: ("looks", Develop, ["looks"]);
         preset_formats: ("preset_formats", Develop, ["presets-help"]);
         help_menu: ("help_menu", Develop, ["presets-help"]);

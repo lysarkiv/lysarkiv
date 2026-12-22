@@ -82,6 +82,14 @@ Lightroom preset held (`Preset::from_parts`): its controls by id, its
 parts (white balance, black & white, vignette style, tone curve), and
 nothing else, as PWL presets already are.
 
+The desktop reviews settle Adobe and film profile choices before checking
+for duplicates. They compare DCP camera models against the distinct
+camera metadata in the open catalog, not the current grid selection.
+The review uses the same profile folders as Develop. A matching preset
+already saved with its original profile reference counts as imported;
+the review does not rewrite it.
+The standalone CLI keeps the original profile references.
+
 **Planning and writing** (`preset_import::plan`, `apply`). Each file's
 group is the asked group, else an `.xmp` preset's `crs:Group`, else its
 folder's name, else "Lightroom Presets"; its name is the preset's title

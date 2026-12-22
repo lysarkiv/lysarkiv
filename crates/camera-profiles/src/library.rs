@@ -425,6 +425,12 @@ pub fn profiles_for(camera_model: &str) -> Vec<ProfileEntry> {
         .unwrap_or_default()
 }
 
+/// All profiles discoverable by name, using the same index as Develop.
+/// Call from a worker: the first lookup may scan the configured folders.
+pub fn indexed_profiles() -> Vec<ProfileEntry> {
+    index().by_model.values().flatten().cloned().collect()
+}
+
 /// Whether a profile named `name` is in the folders for any camera, or
 /// was loaded from a file ([`load`]).
 pub fn has_profile_named(name: &str) -> bool {
