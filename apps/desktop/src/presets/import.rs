@@ -818,7 +818,7 @@ impl Live {
                         if plan.items.iter().any(|item| item.profile_name().is_some()) {
                             let inventory = Inventory::read(
                                 import_profiles::cameras(catalog.as_deref())?,
-                                profile_store.as_ref(),
+                                camera_profiles::indexed_profiles(),
                                 sources
                                     .into_iter()
                                     .enumerate()

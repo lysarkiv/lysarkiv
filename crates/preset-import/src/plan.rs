@@ -310,6 +310,7 @@ impl Planned {
     pub fn profile_name(&self) -> Option<&str> {
         self.original_profile
             .as_ref()
+            .filter(|profile| !profile.name.is_empty())
             .map(|profile| profile.name.as_str())
     }
 }
@@ -694,7 +695,8 @@ fn numbered(base: &str, count: usize) -> String {
 
 /// Gives `item` a name free in its group, by the store's own rules (the
 /// name as stored, compared like [`PresetStore::save`] does), or marks it
-/// already imported when the group has the same preset by that name.
+/// already imported when the group has the same preset by that name,
+/// including a saved copy with the original profile reference.
 fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
     let Some(conversion) = item.conversion.as_mut() else {
         return;
@@ -703,8 +705,15 @@ fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
     let mut mine = conversion.preset.clone();
     mine.set_name(&item.title);
     let own = mine.name().to_owned();
-    let encoded_as = |name: &str| {
-        let mut preset = mine.clone();
+    let original = item.original_profile.as_ref().and_then(|original| {
+        (mine.profile() != Some(original)).then(|| {
+            let mut preset = mine.clone();
+            preset.set_profile(Some(original.clone()));
+            preset
+        })
+    });
+    let encoded_as = |preset: &Preset, name: &str| {
+        let mut preset = preset.clone();
         preset.set_name(name);
         comparison_encoding(&preset)
     };
@@ -715,9 +724,20 @@ fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
         existing
             .get(&key)
             .into_iter()
-            .chain(planned.get(&key))
             .flatten()
-            .map(|(known, encoded)| *encoded == encoded_as(known))
+            .map(|(known, encoded)| {
+                *encoded == encoded_as(&mine, known)
+                    || original
+                        .as_ref()
+                        .is_some_and(|preset| *encoded == encoded_as(preset, known))
+            })
+            .chain(
+                planned
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|(known, encoded)| *encoded == encoded_as(&mine, known)),
+            )
             .reduce(|a, b| a || b)
     };
     item.name = own.clone();

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use camera_profiles::{
-    ProfileStore, canonical_profile_name, is_adobe_own, is_adobe_profile_name, normalise_model,
+    ProfileEntry, canonical_profile_name, is_adobe_own, is_adobe_profile_name, normalise_model,
 };
 
 use crate::{Plan, Planned};
@@ -164,7 +164,7 @@ pub struct Inventory {
 impl Inventory {
     pub fn read(
         cameras: Vec<(String, String)>,
-        store: Option<&ProfileStore>,
+        installed: impl IntoIterator<Item = ProfileEntry>,
         sources: impl IntoIterator<Item = PathBuf>,
     ) -> Self {
         let mut cameras: BTreeMap<_, _> = cameras
@@ -180,10 +180,8 @@ impl Inventory {
             cameras: cameras.into_values().collect(),
             ..Self::default()
         };
-        if let Some(store) = store {
-            for profile in store.profiles() {
-                inventory.add(profile.name, &profile.camera_model, None);
-            }
+        for profile in installed {
+            inventory.add(profile.name, &profile.camera_model, None);
         }
         for path in sources {
             if let Ok(header) = camera_profiles::read_header(&path)

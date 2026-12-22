@@ -55,7 +55,6 @@ fn a_review_without_catalog_cameras_keeps_available_film_and_can_restore_a_missi
 
     let workspace = Workspace::new("profile-options");
     let store = workspace.store();
-    let profiles = camera_profiles::ProfileStore::in_dir(&workspace.0);
     let source = workspace.0.join("pack");
     fs::create_dir(&source).expect("pack");
     let film = source.join("Film.dcp");
@@ -72,7 +71,7 @@ fn a_review_without_catalog_cameras_keeps_available_film_and_can_restore_a_missi
         .expect("preset");
     }
     let mut plan = plan(&source, &store, None).expect("plan");
-    let inventory = Inventory::read(Vec::new(), Some(&profiles), [film.clone()]);
+    let inventory = Inventory::read(Vec::new(), [], [film.clone()]);
     let mut review = ProfileReview::new(&plan, &inventory, true);
     assert_eq!(review.rows[&Problem::Uncovered].choice, Choice::Keep);
     let existing = Existing::read(&store);
@@ -112,6 +111,39 @@ fn a_review_without_catalog_cameras_keeps_available_film_and_can_restore_a_missi
             .expect("named")
             .name,
         "Absent"
+    );
+}
+
+#[test]
+fn defaults_do_not_duplicate_presets_imported_with_the_original_profile() {
+    use preset_import::profiles::{Inventory, ProfileReview};
+
+    let workspace = Workspace::new("old-profile-references");
+    let store = workspace.store();
+    for (name, profile) in [("Colour", "Adobe Standard"), ("Film", "Absent")] {
+        fs::write(
+            workspace.0.join(format!("{name}.lrtemplate")),
+            format!(
+                "s = {{ title = \"{name}\", type = \"Develop\", value = {{ settings = \
+                 {{ Contrast2012 = 7, CameraProfile = \"{profile}\" }} }} }}"
+            ),
+        )
+        .expect("preset");
+    }
+    let mut import = plan(&workspace.0, &store, None).expect("plan");
+    let (saved, error) = apply(&import, &store);
+    assert_eq!(saved.len(), 2);
+    assert!(error.is_none());
+
+    let review = ProfileReview::new(&import, &Inventory::default(), true);
+    assert_eq!(review.rows.len(), 2);
+    import.regroup_reviewed(&Existing::read(&store), None, &review);
+    assert_eq!(import.to_import(), 0);
+    assert!(
+        import
+            .items
+            .iter()
+            .all(|item| item.action == Action::AlreadyImported)
     );
 }
 

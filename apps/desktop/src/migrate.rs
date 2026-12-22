@@ -448,7 +448,8 @@ fn open(
                     .iter()
                     .filter(|file| file.kind == Kind::Profile)
                     .map(|file| file.path.clone());
-                let inventory = Inventory::read(cameras, Some(&stores.profiles), paths);
+                let inventory =
+                    Inventory::read(cameras, camera_profiles::indexed_profiles(), paths);
                 let profiles = ProfileReview::new(&scan.presets, &inventory, true);
                 scan.regroup_presets(&existing, &profiles);
                 (inventory, profiles)

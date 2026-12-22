@@ -105,7 +105,9 @@ fn profile_fixture_photo(catalog: &Path, photo: &Path, model: &str) {
 fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
     use std::time::{Duration, Instant};
 
-    use crate::camera_profile::{NoteKind, note, synthetic_profiles_for_tests};
+    use crate::camera_profile::{
+        NoteKind, install_later_for_tests, note, synthetic_profiles_for_tests,
+    };
 
     let workspace = std::env::temp_dir().join(format!("pwl436-profiles-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -115,11 +117,11 @@ fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
     let pack = workspace.join("Pack");
     let film = pack.join("Profiles/Synthetic.dcp");
     profile_fixture_photo(&catalog, &source, "X2");
-    synthetic_profiles_for_tests();
-    write(&film, &dcp("PWL Synthetic", "Test Camera X1"));
+    let extra_profiles = synthetic_profiles_for_tests();
+    write(&film, &dcp("Film from the pack", "Test Camera X1"));
     for (title, profile) in [
         ("Adobe", "KAdobe Standard"),
-        ("Film", "PWL Synthetic"),
+        ("Film", "Film from the pack"),
         ("Missing A", "Synthetic Missing A"),
         ("Missing B", "Synthetic Missing B"),
         ("Missing C", "Synthetic Missing C"),
@@ -244,6 +246,13 @@ fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
     assert_eq!(choose("missing", "keep")["to_import"], 7);
     import();
     assert!(user.join("Profiles/Test Camera X1/Synthetic.dcp").is_file());
+    // Other checks can change the global store; keep the copied profile
+    // discoverable for the Develop assertions through the fixture folder.
+    write(
+        &extra_profiles.join("film-from-the-pack.dcp"),
+        &dcp("Film from the pack", "Test Camera X1"),
+    );
+    camera_profiles::rescan();
     assert_eq!(
         applied_note("Keep", "Adobe", "Test Camera X2"),
         Some(NoteKind::Adobe)
@@ -305,6 +314,33 @@ fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
     migration();
     run("migrate.toggle", json!({"kind": "profiles", "on": false}));
     assert_eq!(migration()["to_import"], 0);
+    run("migrate.close", Value::Null);
+
+    // The preset pack and the app's store have no copy of this profile.
+    // Both reviews must see the extra folder that Develop searches.
+    install_later_for_tests(
+        "external-review.dcp",
+        "External Review Film",
+        "Test Camera X2",
+    );
+    let external = workspace.join("External");
+    write(
+        &external.join("External.lrtemplate"),
+        br#"s = { title = "External", type = "Develop", value = { settings = { Contrast2012 = 7, CameraProfile = "External Review Film" } } }"#,
+    );
+    run(
+        "preset_import.open",
+        json!({"path": external, "group": "Extra"}),
+    );
+    let review = read_review();
+    assert_eq!(review["profiles"], json!([]));
+    assert_eq!(review["to_import"], 1);
+    import();
+    assert_eq!(applied_note("Extra", "External", "Test Camera X2"), None);
+    run("migrate.open", json!({"path": external}));
+    let review = migration();
+    assert_eq!(review["profiles"], json!([]));
+    assert_eq!(review["to_import"], 1);
     run("migrate.close", Value::Null);
 
     installed.shutdown();
