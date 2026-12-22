@@ -176,17 +176,24 @@ fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
     ui.wait(1_000);
     ui.render();
     scroll(&mut ui, -160.0);
-    assert!(
-        widget(&ui, "preset.list").rect().1 < list_y,
-        "a new gesture beyond the end scrolls the panel: {:?}, from y={list_y}",
-        widget(&ui, "preset.list").rect()
-    );
+    assert!(widgets::find(&ui.app, "preset.row.24").is_ok());
+    assert_eq!(widget(&ui, "preset.list").rect().1, list_y);
     scroll(&mut ui, 600.0);
-    ui.wait(1_000);
-    ui.render();
-    scroll(&mut ui, 600.0);
-    assert_eq!(widget(&ui, "preset.filter").rect().1, filter_y);
     assert!(widgets::find(&ui.app, "preset.row.1").is_ok());
+    assert_eq!(widget(&ui, "preset.filter").rect().1, filter_y);
+    let position = LogicalPosition::new(1434.0, list_y);
+    for delta_y in [-60.0, 60.0] {
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+        ui.render();
+        if delta_y < 0.0 {
+            assert!(widget(&ui, "preset.list").rect().1 < list_y);
+        }
+    }
+    assert_eq!(widget(&ui, "preset.list").rect().1, list_y);
     let at = widget(&ui, "preset.resize").point(0.5, 0.5);
     let to = LogicalPosition::new(at.x, at.y - 88.0);
     ui.press(at.x, at.y);
