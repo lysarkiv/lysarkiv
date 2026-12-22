@@ -88,6 +88,9 @@ const FAILURES_BEFORE_SKIPPING: u32 = 5;
 const STATUS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a pass waits after the last poke before it plans.
 const QUIET: Duration = Duration::from_millis(750);
+/// How long the pass waits after the catalog could not be read before it
+/// plans again.
+const FAILURE_BACKOFF: Duration = Duration::from_secs(5);
 
 /// Which new photos a scan gives an offline preview (the volume's policy is
 /// *All*, or the folder is marked Available Offline): the indexer has just
@@ -782,6 +785,8 @@ enum Interrupt {
 /// How a pass ended.
 enum PassEnd {
     Finished,
+    /// The catalog could not be read: wait before planning again.
+    Failed,
     LowDisk,
     WaitingForScan,
 }
@@ -889,6 +894,16 @@ impl Pass {
                 Ok(PassEnd::Finished | PassEnd::LowDisk) => {
                     self.shared.settled.store(generation, Ordering::Release);
                 }
+                // A pending Free Space Now or Clear Previews… skips the
+                // quiet wait: without a pause it would fail again at once,
+                // over and over. Its flag stays, so it runs once the
+                // catalog reads again.
+                Ok(PassEnd::Failed) => {
+                    self.shared.settled.store(generation, Ordering::Release);
+                    if self.back_off(FAILURE_BACKOFF) {
+                        return;
+                    }
+                }
                 Ok(PassEnd::WaitingForScan) => {
                     if self.sleep(Duration::from_secs(1)) {
                         return;
@@ -898,6 +913,26 @@ impl Pass {
                 Err(Interrupt::Replan) => {}
             }
         }
+    }
+
+    /// Waits all of `duration` unless stopped, whatever else is asked
+    /// meanwhile; returns whether it was stopped.
+    fn back_off(&self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        let Ok(mut requests) = self.shared.requests.lock() else {
+            return true;
+        };
+        while !requests.stop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let Ok((woken, _)) = self.shared.wake.wait_timeout(requests, left) else {
+                return true;
+            };
+            requests = woken;
+        }
+        true
     }
 
     /// Waits up to `duration` unless stopped; returns whether it was.
@@ -1248,7 +1283,7 @@ impl Pass {
             Ok(settings) => settings,
             Err(error) => {
                 self.fail(&error);
-                return Ok(PassEnd::Finished);
+                return Ok(PassEnd::Failed);
             }
         };
         let planned = SystemTime::now();
@@ -1256,7 +1291,7 @@ impl Pass {
             Ok(plans) => plans,
             Err(error) => {
                 self.fail(&error);
-                return Ok(PassEnd::Finished);
+                return Ok(PassEnd::Failed);
             }
         };
         self.totals.activity = PassActivity::Working;
@@ -1296,6 +1331,7 @@ impl Pass {
             PassEnd::LowDisk => PassActivity::LowDisk,
             PassEnd::WaitingForScan => PassActivity::WaitingForScan,
             PassEnd::Finished => PassActivity::Idle,
+            PassEnd::Failed => PassActivity::Failed,
         };
         if matches!(end, PassEnd::Finished | PassEnd::LowDisk) {
             self.totals.passes += 1;

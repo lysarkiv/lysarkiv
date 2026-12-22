@@ -668,6 +668,40 @@ fn clear_previews_waits_out_a_scan() {
     assert_eq!(setup.preview_files(), 0);
 }
 
+/// A catalog that cannot be read while Free Space Now is pending makes the
+/// pass wait before trying again, not fail over and over; the request
+/// runs once the catalog reads again.
+#[test]
+fn a_failing_catalog_holds_free_space_now_without_spinning() {
+    let setup = Setup::new("failing");
+    let published = Arc::new(AtomicU64::new(0));
+    let mut config = OfflineConfig::new(setup.catalog(), setup.store.clone());
+    config.free_space = plenty;
+    let counter = Arc::clone(&published);
+    config.notify = Some(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }));
+    let previews = OfflinePreviews::start(config).unwrap();
+    settle(&previews);
+    let raw = rusqlite::Connection::open(setup.catalog()).unwrap();
+    // A value no version of the app writes: the catalog reads as corrupt.
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    raw.execute("UPDATE volumes SET preview_policy = 'bogus'", [])
+        .unwrap();
+    let before = published.load(Ordering::Relaxed);
+    previews.free_space_now();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(previews.status().activity, PassActivity::Failed);
+    let failures = published.load(Ordering::Relaxed) - before;
+    assert!(failures <= 3, "{failures} passes in a second");
+    assert!(!previews.settled(), "Free Space Now is still to do");
+    raw.execute("UPDATE volumes SET preview_policy = 'selected'", [])
+        .unwrap();
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(previews.status().activity, PassActivity::Idle);
+}
+
 #[test]
 fn clear_previews_keeps_pinned_ones() {
     let setup = Setup::new("clear-pinned");
