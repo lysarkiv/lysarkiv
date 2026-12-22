@@ -18,9 +18,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use catalog_sqlite::{Flag, Library, PhotoId};
+use catalog_sqlite::{Availability, Flag, Library, PhotoId, VolumeState};
 use library_index::FolderTrash;
 use serde_json::{Value, json};
 use slint::platform::Key;
@@ -29,7 +28,9 @@ use slint::{ComponentHandle, Model};
 use super::{Harness, click_id};
 use crate::control::widgets;
 use crate::library::{self, LibraryController};
-use crate::{Appearance, LibraryState, Metrics, Palette, RemovePhotosState, install_library};
+use crate::{
+    Appearance, CollectionState, LibraryState, Metrics, Palette, RemovePhotosState, install_library,
+};
 
 fn removal(library: &RefCell<LibraryController>) -> Value {
     library.borrow().inspect_removal()
@@ -66,16 +67,22 @@ fn wait_until(
     what: &str,
     done: impl Fn(&LibraryController) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        library.borrow_mut().drain();
-        ui.render();
-        if done(&library.borrow()) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    super::wait_for(ui, library, what, |_, library| done(library));
+}
+
+fn wait_for_share_grid(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    share: &Path,
+    count: usize,
+) {
+    // Grid readiness alone does not cover the monitor's follow-up folder check.
+    super::wait_for(ui, library, "initial share check", |ui, library| {
+        library.volume_statuses().iter().any(|status| {
+            status.volume.mount_path == share && status.volume.state == VolumeState::Online
+        }) && !ui.app.global::<CollectionState>().get_busy()
+    });
+    super::wait_for_grid(ui, library, count);
 }
 
 fn files_in(folder: &Path) -> Vec<String> {
@@ -688,7 +695,7 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
                 let commands = Rc::clone(&ui.editor.commands);
                 let run = |name, params| commands.execute(name, &params);
                 run("library.open_folder", json!({"path": workspace.shoot})).unwrap();
-                super::wait_for_grid(&mut ui, &library, 2);
+                wait_for_share_grid(&mut ui, &library, share, 2);
                 let id = id_of(&library, "a.pef");
                 select(&library, &["a.pef"]);
                 run("cull.rate", json!({"stars": 4})).unwrap();
@@ -701,7 +708,12 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
                     !library.trash_busy()
                 });
                 let report = removal(&library);
-                assert_eq!(report["dialog"]["can_trash"], false);
+                assert_eq!(
+                    report["dialog"]["can_trash"],
+                    false,
+                    "{}",
+                    ui.app.global::<LibraryState>().get_status_label()
+                );
                 assert!(
                     report["dialog"]["note"]
                         .as_str()
@@ -814,7 +826,7 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
     assert!(!interrupted.exists());
     assert!(catalog.photo(&b_id).unwrap().is_some());
     run("library.open_folder", json!({"path": workspace.shoot})).unwrap();
-    super::wait_for_grid(&mut ui, &library, 1);
+    wait_for_share_grid(&mut ui, &library, share, 1);
     select(&library, &["b.pef"]);
     mounts.set_read_only(share, true);
     run("library.photos.remove", json!({})).unwrap();
@@ -856,7 +868,9 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
     assert!(workspace.shoot.join("a.pef").is_file());
     assert!(workspace.shoot.join("a.xmp").is_file());
     let catalog = Library::open(&workspace.paths.catalog).unwrap();
-    assert_eq!(catalog.photo(&id).unwrap().unwrap().culling.rating, 4);
+    let restored = catalog.photo(&id).unwrap().unwrap();
+    assert_eq!(restored.culling.rating, 4);
+    assert_eq!(restored.availability, Availability::Online);
 
     super::wait_for_grid(&mut ui, &library, 2);
     select(&library, &["a.pef"]);
@@ -978,7 +992,7 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     let commands = Rc::clone(&ui.editor.commands);
     let run = |name, params| commands.execute(name, &params);
     run("library.open_folder", json!({"path": shoot})).unwrap();
-    super::wait_for_grid(&mut ui, &library, 7);
+    wait_for_share_grid(&mut ui, &library, share, 7);
     let ids: Vec<PhotoId> = [
         "c.pef", "d.pef", "e.pef", "f.pef", "g.pef", "h.pef", "i.pef",
     ]

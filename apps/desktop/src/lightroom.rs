@@ -2138,9 +2138,11 @@ pub fn install(
     // The UI writes while an import runs in the background; during its
     // write step those writes fail at once, saying why, instead of
     // freezing the UI for the busy timeout (#364).
-    catalog_sqlite::fail_fast_during_long_writes();
     let registry = &editor.commands;
     let target = library.borrow().catalog_path().map(Path::to_path_buf);
+    if let Some(path) = &target {
+        catalog_sqlite::fail_fast_during_long_writes(path);
+    }
     let controller = Rc::new(RefCell::new(LightroomController::new(app, target)));
     controller.borrow_mut().catalog_writing = registry.catalog_writing();
     let state = app.global::<LightroomState>();

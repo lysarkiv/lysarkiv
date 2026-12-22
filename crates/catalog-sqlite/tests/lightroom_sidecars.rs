@@ -345,8 +345,7 @@ fn an_edit_during_the_import_write_fails_at_once_and_lands_after_it() {
             .map(|_| ())
     });
     wait_writing.recv().expect("write step");
-    assert!(catalog_sqlite::long_write_open());
-    catalog_sqlite::fail_fast_during_long_writes();
+    catalog_sqlite::fail_fast_during_long_writes(&workspace.catalog());
     let started = std::time::Instant::now();
     let error = library
         .set_rating(std::slice::from_ref(&photo), 4)
@@ -369,8 +368,33 @@ fn an_edit_during_the_import_write_fails_at_once_and_lands_after_it() {
         .current_version(&photo)
         .expect("read current version");
     develop.load_version(&version.id).expect("load settings");
+
+    // A UI thread using another catalog must still wait for short writes
+    // on that catalog.
+    let other = Workspace::new("concurrent-unrelated-edit");
+    let mut other_library = Library::open(&other.catalog()).expect("other catalog");
+    let other_photo = registered(&mut other_library, &other, "b.raf");
+    let other_edit = std::thread::scope(|scope| {
+        let (locked, wait_locked) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let path = other.catalog();
+        scope.spawn(move || {
+            let connection = rusqlite::Connection::open(path).expect("other writer");
+            connection.execute_batch("BEGIN IMMEDIATE").expect("lock");
+            locked.send(()).expect("locked");
+            let _ = wait_release.recv_timeout(std::time::Duration::from_millis(250));
+            connection.execute_batch("COMMIT").expect("unlock");
+        });
+        wait_locked.recv().expect("wait for lock");
+        catalog_sqlite::fail_fast_during_long_writes(&other.catalog());
+        let edited = other_library.set_rating(&[other_photo], 4);
+        drop(release);
+        edited
+    });
+    catalog_sqlite::fail_fast_during_long_writes(&workspace.catalog());
     go.send(()).expect("go");
     importer.join().expect("importer").expect("import");
+    other_edit.expect("wait for a short write despite an unrelated import");
 
     // The rating set before the write step was kept.
     assert_eq!(library.photo(&photo).unwrap().unwrap().culling.rating, 2);

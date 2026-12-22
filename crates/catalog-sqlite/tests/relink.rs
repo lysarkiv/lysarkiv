@@ -839,6 +839,38 @@ fn a_photo_put_back_during_a_scan_stays_online() {
     assert_eq!(photo(&library, &ids[0]).availability, Availability::Missing);
 }
 
+#[test]
+fn a_scan_between_the_file_move_and_catalog_removal_does_not_stale_the_snapshot() {
+    let workspace = Workspace::new("scan-mid-move");
+    let folder = workspace.dir("Shoot");
+    let mut library = workspace.library();
+    let files = [fake(&folder, "a.raf", 101), fake(&folder, "b.raf", 102)];
+    let ids = scan(&mut library, &folder, &files, 1);
+
+    // The file move has happened but the catalog removal has not.
+    scan(&mut library, &folder, &files[1..], 1);
+    assert_eq!(photo(&library, &ids[0]).availability, Availability::Missing);
+    let held = [(ids[0].clone(), "holding record".to_owned())];
+    let removed = library
+        .remove_photos_into_holding(&ids[..1], &held, &ids[..1])
+        .expect("hold");
+    assert_eq!(library.restore_trashed(&removed).expect("undo").photos, 1);
+    assert_eq!(photo(&library, &ids[0]).availability, Availability::Online);
+
+    scan(&mut library, &folder, &files[1..], 1);
+    library
+        .remove_photos_into_holding(&ids[..1], &held, &ids[..1])
+        .expect("hold again");
+    assert_eq!(
+        library
+            .finish_held_photo(&ids[0], None, true, false)
+            .expect("put back from Deleted Photos")
+            .photos,
+        1
+    );
+    assert_eq!(photo(&library, &ids[0]).availability, Availability::Online);
+}
+
 /// A walk can list a file, then Move to Trash moves it and removes its
 /// photo, then the walk registers it as a new photo. The scan drops such a
 /// row once it sees the file is gone; an older photo is never dropped.
