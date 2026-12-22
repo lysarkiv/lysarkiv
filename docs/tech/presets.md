@@ -160,6 +160,20 @@ scrolls independently while the filter stays above it. The default fits
 12 rows (including group headings); shorter lists only use the space they
 need. The height is app-wide, and **Reset Panel Layout** restores it.
 
+**Favourites (#439).** A preset's right-click and ⋯ menu (the same menu)
+has **Add to Favourites** or **Remove from Favourites**; there is no star
+on each row, so the list stays calm. A **Favourites** group at the top
+lists them by name, and the preset is still in its own group too. The
+group is hidden when there are none. It collapses like any group, under
+the key `.favourites` (no group folder can be named that: the store skips
+names that start with a dot). The favourite is kept in the preset's own
+file as `"favourite": true`, written only when set. A rename, a move and
+**Update from Current Settings** keep it. A duplicate, an export and an
+import start as non-favourites, and an older build ignores the field, so
+the format version stays the same. `develop.preset.favourite` (`name`,
+`group`, `favourite`, which toggles when left out) rewrites that file, so,
+like a rename, it is refused while an import writes the presets.
+
 A **preview** (resting on a row for `Metrics.preset-hover-delay`, 150 ms,
 or the arrow keys' highlight) is only the open photo's live state:
 `EditController::preview_preset` sets the live adjustments to the preset

@@ -29,16 +29,23 @@ use crate::{
 
 /// The label of presets kept in the presets folder itself, not a group.
 const UNGROUPED: &str = "Ungrouped";
+/// The Favourites group's key (#439), for `develop.preset.group` and the
+/// layout. No group folder can have it: the store skips names starting
+/// with a dot.
+pub const FAVOURITES: &str = ".favourites";
+const FAVOURITES_LABEL: &str = "Favourites";
 /// How many setting groups a row names before "+N".
 const SUMMARY_GROUPS: usize = 2;
 /// The Amount row's control id.
 const AMOUNT_ID: &str = "preset.amount";
 
-/// A row of the list: a group (no name) or one of its presets.
+/// A row of the list: a group (no name) or one of its presets. A preset
+/// in the Favourites group keeps its own group, and is `favourite`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowKey {
     pub group: String,
     pub name: Option<String>,
+    pub favourite: bool,
 }
 
 impl RowKey {
@@ -46,6 +53,14 @@ impl RowKey {
         Self {
             group: group.to_owned(),
             name: Some(name.to_owned()),
+            favourite: false,
+        }
+    }
+
+    fn favourite(group: &str, name: &str) -> Self {
+        Self {
+            favourite: true,
+            ..Self::preset(group, name)
         }
     }
 
@@ -53,6 +68,16 @@ impl RowKey {
         Self {
             group: group.to_owned(),
             name: None,
+            favourite: false,
+        }
+    }
+
+    /// The group whose heading the row is under.
+    fn heading(&self) -> &str {
+        if self.favourite {
+            FAVOURITES
+        } else {
+            &self.group
         }
     }
 
@@ -61,7 +86,11 @@ impl RowKey {
     }
 
     fn to_json(&self) -> Value {
-        json!({"group": self.group, "name": self.name})
+        let mut value = json!({"group": self.group, "name": self.name});
+        if self.favourite {
+            value["favourite"] = json!(true);
+        }
+        value
     }
 }
 
@@ -113,10 +142,11 @@ struct Visible {
     count: usize,
 }
 
-/// The rows shown: each group (sorted by name, the presets folder's own
-/// presets first), then its presets if it is open. A filter shows only
-/// presets whose name contains it (ignoring case), under their groups,
-/// which open while it does.
+/// The rows shown: the Favourites (#439), when there are any, then each
+/// group (sorted by name, the presets folder's own presets first), each
+/// followed by its presets if it is open. A filter shows only presets
+/// whose name contains it (ignoring case), under their groups, which open
+/// while it does.
 fn visible_rows(
     folders: &[develop_settings::presets::PresetFolder],
     filter: &str,
@@ -124,6 +154,38 @@ fn visible_rows(
 ) -> Vec<Visible> {
     let filter = filter.trim().to_lowercase();
     let mut rows = Vec::new();
+    let mut favourites: Vec<(&str, &str)> = folders
+        .iter()
+        .flat_map(|folder| {
+            folder
+                .presets
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .preset
+                        .as_ref()
+                        .is_ok_and(|preset| preset.is_favourite())
+                })
+                .map(|entry| (folder.group.as_str(), entry.name.as_str()))
+        })
+        .filter(|(_, name)| filter.is_empty() || name.to_lowercase().contains(&filter))
+        .collect();
+    favourites.sort_by_cached_key(|(group, name)| (name.to_lowercase(), group.to_lowercase()));
+    if !favourites.is_empty() {
+        let expanded = !filter.is_empty() || !collapsed.iter().any(|group| group == FAVOURITES);
+        rows.push(Visible {
+            key: RowKey::group(FAVOURITES),
+            expanded,
+            count: favourites.len(),
+        });
+        if expanded {
+            rows.extend(favourites.into_iter().map(|(group, name)| Visible {
+                key: RowKey::favourite(group, name),
+                expanded: false,
+                count: 0,
+            }));
+        }
+    }
     for folder in folders {
         let matching: Vec<&str> = folder
             .presets
@@ -152,7 +214,11 @@ fn visible_rows(
 }
 
 fn group_label(group: &str) -> &str {
-    if group.is_empty() { UNGROUPED } else { group }
+    match group {
+        "" => UNGROUPED,
+        FAVOURITES => FAVOURITES_LABEL,
+        group => group,
+    }
 }
 
 /// A row's summary of what a preset sets: two groups' short labels, then
@@ -256,6 +322,7 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor) {
         };
         match entry.map(|entry| &entry.preset) {
             Some(Ok(preset)) => {
+                shown.favourite = preset.is_favourite();
                 let groups = preset.groups();
                 shown.summary = summary(&groups).into();
                 shown.detail = groups
@@ -437,6 +504,9 @@ pub fn inspect(app: &AppWindow, editor: &Editor) -> Value {
                 value["count"] = json!(row.count);
             } else {
                 value["summary"] = json!(row.summary.as_str());
+                if row.favourite {
+                    value["favourite"] = json!(true);
+                }
                 if !row.status.is_empty() {
                     value["status"] = json!(row.status.as_str());
                 }
@@ -894,10 +964,10 @@ impl Live {
         };
         if key.name.is_some() && !expanded {
             self.end_preview();
-            self.panel(|panel| panel.highlighted = Some(RowKey::group(&key.group)));
+            self.panel(|panel| panel.highlighted = Some(RowKey::group(key.heading())));
         }
         if key.name.is_none() || !expanded {
-            self.toggle_group(&key.group, Some(expanded));
+            self.toggle_group(key.heading(), Some(expanded));
         }
     }
 
@@ -972,6 +1042,15 @@ impl Live {
             "delete" => self.open_dialog(DialogKind::Delete(key)),
             "duplicate" => self.run("develop.preset.duplicate", &key.params()),
             "export" => self.run("develop.preset.export", &key.params()),
+            "favourite" => {
+                let favourite = self
+                    .entry_of(&key)
+                    .and_then(|entry| entry.preset.ok())
+                    .is_some_and(|preset| preset.is_favourite());
+                let mut params = key.params();
+                params["favourite"] = json!(!favourite);
+                self.run("develop.preset.favourite", &params)
+            }
             _ => Ok(()),
         };
     }
@@ -989,7 +1068,10 @@ impl Live {
         if self.run("develop.preset.rename", &params).is_ok() {
             self.panel(|panel| {
                 if panel.highlighted == Some(key.clone()) {
-                    panel.highlighted = Some(RowKey::preset(&key.group, to));
+                    panel.highlighted = Some(RowKey {
+                        name: Some(to.to_owned()),
+                        ..key.clone()
+                    });
                 }
             });
             self.publish();
@@ -1438,6 +1520,50 @@ mod tests {
             [" (1)", "  Loose", "Film (2)", "My Looks (1)", "  Punch"]
         );
         assert!(!rows[2].expanded);
+    }
+
+    #[test]
+    fn favourites_come_first_by_name_and_stay_in_their_groups() {
+        use develop_settings::presets::Preset;
+        let mut folders = [
+            folder("Film", &["Velvia", "Classic Neg"]),
+            folder("My Looks", &["Punch", "Neon"]),
+        ];
+        for (folder, index) in [(0, 0), (1, 1)] {
+            let entry = &mut folders[folder].presets[index];
+            let mut preset =
+                Preset::capture(&entry.name, &develop_settings::Adjustments::default(), &[]);
+            preset.set_favourite(true);
+            entry.preset = Ok(preset);
+        }
+        let rows = visible_rows(&folders, "", &[]);
+        assert_eq!(
+            names(&rows)[..3],
+            [
+                format!("{FAVOURITES} (2)"),
+                "  Neon".into(),
+                "  Velvia".into()
+            ]
+        );
+        assert_eq!(rows[1].key, RowKey::favourite("My Looks", "Neon"));
+        assert_eq!(rows[1].key.heading(), FAVOURITES);
+        assert_eq!(rows.len(), 3 + 6, "each also in its own group");
+        assert!(rows[4..].iter().all(|row| !row.key.favourite));
+        let collapsed = [FAVOURITES.to_owned()];
+        assert_eq!(visible_rows(&folders, "", &collapsed).len(), 1 + 6);
+        assert_eq!(
+            names(&visible_rows(&folders, "vel", &collapsed)),
+            [
+                format!("{FAVOURITES} (1)"),
+                "  Velvia".into(),
+                "Film (1)".into(),
+                "  Velvia".into()
+            ]
+        );
+        // None: no Favourites group.
+        folders[0].presets[0].preset = Err("unread".to_owned());
+        folders[1].presets[1].preset = Err("unread".to_owned());
+        assert_eq!(names(&visible_rows(&folders, "", &[]))[0], "Film (2)");
     }
 
     #[test]

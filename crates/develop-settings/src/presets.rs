@@ -73,6 +73,10 @@ pub const FORMAT: &str = "photo-workflow-lab-preset";
 ///   (#175). Written only when present, so other presets stay at 1 and an
 ///   older build still reads them; an older build refuses a version 2
 ///   file rather than resetting the curves it does not hold.
+///
+/// Any version may hold `favourite: true` (#439): the preset is in the
+/// Presets section's Favourites group. It is written only when set and an
+/// older build ignores it, so it needs no new version.
 pub const FORMAT_VERSION: u32 = 2;
 
 /// The longest preset or group name kept.
@@ -340,6 +344,9 @@ pub struct Preset {
     tone_curve_parts: Option<Vec<CurveChannel>>,
     /// The camera recipe a preset was made from, kept as written.
     recipe: Option<Value>,
+    /// Shown in the Presets section's Favourites group (#439). Kept in the
+    /// preset's own file, so it follows a rename or a move.
+    favourite: bool,
 }
 
 impl Preset {
@@ -368,6 +375,7 @@ impl Preset {
             parts,
             tone_curve_parts: None,
             recipe: None,
+            favourite: false,
         }
     }
 
@@ -408,6 +416,7 @@ impl Preset {
             parts,
             tone_curve_parts: None,
             recipe: None,
+            favourite: false,
         }
     }
 
@@ -510,6 +519,15 @@ impl Preset {
         self.recipe = recipe;
     }
 
+    /// In the Presets section's Favourites group (#439).
+    pub fn is_favourite(&self) -> bool {
+        self.favourite
+    }
+
+    pub fn set_favourite(&mut self, favourite: bool) {
+        self.favourite = favourite;
+    }
+
     /// `target` with the preset's parts and controls replaced and every
     /// other value kept.
     pub fn apply_to(&self, target: &Adjustments) -> Adjustments {
@@ -568,6 +586,7 @@ impl Preset {
             tone_curve_parts,
             adjustments,
             recipe: self.recipe.as_ref(),
+            favourite: self.favourite,
         })
         .expect("presets contain only finite numbers and strings");
         text.push('\n');
@@ -772,6 +791,10 @@ impl Preset {
             .get("recipe")
             .filter(|recipe| !recipe.is_null())
             .cloned();
+        let favourite = object
+            .get("favourite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok((
             Self {
                 name,
@@ -780,6 +803,7 @@ impl Preset {
                 parts,
                 tone_curve_parts,
                 recipe,
+                favourite,
             },
             warnings,
         ))
@@ -1364,7 +1388,8 @@ impl PresetStore {
 
     /// Saves `preset` in `group` (created if needed; "" for the presets
     /// folder itself), atomically. A preset of the same name in the group
-    /// is replaced only with `replace`. Returns its file.
+    /// is replaced only with `replace`, and stays a favourite if it was
+    /// one. Returns its file.
     pub fn save(
         &self,
         group: &str,
@@ -1385,11 +1410,31 @@ impl PresetStore {
                     group: group_name(group),
                 });
             }
-            Some(entry) => entry.path,
+            Some(entry) => {
+                if entry.preset.as_ref().is_ok_and(Preset::is_favourite) {
+                    let mut kept = preset.clone();
+                    kept.set_favourite(true);
+                    write_atomically(&entry.path, kept.encode().as_bytes())?;
+                    return Ok(entry.path);
+                }
+                entry.path
+            }
             None => unique_path(&dir, &file_stem_for(preset.name()), None),
         };
         write_atomically(&path, preset.encode().as_bytes())?;
         Ok(path)
+    }
+
+    /// Adds `entry` to the Favourites (#439) or removes it, rewriting its
+    /// file in place. An unreadable preset is never rewritten.
+    pub fn set_favourite(&self, entry: &PresetEntry, favourite: bool) -> Result<(), PresetError> {
+        let mut preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
+        if preset.is_favourite() == favourite {
+            return Ok(());
+        }
+        preset.set_favourite(favourite);
+        write_atomically(&entry.path, preset.encode().as_bytes())?;
+        Ok(())
     }
 
     /// A writer for many new presets in a row (an import): it reads each
@@ -1444,6 +1489,7 @@ impl PresetStore {
         let text = fs::read_to_string(source)?;
         let (mut preset, _) = Preset::decode(&text)?;
         preset.set_name(&self.unique_name(group, preset.name()));
+        preset.set_favourite(false);
         let path = self.save(group, &preset, false)?;
         Ok((preset, path))
     }
@@ -1453,6 +1499,7 @@ impl PresetStore {
     pub fn duplicate(&self, entry: &PresetEntry) -> Result<(Preset, PathBuf), PresetError> {
         let mut preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
         preset.set_name(&self.unique_name(&entry.group, preset.name()));
+        preset.set_favourite(false);
         let path = self.save(&entry.group, &preset, false)?;
         Ok((preset, path))
     }
@@ -1484,7 +1531,9 @@ impl PresetStore {
     /// `<name>.json` into), atomically. Only the JSON is written: a LUT is
     /// named by its hash and name, never copied. Returns the file written.
     pub fn export(&self, entry: &PresetEntry, destination: &Path) -> Result<PathBuf, PresetError> {
-        let preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
+        let mut preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
+        // Favourites are this app's own choice, not part of a shared look.
+        preset.set_favourite(false);
         let path = if destination.is_dir() {
             destination.join(format!("{}.json", file_stem_for(preset.name())))
         } else {
@@ -1921,6 +1970,8 @@ struct PresetOut<'a> {
     adjustments: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<&'a Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    favourite: bool,
 }
 
 /// The controls as a JSON object in panel order.

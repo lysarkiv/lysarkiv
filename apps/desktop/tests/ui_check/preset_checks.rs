@@ -667,6 +667,173 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Favourite presets (#439): added and removed from a row's right-click
+/// and ⋯ menus (no star on every row), listed by name in a Favourites
+/// group at the top that is hidden when empty, and kept in each preset's
+/// file through a rename, a move and reading the folder again at launch.
+#[test]
+fn favourites_are_added_from_the_row_menus_and_follow_their_presets() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let fixtures = three_fixtures();
+    let workspace = std::env::temp_dir().join(format!("pwl439-favourites-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let root = workspace.join("user");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths);
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    ui.editor.presets.borrow_mut().set_root(Some(&root));
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let panel = |ui: &Harness| crate::presets::inspect(&ui.app, &ui.editor)["panel"].clone();
+    let listed = |ui: &mut Harness| {
+        ui.render();
+        rows(&panel(ui))
+    };
+    let index_of = |ui: &Harness, name: &str| {
+        panel(ui)["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .position(|row| row["name"] == name)
+            .expect(name)
+    };
+    let choose = |ui: &mut Harness, title: &str| {
+        let (at, _) = super::popup_item(ui, title).unwrap_or_else(|| panic!("no {title}"));
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+
+    run("library.open_folder", json!({ "path": fixtures })).expect("open folder");
+    wait_for_grid(&mut ui, &library, 3);
+    run("library.select", json!({ "index": 0 })).expect("select");
+    run("library.open", Value::Null).expect("open in Develop");
+    app.set_controls_enabled(true);
+    app.set_loading(false);
+    for (name, group) in [
+        ("Punch", "My Looks"),
+        ("Warm", "My Looks"),
+        ("Bright", "Light"),
+    ] {
+        run(
+            "develop.preset.save",
+            json!({ "name": name, "group": group, "groups": "exposure" }),
+        )
+        .expect("save");
+    }
+    let plain = [
+        "Light (1)",
+        "  Bright [Exposure]",
+        "My Looks (2)",
+        "  Punch [Exposure]",
+        "  Warm [Exposure]",
+    ];
+    assert_eq!(listed(&mut ui), plain, "no Favourites group while empty");
+
+    // A right-click on Warm: Add to Favourites.
+    let at = widgets::find(&app, &format!("preset.row.{}", index_of(&ui, "Warm")))
+        .expect("Warm")
+        .point(0.3, 0.5);
+    ui.dispatch(WindowEvent::PointerMoved { position: at });
+    for pressed in [true, false] {
+        let button = PointerEventButton::Right;
+        ui.dispatch(if pressed {
+            WindowEvent::PointerPressed {
+                position: at,
+                button,
+            }
+        } else {
+            WindowEvent::PointerReleased {
+                position: at,
+                button,
+            }
+        });
+    }
+    ui.render();
+    choose(&mut ui, "Add to Favourites");
+    assert_eq!(
+        listed(&mut ui)[..3],
+        ["Favourites (1)", "  Warm [Exposure]", "Light (1)"]
+    );
+    assert_eq!(panel(&ui)["rows"][1]["favourite"], true);
+
+    // The ⋯ menu on Bright: the group lists them by name.
+    let menu = format!("preset.menu.{}", index_of(&ui, "Bright"));
+    super::click_widget(&mut ui, &menu);
+    choose(&mut ui, "Add to Favourites");
+    assert_eq!(
+        listed(&mut ui)[..4],
+        [
+            "Favourites (2)",
+            "  Bright [Exposure]",
+            "  Warm [Exposure]",
+            "Light (1)"
+        ]
+    );
+    ui.snapshot("presets-favourites");
+
+    // A rename and a move keep it a favourite: it is in the file.
+    run(
+        "develop.preset.rename",
+        json!({ "name": "Warm", "group": "My Looks", "to": "Amber", "to_group": "Light" }),
+    )
+    .expect("rename and move");
+    let file = std::fs::read_to_string(root.join("Presets/Light/Amber.json")).expect("file");
+    assert!(file.contains("\"favourite\": true"), "{file}");
+    assert_eq!(
+        listed(&mut ui)[..3],
+        [
+            "Favourites (2)",
+            "  Amber [Exposure]",
+            "  Bright [Exposure]"
+        ]
+    );
+
+    // Read again as at launch, then removed from the Favourites row's ⋯
+    // menu, which offers Remove now.
+    ui.editor.presets.borrow_mut().set_root(Some(&root));
+    crate::presets::publish_rows(&ui.app, &ui.editor);
+    assert_eq!(listed(&mut ui)[0], "Favourites (2)");
+    super::click_widget(&mut ui, "preset.menu.1");
+    assert!(super::popup_item(&ui, "Add to Favourites").is_none());
+    choose(&mut ui, "Remove from Favourites");
+    assert_eq!(
+        listed(&mut ui)[..2],
+        ["Favourites (1)", "  Bright [Exposure]"]
+    );
+    run(
+        "develop.preset.favourite",
+        json!({ "name": "Bright", "favourite": false }),
+    )
+    .expect("remove by command");
+    assert_eq!(
+        listed(&mut ui),
+        [
+            "Light (2)",
+            "  Amber [Exposure]",
+            "  Bright [Exposure]",
+            "My Looks (1)",
+            "  Punch [Exposure]",
+        ],
+        "the group hides when empty"
+    );
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Import Presets… (#175, #255): the dry-run review of synthetic
 /// Lightroom and Camera Raw presets (never a real pack), its rows and
 /// group, the import as one Library undo step, and the dialog on a 13"
@@ -1306,7 +1473,8 @@ fn imports_and_preset_changes_never_write_the_presets_at_once() {
             json!({ "name": "Look A 0", "group": "Pack A", "to": "Look A 9" }),
         );
         refused("develop.preset.delete", preset.clone());
-        refused("develop.preset.duplicate", preset);
+        refused("develop.preset.duplicate", preset.clone());
+        refused("develop.preset.favourite", preset);
         refused(
             "develop.preset.import",
             json!({ "path": second.join("Look B 0.lrtemplate") }),
