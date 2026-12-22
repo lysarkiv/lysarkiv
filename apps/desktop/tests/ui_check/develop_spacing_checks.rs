@@ -155,11 +155,11 @@ fn develop_noise_title_and_slider_labels_fit_with_process_notice() {
     run(
         &ui,
         "develop.section",
-        json!({ "section": "lut", "expanded": false }),
+        json!({ "section": "luts", "expanded": false }),
     );
-    let summary = scroll_panel_to(&mut ui, "develop.lut.summary");
-    let heading = widgets::find(&ui.app, "develop.section.lut").expect("LUT heading");
-    assert_text_fits(heading.item(), "LUT");
+    let summary = scroll_panel_to(&mut ui, "develop.luts.summary");
+    let heading = widgets::find(&ui.app, "develop.section.luts").expect("LUTs heading");
+    assert_text_fits(heading.item(), "LUTS");
     assert_eq!(summary.label.as_deref(), Some(name));
     assert_text_fits(summary.item(), "V.2.00");
     let point = summary.point(0.5, 0.5);
@@ -167,7 +167,7 @@ fn develop_noise_title_and_slider_labels_fit_with_process_notice() {
     ui.render();
     ui.wait(450);
     ui.render();
-    let hint = widgets::find(&ui.app, "develop.lut.summary_hint").expect("summary hint on hover");
+    let hint = widgets::find(&ui.app, "develop.luts.summary_hint").expect("summary hint on hover");
     assert_eq!(hint.label.as_deref(), Some(name));
 
     drop(ui);

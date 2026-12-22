@@ -9,12 +9,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use develop_settings::ProfileAdjustments;
 use develop_settings::presets::{
     DEFAULT_GROUP, MAX_NAME_CHARS, Preset, PresetError, PresetStore, file_stem_for, fold,
 };
 
 use crate::fields::{LightroomSettings, ReadError, read_lrtemplate, read_xmp_preset};
 use crate::mapping::{Conversion, Tool, convert};
+use crate::profiles::{Choice, Problem, ProfileReview};
 
 /// The most preset files read from one folder.
 pub const MAX_FILES: usize = 20_000;
@@ -254,6 +256,8 @@ pub enum Action {
     AlreadyImported,
     /// Not imported: it carries nothing PWL has.
     Empty,
+    /// Not imported: the profile choice in the review excludes it.
+    ProfileSkipped,
     /// Not imported: it cannot be read, and why.
     Unreadable(String),
 }
@@ -269,6 +273,7 @@ impl Action {
             Self::Rename { from } => format!("import, renamed from “{from}”"),
             Self::AlreadyImported => "already imported".to_owned(),
             Self::Empty => "nothing to import".to_owned(),
+            Self::ProfileSkipped => "skipped by profile choice".to_owned(),
             Self::Unreadable(why) => format!("cannot read: {why}"),
         }
     }
@@ -292,12 +297,21 @@ pub struct Planned {
     pub action: Action,
     /// The conversion, when readable.
     pub conversion: Option<Conversion>,
+    /// The source reference, kept so the review can undo a choice without rereading the file.
+    pub(crate) original_profile: Option<ProfileAdjustments>,
 }
 
 impl Planned {
     /// Its format's label, or "unknown".
     pub fn format_label(&self) -> &'static str {
         self.format.map_or("unknown", Format::label)
+    }
+
+    pub fn profile_name(&self) -> Option<&str> {
+        self.original_profile
+            .as_ref()
+            .filter(|profile| !profile.name.is_empty())
+            .map(|profile| profile.name.as_str())
     }
 }
 
@@ -360,15 +374,36 @@ impl Plan {
 /// extension ([`EXTENSIONS`]), walked recursively (hidden entries and
 /// links skipped), sorted.
 pub fn find_files(path: &Path) -> Result<(Vec<PathBuf>, bool), String> {
+    let (files, _, truncated) = find_pack_inner(path, false)?;
+    Ok((files, truncated))
+}
+
+/// Finds preset files and DCPs in one walk for the desktop review.
+pub fn find_pack(path: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>, bool), String> {
+    find_pack_inner(path, true)
+}
+
+fn find_pack_inner(
+    path: &Path,
+    include_profiles: bool,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>, bool), String> {
     let metadata = fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if metadata.is_file() {
-        return Ok((vec![path.to_path_buf()], false));
+        return Ok((vec![path.to_path_buf()], Vec::new(), false));
     }
     let mut files = Vec::new();
+    let mut profiles = Vec::new();
     let mut truncated = false;
-    walk(path, 0, &mut files, &mut truncated);
+    walk(
+        path,
+        0,
+        &mut files,
+        include_profiles.then_some(&mut profiles),
+        &mut truncated,
+    );
     files.sort();
-    Ok((files, truncated))
+    profiles.sort();
+    Ok((files, profiles, truncated))
 }
 
 /// Whether a folder's file is read: its extension is a preset's.
@@ -382,7 +417,13 @@ fn candidate(path: &Path) -> bool {
         })
 }
 
-fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, truncated: &mut bool) {
+fn walk(
+    dir: &Path,
+    depth: usize,
+    files: &mut Vec<PathBuf>,
+    mut profiles: Option<&mut Vec<PathBuf>>,
+    truncated: &mut bool,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -398,7 +439,7 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, truncated: &mut bool
         let path = entry.path();
         if kind.is_dir() {
             if depth < MAX_FOLDER_DEPTH {
-                walk(&path, depth + 1, files, truncated);
+                walk(&path, depth + 1, files, profiles.as_deref_mut(), truncated);
             } else {
                 *truncated = true;
             }
@@ -408,6 +449,15 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, truncated: &mut bool
                 return;
             }
             files.push(path);
+        } else if kind.is_file()
+            && camera_profiles::store::is_dcp_path(&path)
+            && let Some(profiles) = profiles.as_deref_mut()
+        {
+            if profiles.len() >= MAX_FILES {
+                *truncated = true;
+            } else {
+                profiles.push(path);
+            }
         }
     }
 }
@@ -498,6 +548,9 @@ pub fn plan_found(
             .as_ref()
             .map_or(fallback, |conversion| conversion.preset.name())
             .to_owned();
+        let original_profile = conversion
+            .as_ref()
+            .and_then(|conversion| conversion.preset.profile().cloned());
         plan.items.push(Planned {
             source: file,
             format,
@@ -507,6 +560,7 @@ pub fn plan_found(
             title,
             action,
             conversion,
+            original_profile,
         });
     }
     plan.regroup_with(existing, group);
@@ -571,6 +625,16 @@ impl Plan {
 
     /// [`Self::regroup`] against presets read before.
     pub fn regroup_with(&mut self, existing: &Existing, group: Option<&str>) {
+        self.regroup_reviewed(existing, group, &ProfileReview::default());
+    }
+
+    /// Settles names and duplicates after applying the profile choices.
+    pub fn regroup_reviewed(
+        &mut self,
+        existing: &Existing,
+        group: Option<&str>,
+        profiles: &ProfileReview,
+    ) {
         let group = group.map(usable_group);
         // The presets settled so far that import.
         let mut planned = Names::new();
@@ -578,9 +642,20 @@ impl Plan {
         for mut item in std::mem::take(&mut self.items) {
             item.group = group.clone().unwrap_or_else(|| item.pack.clone());
             item.name = item.title.clone();
+            let decision = profiles.decision(&item);
             if let Some(conversion) = item.conversion.as_mut() {
                 conversion.preset.set_name(&item.title);
-                item.action = if conversion.is_empty() {
+                if let Some(original) = &item.original_profile {
+                    let profile = match decision {
+                        Some((Problem::Adobe, Choice::Without)) => Some(ProfileAdjustments::none()),
+                        Some((_, Choice::Without)) => None,
+                        _ => Some(original.clone()),
+                    };
+                    conversion.preset.set_profile(profile);
+                }
+                item.action = if matches!(decision, Some((_, Choice::Skip))) {
+                    Action::ProfileSkipped
+                } else if conversion.is_empty() {
                     Action::Empty
                 } else {
                     Action::Import
@@ -620,7 +695,8 @@ fn numbered(base: &str, count: usize) -> String {
 
 /// Gives `item` a name free in its group, by the store's own rules (the
 /// name as stored, compared like [`PresetStore::save`] does), or marks it
-/// already imported when the group has the same preset by that name.
+/// already imported when the group has the same preset by that name,
+/// including a saved copy with the original profile reference.
 fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
     let Some(conversion) = item.conversion.as_mut() else {
         return;
@@ -629,8 +705,15 @@ fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
     let mut mine = conversion.preset.clone();
     mine.set_name(&item.title);
     let own = mine.name().to_owned();
-    let encoded_as = |name: &str| {
-        let mut preset = mine.clone();
+    let original = item.original_profile.as_ref().and_then(|original| {
+        (mine.profile() != Some(original)).then(|| {
+            let mut preset = mine.clone();
+            preset.set_profile(Some(original.clone()));
+            preset
+        })
+    });
+    let encoded_as = |preset: &Preset, name: &str| {
+        let mut preset = preset.clone();
         preset.set_name(name);
         comparison_encoding(&preset)
     };
@@ -641,9 +724,20 @@ fn settle_name(item: &mut Planned, existing: &Names, planned: &Names) {
         existing
             .get(&key)
             .into_iter()
-            .chain(planned.get(&key))
             .flatten()
-            .map(|(known, encoded)| *encoded == encoded_as(known))
+            .map(|(known, encoded)| {
+                *encoded == encoded_as(&mine, known)
+                    || original
+                        .as_ref()
+                        .is_some_and(|preset| *encoded == encoded_as(preset, known))
+            })
+            .chain(
+                planned
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|(known, encoded)| *encoded == encoded_as(&mine, known)),
+            )
             .reduce(|a, b| a || b)
     };
     item.name = own.clone();

@@ -2,10 +2,10 @@ use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
-    lut(client, &demo.dir.join("lut"))
+    lut(client, &demo.dir.join("lut"), demo.only)
 }
 
-fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+fn lut(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error>> {
     const EDGE: &str = "512";
     let runs = |shot: &Value| {
         let runs = &shot["inspect"]["render"]["stage_runs"];
@@ -21,20 +21,37 @@ fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         let (before, after) = (runs(before), runs(after));
         before[..3] == after[..3] && after[3] > before[3]
     };
+    // Run alone (`--only lut`), the app starts in the grid.
+    if alone {
+        client.execute("library.open", json!({}))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    }
     fs::create_dir_all(dir)?;
     let cube = dir.join("Channel Swap.cube");
     fs::write(&cube, channel_swap_cube(17))?;
 
-    // The section starts collapsed; it sits below Black & White.
+    // The LUTs section starts collapsed, after Presets (#437): without a
+    // LUT on the photo it is just the list.
     client.execute(
         "develop.section",
-        json!({ "section": "lut", "expanded": true }),
+        json!({ "section": "luts", "expanded": true }),
     )?;
-    show_panel_row(client, "slider.color.saturation")?;
+    show_panel_row(client, "develop.section.luts")?;
     let before = client.screenshot("03-lut-before")?;
     check(
         before["inspect"]["lut"].is_null(),
         "the photo starts without a LUT",
+    )?;
+    let shown = |client: &mut Client, id: &str| -> Result<bool, Box<dyn Error>> {
+        Ok(widget(client, id).is_ok())
+    };
+    check(
+        !shown(client, "develop.lut.name")? && !shown(client, "reset.lut.strength")?,
+        "without a LUT the section shows no LUT settings",
+    )?;
+    check(
+        !shown(client, "develop.section.lut")?,
+        "there is no separate LUT section",
     )?;
     let plain = export_once(client, &dir.join("plain"), EDGE)?;
 
@@ -42,8 +59,32 @@ fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "develop.lut.import",
         json!({ "path": cube.to_str().ok_or("the LUT path is not UTF-8")? }),
     )?;
-    show_panel_row(client, "slider.lut.strength")?;
+    show_panel_row(client, "develop.section.luts")?;
     let swap = client.screenshot("03-lut-swap")?;
+    check(
+        shown(client, "develop.lut.name")?
+            && shown(client, "develop.lut.clear")?
+            && shown(client, "develop.lut.input")?
+            && shown(client, "reset.lut.strength")?,
+        "with a LUT, the LUTs section shows its name, ×, input and strength on top",
+    )?;
+    // The heading's switch is the LUT's (#383): off keeps the LUT; undo
+    // turns it on again.
+    client.call("ui.click", json!({ "id": "develop.switch.lut" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let off = client.screenshot("03-lut-off")?;
+    check(
+        widget(client, "develop.switch.lut")?["checked"] == false
+            && off["inspect"]["lut"]["name"] == "Channel Swap"
+            && only_final(&swap, &off),
+        "switching LUTs off keeps the LUT and re-runs only the final pass",
+    )?;
+    client.execute("edit.undo", json!({}))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        widget(client, "develop.switch.lut")?["checked"] == true,
+        "undo turns the LUT on again",
+    )?;
     let inspect = &swap["inspect"];
     eprintln!("lut: {} in {}", inspect["lut"], inspect["luts"]);
     check(
@@ -92,10 +133,14 @@ fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let mean = errors.iter().map(|&error| f64::from(error)).sum::<f64>() / errors.len() as f64;
     let p99 = errors[errors.len() * 99 / 100];
     eprintln!("lut: swap vs the analytic swap of the plain export: mean {mean:.2}, p99 {p99}");
-    check(
-        mean <= 2.0 && p99 <= 12,
-        &format!("the export is the analytic channel swap (mean {mean:.2}, p99 {p99})"),
-    )?;
+    // The JPEG's error depends on the photo as the earlier steps leave it
+    // (#437): run alone, the step only reports it.
+    if !alone {
+        check(
+            mean <= 2.0 && p99 <= 12,
+            &format!("the export is the analytic channel swap (mean {mean:.2}, p99 {p99})"),
+        )?;
+    }
 
     client.execute("develop.lut.set", json!({ "strength": 0 }))?;
     let zero = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -136,7 +181,7 @@ fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     client.execute(
         "develop.section",
-        json!({ "section": "lut", "expanded": false }),
+        json!({ "section": "luts", "expanded": false }),
     )?;
     eprintln!("lut: imported, swap, 0 %, 50 %, F-Log2, undone");
     Ok(())

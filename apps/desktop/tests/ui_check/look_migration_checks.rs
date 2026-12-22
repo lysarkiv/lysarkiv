@@ -9,7 +9,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 
-use super::{Harness, scroll_panel_to};
+use super::{Harness, scroll_panel_to, test_library};
 use crate::control::widgets;
 use crate::{MigrateState, ProfileState, layout};
 
@@ -50,6 +50,303 @@ fn backup(root: &Path) {
     write(&root.join("readme.txt"), b"not a look");
 }
 
+fn profile_fixture_photo(catalog: &Path, photo: &Path, model: &str) {
+    use catalog_sqlite::{
+        FileIdentity, IndexOutcome, IndexedPhoto, Library, PhotoMetadata, ScanOutcome, SourceFile,
+    };
+
+    write(photo, b"synthetic raw");
+    let mut catalog = Library::open(catalog).expect("catalog");
+    let root = catalog
+        .open_root(photo.parent().expect("parent"))
+        .expect("root");
+    let scan = catalog.begin_scan(root.id).expect("scan");
+    let identity = FileIdentity {
+        byte_size: 13,
+        modified_ns: 1,
+        change_token: "fixture".to_owned(),
+    };
+    let photos = catalog
+        .register(
+            scan,
+            &[SourceFile {
+                path: photo.to_path_buf(),
+                identity: identity.clone(),
+            }],
+        )
+        .expect("register");
+    catalog
+        .record_indexed(
+            scan,
+            &[IndexedPhoto {
+                id: photos[0].photo.id.clone(),
+                identity,
+                fingerprint: None,
+                outcome: IndexOutcome::Indexed {
+                    extractor_version: 1,
+                    metadata: Box::new(PhotoMetadata {
+                        make: Some("Test Camera".to_owned()),
+                        model: Some(model.to_owned()),
+                        orientation: 1,
+                        ..PhotoMetadata::default()
+                    }),
+                    details: None,
+                    thumbnail: None,
+                },
+            }],
+        )
+        .expect("metadata");
+    catalog
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+}
+
+#[test]
+fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
+    use std::time::{Duration, Instant};
+
+    use crate::camera_profile::{
+        NoteKind, install_later_for_tests, note, synthetic_profiles_for_tests,
+    };
+
+    let workspace = std::env::temp_dir().join(format!("pwl436-profiles-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let catalog = workspace.join("catalog.sqlite3");
+    let source = workspace.join("Uncovered/photo.dng");
+    let user = workspace.join("user");
+    let pack = workspace.join("Pack");
+    let film = pack.join("Profiles/Synthetic.dcp");
+    profile_fixture_photo(&catalog, &source, "X2");
+    let extra_profiles = synthetic_profiles_for_tests();
+    write(&film, &dcp("Film from the pack", "Test Camera X1"));
+    for (title, profile) in [
+        ("Adobe", "KAdobe Standard"),
+        ("Film", "Film from the pack"),
+        ("Missing A", "Synthetic Missing A"),
+        ("Missing B", "Synthetic Missing B"),
+        ("Missing C", "Synthetic Missing C"),
+        ("Missing D", "Synthetic Missing D"),
+        ("Plain", ""),
+    ] {
+        write(
+            &pack.join(format!("{title}.lrtemplate")),
+            format!(
+                "s = {{ title = \"{title}\", type = \"Develop\", value = {{ settings = \
+                 {{ Contrast2012 = 7, CameraProfile = \"{profile}\", Dehaze = 5 }} }} }}"
+            )
+            .as_bytes(),
+        );
+    }
+    let mut ui = Harness::new(&catalog, &source);
+    let library = test_library(
+        &ui,
+        crate::library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    ui.editor.set_data_root(Some(&user));
+    let installed = crate::install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let editor = Rc::clone(&ui.editor);
+    let commands = Rc::clone(&editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    let read_review = || {
+        crate::presets::pump_import(true);
+        crate::presets::inspect(&app, &editor)["import"].clone()
+    };
+    let open = |group| {
+        run("preset_import.open", json!({"path": pack, "group": group}));
+        read_review()
+    };
+    let import = || {
+        run("preset_import.import", Value::Null);
+        assert!(read_review().is_null());
+    };
+    let applied_note = |group, name, camera| {
+        run(
+            "develop.preset.apply",
+            json!({"name": name, "group": group}),
+        );
+        let profile = editor.edits.borrow().profile().clone();
+        if let Some(choice) = profile.choice() {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while camera_profiles::try_resolve(choice, camera) == camera_profiles::Lookup::Pending {
+                assert!(Instant::now() < deadline, "{name} profile never settled");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let note = note(&profile, Some(camera)).map(|note| note.kind);
+        run("edit.undo", json!({}));
+        note
+    };
+    assert!(!user.join("Profiles").exists());
+
+    let review = open("Defaults");
+    assert_eq!(review["to_import"], 6);
+    assert_eq!(review["missing_tools"][0]["tool"], "Dehaze");
+    let rows = review["profiles"].as_array().expect("profiles");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["names"], json!(["Adobe Standard"]));
+    assert_eq!(rows[0]["choice"], "without");
+    assert_eq!(rows[1]["presets"], 1);
+    assert_eq!(rows[1]["choice"], "skip");
+    assert_eq!(
+        rows[1]["detail"],
+        "Your photos are from Test Camera X2. This film profile doesn't cover them."
+    );
+    assert_eq!(rows[2]["presets"], 4);
+    assert_eq!(rows[2]["choice"], "without");
+
+    // Inspect and operate the real review, not just the commands' plan.
+    ui.render();
+    assert!(widgets::find(&app, "preset_import.profiles").is_ok());
+    for problem in ["adobe", "uncovered", "missing"] {
+        assert!(widgets::find(&app, &format!("preset_import.profiles.{problem}")).is_ok());
+    }
+    super::click_widget(&mut ui, "preset_import.profiles.missing.show_all");
+    assert_eq!(
+        widgets::find(&app, "preset_import.profiles.missing.names")
+            .expect("names")
+            .to_json()["label"],
+        "Synthetic Missing A, Synthetic Missing B, Synthetic Missing C, Synthetic Missing D"
+    );
+    import();
+    for name in [
+        "Adobe",
+        "Missing A",
+        "Missing B",
+        "Missing C",
+        "Missing D",
+        "Plain",
+    ] {
+        assert_eq!(
+            applied_note("Defaults", name, "Test Camera X2"),
+            None,
+            "{name}"
+        );
+    }
+    assert!(!user.join("Presets/Defaults/Film.json").exists());
+    assert!(!user.join("Profiles").exists());
+    assert_eq!(open("Defaults")["to_import"], 0);
+
+    open("Keep");
+    let choose = |problem, choice| {
+        run(
+            "preset_import.profile_choice",
+            json!({"problem": problem, "choice": choice}),
+        );
+        read_review()
+    };
+    ui.render();
+    super::click_widget(&mut ui, "preset_import.profiles.adobe");
+    super::click_widget(&mut ui, "preset_import.profiles.adobe.keep");
+    assert_eq!(read_review()["profiles"][0]["choice"], "keep");
+    choose("uncovered", "keep");
+    assert_eq!(choose("missing", "keep")["to_import"], 7);
+    import();
+    assert!(user.join("Profiles/Test Camera X1/Synthetic.dcp").is_file());
+    // Other checks can change the global store; keep the copied profile
+    // discoverable for the Develop assertions through the fixture folder.
+    write(
+        &extra_profiles.join("film-from-the-pack.dcp"),
+        &dcp("Film from the pack", "Test Camera X1"),
+    );
+    camera_profiles::rescan();
+    assert_eq!(
+        applied_note("Keep", "Adobe", "Test Camera X2"),
+        Some(NoteKind::Adobe)
+    );
+    assert_eq!(
+        applied_note("Keep", "Missing A", "Test Camera X2"),
+        Some(NoteKind::NotInstalled)
+    );
+    assert_eq!(
+        applied_note("Keep", "Film", "Test Camera X2"),
+        Some(NoteKind::OtherCamera)
+    );
+
+    open("Skip");
+    assert_eq!(choose("missing", "skip")["to_import"], 2);
+    import();
+    assert!(user.join("Presets/Skip/Adobe.json").exists());
+    assert!(user.join("Presets/Skip/Plain.json").exists());
+    assert!(!user.join("Presets/Skip/Missing A.json").exists());
+    assert!(!user.join("Presets/Skip/Film.json").exists());
+
+    profile_fixture_photo(&catalog, &workspace.join("Covered/photo.dng"), "X1");
+    let mixed = open("Mixed");
+    assert_eq!(mixed["profiles"].as_array().expect("profiles").len(), 2);
+    assert_eq!(mixed["to_import"], 7);
+    import();
+    assert_eq!(applied_note("Mixed", "Film", "Test Camera X1"), None);
+    assert_eq!(
+        applied_note("Mixed", "Film", "Test Camera X2"),
+        Some(NoteKind::OtherCamera)
+    );
+
+    // Migration uses the same rules. Unticking a source profile makes it
+    // unavailable unless it is already installed.
+    let backup = workspace.join("Backup");
+    write(
+        &backup.join("Only.dcp"),
+        &dcp("Synthetic Migration", "Test Camera X1"),
+    );
+    write(
+        &backup.join("Migration.lrtemplate"),
+        br#"s = { title = "Migration", type = "Develop", value = { settings = { Contrast2012 = 7, CameraProfile = "Synthetic Migration" } } }"#,
+    );
+    let migration = || {
+        crate::migrate::pump(&app, &editor, true);
+        crate::migrate::inspect(&editor)
+    };
+    run("migrate.open", json!({"path": backup}));
+    assert_eq!(migration()["to_import"], 2);
+    run("migrate.toggle", json!({"kind": "profiles", "on": false}));
+    let without = migration();
+    assert_eq!(without["profiles"][0]["problem"], "missing");
+    assert_eq!(without["profiles"][0]["choice"], "without");
+    assert_eq!(without["to_import"], 1);
+    run("migrate.import", Value::Null);
+    assert!(migration().is_null());
+    assert_eq!(applied_note("Backup", "Migration", "Test Camera X1"), None);
+    run("migrate.open", json!({"path": backup}));
+    migration();
+    run("migrate.toggle", json!({"kind": "profiles", "on": false}));
+    assert_eq!(migration()["to_import"], 0);
+    run("migrate.close", Value::Null);
+
+    // The preset pack and the app's store have no copy of this profile.
+    // Both reviews must see the extra folder that Develop searches.
+    install_later_for_tests(
+        "external-review.dcp",
+        "External Review Film",
+        "Test Camera X2",
+    );
+    let external = workspace.join("External");
+    write(
+        &external.join("External.lrtemplate"),
+        br#"s = { title = "External", type = "Develop", value = { settings = { Contrast2012 = 7, CameraProfile = "External Review Film" } } }"#,
+    );
+    run(
+        "preset_import.open",
+        json!({"path": external, "group": "Extra"}),
+    );
+    let review = read_review();
+    assert_eq!(review["profiles"], json!([]));
+    assert_eq!(review["to_import"], 1);
+    import();
+    assert_eq!(applied_note("Extra", "External", "Test Camera X2"), None);
+    run("migrate.open", json!({"path": external}));
+    let review = migration();
+    assert_eq!(review["profiles"], json!([]));
+    assert_eq!(review["to_import"], 1);
+    run("migrate.close", Value::Null);
+
+    installed.shutdown();
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     let workspace = std::env::temp_dir().join(format!("pwl368-migrate-ui-{}", std::process::id()));
@@ -63,9 +360,16 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
     backup(&found);
 
     let mut ui = Harness::new(&catalog, &source);
+    let library = test_library(
+        &ui,
+        crate::library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        },
+    );
     ui.editor.set_data_root(Some(&user));
     crate::camera_profile::store::install(&ui.app, &ui.editor);
-    crate::migrate::install(&ui.app, &ui.editor);
+    crate::migrate::install(&ui.app, &ui.editor, &library);
     let commands = Rc::clone(&ui.editor.commands);
     let run = |id: &str, params: Value| commands.execute(id, &params);
     let review = |ui: &Harness| crate::migrate::inspect(&ui.editor);

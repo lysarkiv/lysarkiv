@@ -8,7 +8,9 @@ use photo_metadata::{
     Descriptive, DescriptiveEdits, DescriptiveRecord, PhotoDetails, normalize_keywords,
 };
 use rusqlite::types::ToSql;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, params, params_from_iter,
+};
 
 use crate::keywords::{
     KeywordId, KeywordsOrigin, PhotoKeywords, adopt_file_keywords, annotate_rows,
@@ -619,6 +621,19 @@ impl Library {
         Ok(Self {
             connection: open_connection(path)?,
         })
+    }
+
+    /// The distinct camera makes and models of the photos in an open catalog,
+    /// including offline photos. Uses a read-only connection for background work.
+    pub fn camera_models(path: &Path) -> Result<Vec<(String, String)>, CatalogError> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut query = connection.prepare(
+            "SELECT DISTINCT trim(coalesce(make, '')), trim(model)
+             FROM photo_metadata WHERE trim(model) <> '' ORDER BY 1, 2",
+        )?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// The migrated version of the `library` component.

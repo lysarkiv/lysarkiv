@@ -14,6 +14,7 @@ import { DialogMetrics, Metrics, Palette } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { PanelScrollView } from "primitives.slint";
 import { Field } from "field.slint";
+import { ImportProfileRow, ImportProfiles } from "import-profiles.slint";
 
 // A line of the summary: "Presets found" and "75", with a detail.
 export struct PresetImportCount {
@@ -51,12 +52,13 @@ export global PresetImportState {
     in property <string> source-name: "";
     in property <string> source-path: "";
     in property <[PresetImportCount]> counts: [];
+    in property <[ImportProfileRow]> profiles: [];
     in property <[PresetImportRow]> rows: [];
     // The tools PWL does not have yet that the presets use, with how
     // many presets use each.
     in property <[PresetImportCount]> missing: [];
     // The group to import into; "" imports each pack into its own.
-    in-out property <string> group: "";
+    in property <string> group: "";
     in property <string> group-placeholder: "Each pack's own name";
     // Why Import is disabled, or "". While busy, how far reading or
     // writing the presets is ("Importing: 800 of 3,065…").
@@ -67,6 +69,7 @@ export global PresetImportState {
 
     callback toggle(int);
     callback group-edited(string);
+    callback profile-chosen(string, string);
     callback confirm();
     callback cancel();
 }
@@ -172,6 +175,20 @@ component ReviewRow inherits Rectangle {
 // The modal review, drawn over the whole window. Return imports, Esc
 // cancels.
 export component PresetImportDialog inherits Rectangle {
+    property <[string]> editor: [""];
+    property <string> draft;
+    property <string> saved-group: PresetImportState.group;
+    function reset-editor() {
+        root.draft = root.saved-group;
+        root.editor = [root.draft];
+    }
+    init => { root.reset-editor(); }
+    changed saved-group => {
+        if root.draft != root.saved-group {
+            root.reset-editor();
+        }
+    }
+
     background: Palette.modal-scrim;
 
     TouchArea { }
@@ -255,6 +272,13 @@ export component PresetImportDialog inherits Rectangle {
                             for count in PresetImportState.counts: CountRow { count: count; }
                         }
 
+                        if PresetImportState.profiles.length > 0: ImportProfiles {
+                            id: "preset_import.profiles";
+                            rows: PresetImportState.profiles;
+                            enabled: !PresetImportState.busy;
+                            chosen(problem, choice) => { PresetImportState.profile-chosen(problem, choice); }
+                        }
+
                         if PresetImportState.rows.length > 0: VerticalLayout {
                             spacing: 0px;
                             Heading { text: "GROUPS"; }
@@ -283,14 +307,18 @@ export component PresetImportDialog inherits Rectangle {
                         font-weight: Metrics.weight-strong;
                         vertical-alignment: center;
                     }
-                    Field {
+                    // Programmatic group changes start a new undo history (#424).
+                    for initial in root.editor: Field {
                         horizontal-stretch: 1;
-                        text <=> PresetImportState.group;
+                        text: initial;
                         enabled: !PresetImportState.busy;
                         placeholder-text: PresetImportState.group-placeholder;
                         accessible-label: "Into Group";
                         accessible-id: "preset_import.group";
-                        edited(text) => { PresetImportState.group-edited(text); }
+                        edited(text) => {
+                            root.draft = text;
+                            PresetImportState.group-edited(text);
+                        }
                         accepted => { PresetImportState.confirm(); }
                     }
                 }

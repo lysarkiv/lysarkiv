@@ -1,0 +1,95 @@
+import { Button } from "button.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export struct ImportProfileRow {
+    id: string,
+    title: string,
+    detail: string,
+    examples: string,
+    names: string,
+    current: string,
+    choices: [DropdownItem],
+}
+
+component ProfileLine inherits VerticalLayout {
+    in property <ImportProfileRow> item;
+    in property <string> id;
+    in property <bool> enabled;
+    callback chosen(string);
+    property <bool> expanded;
+    spacing: Metrics.space-xs;
+
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.item.title;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        Dropdown {
+            min-width: 204px;
+            current: root.item.current;
+            items: root.item.choices;
+            enabled: root.enabled;
+            focusable: true;
+            accessible-label: root.item.title;
+            accessible-id: root.id;
+            id-prefix: root.id;
+            selected(item) => { root.chosen(item.id); }
+        }
+    }
+    Text {
+        text: root.item.detail;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        Text {
+            text: root.expanded ? root.item.names : root.item.examples;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: root.id + ".names";
+        }
+        if root.item.names != "": Button {
+            text: root.expanded ? "Show examples" : "Show all";
+            focusable: true;
+            accessible-label: self.text + ": " + root.item.title;
+            accessible-id: root.id + ".show_all";
+            clicked => { root.expanded = !root.expanded; }
+        }
+    }
+}
+
+export component ImportProfiles inherits VerticalLayout {
+    in property <[ImportProfileRow]> rows;
+    in property <string> id;
+    in property <bool> enabled;
+    callback chosen(string, string);
+    spacing: Metrics.space-xs;
+
+    Text {
+        text: "PROFILES";
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        font-weight: Metrics.weight-strong;
+        accessible-role: text;
+        accessible-label: "Profiles";
+        accessible-id: root.id;
+    }
+    for row in root.rows: ProfileLine {
+        item: row;
+        id: root.id + "." + row.id;
+        enabled: root.enabled;
+        chosen(choice) => { root.chosen(row.id, choice); }
+    }
+}

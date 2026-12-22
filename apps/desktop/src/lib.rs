@@ -16,6 +16,7 @@ pub mod edits;
 pub mod export;
 pub mod guides;
 pub mod help;
+mod import_profiles;
 pub mod info_overlay;
 mod launch;
 pub mod layout;
@@ -450,7 +451,7 @@ pub fn install_library(
     presets::install_panel(app, library, editor);
     lut::install_panel(app, editor);
     camera_profile::store::install(app, editor);
-    migrate::install(app, editor);
+    migrate::install(app, editor, library);
     help::install(app, &editor.commands);
     let catalogs = catalogs::install(app, editor, library);
     Installed {

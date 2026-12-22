@@ -11,10 +11,12 @@ use std::rc::Rc;
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::edits::{PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
+use crate::edits::{LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
 use crate::{AppWindow, PanelLayoutState, PanelSection};
 
 pub const HISTOGRAM: &str = "histogram";
+/// The LUT section's id before it joined LUTs (#437).
+pub(crate) const OLD_LUT: &str = "lut";
 
 /// The sections the panel lists, in their default order: Presets, each
 /// control section, then Profile (the headings from Presets to Profile).
@@ -66,6 +68,20 @@ impl PanelLayout {
             hidden: list(hidden),
             ..Self::default()
         };
+        // The LUT section is part of LUTs since #437. A saved order lists
+        // every section there was, so one without LUTs is from before them:
+        // LUTs take the LUT's place and a hidden LUT hides them. Otherwise,
+        // including the default order (saved before or after LUTs), the LUT
+        // goes and LUTs keep their own place and state.
+        let migrate = !layout.order.is_empty() && !layout.order.iter().any(|id| id == LUTS_HEADING);
+        for ids in [&mut layout.order, &mut layout.hidden] {
+            if migrate {
+                for id in ids.iter_mut().filter(|id| *id == OLD_LUT) {
+                    LUTS_HEADING.clone_into(id);
+                }
+            }
+            ids.retain(|id| id != OLD_LUT);
+        }
         layout.tidy();
         layout
     }
@@ -335,6 +351,40 @@ mod tests {
         assert_eq!(shown[0], all[0]);
         assert_eq!(&shown[1], all.last().unwrap());
         assert_eq!(shown[2], all[2]);
+    }
+
+    #[test]
+    fn a_saved_lut_section_moves_into_luts() {
+        // Ordered and hidden with LUTs listed: the LUT goes and LUTs keep
+        // their own place and state.
+        let layout = PanelLayout::parse("presets,lut,light,luts", "lut");
+        let arranged = layout.arranged();
+        assert!(!arranged.contains(&"lut".to_owned()));
+        let at = |id: &str| arranged.iter().position(|placed| placed == id);
+        assert!(at("light") < at("luts"), "{arranged:?}");
+        assert!(layout.shown(LUTS_HEADING));
+        assert_eq!(layout.hidden_text(), "");
+        let layout = PanelLayout::parse("", "lut,luts");
+        assert!(!layout.shown(LUTS_HEADING));
+        assert_eq!(layout.hidden_text(), "luts");
+        // From before LUTs: they take the LUT's place, and hide with it.
+        let layout = PanelLayout::parse("light,lut,presets", "lut");
+        let arranged = layout.arranged();
+        let at = |id: &str| arranged.iter().position(|placed| placed == id);
+        assert!(
+            at("light") < at("luts") && at("luts") < at("presets"),
+            "{arranged:?}"
+        );
+        assert!(!layout.shown(LUTS_HEADING));
+        // Saved again, it no longer names the LUT.
+        assert!(!layout.order_text().split(',').any(|id| id == "lut"));
+        assert_eq!(layout.hidden_text(), "luts");
+        // Hidden in the default order, which may be from after LUTs: the
+        // LUT goes and LUTs show.
+        let layout = PanelLayout::parse("", "light,lut");
+        assert!(layout.shown(LUTS_HEADING) && !layout.shown("light"));
+        assert_eq!(layout.hidden_text(), "light");
+        assert!(layout.order_text().is_empty());
     }
 
     #[test]

@@ -486,6 +486,19 @@ impl Preset {
         }
     }
 
+    /// Sets the Profile part, or removes it so this preset leaves the photo's profile alone.
+    pub fn set_profile(&mut self, profile: Option<crate::ProfileAdjustments>) {
+        if profile.is_some() {
+            if !self.parts.contains(&Section::Profile) {
+                self.parts.push(Section::Profile);
+                self.parts.sort_by_key(|section| section_index(*section));
+            }
+        } else {
+            self.parts.retain(|section| *section != Section::Profile);
+        }
+        self.values.profile = profile.unwrap_or_default();
+    }
+
     /// Gives its LUT the name `name` when its fingerprint is `id` (#368: the
     /// LUT was renamed in the store); whether it changed.
     pub fn rename_lut(&mut self, id: &str, name: &str) -> bool {
