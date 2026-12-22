@@ -359,7 +359,18 @@ impl ScanGate {
     pub fn busy(&self) -> bool {
         self.0.busy()
     }
+
+    /// Acts as a foreground scan until dropped: for tests of what waits
+    /// for scans.
+    #[doc(hidden)]
+    pub fn hold(&self) -> ScanHold {
+        ScanHold(self.0.enter())
+    }
 }
+
+/// [`ScanGate::hold`]'s stand-in scan.
+#[doc(hidden)]
+pub struct ScanHold(#[allow(dead_code)] GateGuard);
 
 impl Drop for GateGuard {
     fn drop(&mut self) {

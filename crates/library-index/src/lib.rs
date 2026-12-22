@@ -73,8 +73,8 @@ pub use relink::{
 };
 pub use service::{
     ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, FolderProblem, ImportHandle, IndexConfig,
-    IndexEvent, IndexService, Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanProgress,
-    SyncChange, VolumeSync, normalize_exif_time, offline_message, photo_metadata,
+    IndexEvent, IndexService, Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanHold,
+    ScanProgress, SyncChange, VolumeSync, normalize_exif_time, offline_message, photo_metadata,
     preview_store_dir,
 };
 pub use thumbnail::{

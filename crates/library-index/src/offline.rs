@@ -1235,17 +1235,6 @@ impl Pass {
 
     fn pass(&mut self, generation: u64) -> Result<PassEnd, Interrupt> {
         self.checkpoint(generation)?;
-        let (free_now, clear) = self
-            .shared
-            .requests
-            .lock()
-            .map(|mut requests| {
-                (
-                    std::mem::take(&mut requests.free_now),
-                    std::mem::take(&mut requests.clear),
-                )
-            })
-            .unwrap_or((false, false));
         if self.config.scans.as_ref().is_some_and(|scans| scans.busy()) {
             self.totals.activity = PassActivity::WaitingForScan;
             self.publish();
@@ -1279,6 +1268,19 @@ impl Pass {
 
         self.move_thumbnails(&plans, keeping, planned, generation)?;
         self.mark_stale(&plans);
+        // Taken only now: a pass that ends or plans again before evicting
+        // leaves Free Space Now and Clear Previews… for the next one.
+        let (free_now, clear) = self
+            .shared
+            .requests
+            .lock()
+            .map(|mut requests| {
+                (
+                    std::mem::take(&mut requests.free_now),
+                    std::mem::take(&mut requests.clear),
+                )
+            })
+            .unwrap_or((false, false));
         // Clearing evicts every unpinned preview, and so makes none of
         // *All photos*' this pass.
         let room = if clear { 0 } else { budget };

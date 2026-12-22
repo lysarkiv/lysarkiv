@@ -640,6 +640,34 @@ fn all_photos_on_this_mac_fill_the_budget_and_clear_deletes_them() {
     assert_eq!(previews.status().local.previews, 0);
 }
 
+/// Clear Previews… asked for while a scan holds the pass is done once the
+/// scan ends, not dropped with the pass that waited.
+#[test]
+fn clear_previews_waits_out_a_scan() {
+    let setup = Setup::local("clear-scan");
+    let previews = setup.previews(plenty);
+    let mut library = setup.library();
+    library
+        .set_preview_budget(UNLIMITED_PREVIEW_BUDGET)
+        .unwrap();
+    library.set_local_previews(LocalPreviews::All).unwrap();
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3);
+
+    let scan = setup.service.scan_gate().hold();
+    previews.clear_unpinned();
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews.status().activity != PassActivity::WaitingForScan {
+        assert!(std::time::Instant::now() < deadline, "the pass waits");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(setup.preview_files(), 3);
+    assert!(!previews.settled(), "the clear is still to do");
+    drop(scan);
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(setup.preview_files(), 0);
+}
+
 #[test]
 fn clear_previews_keeps_pinned_ones() {
     let setup = Setup::new("clear-pinned");
