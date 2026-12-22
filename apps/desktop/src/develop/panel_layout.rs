@@ -13,10 +13,12 @@ use std::rc::Rc;
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::edits::{PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
+use crate::edits::{LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
 use crate::{AppWindow, PanelLayoutState, PanelSection};
 
 pub const HISTOGRAM: &str = "histogram";
+/// The LUT section's id before it joined LUTs (#437).
+const OLD_LUT: &str = "lut";
 
 /// The sections the panel lists, in their default order: Presets, each
 /// control section, then Profile (the headings from Presets to Profile).
@@ -66,6 +68,17 @@ impl PanelLayout {
             order: list(order),
             hidden: list(hidden),
         };
+        // The LUT section is part of LUTs since #437: in an order from
+        // before LUTs, LUTs take its place; otherwise it goes, and a hidden
+        // LUT does not hide the LUTs.
+        if !layout.order.iter().any(|id| id == LUTS_HEADING) {
+            for id in &mut layout.order {
+                if id == OLD_LUT {
+                    LUTS_HEADING.clone_into(id);
+                }
+            }
+        }
+        layout.hidden.retain(|id| id != OLD_LUT);
         layout.tidy();
         layout
     }
@@ -321,6 +334,28 @@ mod tests {
         assert_eq!(shown[0], all[0]);
         assert_eq!(&shown[1], all.last().unwrap());
         assert_eq!(shown[2], all[2]);
+    }
+
+    #[test]
+    fn a_saved_lut_section_moves_into_luts() {
+        // Ordered and hidden with LUTs listed: the LUT goes.
+        let layout = PanelLayout::parse("presets,lut,light,luts", "lut");
+        let arranged = layout.arranged();
+        assert!(!arranged.contains(&"lut".to_owned()));
+        let at = |id: &str| arranged.iter().position(|placed| placed == id);
+        assert!(at("light") < at("luts"), "{arranged:?}");
+        assert!(layout.shown(LUTS_HEADING));
+        assert_eq!(layout.hidden_text(), "");
+        // From before LUTs: they take the LUT's place.
+        let layout = PanelLayout::parse("light,lut,presets", "");
+        let arranged = layout.arranged();
+        let at = |id: &str| arranged.iter().position(|placed| placed == id);
+        assert!(
+            at("light") < at("luts") && at("luts") < at("presets"),
+            "{arranged:?}"
+        );
+        // Saved again, it no longer names the LUT.
+        assert!(!layout.order_text().split(',').any(|id| id == "lut"));
     }
 
     #[test]

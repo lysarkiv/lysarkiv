@@ -239,7 +239,6 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor) {
         panel.hover_preview = false;
     }
     state.set_available(available);
-    state.set_heading(i32::try_from(heading_index()).unwrap_or(2));
     state.set_filter(panel.filter.as_str().into());
     state.set_empty_text(empty.into());
     state.set_highlighted(index_of(&panel.shown, panel.highlighted.as_ref()));

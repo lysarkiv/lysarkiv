@@ -63,7 +63,6 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         *collapsed
             == json!([
                 "luts",
-                "lut",
                 "sharpening",
                 "noise_reduction",
                 "transform",

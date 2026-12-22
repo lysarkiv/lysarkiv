@@ -485,6 +485,14 @@ pub struct PanelHeading {
 }
 
 fn heading_of(spec: &ControlSpec) -> PanelHeading {
+    // The LUT's strength sits in the LUTs section, with the photo's LUT
+    // (#437).
+    if spec.section == Section::Lut {
+        return PanelHeading {
+            id: LUTS_HEADING.to_owned(),
+            label: "LUTs",
+        };
+    }
     // A group named for a section is that section's heading: the Colour
     // Mixer's rows sit under Colour (#249).
     let id = match Section::ALL
@@ -503,8 +511,8 @@ fn heading_of(spec: &ControlSpec) -> PanelHeading {
 /// The Presets section's heading (#188): first in the scrolling content,
 /// so second here; ui/adjustments.slint places the section.
 pub const PRESETS_HEADING: &str = "presets";
-/// The LUTs panel's heading (#368), after Presets; ui/adjustments.slint
-/// places the section.
+/// The LUTs section's heading (#368), after Presets: the LUT's settings
+/// (#81) are its rows (#437), and ui/adjustments.slint adds the list.
 pub const LUTS_HEADING: &str = "luts";
 /// The Profile section's heading id (#254), after Calibration.
 pub const PROFILE_HEADING: &str = "profile";
@@ -1937,7 +1945,6 @@ mod tests {
                 ("light", "Light"),
                 ("color", "Colour"),
                 ("black_white", "Black & White"),
-                ("lut", "LUT"),
                 ("sharpening", "Sharpening"),
                 ("presence", "Presence"),
                 ("noise_reduction", "Noise Reduction"),
@@ -1958,12 +1965,27 @@ mod tests {
             ]
         );
         let views = Workspace::new().open().controls();
+        // The LUT's strength sits in the LUTs section, near the top (#437).
+        let strength = view(&views, ControlId::LUT_STRENGTH.as_str());
+        assert_eq!(headings[strength.heading].id, LUTS_HEADING);
+        let views: Vec<_> = views
+            .iter()
+            .filter(|view| view.id != ControlId::LUT_STRENGTH.as_str())
+            .collect();
         let indexes: Vec<usize> = views.iter().map(|view| view.heading).collect();
         assert!(indexes.is_sorted(), "{indexes:?}");
         for view in &views {
             assert_eq!(headings[view.heading].label, view.section, "{}", view.id);
         }
-        assert_eq!(headings[view(&views, EXPOSURE).heading].id, "light");
+        assert_eq!(
+            headings[views
+                .iter()
+                .find(|view| view.id == EXPOSURE)
+                .expect("exposure")
+                .heading]
+                .id,
+            "light"
+        );
     }
 
     /// The Light heading's note (#174) names the setting and the baseline,

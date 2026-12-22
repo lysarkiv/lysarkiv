@@ -304,7 +304,7 @@ pub struct Layout {
 /// Library sidebar, which then starts shown.
 const LAYOUT_VERSION: u32 = 2;
 
-/// Develop panel headings that start collapsed: the LUT (#81), so that
+/// Develop panel headings that start collapsed: the LUTs (#368), so that
 /// with the histogram collapsed every other control still fits a 13"
 /// screen; its heading names the photo's LUT while collapsed. Effects
 /// (#189), off by default, whose heading shows a changed vignette while
@@ -326,10 +326,7 @@ const LAYOUT_VERSION: u32 = 2;
 /// ranges. And the camera Profile
 /// (#254), last in the panel, whose heading names the photo's profile
 /// while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 16] = [
-    "lut",
-    // The LUTs panel (#368), after Presets: collapsed, so the panel still
-    // fits a 13" screen.
+pub const COLLAPSED_BY_DEFAULT: [&str; 15] = [
     crate::edits::LUTS_HEADING,
     // Detail ▸ Noise Reduction (#321): its six rows would push the panel
     // past a 13" screen.
@@ -1285,23 +1282,33 @@ mod tests {
         layout.set_expanded("sharpening", true);
         assert_eq!(layout, Layout::default());
 
-        // The LUT starts collapsed (#81); expanding it is remembered.
-        assert!(!layout.expanded("lut"));
-        layout.set_expanded("lut", true);
-        layout.set_expanded("lut", true);
-        assert!(layout.expanded("lut"));
-        assert_eq!(layout.opened, ["lut"], "once");
+        // The LUTs start collapsed (#368); expanding them is remembered.
+        assert!(!layout.expanded("luts"));
+        layout.set_expanded("luts", true);
+        layout.set_expanded("luts", true);
+        assert!(layout.expanded("luts"));
+        assert_eq!(layout.opened, ["luts"], "once");
         assert!(layout.collapsed.is_empty());
         let text = layout.to_text();
-        assert!(text.contains("develop.expanded=lut\n"), "{text}");
+        assert!(text.contains("develop.expanded=luts\n"), "{text}");
         assert_eq!(Layout::parse(&text), layout);
         assert_eq!(
-            Layout::parse("develop.collapsed=lut\ndevelop.expanded=light\n"),
+            Layout::parse("develop.collapsed=luts\ndevelop.expanded=light\n"),
             Layout::default(),
             "each list holds only its own headings"
         );
-        layout.set_expanded("lut", false);
+        layout.set_expanded("luts", false);
         assert_eq!(layout, Layout::default());
+
+        // The LUT heading is gone (#437): the LUTs keep their own state,
+        // and a file that folded or opened it still reads.
+        assert_eq!(
+            Layout::parse("develop.expanded=lut\ndevelop.collapsed=lut\n"),
+            Layout::default()
+        );
+        let opened = Layout::parse("develop.expanded=lut,luts\n");
+        assert!(opened.expanded("luts"));
+        assert_eq!(opened.opened, ["luts"]);
     }
 
     #[test]

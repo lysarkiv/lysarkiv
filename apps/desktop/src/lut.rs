@@ -1,5 +1,5 @@
 //! LUTs (#81, #368): the app-wide LUT store, the choice a LUT makes for a
-//! photo, the Develop LUT section's state and (in [`panel`]) the LUTs
+//! photo, the photo's LUT atop the LUTs section and (in [`panel`]) the LUTs
 //! panel, which lists, previews, applies, renames, moves, duplicates and
 //! deletes them.
 //!
@@ -374,7 +374,7 @@ pub fn chosen(current: &LutAdjustments, entry: &LutEntry) -> LutAdjustments {
     }
 }
 
-/// The Develop LUT section's state for the photo's LUT: its name (split so
+/// The LUTs section's state for the photo's LUT (#437): its name (split so
 /// a long one elides in the middle), the input menu, and whether it is
 /// missing. LUTs are chosen in the LUTs panel.
 pub fn sync(app: &AppWindow, edits: &EditController, _library: &LutLibrary) {

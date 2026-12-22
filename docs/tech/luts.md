@@ -150,11 +150,17 @@ missing. `ui.inspect`'s `luts_panel` reports the rows, filter, highlight,
 preview and any open dialog; `luts` lists the store and `luts_store` its
 folder and what moving older folders did.
 
-The **LUT section** after Black & White, collapsed by default (a
-collapsed heading shows the LUT's name or "Missing"), shows the photo's
-LUT (`develop.lut.name`) with a Clear button (`develop.lut.clear`), and
-with a LUT the Input menu (`develop.lut.input`) and the Strength slider
-(`slider.lut.strength`). `develop.lut.import {path?}` imports into the
+The photo's LUT shows at the top of the **LUTs section** (#437; there is
+no separate LUT section), collapsed by default (a collapsed heading shows
+the LUT's name or "Missing"). With a LUT on the photo it shows its name
+(`develop.lut.name`) with a Clear button (`develop.lut.clear`), the Input
+menu (`develop.lut.input`) and the Strength slider (`slider.lut.strength`)
+above the list; without one the section is just the list. The heading's
+switch is the LUT's (`develop.switch.lut`, `develop.toggle_section
+{"section": "lut"}`, #383); switched off, the section dims as others do.
+Saved panel layouts that name the old `lut` section still load: in an
+order from before the LUTs section, LUTs take its place; otherwise it is
+dropped, and a hidden or folded `lut` leaves LUTs as they were. `develop.lut.import {path?}` imports into the
 store and applies (without `path`, the dialog); `develop.lut.set {id,
 strength?, input?}` chooses one by id, a unique id prefix of six or more
 characters or a unique name (`id: null` or `"none"` clears it); choosing
