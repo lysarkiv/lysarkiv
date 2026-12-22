@@ -192,7 +192,7 @@ registry! {
         black_white: ("black_white", Develop, []);
         colour_mixer: ("colour_mixer", Develop, []);
         camera_profile: ("camera_profile", Develop, []);
-        lut: ("lut", Develop, []);
+        lut: ("lut", Develop, ["lut"]);
         tone_curve: ("tone_curve", Develop, []);
         colour_grading: ("colour_grading", Develop, []);
         presets: ("presets", Develop, []);

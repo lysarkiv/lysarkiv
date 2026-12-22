@@ -95,8 +95,8 @@ state is kept with the layout.
   Preset…) and **⋯** (Make Preset from Camera Recipe…, New Recipe Preset…,
   Import…, Show Presets Folder). Collapsed, the heading names the last
   preset applied to this photo, if that is still the top history step (for
-  example "Presets · Classic Cuban Neg 70 %"), as the LUT heading names the
-  LUT.
+  example "Presets · Classic Cuban Neg 70 %"), as the LUTs heading names the
+  photo's LUT.
 - **Groups.** Presets are grouped (Recipes, My Looks and any groups the user
   makes) and sorted by name. Each group collapses on its own, remembered
   with the layout, so a long list costs only the groups in use. Rows are a
@@ -405,7 +405,7 @@ committed. To let a recipe say "Classic Negative" without a hash:
 - On import, the tag is guessed from the file's name, as the input encoding
   is today (for example, a name containing "ClassicNeg" or "Classic
   Negative").
-- The LUT section shows the tag as a small menu under Input, so a wrong guess
+- The LUTs section shows the tag as a small menu under Input, so a wrong guess
   is fixed in one click.
 - The tags use the simulation names `photo_metadata::labels::film_simulation`
   already produces (Provia/Standard, Velvia/Vivid, Astia/Soft, Classic

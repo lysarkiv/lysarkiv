@@ -88,8 +88,7 @@ pub(crate) fn sync_rows(app: &AppWindow, editor: &Editor, edits: &EditController
     let off: Vec<_> = headings
         .iter()
         .map(|heading| {
-            SectionSwitch::from_id(&heading.id)
-                .is_some_and(|switch| !adjustments.section_enabled(switch))
+            switch_of(&heading.id).is_some_and(|switch| !adjustments.section_enabled(switch))
         })
         .collect();
     if app.get_sections_off().iter().ne(off.iter().copied()) {
@@ -102,6 +101,25 @@ pub(crate) fn sync_rows(app: &AppWindow, editor: &Editor, edits: &EditController
         .collect();
     CHANGED.with(|slot| *slot.borrow_mut() = changed);
     sync_sections(app, &editor.controls);
+}
+
+/// The switch on heading `id`'s row (#383): the LUTs section's is the
+/// LUT's (#437).
+fn switch_of(id: &str) -> Option<SectionSwitch> {
+    if id == LUTS_HEADING {
+        return Some(SectionSwitch::Lut);
+    }
+    SectionSwitch::from_id(id)
+}
+
+/// The registry section whose settings heading `id` shows, when its id
+/// differs: the LUTs section's are the LUT's (#437).
+fn registry_section(id: &str) -> &str {
+    if id == LUTS_HEADING {
+        develop_settings::Section::Lut.id()
+    } else {
+        id
+    }
 }
 
 thread_local! {
@@ -159,7 +177,8 @@ pub(crate) fn sync_vignette(app: &AppWindow, edits: &EditController) {
 
 /// Lays the Develop panel's rows out by heading (sections B, #264): one
 /// [`SectionSpan`] per heading with its own model of rows, in the panel's
-/// order without hidden sections (#382), Presets and Profile among them. Each section's
+/// order without hidden sections (#382), Presets and Profile among them, LUTs
+/// with the LUT's row (#437). Each section's
 /// rows are updated in place, row by row, and a span is set only when its
 /// heading changes, so a value change dirties its own row's line alone:
 /// Slint marks every reader of a model's rows dirty when any row changes,
@@ -189,7 +208,9 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
         if !*shown {
             continue;
         }
-        if id == PRESETS_HEADING || id == LUTS_HEADING || id == PROFILE_HEADING {
+        // LUTs has the LUT's strength row (#437), so it is laid out as the
+        // control sections are.
+        if id == PRESETS_HEADING || id == PROFILE_HEADING {
             placed.push((id.clone(), None));
         } else if let Some(run) = run_of(id) {
             placed.push((id.clone(), Some(run)));
@@ -333,7 +354,7 @@ fn publish_hidden_changes(
             .iter()
             .filter(|(_, shown)| !*shown)
             .filter(|(id, _)| {
-                changed.contains(&id.as_str())
+                changed.contains(&registry_section(id))
                     || run_of(id).is_some_and(|(first, count)| {
                         rows[first..first + count].iter().any(|row| !row.is_default)
                     })

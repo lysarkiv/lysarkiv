@@ -243,8 +243,8 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
     }
     scroll_panel_to(&mut ui, "develop.black_white.enabled");
     click(&mut ui, "develop.black_white.enabled");
-    // The LUT section (#81), collapsed until expanded; with a LUT, its
-    // input menu and strength slider.
+    // The LUTs section (#81, #437), collapsed until expanded; with a LUT,
+    // its name, input menu and strength slider on top.
     let cube = workspace.join("Look.cube");
     std::fs::write(
         &cube,
@@ -256,7 +256,7 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
     ui.editor.set_data_root(Some(&workspace.join("user")));
     let lut_commands = Rc::clone(&ui.editor.commands);
     lut_commands
-        .execute("develop.section", &serde_json::json!({ "section": "lut" }))
+        .execute("develop.section", &serde_json::json!({ "section": "luts" }))
         .expect("expand");
     lut_commands
         .execute(
@@ -269,7 +269,8 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
         &mut ui,
         "develop, LUT",
         &[
-            "develop.section.lut",
+            "develop.section.luts",
+            "develop.switch.lut",
             "develop.lut.name",
             "develop.lut.clear",
             "develop.lut.input",
@@ -295,7 +296,7 @@ pub(super) fn every_interactive_element_has_a_role_and_a_label() {
     lut_commands
         .execute(
             "develop.section",
-            &serde_json::json!({ "section": "lut", "expanded": false }),
+            &serde_json::json!({ "section": "luts", "expanded": false }),
         )
         .expect("collapse");
     // Sharpening (#127), below the fold.

@@ -1,16 +1,32 @@
-// The LUTs panel (#368): the app-wide LUT store's folders and LUTs, like
-// the Presets section. Rust (`src/lut/panel.rs`) builds the rows from the
+// The LUTs section (#368, #437): the app-wide LUT store's folders and LUTs,
+// like the Presets section, below the photo's LUT. Rust (`src/lut/panel.rs`) builds the rows from the
 // store and runs `develop.luts.*` and `develop.lut.set` for every action.
 
 import { Field } from "field.slint";
 import { DevelopMetrics, Metrics, Palette } from "theme.slint";
-import { HeadingIcons, Icon, Icons } from "icon.slint";
+import { Icon, Icons } from "icon.slint";
 import { Commands } from "commands.slint";
-import { HintAlign, LayoutState } from "layout.slint";
+import { HintAlign } from "layout.slint";
 import { Button, ButtonKind, FocusRing } from "button.slint";
-import { SectionBody, SectionHeading, SectionHeadingRow } from "section.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { HeadingButton, MenuPanel, MenuRow } from "presets.slint";
+
+// The photo's LUT (#81), chosen in the list below, and its input encoding.
+// Its strength is an ordinary registry row, shown only with a LUT.
+export global LutState {
+    // The photo's LUT's name ("" for none), split for a middle ellipsis.
+    in property <string> name;
+    in property <string> name-prefix;
+    in property <string> name-suffix;
+    // Input encodings: labels, command ids and the photo's.
+    in property <[string]> inputs: [];
+    in property <[string]> input-ids: [];
+    in-out property <int> input-index: 0;
+    // The photo has a LUT; its file is missing from the app's LUT store
+    // (it renders without it until the file is back).
+    in property <bool> has-lut: false;
+    in property <bool> missing: false;
+}
 
 // A row: a folder's heading or one of its LUTs.
 export struct LutRow {
@@ -30,8 +46,6 @@ export struct LutRow {
 }
 
 export global LutPanelState {
-    // The section's heading's index in LayoutState.collapsed.
-    in property <int> heading: 2;
     // There is a LUT store.
     in property <bool> available: false;
     in property <[LutRow]> rows;
@@ -323,100 +337,74 @@ component LutFilter inherits Rectangle {
     }
 }
 
-// The LUTs section (#368): its heading (⋯ imports a LUT file or folder or
-// shows the LUTs folder), the filter, and the folders and their LUTs.
-export component LutsSection inherits VerticalLayout {
-    in property <bool> enabled;
-    in property <bool> dragging;
-    callback drag-started();
-    callback dragged(length);
-    callback drag-ended();
-    callback step(int);
-    callback context-menu(length, length);
-    property <bool> expanded: !LayoutState.collapsed[LutPanelState.heading];
-
-    spacing: 0px;
-    heading-row := SectionHeadingRow {
-        dragging: root.dragging;
-        lit: heading.hovered;
-        child-hovered: actions-button.hovered;
-        heading := SectionHeading {
-            horizontal-stretch: 1;
-            text: "LUTS";
-            icon: HeadingIcons.of("luts");
-            expanded: root.expanded;
-            band: false;
-            lit: heading-row.hovered;
-            accessible-id: "develop.section.luts";
-            movable: true;
-            drag-started => { root.drag-started(); }
-            dragged(y) => { root.dragged(y); }
-            drag-ended => { root.drag-ended(); }
-            step(by) => { root.step(by); }
-            toggled => { Commands.run("develop.section", "{\"section\":\"luts\"}"); }
-            context-menu(x, y) => { root.context-menu(x, y); }
-        }
-        actions-button := HeadingButton {
-            icon: Icons.dots-three;
-            enabled: LutPanelState.available;
-            accessible-label: "LUTs Actions";
-            hint: "Import LUTs or show the LUTs folder";
-            accessible-id: "lut.actions";
-            clicked => { actions.show(); }
-            actions := PopupWindow {
-                x: parent.width - self.width;
-                y: parent.height;
-                width: DevelopMetrics.preset-menu-width;
-                MenuPanel { }
-                VerticalLayout {
-                    padding: Metrics.space-xs;
-                    MenuRow {
-                        label: "Import LUT…";
-                        clicked => { Commands.run("develop.luts.import", ""); }
-                    }
-                    MenuRow {
-                        label: "Import LUT Folder…";
-                        clicked => { Commands.run("develop.luts.import", "{\"folder\":true}"); }
-                    }
-                    MenuRow {
-                        label: "Show LUTs Folder";
-                        clicked => { Commands.run("develop.luts.reveal", ""); }
-                    }
-                }
+// The LUTs section's ⋯ on its heading (#368): imports a LUT file or folder
+// or shows the LUTs folder. The heading itself is the panel's, as every
+// section's (ui/adjustments.slint), which also shows the photo's LUT, its
+// input and strength above the list while it has one (#437).
+export component LutsActions inherits HeadingButton {
+    icon: Icons.dots-three;
+    enabled: LutPanelState.available;
+    accessible-label: "LUTs Actions";
+    hint: "Import LUTs or show the LUTs folder";
+    accessible-id: "lut.actions";
+    clicked => { actions.show(); }
+    actions := PopupWindow {
+        x: parent.width - self.width;
+        y: parent.height;
+        width: DevelopMetrics.preset-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: "Import LUT…";
+                clicked => { Commands.run("develop.luts.import", ""); }
+            }
+            MenuRow {
+                label: "Import LUT Folder…";
+                clicked => { Commands.run("develop.luts.import", "{\"folder\":true}"); }
+            }
+            MenuRow {
+                label: "Show LUTs Folder";
+                clicked => { Commands.run("develop.luts.reveal", ""); }
             }
         }
     }
+}
+
+// The LUTs section's list (#368): the filter, and the folders and their
+// LUTs.
+export component LutsList inherits VerticalLayout {
+    in property <bool> enabled;
     property <bool> filterable: LutPanelState.rows.length > 0 || LutPanelState.filter != "";
-    body := SectionBody {
-        open: root.expanded;
-        if body.mounted && root.filterable: VerticalLayout {
-            padding-bottom: Metrics.space-xs;
-            LutFilter { }
-        }
-        if body.mounted: TouchArea {
-            changed has-hover => {
-                if (!self.has-hover) {
-                    LutPanelState.hovered(-1);
-                }
+
+    spacing: 0px;
+    if root.filterable: VerticalLayout {
+        padding-bottom: Metrics.space-xs;
+        LutFilter { }
+    }
+    TouchArea {
+        changed has-hover => {
+            if (!self.has-hover) {
+                LutPanelState.hovered(-1);
             }
-            VerticalLayout {
-                spacing: 0px;
-                for row[index] in LutPanelState.rows: LutRowView {
-                    item: row;
-                    index: index;
-                    enabled: root.enabled;
-                }
-                if LutPanelState.rows.length == 0: Text {
-                    min-height: DevelopMetrics.preset-row-height;
-                    text: LutPanelState.empty-text;
-                    color: Palette.faint;
-                    font-size: Metrics.font-sm;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                    accessible-label: self.text;
-                    accessible-id: "lut.empty";
-                }
+        }
+        VerticalLayout {
+            spacing: 0px;
+            for row[index] in LutPanelState.rows: LutRowView {
+                item: row;
+                index: index;
+                enabled: root.enabled;
+            }
+            if LutPanelState.rows.length == 0: Text {
+                min-height: DevelopMetrics.preset-row-height;
+                text: LutPanelState.empty-text;
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-id: "lut.empty";
             }
         }
     }
