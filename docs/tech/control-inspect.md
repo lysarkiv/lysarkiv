@@ -5,7 +5,9 @@ photo, control values, each pane's `views` (zoom, and centre as a
 fraction of the image), `motion {zoom_ease_ms, reduced}` (how long zooms
 glide, zero under Reduce Motion, #71), the `status` line of what shows
 (the Library's, e.g. "3 photos" or "No folder open", until a photo is in
-Develop), Library state (with the active photo's culling in the `cull.*`
+Develop), the `message` the last preset, LUT or mask preset command
+said in Develop (it is not shown over the photo, whose chip is for render
+status and problems), Library state (with the active photo's culling in the `cull.*`
 commands' words, the `shown` count, the `filter` in `library.filter`'s
 words and the Library's `status`), the comparison (its sides, active
 side, link, whether the candidate shows a frame and, if it failed,

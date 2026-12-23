@@ -132,8 +132,9 @@ or move (`develop.luts.rename`, which rewrites the presets using it), are
 refused, and
 Library undo or redo of an Import Presets step waits, as the writer
 (`PresetBatch`) knows each group's names from when it started. Cancel (`preset_import.close`) stops before the next
-file: the presets written stay, as one undo step, and the status line
-says how many. Both workers share `crate::worker` with Import from
+file: the presets written stay, as one undo step, and the Library's
+status line says how many (Develop keeps it for `ui.inspect`'s
+`message`, not over the photo). Both workers share `crate::worker` with Import from
 Lightroom / Camera Raw…; the store is listed on the worker after an
 import, as listing thousands of presets takes about 0.2 s (and 5 000
 mask presets about 0.1 s). `preset_import.group {group}`,

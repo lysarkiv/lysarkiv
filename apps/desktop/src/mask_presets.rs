@@ -212,11 +212,20 @@ fn open_name(app: &AppWindow, editor: &Editor, naming: Option<Naming>, text: &st
     republish(app, editor);
 }
 
-/// Reports a failure in the status line and returns it.
-fn fail(app: &AppWindow, error: impl ToString) -> Result<(), String> {
+/// Shows a failure in the problem banner and returns it.
+fn fail(app: &AppWindow, editor: &Editor, error: impl ToString) -> Result<(), String> {
     let error = error.to_string();
-    app.set_status_label(format!("Mask presets: {error}").into());
+    let message = format!("Mask presets: {error}");
+    crate::help::show_problem(app, &message);
+    editor.confirm(message);
     Err(error)
+}
+
+/// Keeps `message` for `ui.inspect`; the Masks panel shows what changed,
+/// so nothing goes over the photo.
+fn report(app: &AppWindow, editor: &Editor, message: String) {
+    crate::help::clear_problem(app);
+    editor.confirm(message);
 }
 
 /// The preset `name` (in `group` when given).
@@ -248,7 +257,11 @@ fn save(app: &AppWindow, editor: &Editor, params: &Params) -> Result<(), String>
         .map_err(|error| error.to_string())?;
     choose(editor, &path, preset.name());
     refresh(app, editor);
-    app.set_status_label(format!("Saved mask preset “{}”", preset.name()).into());
+    report(
+        app,
+        editor,
+        format!("Saved mask preset “{}”", preset.name()),
+    );
     Ok(())
 }
 
@@ -267,7 +280,11 @@ fn apply(app: &AppWindow, editor: &Editor, params: &Params) -> Result<(), String
         mask_index(editor, params).map_err(|_| "there is no mask to apply it to".to_owned())?;
     let mut masks = editor.edits.borrow().masks().to_vec();
     if !preset.apply_to(&mut masks[index]) {
-        app.set_status_label(format!("“{}” is already this mask's edits", preset.name()).into());
+        report(
+            app,
+            editor,
+            format!("“{}” is already this mask's edits", preset.name()),
+        );
         return Ok(());
     }
     commit_masks(
@@ -276,7 +293,11 @@ fn apply(app: &AppWindow, editor: &Editor, params: &Params) -> Result<(), String
         &format!("Apply Mask Preset ‘{}’", preset.name()),
         Some(index),
     );
-    app.set_status_label(format!("Applied mask preset “{}”", preset.name()).into());
+    report(
+        app,
+        editor,
+        format!("Applied mask preset “{}”", preset.name()),
+    );
     Ok(())
 }
 
@@ -293,7 +314,11 @@ fn rename(app: &AppWindow, editor: &Editor, params: &Params) -> Result<(), Strin
     let renamed = MaskPreset::new(&to, MaskEdits::default());
     choose(editor, &path, renamed.name());
     refresh(app, editor);
-    app.set_status_label(format!("Renamed mask preset “{}” to “{}”", entry.name, to.trim()).into());
+    report(
+        app,
+        editor,
+        format!("Renamed mask preset “{}” to “{}”", entry.name, to.trim()),
+    );
     Ok(())
 }
 
@@ -305,7 +330,7 @@ fn delete(app: &AppWindow, editor: &Editor, params: &Params) -> Result<(), Strin
     )?;
     store.delete(&entry).map_err(|error| error.to_string())?;
     refresh(app, editor);
-    app.set_status_label(format!("Deleted mask preset “{}”", entry.name).into());
+    report(app, editor, format!("Deleted mask preset “{}”", entry.name));
     Ok(())
 }
 
@@ -359,7 +384,7 @@ pub fn inspect(editor: &Editor) -> Value {
 }
 
 /// A command run with the window and editor while both exist; a failure
-/// shows in the status line.
+/// shows in the problem banner.
 fn run(
     app: &AppWindow,
     editor: &Rc<Editor>,
@@ -369,7 +394,7 @@ fn run(
     let weak: Weak<Editor> = Rc::downgrade(editor);
     move |_, params| match (ui.upgrade(), weak.upgrade()) {
         (Some(app), Some(editor)) => {
-            action(&app, &editor, params).or_else(|error| fail(&app, error))
+            action(&app, &editor, params).or_else(|error| fail(&app, &editor, error))
         }
         _ => Ok(()),
     }
@@ -403,12 +428,13 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
             editor.presets.borrow().masks.require()?;
             refresh(app, editor);
             let count = editor.presets.borrow().masks.count();
-            app.set_status_label(
+            report(
+                app,
+                editor,
                 match count {
                     1 => "1 mask preset".to_owned(),
                     count => format!("{count} mask presets"),
-                }
-                .into(),
+                },
             );
             Ok(())
         }),
@@ -567,7 +593,9 @@ fn install_panel(app: &AppWindow, editor: &Rc<Editor>) {
             republish(&app, &editor);
             editor.presets.borrow_mut().masks.armed = at;
             app.global::<MaskState>().set_delete_armed(true);
-            app.set_status_label(format!("Click × again to delete mask preset “{name}”").into());
+            // The × itself says so (highlighted, "Click again to delete
+            // it"); nothing goes over the photo.
+            editor.confirm(format!("Click × again to delete mask preset “{name}”"));
         }
     });
     let ui = app.as_weak();
