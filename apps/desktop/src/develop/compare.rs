@@ -434,6 +434,8 @@ impl DevelopController {
         match super::frame_image(frame.image) {
             Ok((image, held)) => {
                 state.set_candidate_texture(image);
+                state.set_candidate_frame_width(super::frame_size(frame.viewport.0));
+                state.set_candidate_frame_height(super::frame_size(frame.viewport.1));
                 pane.shown_frame = held;
                 if !pane.presented {
                     pane.presented = true;

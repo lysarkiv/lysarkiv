@@ -110,6 +110,12 @@ export component DevelopShortcuts inherits FocusScope {
 
 export component DevelopViewport inherits Rectangle {
     in-out property <image> texture;
+    // The viewport size (physical pixels) `texture` was composed for, or 0
+    // to fill. The frame is drawn at that size, centred: after the view
+    // changes size the photo keeps its size and place until a frame for the
+    // new size lands, rather than stretching (#461).
+    in property <int> frame-width: 0;
+    in property <int> frame-height: 0;
     // The photo's embedded preview (or Library thumbnail) while stepping,
     // until its first developed frame replaces it (#52).
     in property <image> standin;
@@ -170,8 +176,8 @@ export component DevelopViewport inherits Rectangle {
         && touch.has-hover
         && touch.mouse-x >= 0 && touch.mouse-x < root.width
         && touch.mouse-y >= 0 && touch.mouse-y < root.height;
-    out property <int> requested-texture-width: viewport-image.width / 1phx;
-    out property <int> requested-texture-height: viewport-image.height / 1phx;
+    out property <int> requested-texture-width: root.width / 1phx;
+    out property <int> requested-texture-height: root.height / 1phx;
     // A press on the photo (the window gives the stage keyboard focus).
     callback pressed();
 
@@ -208,10 +214,11 @@ export component DevelopViewport inherits Rectangle {
         source: root.texture;
         image-fit: fill;
         accessible-role: none;
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
+        width: root.frame-width > 0 && root.frame-height > 0 ? root.frame-width * 1phx : parent.width;
+        height: root.frame-width > 0 && root.frame-height > 0 ? root.frame-height * 1phx : parent.height;
+        // Whole physical pixels, so a frame shown off its size stays sharp.
+        x: round((parent.width - self.width) / 2phx) * 1phx;
+        y: round((parent.height - self.height) / 2phx) * 1phx;
     }
 
     pinch := ScaleRotateGestureHandler {

@@ -21,6 +21,8 @@ export global CompareState {
 
     // The candidate pane, as the Develop viewport's own properties.
     in property <image> candidate-texture;
+    in property <int> candidate-frame-width: 0;
+    in property <int> candidate-frame-height: 0;
     in property <image> candidate-standin;
     in property <bool> candidate-standin-visible: false;
     in property <bool> candidate-loading: true;

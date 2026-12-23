@@ -539,6 +539,11 @@ pub fn frame_image(
     }
 }
 
+/// A composed frame's viewport size for Slint's `frame-width`/`-height`.
+pub fn frame_size(pixels: u32) -> i32 {
+    i32::try_from(pixels).unwrap_or(i32::MAX)
+}
+
 /// Told the open photo's view after each presented frame (the crop overlay).
 type ViewListener = Rc<dyn Fn(&ViewState)>;
 type DecodedListener = Rc<dyn Fn(&Path, &Arc<raw_loader::MosaicSource>)>;
@@ -2014,6 +2019,8 @@ impl DevelopController {
         match frame_image(frame.image) {
             Ok((image, held)) => {
                 app.set_viewport_texture(image);
+                app.set_viewport_frame_width(frame_size(frame.viewport.0));
+                app.set_viewport_frame_height(frame_size(frame.viewport.1));
                 *self.shown_frame.borrow_mut() = held;
                 let first = !self.presented.replace(true);
                 if first {
