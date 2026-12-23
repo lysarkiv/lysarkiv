@@ -36,6 +36,7 @@ mod keywords;
 mod looks;
 mod lru;
 mod messages;
+pub(crate) mod metadata_browser;
 mod navigation;
 pub mod offline;
 mod offline_view;
@@ -357,6 +358,12 @@ struct InfoDetails {
     saved_sidecar: Option<String>,
 }
 
+#[derive(Clone, Default)]
+struct SourceFilter {
+    photos: PhotoFilter,
+    metadata: metadata_browser::Selection,
+}
+
 pub struct LibraryController {
     app: slint::Weak<AppWindow>,
     catalog: Result<Library, String>,
@@ -395,7 +402,8 @@ pub struct LibraryController {
     positions: HashMap<PhotoId, usize>,
     filter: PhotoFilter,
     /// Each source's filter, kept for the session.
-    filters: HashMap<Source, PhotoFilter>,
+    filters: HashMap<Source, SourceFilter>,
+    metadata: metadata_browser::Browser,
     /// The current photo: the one Enter opens and the arrows move from.
     selected: Option<PhotoId>,
     /// Every selected photo, including the current one. Culling in the
@@ -633,6 +641,7 @@ impl LibraryController {
             positions: HashMap::new(),
             filter: PhotoFilter::default(),
             filters: HashMap::new(),
+            metadata: metadata_browser::Browser::default(),
             selected: None,
             selection: HashSet::new(),
             anchor: None,
@@ -808,7 +817,7 @@ impl LibraryController {
             self.strip.scroll = 0.0;
         }
         let source = Source::Folder(folder.clone());
-        self.filter = self.filters.get(&source).cloned().unwrap_or_default();
+        self.restore_source_filter(&source);
         self.restore_availability(&source);
         self.source = Some(source);
         self.folder = Some(folder.clone());
@@ -816,6 +825,7 @@ impl LibraryController {
             offline.set_focus(Some(folder.clone()));
         }
         self.rows.clear();
+        self.metadata.index = metadata_browser::Index::default();
         self.row_of.clear();
         self.grid.clear();
         self.positions.clear();
@@ -825,8 +835,8 @@ impl LibraryController {
         // snapshot replaces it.
         if let Some(rows) = self.catalog_folder_rows(&folder) {
             self.replace_rows(rows);
-            self.refilter();
         }
+        self.refilter();
         self.invalidate_sequence();
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
@@ -914,6 +924,7 @@ impl LibraryController {
             self.developing = None;
         }
         let app = self.app.upgrade();
+        self.metadata.drain(app.as_ref(), &self.notify);
         if self.reference.drain(app.as_ref()) {
             self.info_lightroom = None;
             changed = true;
@@ -1020,15 +1031,12 @@ impl LibraryController {
         }
         let shown = matches!(self.source, Some(Source::Folder(_)));
         if let Some(opened) = self.folder.take() {
-            let filter = self.filters.remove(&Source::Folder(opened.clone()));
-            if let Some(filter) = self
-                .filters
-                .get(&Source::Folder(path.clone()))
-                .cloned()
-                .or(filter)
-                && shown
-            {
-                self.filter = filter;
+            let source = Source::Folder(path.clone());
+            if let Some(filter) = self.filters.remove(&Source::Folder(opened.clone())) {
+                self.filters.entry(source.clone()).or_insert(filter);
+            }
+            if shown && self.filters.contains_key(&source) {
+                self.restore_source_filter(&source);
             }
             self.move_availability(&Source::Folder(opened), Source::Folder(path.clone()));
         }
@@ -1365,7 +1373,9 @@ impl LibraryController {
     fn replace_rows(&mut self, mut photos: Vec<LibraryPhoto>) {
         self.adopt_row_keywords(&mut photos);
         self.rows = photos;
+        self.metadata.index = metadata_browser::Index::default();
         for photo in &mut self.rows {
+            self.metadata.index.insert(photo);
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
             }
@@ -1382,7 +1392,9 @@ impl LibraryController {
 
     /// Loads `photos` as the rows of `folder` without scanning it.
     pub fn load_rows(&mut self, folder: &Path, photos: Vec<LibraryPhoto>) {
-        self.source = Some(Source::Folder(folder.to_path_buf()));
+        let source = Source::Folder(folder.to_path_buf());
+        self.restore_source_filter(&source);
+        self.source = Some(source);
         self.folder = Some(folder.to_path_buf());
         self.status = ScanStatus::Idle;
         self.replace_rows(photos);
@@ -1396,11 +1408,30 @@ impl LibraryController {
     /// current, or else the previous one, so culling a filtered set walks
     /// through it.
     fn refilter(&mut self) {
+        let browser = &mut self.metadata;
+        let mut count_rows = (browser.is_shown() && self.source.is_some())
+            .then(|| metadata_browser::CountRows::with_capacity(self.rows.len()));
+        let uses_metadata = count_rows.is_some() || !browser.selection.is_empty();
+        let predicate = browser.index.predicate(&browser.selection);
         let rows = (0..self.rows.len())
             .filter(|&row| {
-                self.filter.matches(&self.rows[row]) && self.availability_matches(&self.rows[row])
+                let photo = &self.rows[row];
+                let eligible = self.filter.matches(photo) && self.availability_matches(photo);
+                if !uses_metadata {
+                    return eligible;
+                }
+                let ids = self.metadata.index.rows[&photo.id];
+                let misses = eligible.then(|| predicate.misses(ids));
+                if let Some(count_rows) = &mut count_rows {
+                    count_rows.push((ids, misses));
+                }
+                misses == Some(0)
             })
             .collect();
+        if let Some(count_rows) = count_rows {
+            self.metadata.recount(count_rows, &self.notify);
+        }
+        self.metadata.publish(self.app.upgrade().as_ref());
         self.build_cells(rows);
         let positions = &self.positions;
         self.selection.retain(|id| positions.contains_key(id));
@@ -1445,6 +1476,7 @@ impl LibraryController {
         let mut added = false;
         let reindexed: HashSet<PhotoId> = photos.iter().map(|photo| photo.id.clone()).collect();
         for mut photo in photos {
+            self.metadata.index.insert(&photo);
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
             }
@@ -2430,7 +2462,9 @@ impl LibraryController {
 
     /// Whether neither the filter nor the availability menu hides photos.
     fn unfiltered(&self) -> bool {
-        self.filter.is_empty() && self.offline_view.availability.is_none()
+        self.filter.is_empty()
+            && self.offline_view.availability.is_none()
+            && self.metadata.selection.is_empty()
     }
 
     /// The filter bar's current filter.
@@ -2452,23 +2486,49 @@ impl LibraryController {
             .iter()
             .fold(self.filter.clone(), |filter, change| change.apply(&filter));
         let availability = filter::availability_after(self.offline_view.availability, changes);
-        self.set_filter_and_availability(filter, availability);
+        let metadata = if changes.contains(&FilterChange::Clear) {
+            metadata_browser::Selection::default()
+        } else {
+            self.metadata.selection.clone()
+        };
+        self.set_filters(filter, availability, metadata);
     }
 
-    fn set_filter_and_availability(
+    fn restore_source_filter(&mut self, source: &Source) {
+        let filter = self.filters.get(source).cloned().unwrap_or_default();
+        self.filter = filter.photos;
+        self.metadata.set_selection(filter.metadata);
+        if self.source.as_ref() != Some(source) {
+            self.metadata.reset_view();
+        }
+    }
+
+    fn set_filters(
         &mut self,
         filter: PhotoFilter,
         availability: Option<filter::AvailabilityChoice>,
+        mut metadata: metadata_browser::Selection,
     ) {
-        if filter == self.filter && availability == self.offline_view.availability {
+        self.metadata.prune(&mut metadata);
+        if filter == self.filter
+            && availability == self.offline_view.availability
+            && metadata == self.metadata.selection
+        {
             return;
         }
         let started = Instant::now();
         self.filter = filter;
+        self.metadata.set_selection(metadata);
         self.offline_view.availability = availability;
         self.remember_availability();
         if let Some(source) = &self.source {
-            self.filters.insert(source.clone(), self.filter.clone());
+            self.filters.insert(
+                source.clone(),
+                SourceFilter {
+                    photos: self.filter.clone(),
+                    metadata: self.metadata.selection.clone(),
+                },
+            );
         }
         self.update_filter_suggestions();
         self.refilter();
@@ -2577,6 +2637,7 @@ impl LibraryController {
     /// without waiting (#234); quitting waits a short grace for them and
     /// leaves the rest (see [`crate::quit`]).
     pub fn stop_threads(&mut self) -> crate::quit::Threads {
+        self.metadata.stop();
         offline::standin_slot().set(None);
         let mut threads = self.sidecars.stop_threads();
         if let Some(offline) = self.offline.take() {
@@ -2688,6 +2749,7 @@ impl LibraryController {
     /// developed.
     pub fn is_idle(&self) -> bool {
         !matches!(self.status, ScanStatus::Scanning)
+            && !self.metadata.is_busy()
             && self.loader.as_ref().is_none_or(ThumbnailLoader::is_idle)
             && self
                 .renderer
@@ -2789,11 +2851,11 @@ impl LibraryController {
         state.set_cell_width(self.layout.cell_width);
         state.set_cell_height(self.layout.cell_height);
         state.set_content_height(self.layout.content_height(self.grid.len()));
-        state.set_filter(filter_info(
-            &self.filter,
-            self.offline_view.availability,
-            |id| self.keyword_label(id),
-        ));
+        let mut filter = filter_info(&self.filter, self.offline_view.availability, |id| {
+            self.keyword_label(id)
+        });
+        filter.active |= !self.metadata.selection.is_empty();
+        state.set_filter(filter);
         let strip = app.global::<FilmstripState>();
         strip.set_content_width(self.strip.content_width(self.grid.len()));
         strip.set_label(self.strip_label().into());

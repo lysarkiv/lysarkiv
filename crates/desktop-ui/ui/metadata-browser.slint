@@ -1,0 +1,202 @@
+import { ScrollView } from "std-widgets.slint";
+import { Splitter } from "layout.slint";
+import { PanelScrollView } from "primitives.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export struct MetadataChoice {
+    id: string, label: string, checked: bool, enabled: bool,
+}
+
+export struct MetadataRow {
+    id: string, label: string, count: string, selected: bool, all: bool,
+    group: bool, expanded: bool, child: bool,
+}
+
+export struct MetadataColumn {
+    id: string, header: string, collapsed: bool, rows: [MetadataRow],
+}
+
+export global MetadataBrowserState {
+    in property <bool> shown;
+    in property <bool> filtering;
+    in property <bool> compact;
+    in-out property <length> height: 176px;
+    in property <[MetadataChoice]> choices;
+    in property <[MetadataColumn]> columns;
+    in property <string> notice;
+    callback toggle();
+    callback toggle-field(string);
+    callback resize(length);
+    callback reset-height();
+    callback layout-changed();
+    callback pick(string, string, bool, bool);
+    callback expand-year(string);
+}
+
+component ValueRow inherits Rectangle {
+    in property <string> field;
+    in property <MetadataRow> value;
+    property <bool> toggle;
+    height: Metrics.chip-height;
+    background: root.value.selected ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.value.label + ", " + root.value.count + " photos";
+    accessible-id: "metadata." + root.field + "." + (root.value.all ? "all" : root.value.id);
+    accessible-checkable: true;
+    accessible-checked: root.value.selected;
+    accessible-action-default => { MetadataBrowserState.pick(root.field, root.value.id, root.value.all, false); }
+
+    HorizontalLayout {
+        padding-left: (root.value.group || root.value.child) ? Metrics.icon-size + Metrics.space-xs : Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        Text {
+            text: root.value.label;
+            overflow: elide;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.value.count;
+            horizontal-stretch: 0;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.toggle = event.modifiers.meta || event.modifiers.control;
+            }
+        }
+        clicked => { MetadataBrowserState.pick(root.field, root.value.id, root.value.all, root.toggle); }
+    }
+
+    Text {
+        x: 0px;
+        width: Metrics.icon-size;
+        height: parent.height;
+        visible: root.value.group;
+        text: root.value.expanded ? "▾" : "▸";
+        color: Palette.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: (root.value.expanded ? "Collapse " : "Expand ") + root.value.label;
+        accessible-id: "metadata.year." + root.value.id;
+        accessible-action-default => { MetadataBrowserState.expand-year(root.value.id); }
+        TouchArea {
+            enabled: root.value.group;
+            clicked => { MetadataBrowserState.expand-year(root.value.id); }
+        }
+    }
+}
+
+component Column inherits Rectangle {
+    in property <MetadataColumn> column;
+    min-width: 144px;
+    horizontal-stretch: 1;
+    background: Palette.background;
+
+    header := ContextMenuArea {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: Metrics.bar-height;
+
+        Rectangle {
+            background: Palette.raised;
+            accessible-role: button;
+            accessible-label: root.column.header + ". Choose metadata columns";
+            accessible-id: "metadata.header." + root.column.id;
+            accessible-action-default => { header.show({ x: 0px, y: header.height }); }
+
+            Text {
+                x: Metrics.space-sm;
+                width: parent.width - 2 * self.x;
+                height: parent.height;
+                text: root.column.header;
+                color: Palette.text;
+                font-weight: Metrics.weight-strong;
+                font-size: Metrics.font-sm;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+        Menu {
+            for choice in MetadataBrowserState.choices: MenuItem {
+                title: choice.label;
+                checkable: true;
+                checked: choice.checked;
+                enabled: choice.enabled;
+                activated => { MetadataBrowserState.toggle-field(choice.id); }
+            }
+        }
+    }
+    body := PanelScrollView {
+        y: header.height;
+        height: root.column.collapsed ? 0px : max(0px, parent.height - self.y);
+        min-height: 0px;
+        width: parent.width;
+        viewport-height: max(self.visible-height, rows.preferred-height);
+        accessible-role: list;
+        accessible-label: root.column.header;
+        rows := VerticalLayout {
+            width: body.visible-width;
+            height: self.preferred-height;
+            for value in root.column.rows: ValueRow {
+                field: root.column.id;
+                value: value;
+            }
+        }
+    }
+}
+
+export component MetadataBrowser inherits Rectangle {
+    in property <length> maximum;
+    property <length> splitter-height: Metrics.splitter-hit-size;
+    property <length> columns-width: MetadataBrowserState.columns.length * (144px + Metrics.divider-width);
+    background: Palette.border;
+
+    ScrollView {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height - root.splitter-height;
+        viewport-width: max(self.visible-width, root.columns-width);
+        viewport-height: self.visible-height;
+        HorizontalLayout {
+            spacing: Metrics.divider-width;
+            for column in MetadataBrowserState.columns: Column {
+                column: column;
+            }
+        }
+    }
+    Text {
+        x: Metrics.space-sm;
+        y: Metrics.bar-height + Metrics.space-xs;
+        visible: MetadataBrowserState.notice != "";
+        text: MetadataBrowserState.notice;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+    }
+    Splitter {
+        y: parent.height - self.height;
+        width: parent.width;
+        height: root.splitter-height;
+        visible: !MetadataBrowserState.compact;
+        vertical: false;
+        leading: true;
+        size: root.height;
+        minimum: 72px;
+        maximum: root.maximum;
+        label: "Metadata Browser Height";
+        accessible-id: "splitter.metadata";
+        dragged(size) => { MetadataBrowserState.height = size; }
+        resized(size) => { MetadataBrowserState.resize(size); }
+        reset => { MetadataBrowserState.reset-height(); }
+    }
+}

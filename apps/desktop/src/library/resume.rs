@@ -10,7 +10,8 @@ use catalog_sqlite::{VolumeKind, VolumeState};
 use serde_json::{Value, json};
 
 use super::culling::label_name;
-use super::filter::{AvailabilityChoice, FLAG_NAMES, FilterChange};
+use super::filter::{AvailabilityChoice, FLAG_NAMES};
+use super::metadata_browser::Selection;
 use super::{LibraryController, Source, grid, path_order};
 
 /// The most selected photos a session keeps; a larger selection comes back
@@ -27,6 +28,7 @@ pub struct GridPlace {
     pub source: SavedSource,
     pub filter: PhotoFilter,
     pub availability: Option<AvailabilityChoice>,
+    pub(super) metadata: Selection,
     /// The current photo, with its path to find the nearest one if it is
     /// gone.
     pub current: Option<(PhotoId, PathBuf)>,
@@ -91,6 +93,7 @@ impl GridPlace {
                 "text": filter.text,
                 "keywords": filter.keywords.iter().map(|id| id.value()).collect::<Vec<_>>(),
                 "availability": self.availability.map(AvailabilityChoice::name),
+                "metadata": self.metadata,
             },
             "current": self.current.as_ref().map(|(id, path)| json!({
                 "id": id.as_str(),
@@ -156,7 +159,7 @@ impl GridPlace {
                 })
                 .collect(),
             unreviewed_only: saved["unreviewed"].as_bool().unwrap_or(false),
-            text: saved["text"].as_str().unwrap_or_default().to_owned(),
+            text: saved["text"].as_str().unwrap_or_default().trim().to_owned(),
             keywords: saved["keywords"]
                 .as_array()
                 .map(|ids| {
@@ -178,6 +181,14 @@ impl GridPlace {
             availability: saved["availability"]
                 .as_str()
                 .and_then(AvailabilityChoice::parse),
+            metadata: saved
+                .get("metadata")
+                .map_or_else(Selection::default, |value| {
+                    serde_json::from_value(value.clone()).unwrap_or_else(|error| {
+                        eprintln!("library: could not restore metadata filters: {error}");
+                        Selection::default()
+                    })
+                }),
             current: photo(&value["current"]["id"])
                 .zip(value["current"]["path"].as_str().map(PathBuf::from)),
             selection: value["selection"]
@@ -186,43 +197,6 @@ impl GridPlace {
                 .unwrap_or_default(),
             top: photo(&value["top"]),
         })
-    }
-
-    /// The filter bar's changes that set this filter, from any.
-    fn filter_changes(&self) -> Vec<FilterChange> {
-        let filter = &self.filter;
-        let mut changes = vec![FilterChange::Clear];
-        changes.extend(
-            filter
-                .flags
-                .iter()
-                .map(|flag| FilterChange::Flag(*flag, Some(true))),
-        );
-        if filter.min_rating > 0 {
-            changes.push(FilterChange::MinRating(filter.min_rating, Some(true)));
-        }
-        changes.extend(
-            filter
-                .color_labels
-                .iter()
-                .map(|label| FilterChange::Label(*label, Some(true))),
-        );
-        if filter.unreviewed_only {
-            changes.push(FilterChange::Unreviewed(Some(true)));
-        }
-        if !filter.text.is_empty() {
-            changes.push(FilterChange::Text(filter.text.clone()));
-        }
-        changes.extend(
-            filter
-                .keywords
-                .iter()
-                .map(|keyword| FilterChange::Keyword(*keyword, Some(true))),
-        );
-        if self.availability.is_some() {
-            changes.push(FilterChange::Availability(self.availability));
-        }
-        changes
     }
 }
 
@@ -294,6 +268,7 @@ impl LibraryController {
             source,
             filter: self.filter.clone(),
             availability: self.availability_filter(),
+            metadata: self.metadata.selection.clone(),
             current,
             selection,
             top: self
@@ -313,7 +288,11 @@ impl LibraryController {
             .and_then(|source| self.show_source(source));
         let note = match shown {
             Ok(()) => {
-                self.change_filter(&place.filter_changes());
+                self.set_filters(
+                    place.filter.clone(),
+                    place.availability,
+                    place.metadata.clone(),
+                );
                 None
             }
             Err(why) => {
@@ -504,6 +483,7 @@ mod tests {
                 ..PhotoFilter::default()
             },
             availability: Some(AvailabilityChoice::Online),
+            metadata: serde_json::from_value(json!({"camera": ["X-T5"], "lens": [""]})).unwrap(),
             current: Some((
                 PhotoId::from_catalog("b"),
                 PathBuf::from("/Volumes/photo/2024/Rome/b.nef"),
@@ -526,6 +506,7 @@ mod tests {
                 source,
                 filter: PhotoFilter::default(),
                 availability: None,
+                metadata: Selection::default(),
                 current: None,
                 selection: Vec::new(),
                 top: None,
@@ -545,35 +526,15 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_comes_back_through_the_filter_bars_changes() {
-        let place = GridPlace {
-            source: SavedSource::All,
-            filter: PhotoFilter {
-                flags: vec![Flag::Rejected],
-                min_rating: 3,
-                color_labels: vec![ColorLabel::Green],
-                text: "dusk".to_owned(),
-                keywords: vec![KeywordId::from_catalog(1)],
-                ..PhotoFilter::default()
-            },
-            availability: Some(AvailabilityChoice::Offline),
-            current: None,
-            selection: Vec::new(),
-            top: None,
-        };
-        let some = PhotoFilter {
-            min_rating: 5,
-            unreviewed_only: true,
-            ..PhotoFilter::default()
-        };
-        let changes = place.filter_changes();
-        let filter = changes
-            .iter()
-            .fold(some, |filter, change| change.apply(&filter));
-        assert_eq!(filter, place.filter);
-        assert_eq!(
-            super::super::filter::availability_after(None, &changes),
-            place.availability
-        );
+    fn older_sessions_restore_without_metadata_filters() {
+        let place = GridPlace::from_json(&json!({
+            "source": {"kind": "all"},
+            "filter": {"flags": ["reject"], "text": "dusk", "availability": "offline"},
+        }))
+        .expect("older session");
+        assert_eq!(place.filter.flags, [Flag::Rejected]);
+        assert_eq!(place.filter.text, "dusk");
+        assert_eq!(place.availability, Some(AvailabilityChoice::Offline));
+        assert!(place.metadata.is_empty());
     }
 }

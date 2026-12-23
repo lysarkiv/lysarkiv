@@ -592,7 +592,7 @@ impl LibraryController {
                 volume.value()
             ));
         }
-        self.filter = self.filters.get(&source).cloned().unwrap_or_default();
+        self.restore_source_filter(&source);
         self.restore_availability(&source);
         self.source = Some(source);
         self.status = ScanStatus::Idle;

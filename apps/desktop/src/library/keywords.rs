@@ -378,12 +378,12 @@ impl LibraryController {
         let tree = &self.keywords.tree;
         self.filter.keywords.retain(|id| tree.contains(*id));
         for filter in self.filters.values_mut() {
-            filter.keywords.retain(|id| tree.contains(*id));
+            filter.photos.keywords.retain(|id| tree.contains(*id));
         }
         self.filters
             .retain(|source, _| !matches!(source, Source::Keyword(id) if !tree.contains(*id)));
         if let Some(source) = &self.source {
-            self.filters.insert(source.clone(), self.filter.clone());
+            self.filters.entry(source.clone()).or_default().photos = self.filter.clone();
         }
         match self.source {
             Some(Source::Keyword(id)) if !self.keywords.tree.contains(id) => {
