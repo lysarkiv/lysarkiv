@@ -77,12 +77,18 @@ impl Signature {
             made: status.made,
             evicted: status.evicted,
             passes: status.passes,
-            stale: status.volumes.iter().map(|volume| volume.stale).sum(),
+            stale: status
+                .volumes
+                .iter()
+                .map(|volume| volume.stale)
+                .sum::<u64>()
+                + status.local.stale,
             previews: status
                 .volumes
                 .iter()
                 .map(|volume| volume.offline_previews)
-                .sum(),
+                .sum::<u64>()
+                + status.local.previews,
         }
     }
 }
@@ -475,6 +481,7 @@ impl LibraryController {
     /// policy as the catalog has it now (a click shows at once), and its
     /// usage and costs as the pass last counted them.
     pub(super) fn publish_offline_sheet(&self) {
+        self.publish_preview_settings();
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -539,7 +546,13 @@ impl LibraryController {
             });
         }
         self.offline_view.sheet_rows.set_vec(rows);
-        state.set_budget_gb((budget as f64 / 1e9) as f32);
+        let unlimited = budget == catalog_sqlite::UNLIMITED_PREVIEW_BUDGET;
+        state.set_budget_unlimited(unlimited);
+        state.set_budget_gb(if unlimited {
+            20.0
+        } else {
+            (budget as f64 / 1e9) as f32
+        });
         state.set_budget_usage(
             format!(
                 "use {} now; the least recently shown go first",
@@ -626,6 +639,7 @@ impl LibraryController {
                 "open": sheet.get_open(),
                 "volumes": rows,
                 "budget_gb": sheet.get_budget_gb(),
+                "budget_unlimited": sheet.get_budget_unlimited(),
                 "budget_usage": sheet.get_budget_usage().as_str(),
                 "keep_thumbnails": sheet.get_keep_thumbnails(),
                 "activity": sheet.get_activity().as_str(),
@@ -722,6 +736,9 @@ fn detail_line(volume: &VolumePreviewStatus) -> String {
 fn cost_line(cost: &PolicyCost, budget: u64) -> String {
     match cost.policy {
         PreviewPolicy::None => "Thumbnails only".to_owned(),
+        PreviewPolicy::Viewed if budget == catalog_sqlite::UNLIMITED_PREVIEW_BUDGET => {
+            "No limit".to_owned()
+        }
         PreviewPolicy::Viewed => format!("Up to {}", format_bytes(budget)),
         PreviewPolicy::Selected | PreviewPolicy::All => {
             let disk = format_bytes(cost.disk_bytes);

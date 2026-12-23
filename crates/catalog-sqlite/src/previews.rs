@@ -1,6 +1,8 @@
 //! Offline previews (#227, step 3): which photos on a network or external
 //! volume get a large preview, which of those are kept whatever the budget,
-//! and the catalog's record of each preview.
+//! and the catalog's record of each preview. Photos on this Mac's own
+//! disks get one too (#441), under [`LocalPreviews`] rather than a
+//! volume's policy: the same store, budget and records.
 //!
 //! - **The policy.** Each volume has a [`PreviewPolicy`] and, for
 //!   *Selected*, [`PreviewRules`]. Folders carry Available Offline
@@ -36,8 +38,58 @@ use crate::{CatalogError, CollectionId, Library, LibraryPhoto, PhotoId, VersionI
 /// The budget for previews that are not pinned (decision 13): about 25,000
 /// previews at 0.8 MB.
 pub const DEFAULT_PREVIEW_BUDGET: u64 = 20_000_000_000;
+/// A budget with no limit (#441): unpinned previews are never evicted.
+pub const UNLIMITED_PREVIEW_BUDGET: u64 = u64::MAX;
 const BUDGET_KEY: &str = "previews.budget_bytes";
 const THUMBNAILS_KEY: &str = "previews.thumbnails";
+const LOCAL_KEY: &str = "previews.local";
+
+/// Which photos on this Mac's own disks get a stored preview (#441,
+/// Settings ▸ Previews). None is ever pinned: they all count against the
+/// budget.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum LocalPreviews {
+    Off,
+    /// Photos shown large, as [`PreviewPolicy::Viewed`].
+    #[default]
+    Viewed,
+    /// Every photo, made in the background while the budget has room.
+    All,
+}
+
+impl LocalPreviews {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Viewed, Self::All];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Viewed => "viewed",
+            Self::All => "all",
+        }
+    }
+
+    /// What Settings calls it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Viewed => "Photos I've viewed",
+            Self::All => "All photos",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|local| local.as_str() == value)
+    }
+
+    /// What a local photo's preview is for.
+    pub const fn need(self) -> PreviewNeed {
+        match self {
+            Self::Off => PreviewNeed::Never,
+            Self::Viewed => PreviewNeed::Viewed,
+            Self::All => PreviewNeed::Wanted,
+        }
+    }
+}
 
 /// Which photos on a volume get an offline preview.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -214,6 +266,9 @@ pub enum PreviewNeed {
     Pinned,
     /// Made when the photo is shown large, and kept within the budget.
     Viewed,
+    /// Made in the background while the budget has room, and kept within
+    /// it (a photo on this Mac under [`LocalPreviews::All`]).
+    Wanted,
     /// None is made (policy *None*, or Not Offline). One made before stays
     /// under the budget like a viewed one.
     Never,
@@ -224,6 +279,7 @@ impl PreviewNeed {
         match self {
             Self::Pinned => "pinned",
             Self::Viewed => "viewed",
+            Self::Wanted => "wanted",
             Self::Never => "never",
         }
     }
@@ -445,7 +501,8 @@ impl Library {
         Ok(())
     }
 
-    /// The budget for unpinned previews, in bytes.
+    /// The budget for unpinned previews, in bytes;
+    /// [`UNLIMITED_PREVIEW_BUDGET`] for no limit.
     pub fn preview_budget(&self) -> Result<u64, CatalogError> {
         Ok(self
             .library_setting(BUDGET_KEY)?
@@ -455,6 +512,18 @@ impl Library {
 
     pub fn set_preview_budget(&mut self, bytes: u64) -> Result<(), CatalogError> {
         self.set_library_setting(BUDGET_KEY, &bytes.to_string())
+    }
+
+    /// Which photos on this Mac's own disks get a stored preview (#441).
+    pub fn local_previews(&self) -> Result<LocalPreviews, CatalogError> {
+        Ok(self
+            .library_setting(LOCAL_KEY)?
+            .and_then(|value| LocalPreviews::parse(&value))
+            .unwrap_or_default())
+    }
+
+    pub fn set_local_previews(&mut self, local: LocalPreviews) -> Result<(), CatalogError> {
+        self.set_library_setting(LOCAL_KEY, local.as_str())
     }
 
     /// Where thumbnails of network and external photos are kept.
@@ -611,13 +680,26 @@ impl Library {
             .into_iter()
             .find(|settings| settings.volume == volume)
             .ok_or(CatalogError::UnknownVolume(volume))?;
-        let marks: HashMap<String, OfflineMark> = self
-            .folder_marks()?
-            .into_iter()
-            .filter(|(marked, _, _)| *marked == volume)
-            .map(|(_, relative, mark)| (relative, mark))
-            .collect();
-        let offline_collections = self.photos_in_offline_collections()?;
+        // This Mac's photos never go offline: Settings' choice decides, and
+        // offline marks and collections do not pin them (#441).
+        let local = match self.volume(volume)? {
+            Some(known) if !known.kind.offline_capable() => Some(self.local_previews()?),
+            _ => None,
+        };
+        let marks: HashMap<String, OfflineMark> = if local.is_some() {
+            HashMap::new()
+        } else {
+            self.folder_marks()?
+                .into_iter()
+                .filter(|(marked, _, _)| *marked == volume)
+                .map(|(_, relative, mark)| (relative, mark))
+                .collect()
+        };
+        let offline_collections = if local.is_some() {
+            HashSet::new()
+        } else {
+            self.photos_in_offline_collections()?
+        };
         let cutoff = settings
             .rules
             .recent_months
@@ -666,10 +748,15 @@ impl Library {
                 folder_mark,
             };
             let cutoff = cutoff.as_deref();
-            let need = need_for(settings.policy, &settings.rules, &facts, cutoff);
-            let pinned_under = PreviewPolicy::ALL.map(|policy| {
-                need_for(policy, &settings.rules, &facts, cutoff) == PreviewNeed::Pinned
-            });
+            let (need, pinned_under) = match local {
+                Some(local) => (local.need(), [false; 4]),
+                None => (
+                    need_for(settings.policy, &settings.rules, &facts, cutoff),
+                    PreviewPolicy::ALL.map(|policy| {
+                        need_for(policy, &settings.rules, &facts, cutoff) == PreviewNeed::Pinned
+                    }),
+                ),
+            };
             let preview = match entry_columns(row, PreviewKind::Preview, 11, 19)? {
                 Some(entry) => Some(StoredPreview {
                     entry,

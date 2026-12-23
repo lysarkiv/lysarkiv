@@ -106,6 +106,7 @@ mod photo_menu_checks;
 mod picker_checks;
 mod preferences_checks;
 mod preset_checks;
+mod preview_settings_checks;
 mod process_checks;
 mod profile_checks;
 mod relink_checks;

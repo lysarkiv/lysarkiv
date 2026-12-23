@@ -1,14 +1,15 @@
 //! Offline previews in the Library (#227, step 3): the policy, rules,
-//! budget and marks `library.previews.*` set, and what `ui.inspect`
-//! reports of them. The catalog keeps the settings; the background pass
+//! budget and marks `library.previews.*` set, Settings ▸ Previews (#441),
+//! and what `ui.inspect` reports of them. The catalog keeps the settings; the background pass
 //! ([`library_index::OfflinePreviews`]) is poked to plan again after each.
 
 use catalog_sqlite::{
-    CollectionId, OfflineMark, PreviewPolicy, PreviewRules, PreviewScope, ThumbnailKeeping,
-    VolumeId,
+    CollectionId, LocalPreviews, OfflineMark, PreviewPolicy, PreviewRules, PreviewScope,
+    ThumbnailKeeping, UNLIMITED_PREVIEW_BUDGET, VolumeId,
 };
 use library_index::{PolicyCost, VolumePreviewStatus};
 use serde_json::{Value, json};
+use slint::ComponentHandle;
 
 use super::{LibraryController, Place};
 
@@ -69,12 +70,36 @@ impl LibraryController {
             .unwrap_or_default()
     }
 
-    /// `library.previews.budget`: the budget for viewed previews.
+    /// `library.previews.budget`: the budget for unpinned previews, or
+    /// [`UNLIMITED_PREVIEW_BUDGET`].
     pub fn set_preview_budget(&mut self, bytes: u64) -> Result<String, String> {
         let bytes = bytes.max(MIN_PREVIEW_BUDGET);
         let outcome = self.catalog_for_previews()?.set_preview_budget(bytes);
         self.previews_saved(outcome)?;
-        Ok(format!("Viewed previews may use {}", format_bytes(bytes)))
+        self.publish_preview_settings();
+        Ok(if bytes == UNLIMITED_PREVIEW_BUDGET {
+            "Previews may use any amount of space".to_owned()
+        } else {
+            format!("Previews may use {}", format_bytes(bytes))
+        })
+    }
+
+    /// `library.previews.local` (#441): which photos on this Mac keep a
+    /// stored preview.
+    pub fn set_local_previews(&mut self, local: LocalPreviews) -> Result<String, String> {
+        let outcome = self.catalog_for_previews()?.set_local_previews(local);
+        self.previews_saved(outcome)?;
+        self.publish_preview_settings();
+        Ok(format!(
+            "Previews for photos on this Mac: {}",
+            local.label()
+        ))
+    }
+
+    /// `library.previews.clear` (#441): every unpinned preview goes.
+    pub fn clear_previews(&mut self) -> Result<String, String> {
+        self.offline_pass()?.clear_unpinned();
+        Ok("Clearing stored previews".to_owned())
     }
 
     /// `library.previews.thumbnails`: where thumbnails of network and
@@ -154,6 +179,47 @@ impl LibraryController {
         Ok("Freeing space used by viewed previews".to_owned())
     }
 
+    /// Fills Settings ▸ Previews (#441): the choices as the catalog has
+    /// them now, the space used as the pass last counted it.
+    pub(super) fn publish_preview_settings(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<crate::PreviewSettingsState>();
+        let Ok(catalog) = &self.catalog else {
+            state.set_available(false);
+            state.set_usage("Previews are unavailable: the catalog could not be opened".into());
+            return;
+        };
+        let status = self.offline.as_ref().map(|offline| offline.status());
+        state.set_available(self.offline.is_some());
+        let local = catalog.local_previews().unwrap_or_default();
+        state.set_local(match local {
+            LocalPreviews::Off => 0,
+            LocalPreviews::Viewed => 1,
+            LocalPreviews::All => 2,
+        });
+        let budget = catalog
+            .preview_budget()
+            .unwrap_or(catalog_sqlite::DEFAULT_PREVIEW_BUDGET);
+        let unlimited = budget == UNLIMITED_PREVIEW_BUDGET;
+        state.set_unlimited(unlimited);
+        let gb = if unlimited {
+            "20".to_owned()
+        } else {
+            budget_gb(budget)
+        };
+        if state.get_budget_gb() != gb.as_str() {
+            state.set_budget_gb(gb.into());
+        }
+        let (usage, clearable) = match &status {
+            Some(status) => (usage_sentence(status), format_bytes(status.unpinned_bytes)),
+            None => (String::new(), String::new()),
+        };
+        state.set_usage(usage.into());
+        state.set_clearable(clearable.into());
+    }
+
     fn offline_pass(&self) -> Result<&library_index::OfflinePreviews, String> {
         self.offline.as_deref().ok_or_else(|| {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
@@ -172,7 +238,16 @@ impl LibraryController {
             "message": status.message,
             "settled": offline.settled(),
             "budget": status.budget,
+            "unlimited": status.budget == UNLIMITED_PREVIEW_BUDGET,
             "unpinned_bytes": status.unpinned_bytes,
+            "preview_bytes": status.preview_bytes,
+            "local": {
+                "setting": status.local.setting.as_str(),
+                "photos": status.local.photos,
+                "previews": status.local.previews,
+                "bytes": status.local.bytes,
+                "stale": status.local.stale,
+            },
             "free_bytes": status.free_bytes,
             "thumbnails": status.keeping.as_str(),
             "average_preview_bytes": status.average_preview_bytes,
@@ -183,6 +258,42 @@ impl LibraryController {
             "volumes": status.volumes.iter().map(volume_report).collect::<Vec<_>>(),
         })
     }
+}
+
+/// A budget in GB as Settings' field shows it: "20", "2.5".
+fn budget_gb(bytes: u64) -> String {
+    let gb = (bytes as f64 / 1e8).round() / 10.0;
+    if gb.fract() == 0.0 {
+        format!("{gb:.0}")
+    } else {
+        format!("{gb:.1}")
+    }
+}
+
+/// Settings ▸ Previews' figures: "Previews use 3.2 GB now, 410 MB of it
+/// for 12 photos on this Mac. 1.1 GB kept for offline use doesn't count."
+fn usage_sentence(status: &library_index::OfflineStatus) -> String {
+    let mut sentence = format!("Previews use {} now", format_bytes(status.unpinned_bytes));
+    if status.local.previews > 0 {
+        sentence.push_str(&format!(
+            ", {} of it for {} on this Mac",
+            format_bytes(status.local.bytes),
+            if status.local.previews == 1 {
+                "1 photo".to_owned()
+            } else {
+                format!("{} photos", status.local.previews)
+            }
+        ));
+    }
+    sentence.push('.');
+    let pinned = status.preview_bytes.saturating_sub(status.unpinned_bytes);
+    if pinned > 0 {
+        sentence.push_str(&format!(
+            " {} kept for offline use doesn't count.",
+            format_bytes(pinned)
+        ));
+    }
+    sentence
 }
 
 fn mark_message(name: &str, mark: Option<OfflineMark>) -> String {
@@ -264,6 +375,12 @@ mod tests {
         assert_eq!(format_bytes(14_200_000_000), "14 GB");
         assert_eq!(format_bytes(1_500_000_000), "1.5 GB");
         assert_eq!(format_bytes(20_000_000_000), "20 GB");
+    }
+
+    #[test]
+    fn budgets_read_as_the_field_shows_them() {
+        assert_eq!(budget_gb(20_000_000_000), "20");
+        assert_eq!(budget_gb(2_500_000_000), "2.5");
     }
 
     #[test]

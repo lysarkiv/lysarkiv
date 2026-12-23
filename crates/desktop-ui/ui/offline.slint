@@ -67,6 +67,8 @@ export global OfflinePreviewsState {
     // "Viewed previews use 3.2 GB of 20 GB".
     in property <string> budget-usage: "";
     in property <float> budget-gb: 20;
+    // No limit (#441): − goes back to 20 GB.
+    in property <bool> budget-unlimited;
     in property <bool> keep-thumbnails: true;
     // The background pass: "Making offline previews: 1,240 to go".
     in property <string> activity: "";
@@ -422,7 +424,7 @@ export component OfflinePreviewsSheet inherits Rectangle {
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     Text {
-                        text: "Viewed previews";
+                        text: "Space for previews";
                         color: Palette.text;
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
@@ -432,12 +434,12 @@ export component OfflinePreviewsSheet inherits Rectangle {
                         spoken: "Smaller Budget";
                         id: "offline_previews.budget_down";
                         clicked => {
-                            Commands.run("library.previews.budget",
-                                "{\"gb\":" + max(1, OfflinePreviewsState.budget-gb - 5) + "}");
+                            Commands.run("library.previews.budget", OfflinePreviewsState.budget-unlimited ? "{\"unlimited\":false}"
+                                : "{\"gb\":" + max(1, OfflinePreviewsState.budget-gb - 5) + "}");
                         }
                     }
                     Text {
-                        text: round(OfflinePreviewsState.budget-gb) + " GB";
+                        text: OfflinePreviewsState.budget-unlimited ? "Unlimited" : round(OfflinePreviewsState.budget-gb) + " GB";
                         color: Palette.text;
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
@@ -448,8 +450,8 @@ export component OfflinePreviewsSheet inherits Rectangle {
                         spoken: "Larger Budget";
                         id: "offline_previews.budget_up";
                         clicked => {
-                            Commands.run("library.previews.budget",
-                                "{\"gb\":" + (OfflinePreviewsState.budget-gb + 5) + "}");
+                            Commands.run("library.previews.budget", OfflinePreviewsState.budget-unlimited ? "{\"unlimited\":true}"
+                                : "{\"gb\":" + (OfflinePreviewsState.budget-gb + 5) + "}");
                         }
                     }
                     Text {

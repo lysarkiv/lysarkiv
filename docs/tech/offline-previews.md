@@ -58,6 +58,19 @@ on).
   are never evicted, pinned or not. `free_space_now` (Free Space Now)
   evicts down to the budget at once, offline volumes included. Discarding
   a scope removes its previews; pinned ones come back while online.
+- **This Mac's photos (#441).** System and internal volumes are planned
+  too, unless Settings ▸ Previews has them *Off* and none is stored. Their
+  need comes from `LocalPreviews` (`library_settings` key
+  `previews.local`: `off`, `viewed` by default, `all`) rather than a
+  volume policy; marks and offline collections don't pin them. *All*
+  gives `PreviewNeed::Wanted`: made after pinned and stale ones while
+  unpinned previews stay within 95 % of the budget (the rest is left for
+  viewed photos), and evicted like viewed ones. Their thumbnails stay in
+  the cache. A photo shown before its stand-in was captured reads its
+  embedded preview from the file. `UNLIMITED_PREVIEW_BUDGET` (`u64::MAX`)
+  is a budget with no limit; `clear_unpinned` (Clear Previews…) evicts
+  every unpinned preview, offline volumes' included, and makes none of
+  *All*'s that pass.
 - **Index-time previews.** Under *All* or a pinned folder a new photo's
   preview is made while it is indexed, from the embedded preview the
   thumbnail was made from: one more encode, no extra read.
@@ -71,12 +84,15 @@ on).
   read.
 - **Commands and inspection.** `library.previews.policy` (`volume`,
   `policy`, `picked`, `rating`, `months`, `collection`),
-  `library.previews.budget` (`gb`), `library.previews.offline` (`folder`,
+  `library.previews.budget` (`gb` or `unlimited`), `library.previews.local`
+  (`store` off, viewed or all), `library.previews.clear`,
+  `library.previews.offline` (`folder`,
   `volume` or `collection`; `mark` pin, exclude or inherit),
   `library.previews.discard`, `library.previews.free` and
   `library.previews.thumbnails` (`keep` durable or cache). `ui.inspect`'s
   `library.offline_previews` has the pass's `activity`, `message`,
-  `settled`, `budget`, `unpinned_bytes`, `free_bytes`,
+  `settled`, `budget`, `unlimited`, `unpinned_bytes`, `preview_bytes`,
+  `local` (`setting`, `photos`, `previews`, `bytes`, `stale`), `free_bytes`,
   `average_preview_bytes` and counts, and per volume its `policy`,
   `rules`, `online`, `photos`, `offline_previews`, `bytes`, `pinned`,
   `queued`, `stale`, `thumbnail_only`, `no_preview`, durable thumbnails

@@ -213,6 +213,7 @@ registry! {
         appearance: ("appearance", Develop, ["appearance"]);
         settings: ("settings", Develop, ["settings"]);
         settings_accent: ("settings_accent", Develop, ["settings", "appearance"]);
+        settings_previews: ("settings_previews", Develop, ["settings", "previews"]);
         value_contrast: ("value_contrast", Develop, ["value-contrast"]);
         develop_tips: ("develop_tips", Develop, ["develop-tips"]);
         export: ("04 export", None, []);
@@ -375,4 +376,21 @@ fn run_only(demo: &mut Demo<'_>, key: &str) -> Result<(), Box<dyn Error>> {
         (entry.run)(demo)?;
     }
     demo.app.quit(demo.client.as_mut().expect("connected demo"))
+}
+
+/// Whether the current photo is the same one, in the same state. Viewing a
+/// photo stores its preview when "Photos I've viewed" is on (#441), so
+/// `stored_preview` may go from none to current, and only that way.
+/// Everything else must not change.
+pub(super) fn same_photo(before: &Value, after: &Value) -> bool {
+    let strip = |photo: &Value| {
+        let mut photo = photo.clone();
+        if let Some(photo) = photo.as_object_mut() {
+            photo.remove("stored_preview");
+        }
+        photo
+    };
+    let stored = (&before["stored_preview"], &after["stored_preview"]);
+    let stored_ok = stored.0 == stored.1 || (stored.0.is_null() && stored.1 == "current");
+    !before.is_null() && stored_ok && strip(before) == strip(after)
 }

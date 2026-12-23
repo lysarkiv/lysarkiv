@@ -41,7 +41,10 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     client.execute("view.grid", json!({}))?;
     let after = client.screenshot("01-survey-return-after")?;
     check(
-        before["inspect"]["library"]["current"] == after["inspect"]["library"]["current"]
+        same_photo(
+            &before["inspect"]["library"]["current"],
+            &after["inspect"]["library"]["current"],
+        )
             && after["inspect"]["library"]["selection"] == 2
             && widget(client, "grid.91")?["rect"] == tile,
         "Survey returns to the exact Grid position and selection",

@@ -1,0 +1,187 @@
+import { Button, ButtonKind } from "button.slint";
+import { Field } from "field.slint";
+import { Checkbox, OptionNote } from "toggles.slint";
+import { Radio } from "choices.slint";
+import { DialogMetrics, Metrics, Palette } from "theme.slint";
+
+// Settings ▸ Previews (#441): stored previews for photos on this Mac, and
+// the space every stored preview may use. The Library fills it.
+export global PreviewSettingsState {
+    in property <bool> available;
+    // Store previews for photos on this Mac: 0 Off, 1 Photos I've viewed,
+    // 2 All photos.
+    in property <int> local: 1;
+    in property <bool> unlimited;
+    // The space for previews in GB, as typed ("20", "2.5").
+    in property <string> budget-gb: "20";
+    // "Previews use 3.2 GB now."
+    in property <string> usage;
+    // What Clear Previews… deletes: "3.2 GB".
+    in property <string> clearable;
+}
+
+// The space in GB: shows the saved value, and saves a typed one on Return
+// or when it loses focus. Saving never rewrites the editor; a different
+// saved value starts a fresh one (Slint's undo history, #423).
+component BudgetField inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    property <[string]> editor: [""];
+    property <string> draft;
+    callback commit(float);
+
+    width: DialogMetrics.settings-budget-width;
+    height: Metrics.text-field-height;
+    init => {
+        self.draft = self.value;
+        self.editor = [self.value];
+    }
+    changed value => {
+        if !self.draft.is-float() || self.draft.to-float() != self.value.to-float() {
+            self.draft = self.value;
+            self.editor = [self.value];
+        }
+    }
+    function save() {
+        if root.draft.is-float() && root.draft.to-float() > 0 {
+            if root.draft.to-float() != root.value.to-float() {
+                root.commit(max(1, root.draft.to-float()));
+            }
+        } else {
+            root.draft = root.value;
+            root.editor = [root.value];
+        }
+    }
+    for initial in root.editor: Field {
+        width: parent.width;
+        height: parent.height;
+        text: initial;
+        enabled: root.enabled;
+        font-size: Metrics.font-sm;
+        accessible-label: "Space for previews in GB";
+        accessible-id: "settings.previews.budget";
+        edited(text) => { root.draft = text; }
+        accepted => { root.save(); }
+        changed has-focus => {
+            if !self.has-focus && initial == root.editor[0] {
+                root.save();
+            }
+        }
+    }
+}
+
+export component PreviewSettings inherits VerticalLayout {
+    callback run(string, string);
+    property <bool> confirming;
+    spacing: Metrics.space-lg;
+    VerticalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: "Store previews for photos on this Mac";
+            color: Palette.text;
+            font-weight: Metrics.weight-medium;
+        }
+        Radio {
+            text: "Off";
+            accessible-id: "settings.previews.local.off";
+            checked: PreviewSettingsState.local == 0;
+            clicked => { root.run("library.previews.local", "{\"store\":\"off\"}"); }
+        }
+        Radio {
+            text: "Photos I've viewed";
+            accessible-id: "settings.previews.local.viewed";
+            checked: PreviewSettingsState.local == 1;
+            clicked => { root.run("library.previews.local", "{\"store\":\"viewed\"}"); }
+        }
+        Radio {
+            text: "All photos";
+            accessible-id: "settings.previews.local.all";
+            checked: PreviewSettingsState.local == 2;
+            clicked => { root.run("library.previews.local", "{\"store\":\"all\"}"); }
+        }
+        OptionNote {
+            text: "A stored preview shows a photo at once in the Loupe and Compare; the full render takes over as you zoom in. Photos on network and external drives have their own choices in Library ▸ Offline Previews… instead.";
+            indent: false;
+        }
+    }
+    VerticalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: "Space for previews";
+            color: Palette.text;
+            font-weight: Metrics.weight-medium;
+        }
+        HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: start;
+            BudgetField {
+                value: PreviewSettingsState.budget-gb;
+                enabled: PreviewSettingsState.available && !PreviewSettingsState.unlimited;
+                commit(gb) => { root.run("library.previews.budget", "{\"gb\":" + gb + "}"); }
+            }
+            Text {
+                text: "GB";
+                color: PreviewSettingsState.unlimited ? Palette.faint : Palette.text;
+                vertical-alignment: center;
+            }
+            Rectangle { width: Metrics.space-sm; }
+            Checkbox {
+                text: "Unlimited";
+                accessible-id: "settings.previews.unlimited";
+                enabled: PreviewSettingsState.available;
+                checked: PreviewSettingsState.unlimited;
+                toggled(on) => { root.run("library.previews.budget", on ? "{\"unlimited\":true}" : "{\"unlimited\":false,\"gb\":" + PreviewSettingsState.budget-gb + "}"); }
+            }
+        }
+        Text {
+            text: PreviewSettingsState.usage;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "settings.previews.usage";
+        }
+        OptionNote {
+            text: "Shared by this Mac and every drive. When previews need more, the ones shown longest ago are deleted first. Previews kept for offline use don't count.";
+            indent: false;
+        }
+    }
+    // Clear Previews… asks first: the button becomes the confirmation,
+    // with Cancel beside it.
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Button {
+            text: root.confirming ? "Clear Previews" : "Clear Previews…";
+            kind: root.confirming ? ButtonKind.primary : ButtonKind.secondary;
+            accessible-id: "settings.previews.clear";
+            focusable: true;
+            compact: false;
+            enabled: PreviewSettingsState.available;
+            clicked => {
+                if root.confirming {
+                    root.run("library.previews.clear", "{}");
+                }
+                root.confirming = !root.confirming;
+            }
+        }
+        if root.confirming: Button {
+            text: "Cancel";
+            accessible-id: "settings.previews.clear.cancel";
+            focusable: true;
+            compact: false;
+            clicked => { root.confirming = false; }
+        }
+        Text {
+            text: root.confirming ? "Delete " + PreviewSettingsState.clearable + " of stored previews? Previews kept for offline use stay." : "";
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "settings.previews.clear.question";
+        }
+    }
+}

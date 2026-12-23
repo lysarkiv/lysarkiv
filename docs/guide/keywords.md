@@ -135,10 +135,26 @@ Photos on an external disk or a share stay visible while it is away:
 - **Discard Previews**, which deletes the volume's previews (those the
   policy keeps are made again while it is connected).
 
-Below them: the budget for viewed previews (**−**/**+** in 5 GB steps)
-and what they use now, **Keep thumbnails for offline use**, **Free Space
-Now** (trims viewed previews to the budget at once, away volumes'
-included) and **Done** (or **Esc**).
+Below them: the space for previews (**−**/**+** in 5 GB steps; **−**
+from *Unlimited* goes back to 20 GB) and what they use now, **Keep
+thumbnails for offline use**, **Free Space Now** (trims viewed previews to
+the budget at once, away volumes' included) and **Done** (or **Esc**).
+
+**Settings ▸ Previews** does the same for photos on this Mac's own disks,
+so the Loupe and Compare show them at once, also large raws:
+
+- **Store previews for photos on this Mac**: *Off*, *Photos I've viewed*
+  (the default: a photo you look at large keeps its preview) or *All
+  photos* (made in the background while the space has room). When a
+  photo's edits change, its preview is redrawn in the background.
+- **Space for previews**: one size for this Mac and every drive, in GB, or
+  **Unlimited**; below it, what previews use now. Previews kept for offline
+  use don't count.
+- **Clear Previews…** asks, then deletes every stored preview that isn't
+  kept for offline use.
+
+Previews are kept next to the catalog, in its `.previews` folder (for
+example `Photos.sqlite3.previews`); move or back it up with the catalog.
 
 **Marks.** Right-click a folder or volume in FOLDERS for **Available
 Offline** or **Not Offline**, or a collection or set in COLLECTIONS for
