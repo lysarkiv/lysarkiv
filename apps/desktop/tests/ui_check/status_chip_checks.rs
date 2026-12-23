@@ -16,8 +16,8 @@ use serde_json::json;
 use slint::ComponentHandle;
 
 use super::{Harness, headless_compositor};
-use crate::LibraryState;
 use crate::control::widgets;
+use crate::{Appearance, LibraryState, Palette, Theme};
 
 fn identity_like(label: &str) -> bool {
     label.contains("image-") || label.contains("revision-") || label.contains("sequence-")
@@ -59,6 +59,22 @@ fn an_empty_label_hides_the_chip_and_a_state_shows_it() {
     );
     assert_ne!(ui.pixel(x, y), filled, "nothing drawn where the chip was");
     ui.snapshot("status-chip-2-shown");
+
+    ui.app.set_status_label("Waiting for renderer".into());
+    for theme in [Theme::Graphite, Theme::Warm] {
+        ui.app.global::<Appearance>().set_theme(theme);
+        ui.render();
+        let (left, top, width, height) = widgets::find(&ui.app, "develop.viewport")
+            .expect("photo viewport")
+            .rect();
+        let pixel = ui.pixel((left + width / 4.0) as u32, (top + height / 2.0) as u32);
+        let surround = ui.app.global::<Palette>().get_surround();
+        assert_eq!(
+            pixel,
+            (surround.red(), surround.green(), surround.blue()),
+            "{theme:?}: the viewport should match the renderer's surround before a frame arrives",
+        );
+    }
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
