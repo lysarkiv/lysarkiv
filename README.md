@@ -53,7 +53,9 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 cargo xtask bundle-mac --install
 ```
 
-The bundle is unsigned and for local use; launched from Finder it opens the
+The bundle uses the Lysarkiv icon, built from
+[`apps/desktop/assets/icon/lysarkiv.svg`](apps/desktop/assets/icon/lysarkiv.svg)
+when packaging. It is unsigned and for local use; launched from Finder it opens the
 Library (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the archive is
 `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`.
 The bundle also holds the command line tool, `pwl`, in

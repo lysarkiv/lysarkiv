@@ -130,7 +130,7 @@ pick the next number from `main`.
 ## macOS app for local testing
 
 One command builds the desktop app in release mode and wraps it in an unsigned
-`target/bundle/Photo Workflow Lab.app` with a generated placeholder icon and
+`target/bundle/Photo Workflow Lab.app` with the Lysarkiv icon and
 the workspace version (`CFBundleShortVersionString`) and git hash
 (`CFBundleVersion`, with `-dirty` for uncommitted changes) in its `Info.plist`:
 
@@ -142,6 +142,10 @@ open "target/bundle/Photo Workflow Lab.app"
 
 The bundle holds, besides the app:
 
+- `Contents/Resources/AppIcon.icns`, the Finder and Dock icon. The packager
+  renders [`apps/desktop/assets/icon/lysarkiv.svg`](../apps/desktop/assets/icon/lysarkiv.svg)
+  at macOS icon sizes (16–1024 px) using `resvg`. No generated icon files
+  are checked in.
 - `Contents/MacOS/pwl`, the command line tool (below), built in its own
   release `cargo build` of `photo-workflow-render-cli`. **Help ▸ Command
   Line Tool…** shows its path and links it as `~/.local/bin/pwl` (a
