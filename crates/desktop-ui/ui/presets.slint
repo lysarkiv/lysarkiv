@@ -40,6 +40,8 @@ export struct PresetRow {
     count: int,
     // The preset applied last, while its Amount can still change.
     applied: bool,
+    // In the Favourites group (#439), which lists it first as well.
+    favourite: bool,
 }
 
 // Photo ▸ Apply Preset ▸ (group) ▸ (preset).
@@ -124,7 +126,8 @@ export global PresetState {
     callback amount-changed(float);
     callback amount-released();
     callback amount-reset();
-    // The row menu: "move", "update", "duplicate", "export" or "delete".
+    // The row menu: "favourite" (toggles), "move", "update", "duplicate",
+    // "export" or "delete".
     callback row-action(int, string);
     callback rename(int, string);
     callback dialog-toggle(int);
@@ -373,6 +376,11 @@ component PresetRowView inherits Rectangle {
                 clicked => { PresetState.row-action(root.index, "move"); }
             }
             if root.readable: VerticalLayout {
+                MenuRow {
+                    label: root.item.favourite ? "Remove from Favourites" : "Add to Favourites";
+                    accessible-id: "preset.favourite." + root.index;
+                    clicked => { PresetState.row-action(root.index, "favourite"); }
+                }
                 MenuRow {
                     label: "Update from Current Settings…";
                     clicked => { PresetState.row-action(root.index, "update"); }

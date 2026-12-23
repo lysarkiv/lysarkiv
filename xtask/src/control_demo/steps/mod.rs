@@ -197,6 +197,7 @@ registry! {
         colour_grading: ("colour_grading", Develop, []);
         presets: ("presets", Develop, []);
         presets_height: ("presets_height", Develop, ["presets-height"]);
+        presets_favourites: ("presets_favourites", Develop, ["presets-favourites"]);
         preset_import: ("preset_import", Develop, ["presets-help"]);
         preset_profiles: ("preset profiles", Develop, ["preset-profiles"]);
         looks: ("looks", Develop, ["looks"]);

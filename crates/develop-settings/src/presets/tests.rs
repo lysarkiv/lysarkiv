@@ -982,6 +982,69 @@ fn the_store_saves_lists_renames_and_deletes() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_favourite_is_kept_in_its_file_through_renames_moves_and_updates() {
+    let root = temp_dir("favourite");
+    let store = store(&root);
+    let preset = Preset::capture("Warm", &edited(), &PresetGroup::defaults());
+    let path = store.save(DEFAULT_GROUP, &preset, false).expect("save");
+    assert!(
+        !fs::read_to_string(&path)
+            .expect("file")
+            .contains("favourite")
+    );
+    let favourite = |name: &str| {
+        store
+            .find(name, None)
+            .expect("found")
+            .preset
+            .expect("readable")
+            .is_favourite()
+    };
+    let entry = store.find("Warm", None).expect("found");
+    store.set_favourite(&entry, true).expect("favourite");
+    assert!(
+        fs::read_to_string(&path)
+            .expect("file")
+            .contains("\"favourite\": true")
+    );
+    assert!(favourite("Warm"));
+    // The flag is the preset's own: a rename and a move carry it.
+    let entry = store.find("Warm", None).expect("found");
+    store
+        .rename(&entry, "Sunset", Some("Travel"))
+        .expect("move");
+    assert!(favourite("Sunset"));
+    // Update replaces the settings but keeps the favourite.
+    let again = Preset::capture("Sunset", &Adjustments::default(), &[PresetGroup::Tone]);
+    store.save("Travel", &again, true).expect("update");
+    assert!(favourite("Sunset"));
+    // A copy, an export and an import are new presets: not favourites.
+    let entry = store.find("Sunset", None).expect("found");
+    let (copy, _) = store.duplicate(&entry).expect("duplicate");
+    assert!(!copy.is_favourite());
+    let exported = store.export(&entry, &root).expect("export");
+    assert!(
+        !fs::read_to_string(&exported)
+            .expect("file")
+            .contains("favourite")
+    );
+    store.set_favourite(&entry, false).expect("remove");
+    assert!(!favourite("Sunset"));
+    store.set_favourite(&entry, true).expect("again");
+    let entry = store.find("Sunset", None).expect("found");
+    let (imported, _) = store.import(&entry.path, "Travel").expect("import");
+    assert!(!imported.is_favourite());
+    // An unreadable preset is never rewritten.
+    fs::write(root.join("Presets/Travel/Broken.json"), "{").expect("write");
+    let broken = store.find("Broken", None).expect("found");
+    assert!(matches!(
+        store.set_favourite(&broken, true),
+        Err(PresetError::Unreadable(_))
+    ));
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for item in fs::read_dir(dir).into_iter().flatten().flatten() {

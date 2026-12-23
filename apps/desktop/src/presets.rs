@@ -188,6 +188,7 @@ fn inspect_entry(entry: &PresetEntry) -> Value {
                 "name": lut.name,
             })),
             "recipe": preset.recipe().is_some(),
+            "favourite": preset.is_favourite(),
             "warnings": entry.warnings,
         }),
         Err(error) => json!({
@@ -352,6 +353,30 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             ui.delete(
                 params.text("name").unwrap_or_default(),
                 params.text("group"),
+            )
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.preset.favourite",
+            "Add Preset to Favourites",
+            "Adds a preset to the Favourites group at the top of the Presets section, or \
+             removes it (toggles without `favourite`). It is kept in the preset's own \
+             file, so it follows a rename or a move.",
+        )
+        .param(name())
+        .param(find_group())
+        .param(ParamSpec::optional(
+            "favourite",
+            ParamKind::Bool,
+            "In the Favourites.",
+        )),
+        || true,
+        ui.run(|ui, params| {
+            ui.favourite(
+                params.text("name").unwrap_or_default(),
+                params.text("group"),
+                params.bool("favourite"),
             )
         }),
     );
@@ -770,6 +795,39 @@ impl Live {
         match result {
             Ok(()) => {
                 self.report(format!("Deleted preset “{name}”"));
+                Ok(())
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Adds a preset to the Favourites or removes it: a write to its file,
+    /// so refused while an import writes, like a rename.
+    fn favourite(
+        &self,
+        name: &str,
+        group: Option<&str>,
+        favourite: Option<bool>,
+    ) -> Result<(), String> {
+        self.writable()?;
+        let (store, entry) = match self.find(name, group) {
+            Ok(found) => found,
+            Err(error) => return self.fail(error),
+        };
+        let favourite = match (&entry.preset, favourite) {
+            (Err(error), _) => return self.fail(format!("“{name}” cannot be read: {error}")),
+            (Ok(_), Some(favourite)) => favourite,
+            (Ok(preset), None) => !preset.is_favourite(),
+        };
+        let result = store.set_favourite(&entry, favourite);
+        self.refresh();
+        match result {
+            Ok(()) => {
+                self.report(if favourite {
+                    format!("Added “{name}” to Favourites")
+                } else {
+                    format!("Removed “{name}” from Favourites")
+                });
                 Ok(())
             }
             Err(error) => self.fail(error),
