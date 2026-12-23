@@ -355,7 +355,8 @@ impl LightroomThumbnails {
         }
     }
 
-    /// Photos given a thumbnail since the last call.
+    /// Photos given a thumbnail since the last call. Their batch progress is
+    /// published before the photos become available.
     pub fn try_updates(&self) -> Vec<LibraryPhoto> {
         let mut photos = Vec::new();
         while let Ok(batch) = self.updates.try_recv() {
@@ -446,10 +447,14 @@ impl Task {
             }
             if let (Some(library), true) = (library.as_mut(), has_work) {
                 let started = Instant::now();
-                self.step(library);
-                let mut progress = self.lock();
-                progress.elapsed_ms += started.elapsed().as_millis() as u64;
-                progress.busy = !self.queue.is_empty() || !self.references_queue.is_empty();
+                let photos = self.step(library);
+                self.lock().elapsed_ms += started.elapsed().as_millis() as u64;
+                if let Some(photos) = photos {
+                    let _ = self.updates.send(photos);
+                    if let Some(notify) = &self.notify {
+                        notify();
+                    }
+                }
             }
         }
     }
@@ -506,7 +511,7 @@ impl Task {
         progress.busy = !self.queue.is_empty() || !self.references_queue.is_empty();
     }
 
-    fn step(&mut self, library: &mut Library) {
+    fn step(&mut self, library: &mut Library) -> Option<Vec<LibraryPhoto>> {
         if self.queue.is_empty() {
             if let Some(photo) = self.references_queue.pop_front() {
                 match ensure_reference(library, &self.store, &photo) {
@@ -521,10 +526,11 @@ impl Task {
                 }
             }
             self.publish_queues();
-            return;
+            return None;
         }
         let take = self.queue.len().min(BATCH);
         let batch: Vec<LightroomThumbnailWork> = self.queue.drain(..take).collect();
+        let mut photos = None;
         match self.extractor.make(library, &self.store, &batch) {
             Ok(made) => {
                 {
@@ -541,12 +547,7 @@ impl Task {
                     .extend(made.failed.into_iter().map(|(photo, _)| photo));
                 if !made.recorded.is_empty() {
                     match library.photos(&made.recorded) {
-                        Ok(photos) => {
-                            let _ = self.updates.send(photos);
-                            if let Some(notify) = &self.notify {
-                                notify();
-                            }
-                        }
+                        Ok(updated) => photos = Some(updated),
                         Err(error) => self.note_error(error.to_string()),
                     }
                 }
@@ -560,6 +561,7 @@ impl Task {
             self.queue_references(library);
         }
         self.publish_queues();
+        photos
     }
 }
 

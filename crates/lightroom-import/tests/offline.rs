@@ -381,19 +381,27 @@ fn the_background_task_reports_the_photos_it_gave_thumbnails() {
         .expect("apply");
     let (sender, receiver) = std::sync::mpsc::channel();
     let notify: library_index::Notify = std::sync::Arc::new(move || {
-        let _ = sender.send(());
+        // Hold the worker at notification so later progress writes can't mask a race.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        if sender.send(release).is_ok() {
+            let _ = released.recv();
+        }
     });
     let mut task =
         LightroomThumbnails::start(workspace.catalog(), workspace.store(), Some(notify), false);
+    // Drop the receiver before joining the worker if this test times out.
+    let receiver = receiver;
     let mut photos = Vec::new();
-    while photos.len() < 2 {
-        receiver
+    let progress = loop {
+        let _release = receiver
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("notified");
         photos.extend(task.try_updates());
-    }
+        if photos.len() >= 2 {
+            break task.progress();
+        }
+    };
     assert!(photos.iter().all(|photo| photo.thumbnail.is_some()));
-    let progress = task.progress();
     assert_eq!(progress.made, 2);
     assert_eq!(progress.without_preview, 1);
     assert_eq!(progress.queued, 0);
