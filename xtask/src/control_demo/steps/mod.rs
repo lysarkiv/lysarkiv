@@ -376,3 +376,17 @@ fn run_only(demo: &mut Demo<'_>, key: &str) -> Result<(), Box<dyn Error>> {
     }
     demo.app.quit(demo.client.as_mut().expect("connected demo"))
 }
+
+/// Whether the current photo is the same one, in the same state. Viewing a
+/// photo stores its preview when local previews are on (#441), so
+/// `stored_preview` may change; everything else must not.
+pub(super) fn same_photo(before: &Value, after: &Value) -> bool {
+    let strip = |photo: &Value| {
+        let mut photo = photo.clone();
+        if let Some(photo) = photo.as_object_mut() {
+            photo.remove("stored_preview");
+        }
+        photo
+    };
+    !before.is_null() && strip(before) == strip(after)
+}

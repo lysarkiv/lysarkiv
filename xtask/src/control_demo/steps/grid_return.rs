@@ -39,7 +39,10 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     client.execute("view.grid", json!({}))?;
     let returned = client.screenshot("01-grid-return-after")?;
     check(
-        before["inspect"]["library"]["current"] == returned["inspect"]["library"]["current"]
+        same_photo(
+            &before["inspect"]["library"]["current"],
+            &returned["inspect"]["library"]["current"],
+        )
             && returned["inspect"]["library"]["selected"] == 60
             && widget(client, "grid.60")?["rect"] == tile,
         "Develop returns to the same photo and exact Grid position with Info open",
