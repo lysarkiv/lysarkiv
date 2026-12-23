@@ -52,6 +52,7 @@ component ValueRow inherits Rectangle {
         spacing: Metrics.space-xs;
         Text {
             text: root.value.label;
+            horizontal-stretch: 1;
             overflow: elide;
             color: Palette.text;
             font-size: Metrics.font-sm;
@@ -145,6 +146,7 @@ component Column inherits Rectangle {
         accessible-role: list;
         accessible-label: root.column.header;
         rows := VerticalLayout {
+            y: 0px;
             width: body.visible-width;
             height: self.preferred-height;
             for value in root.column.rows: ValueRow {

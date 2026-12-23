@@ -143,6 +143,14 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
         counts(&ui, "focal_length"),
         pairs(&[("14–24 mm", "2"), ("25–50 mm", "1"), ("106 mm+", "1")])
     );
+    let row_top = |id| {
+        crate::control::widgets::find(&ui.app, id)
+            .unwrap()
+            .point(0.0, 0.0)
+            .y
+    };
+    assert_eq!(row_top("metadata.camera.all"), row_top("metadata.lens.all"));
+    ui.snapshot("default-columns");
     ui.editor
         .commands
         .execute("library.filter", &json!({"availability": "missing"}))
@@ -166,6 +174,7 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
         counts(&ui, "lens"),
         pairs(&[("Prime", "2"), ("Unknown", "1")])
     );
+    ui.snapshot("filtered-camera");
     assert_eq!(counts(&ui, "camera"), pairs(&[("X-T5", "3"), ("Z6", "1")]));
     ui.dispatch(WindowEvent::KeyPressed {
         text: Key::Control.into(),
@@ -198,6 +207,9 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
             ui.dispatch(event);
         }
         ui.render();
+        if title == "Date taken" {
+            ui.snapshot("column-menu");
+        }
         let (at, checked) =
             popup_item(&ui, title).unwrap_or_else(|| panic!("no {title} in the metadata menu"));
         assert!(!checked);
