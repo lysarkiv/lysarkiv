@@ -170,17 +170,19 @@ struct Registry {
     missing: HashMap<String, Instant>,
 }
 
+#[cfg(not(test))]
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    // Unit tests must not clear each other's missing cache or share LUT stores.
+    static REGISTRY: std::cell::RefCell<Registry> = std::cell::RefCell::default();
+}
+
 /// Held while a store's files or index are read or written, so two
 /// writers never race on a name or the index. Never taken while
 /// [`REGISTRY`] is held.
 static STORE: Mutex<()> = Mutex::new(());
-
-fn registry() -> MutexGuard<'static, Option<Registry>> {
-    REGISTRY
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 fn store_lock() -> MutexGuard<'static, ()> {
     STORE
@@ -188,9 +190,17 @@ fn store_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(not(test))]
 fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
-    let mut guard = registry();
+    let mut guard = REGISTRY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(guard.get_or_insert_with(Registry::default))
+}
+
+#[cfg(test)]
+fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
+    REGISTRY.with(|registry| f(&mut registry.borrow_mut()))
 }
 
 /// Adds the store folder `dir` to those LUT ids resolve in (idempotent).
@@ -235,6 +245,13 @@ fn forget(id: &str) {
 /// The table of LUT `id`, from memory or the first registered store that
 /// has it intact; `None` if none does (or the memory cap is reached).
 pub fn resolve(id: &str) -> Option<&'static Lut3d> {
+    resolve_with_elapsed(id, Instant::elapsed)
+}
+
+fn resolve_with_elapsed(
+    id: &str,
+    elapsed: impl FnOnce(&Instant) -> Duration,
+) -> Option<&'static Lut3d> {
     if !is_valid_id(id) {
         return None;
     }
@@ -245,7 +262,7 @@ pub fn resolve(id: &str) -> Option<&'static Lut3d> {
         if registry
             .missing
             .get(id)
-            .is_some_and(|since| since.elapsed() < MISSING_RECHECK)
+            .is_some_and(|since| elapsed(since) < MISSING_RECHECK)
         {
             return Err(None);
         }
@@ -1232,12 +1249,31 @@ mod tests {
         let text = cube("missing-test", 0.5);
         let id = id_of(text.as_bytes());
         assert!(resolve(&id).is_none());
-        // Within the recheck interval it stays missing without a lookup.
         fs::write(store.dir().join("Any Name.cube"), &text).expect("write");
-        assert!(resolve(&id).is_none());
-        recheck_missing();
-        assert_eq!(resolve(&id).expect("back").size(), 3);
+        assert!(resolve_with_elapsed(&id, |_| MISSING_RECHECK - Duration::from_nanos(1)).is_none());
+        assert_eq!(
+            resolve_with_elapsed(&id, |_| MISSING_RECHECK)
+                .expect("back")
+                .size(),
+            3
+        );
         assert!(resolve("not-an-id").is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_explicit_recheck_looks_for_a_missing_lut_immediately() {
+        let root = temp_dir("recheck");
+        let store = LutStore::in_dir(&root);
+        fs::create_dir_all(store.dir()).expect("dir");
+        store.register();
+        let text = cube("recheck-test", 0.5);
+        let id = id_of(text.as_bytes());
+        assert!(resolve(&id).is_none());
+        fs::write(store.dir().join("Look.cube"), &text).expect("write");
+        assert!(resolve_with_elapsed(&id, |_| Duration::ZERO).is_none());
+        recheck_missing();
+        assert!(resolve_with_elapsed(&id, |_| Duration::ZERO).is_some());
         let _ = fs::remove_dir_all(root);
     }
 
