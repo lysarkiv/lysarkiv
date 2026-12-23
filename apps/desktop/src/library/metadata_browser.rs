@@ -217,11 +217,9 @@ const MONTHS: [&str; 12] = [
 
 fn exact_decimal(value: Option<f32>, scale: f64) -> String {
     value
+        .map(|value| (f64::from(value) * scale).round() / scale)
         .filter(|value| value.is_finite() && *value > 0.0)
-        .map_or_else(String::new, |value| {
-            let rounded = (f64::from(value) * scale).round() / scale;
-            format!("{EXACT}{rounded}")
-        })
+        .map_or_else(String::new, |value| format!("{EXACT}{value}"))
 }
 
 fn exact_shutter(time: Option<ExposureTime>) -> String {
@@ -853,6 +851,11 @@ impl LibraryController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focal_lengths_that_round_to_zero_are_unknown() {
+        assert_eq!(exact_decimal(Some(0.49), 1.0), UNKNOWN);
+    }
 
     #[test]
     fn exact_values_sort_numerically_even_when_a_selected_value_has_no_matches() {
