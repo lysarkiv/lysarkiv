@@ -32,6 +32,7 @@ pub fn install_callbacks(
 ) {
     let state = app.global::<LibraryState>();
     crate::commands::library::register(&editor.commands, app, library, editor);
+    LibraryController::install_metadata_browser(app, library);
     crate::survey::install(app, library);
     install_info(app, library);
     let develop = Rc::downgrade(&editor.develop);

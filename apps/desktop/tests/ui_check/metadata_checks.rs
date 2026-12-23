@@ -1,5 +1,306 @@
 use super::*;
 
+#[test]
+fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
+    use catalog_sqlite::{
+        FileIdentity, IndexOutcome, IndexedPhoto, Library, PhotoMetadata, ScanOutcome, SourceFile,
+    };
+    use serde_json::json;
+
+    fn column(ui: &Harness, id: &str) -> MetadataColumn {
+        ui.app
+            .global::<MetadataBrowserState>()
+            .get_columns()
+            .iter()
+            .find(|column| column.id == id)
+            .unwrap_or_else(|| panic!("no metadata column {id}"))
+    }
+
+    fn counts(ui: &Harness, field: &str) -> Vec<(String, String)> {
+        column(ui, field)
+            .rows
+            .iter()
+            .filter(|row| !row.all)
+            .map(|row| (row.label.to_string(), row.count.to_string()))
+            .collect()
+    }
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-metadata-browser-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).unwrap();
+    let catalog = workspace.join("photos.sqlite3");
+    let mut store = Library::open(&catalog).unwrap();
+    let root = store.open_root(&workspace.canonicalize().unwrap()).unwrap();
+    let scan = store.begin_scan(root.id).unwrap();
+    let records = [
+        ("trip-a.raf", "X-T5", Some("Prime"), 24.0, 400, "2025-01"),
+        ("trip-b.jpg", "X-T5", None, 50.0, 401, "2025-02"),
+        ("trip-c.nef", "Z6", Some("Zoom"), 106.0, 1601, "2026-03"),
+        ("other-d.raf", "X-T5", Some("Prime"), 24.0, 1600, "2025-01"),
+    ];
+    let identity = FileIdentity {
+        byte_size: 100,
+        modified_ns: 1,
+        change_token: "fixture".into(),
+    };
+    for (name, camera, lens, focal, iso, date) in records {
+        let photo = store
+            .register(
+                scan,
+                &[SourceFile {
+                    path: root.path.join(name),
+                    identity: identity.clone(),
+                }],
+            )
+            .unwrap()
+            .pop()
+            .unwrap()
+            .photo;
+        store
+            .record_indexed(
+                scan,
+                &[IndexedPhoto {
+                    id: photo.id.clone(),
+                    identity: identity.clone(),
+                    fingerprint: None,
+                    outcome: IndexOutcome::Indexed {
+                        extractor_version: 1,
+                        metadata: Box::new(PhotoMetadata {
+                            model: Some(camera.into()),
+                            lens: lens.map(str::to_owned),
+                            focal_length_mm: Some(focal),
+                            iso: Some(iso),
+                            capture_time: Some(format!("{date}-05T14:00:00")),
+                            orientation: 1,
+                            width: Some(6000),
+                            height: Some(4000),
+                            ..Default::default()
+                        }),
+                        details: None,
+                        thumbnail: None,
+                    },
+                }],
+            )
+            .unwrap();
+        if lens.is_some() {
+            store
+                .restore_culling(&[(
+                    photo.id,
+                    Culling {
+                        flag: Flag::Picked,
+                        ..Default::default()
+                    },
+                )])
+                .unwrap();
+        }
+    }
+    store.finish_scan(scan, ScanOutcome::Completed).unwrap();
+    let scan = store.begin_scan(root.id).unwrap();
+    let seen: Vec<_> = records[..3]
+        .iter()
+        .map(|(name, ..)| SourceFile {
+            path: root.path.join(name),
+            identity: identity.clone(),
+        })
+        .collect();
+    store.register(scan, &seen).unwrap();
+    store.finish_scan(scan, ScanOutcome::Completed).unwrap();
+    drop(store);
+
+    let start = |catalog: &Path| {
+        let ui = Harness::start(catalog);
+        let library = super::test_library(
+            &ui,
+            library::LibraryPaths {
+                catalog: catalog.to_owned(),
+                cache_dir: catalog.with_extension("cache"),
+            },
+        );
+        browse::install_callbacks(&ui.app, &library, &ui.editor);
+        (ui, library)
+    };
+    let settle = |ui: &mut Harness, library: &RefCell<LibraryController>| {
+        wait_for(ui, library, "metadata counts", |_, library| {
+            library.is_idle()
+        });
+    };
+    let (mut ui, library) = start(&catalog);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .unwrap();
+    browse::show_grid(&ui.app, &library);
+    ui.render();
+    click_widget(&mut ui, "filter.metadata");
+    settle(&mut ui, &library);
+    let pairs = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&ui, "camera"), pairs(&[("X-T5", "3"), ("Z6", "1")]));
+    assert_eq!(
+        counts(&ui, "focal_length"),
+        pairs(&[("14–24 mm", "2"), ("25–50 mm", "1"), ("106 mm+", "1")])
+    );
+    let row_top = |id| {
+        crate::control::widgets::find(&ui.app, id)
+            .unwrap()
+            .point(0.0, 0.0)
+            .y
+    };
+    assert_eq!(row_top("metadata.camera.all"), row_top("metadata.lens.all"));
+    ui.snapshot("default-columns");
+    ui.editor
+        .commands
+        .execute("library.filter", &json!({"availability": "missing"}))
+        .unwrap();
+    settle(&mut ui, &library);
+    assert_eq!(counts(&ui, "camera"), pairs(&[("X-T5", "1")]));
+    assert!(
+        !column(&ui, "camera").collapsed,
+        "collapse uses the source, not the filtered grid"
+    );
+    ui.editor
+        .commands
+        .execute("library.filter", &json!({"clear": true}))
+        .unwrap();
+    settle(&mut ui, &library);
+
+    click_widget(&mut ui, "metadata.camera.X-T5");
+    settle(&mut ui, &library);
+    assert_eq!(library.borrow().shown_count(), 3);
+    assert_eq!(
+        counts(&ui, "lens"),
+        pairs(&[("Prime", "2"), ("Unknown", "1")])
+    );
+    ui.snapshot("filtered-camera");
+    assert_eq!(counts(&ui, "camera"), pairs(&[("X-T5", "3"), ("Z6", "1")]));
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    click_widget(&mut ui, "metadata.camera.Z6");
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert_eq!(library.borrow().shown_count(), 4);
+
+    // Both changes arrive before the first count is drained. The last
+    // snapshot applies Picked *and* Search, not whichever job finishes first.
+    ui.editor
+        .commands
+        .execute("library.filter", &json!({"flag": "pick"}))
+        .unwrap();
+    library.borrow_mut().search("trip");
+    settle(&mut ui, &library);
+    assert_eq!(library.borrow().shown_count(), 2);
+    assert_eq!(counts(&ui, "lens"), pairs(&[("Prime", "1"), ("Zoom", "1")]));
+
+    let app = ui.app.clone_strong();
+    let browser = app.global::<MetadataBrowserState>();
+    for title in ["Date taken", "Size"] {
+        let header = crate::control::widgets::find(&app, "metadata.header.camera")
+            .unwrap()
+            .point(0.35, 0.5);
+        for (delay, event) in crate::control::widgets::click(header, PointerEventButton::Right) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+        ui.render();
+        if title == "Date taken" {
+            ui.snapshot("column-menu");
+        }
+        let (at, checked) =
+            popup_item(&ui, title).unwrap_or_else(|| panic!("no {title} in the metadata menu"));
+        assert!(!checked);
+        ui.click(at.x, at.y);
+        ui.render();
+    }
+    settle(&mut ui, &library);
+    assert!(column(&ui, "size").collapsed);
+    assert!(column(&ui, "size").header.contains("All: 6000 × 4000 (2)"));
+    browser.invoke_expand_year("2025".into());
+    assert!(counts(&ui, "date_taken").contains(&("January".into(), "1".into())));
+    browser.invoke_pick("date_taken".into(), "2025".into(), false, false);
+    settle(&mut ui, &library);
+    assert_eq!(library.borrow().shown_count(), 1);
+    browser.invoke_pick("date_taken".into(), "".into(), true, false);
+    settle(&mut ui, &library);
+
+    let original_height = browser.get_height();
+    drag_widget(&mut ui, "splitter.metadata", (0.0, 44.0), |_| {});
+    assert!(browser.get_height() > original_height);
+    let height = browser.get_height();
+    library
+        .borrow_mut()
+        .show_source(library::Source::Missing)
+        .unwrap();
+    settle(&mut ui, &library);
+    assert!(
+        browser.get_compact(),
+        "a source with one value in every column needs only headers"
+    );
+    assert_eq!(library.borrow().shown_count(), 1);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .unwrap();
+    settle(&mut ui, &library);
+    click_widget(&mut ui, "filter.metadata");
+    assert!(!browser.get_shown());
+    assert_eq!(library.borrow().shown_count(), 2);
+    assert!(ui.app.global::<LibraryState>().get_filter().active);
+    click_widget(&mut ui, "filter.metadata");
+    assert!(browser.get_shown());
+    let saved = library.borrow().grid_place().unwrap().to_json();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    drop(app);
+
+    std::thread::spawn(move || {
+        let (mut ui, library) = start(&catalog);
+        let place = library::resume::GridPlace::from_json(&saved).unwrap();
+        assert_eq!(library.borrow_mut().resume(&place), None);
+        browse::show_grid(&ui.app, &library);
+        settle(&mut ui, &library);
+        let app = ui.app.clone_strong();
+        let browser = app.global::<MetadataBrowserState>();
+        assert!(browser.get_shown());
+        assert_eq!(browser.get_height(), height);
+        assert!(column(&ui, "size").collapsed);
+        assert_eq!(library.borrow().shown_count(), 2);
+        assert_eq!(
+            column(&ui, "camera")
+                .rows
+                .iter()
+                .filter(|row| row.selected && !row.all)
+                .count(),
+            2
+        );
+        library.borrow_mut().search("X-T5");
+        assert_eq!(
+            library.borrow().shown_count(),
+            0,
+            "Search still ignores camera metadata"
+        );
+
+        ui.editor
+            .commands
+            .execute("library.filter", &json!({"clear": true}))
+            .unwrap();
+        settle(&mut ui, &library);
+        assert_eq!(library.borrow().shown_count(), 4);
+        browser.invoke_pick("lens".into(), "".into(), false, false);
+        assert_eq!(library.borrow().shown_count(), 1);
+        assert_eq!(library.borrow().photos()[0].file_name, "trip-b.jpg");
+        library.borrow_mut().shutdown();
+    })
+    .join()
+    .unwrap();
+    std::fs::remove_dir_all(&workspace).unwrap();
+}
+
 /// #191: the grid's Info panel (View ▸ Show Info Panel, I) starts hidden, shows
 /// the current photo's metadata in sections (the Fujifilm recipe only for
 /// Fujifilm files), takes its width from the grid and fits a 13" screen;

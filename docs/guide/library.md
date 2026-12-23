@@ -195,6 +195,22 @@ as chips with **×**; click to remove. **Return** leaves
 the field with the filter in place, and **Esc** clears it (or, when it is
 empty, leaves it).
 
+Click **Metadata** above the grid to open the metadata browser. It starts
+with **Camera**, **Lens**, and **Focal length**. Right-click a column
+heading to choose which columns appear. You can also show **Aperture**,
+**Shutter speed**, **ISO**, **Date taken**, **File type**, and **Size**
+(pixel dimensions). Drag the bottom edge to resize it. The app remembers
+the columns, height, and whether the browser is open across archives.
+
+Click a value to pick it, or **Cmd-click** (Ctrl-click on other platforms)
+to add or remove a value. **All** clears that column. Each column counts
+photos that match Search, the other filters, and the other columns. A
+field with just one value in the source fits in its heading. Exposure
+settings use bands, **Date taken** expands from years to months, and
+missing details are grouped under **Unknown**. Hiding the browser keeps
+its filters active; **Clear Filter** clears them with the rest.
+
 The filtered grid is the photo sequence: arrow keys in the grid, Left and
 Right in the Loupe and Develop, auto-advance and the filmstrip all follow
-it. The filter is kept per source until the app quits.
+it. Each source keeps its own filter during the session. The last source
+and its filter are also restored when the app reopens that session.

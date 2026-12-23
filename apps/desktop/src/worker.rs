@@ -107,14 +107,14 @@ mod hooks {
 /// The worker's end of the channel. Dropped when the worker ends, however
 /// it ends (a panic too), it lets go of the channel and then wakes the UI
 /// thread, so the review always learns the worker is gone.
-struct WorkerEnd<T> {
+struct WorkerEnd<T, W: Fn()> {
     sender: Option<Sender<Message<T>>>,
-    wake: fn(),
+    wake: W,
     #[cfg(feature = "check-hooks")]
     hooks: Arc<Hooks>,
 }
 
-impl<T> WorkerEnd<T> {
+impl<T, W: Fn()> WorkerEnd<T, W> {
     fn send(&self, message: Message<T>) {
         if let Some(sender) = &self.sender {
             let _ = sender.send(message);
@@ -122,7 +122,7 @@ impl<T> WorkerEnd<T> {
     }
 }
 
-impl<T> Drop for WorkerEnd<T> {
+impl<T, W: Fn()> Drop for WorkerEnd<T, W> {
     fn drop(&mut self) {
         self.sender.take();
         #[cfg(feature = "check-hooks")]
@@ -151,7 +151,7 @@ pub fn start<T: Send + 'static>(
     name: &str,
     writes: bool,
     label: &'static str,
-    wake: fn(),
+    wake: impl Fn() + Send + 'static,
     work: impl FnOnce(&mut dyn FnMut(usize, usize) -> bool) -> T + Send + 'static,
 ) -> Result<Job<T>, String> {
     let (sender, messages) = mpsc::channel();
@@ -188,7 +188,7 @@ pub fn start<T: Send + 'static>(
                         thousands(done),
                         thousands(total)
                     )));
-                    wake();
+                    (end.wake)();
                 }
                 while held() {
                     std::thread::sleep(Duration::from_millis(1));

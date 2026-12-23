@@ -14,6 +14,7 @@ use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::develop::histogram;
 use crate::develop::panel_layout::{self, PanelLayout};
 use crate::info_overlay::{self, LINES};
+use crate::library::metadata_browser;
 use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState};
 
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
@@ -21,6 +22,7 @@ const PANEL_ORDER: &str = "develop.panel.order";
 const PANEL_HIDDEN: &str = "develop.panel.hidden";
 const PANEL_PRESETS_HEIGHT: &str = "develop.panel.presets_height";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
+const METADATA_BROWSER: &str = "library.metadata";
 const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
 
 pub mod accent_picker;
@@ -73,6 +75,7 @@ fn known_key(key: &str) -> bool {
             | PANEL_HIDDEN
             | PANEL_PRESETS_HEIGHT
             | AUTO_ADD_FOLDERS
+            | METADATA_BROWSER
             | ADOBE_PROFILE_FOLDERS
             | "launch"
             | "overlay.show"
@@ -106,6 +109,7 @@ struct Preferences {
     /// Opening an added folder in FOLDERS catalogues its new photos
     /// (#399); off, only Import and Sync Folder… do.
     auto_add_folders: bool,
+    metadata_browser: metadata_browser::Options,
     /// Whether Adobe's camera profile folders are also read in place
     /// (#368); off, only the app's profile store is.
     adobe_profile_folders: bool,
@@ -126,6 +130,7 @@ impl Default for Preferences {
             overlay_size: info_overlay::Size::default(),
             panel: PanelLayout::default(),
             auto_add_folders: false,
+            metadata_browser: metadata_browser::Options::default(),
             adobe_profile_folders: false,
             version: 1,
             preserved: Vec::new(),
@@ -219,6 +224,13 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 },
+                (METADATA_BROWSER, value) => match metadata_browser::Options::parse(value) {
+                    Ok(options) => prefs.metadata_browser = options,
+                    Err(_) => {
+                        prefs.metadata_browser = metadata_browser::Options::default();
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 (AUTO_ADD_FOLDERS, "on") => prefs.auto_add_folders = true,
                 (AUTO_ADD_FOLDERS, "off") => prefs.auto_add_folders = false,
                 (AUTO_ADD_FOLDERS, _) => {
@@ -288,6 +300,7 @@ impl Preferences {
             .map(|(key, set, line)| (key, self.overlay[set][line].as_str()))
             .collect();
         let accent = self.accent.name();
+        let metadata_browser = self.metadata_browser.encode();
         // The panel's layout only while it differs from the default.
         let panel = [
             (PANEL_ORDER, self.panel.order_text()),
@@ -330,6 +343,7 @@ impl Preferences {
             ),
             ("overlay.size", self.overlay_size.name()),
             (HISTOGRAM_TYPE, self.histogram_type.name()),
+            (METADATA_BROWSER, metadata_browser.as_str()),
             (
                 AUTO_ADD_FOLDERS,
                 if self.auto_add_folders { "on" } else { "off" },
@@ -678,6 +692,33 @@ fn register_panel_layout(
     );
 }
 
+fn install_metadata_preferences(app: &AppWindow, controller: &Rc<RefCell<Controller>>) {
+    let update = {
+        let weak = app.as_weak();
+        let controller = Rc::clone(controller);
+        move |change: &dyn Fn(&mut metadata_browser::Options)| {
+            let Some(app) = weak.upgrade() else { return };
+            let mut controller = controller.borrow_mut();
+            if let Err(error) = controller.change(&app, METADATA_BROWSER, |prefs| {
+                change(&mut prefs.metadata_browser);
+            }) {
+                eprintln!("library: {error}");
+            }
+            controller.preferences.metadata_browser.publish(&app);
+        }
+    };
+    let state = app.global::<crate::MetadataBrowserState>();
+    let save = update.clone();
+    state.on_toggle(move || save(&metadata_browser::Options::toggle));
+    let save = update.clone();
+    state.on_toggle_field(move |id| save(&|options| options.toggle_field(&id)));
+    let save = update.clone();
+    state.on_resize(move |height| save(&|options| options.resize(height)));
+    state.on_reset_height(move || {
+        update(&|options| options.resize(f32::from(metadata_browser::DEFAULT_HEIGHT)));
+    });
+}
+
 pub fn install(
     app: &AppWindow,
     registry: &Registry,
@@ -703,12 +744,14 @@ pub fn install(
         Preferences::default()
     });
     prefs.apply(app);
+    prefs.metadata_browser.publish(app);
     changed();
     install_callbacks(app);
     let controller = Rc::new(RefCell::new(Controller {
         preferences: prefs,
         path,
     }));
+    install_metadata_preferences(app, &controller);
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
         CommandSpec::new(

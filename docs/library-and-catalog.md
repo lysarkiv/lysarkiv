@@ -721,6 +721,14 @@ is the window's starting point when there is no photo to open:
   "12 of 340 photos". The filter is kept per folder for the session, not in
   the archive. On 1,000 photos a filter change takes well under 100 ms; the
   headless check asserts the budget, and the app logs each change's time.
+- **Metadata browser (#413).** The Library builds a compact per-source
+  bucket index from the archive's normalized capture metadata and file
+  type as it loads or updates rows. The display never needs to open an
+  original. Each column's count excludes its own choices but applies the
+  other columns and the existing filters. The count worker uses a snapshot
+  of bucket IDs and matches, folding rapid changes into the latest request.
+  The column layout, visibility and height are app preferences. The last
+  source's selections are saved with the rest of the session filter.
 - **The photo sequence.** `library::sequence::PhotoSequence` is an
   immutable, cheaply cloned snapshot of the photos the grid shows (after
   the filter), in order, with `step`, `next_developable` and `neighbours`

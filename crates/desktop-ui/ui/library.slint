@@ -14,6 +14,7 @@ import { LibrarySidebar, TargetBadge } from "collections.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { MoveBanner, RelinkState } from "relink.slint";
 import { PhotoMenuState } from "photo-menu.slint";
+import { MetadataBrowser, MetadataBrowserState } from "metadata-browser.slint";
 
 export enum TileState {
     pending,
@@ -652,6 +653,14 @@ component FilterBar inherits Rectangle {
                 Commands.run("library.filter", "{\"availability\":\"" + item.id + "\"}");
             }
         }
+        FilterChip {
+            text: "Metadata";
+            text-color: MetadataBrowserState.filtering ? Palette.accent-text : Palette.text;
+            on: MetadataBrowserState.shown;
+            border-color: MetadataBrowserState.filtering || self.on ? Palette.accent : Palette.border;
+            accessible-id: "filter.metadata";
+            clicked => { MetadataBrowserState.toggle(); }
+        }
         Divider { }
         search := SearchField {
             done => { root.done(); }
@@ -788,9 +797,24 @@ export component LibraryView inherits Rectangle {
                         if RelinkState.banner && LibraryState.has-source: MoveBanner { }
                         Rectangle {
                             horizontal-stretch: 1;
-                            grid := ScrollView {
+                            property <bool> show-metadata: root.filter-shown && MetadataBrowserState.shown;
+                            property <length> metadata-max: max(72px, min(420px, self.height - 120px));
+                            property <length> metadata-height: !self.show-metadata ? 0px
+                                : MetadataBrowserState.compact
+                                    ? Metrics.bar-height + Metrics.splitter-hit-size + Metrics.space-xs
+                                    : min(MetadataBrowserState.height, self.metadata-max);
+
+                            if self.show-metadata: MetadataBrowser {
+                                x: 0px;
+                                y: 0px;
                                 width: parent.width;
-                                height: parent.height;
+                                height: parent.metadata-height;
+                                maximum: parent.metadata-max;
+                            }
+                            grid := ScrollView {
+                                y: parent.metadata-height;
+                                width: parent.width;
+                                height: parent.height - self.y;
                                 accessible-role: list;
                                 accessible-label: "Photos";
                                 accessible-id: "grid";
@@ -814,8 +838,9 @@ export component LibraryView inherits Rectangle {
                             }
 
                             if !LibraryState.has-source || LibraryState.empty-label != "": EmptyState {
+                                y: parent.metadata-height;
                                 width: parent.width;
-                                height: parent.height;
+                                height: parent.height - self.y;
                             }
                         }
                     }
