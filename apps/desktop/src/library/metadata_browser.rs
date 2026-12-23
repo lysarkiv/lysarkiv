@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
-use catalog_sqlite::{LibraryPhoto, PhotoId};
+use catalog_sqlite::{ExposureTime, LibraryPhoto, PhotoId};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, VecModel};
 
@@ -70,6 +70,13 @@ impl Field {
 
     fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|field| field.id() == id)
+    }
+
+    fn has_exact_values(self) -> bool {
+        matches!(
+            self,
+            Self::FocalLength | Self::Aperture | Self::ShutterSpeed | Self::Iso
+        )
     }
 }
 
@@ -158,8 +165,13 @@ impl Selection {
     }
 
     pub(super) fn retain_columns(&mut self, fields: &[Field]) {
-        self.0
-            .retain(|field, keys| !keys.is_empty() && fields.contains(field));
+        self.0.retain(|field, keys| {
+            if field.has_exact_values() {
+                // Old sessions saved range indexes; don't interpret them as exact picks.
+                keys.retain(|key| key == UNKNOWN || key.starts_with(EXACT));
+            }
+            !keys.is_empty() && fields.contains(field)
+        });
     }
 
     fn pick(&mut self, field: Field, id: &str, all: bool, toggle: bool) {
@@ -187,7 +199,7 @@ impl Selection {
 }
 
 const UNKNOWN: &str = "";
-const BANDS: [&str; 5] = ["0", "1", "2", "3", "4"];
+const EXACT: &str = "v:";
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -203,12 +215,54 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-fn band(value: Option<f64>, upper_limits: &[f64]) -> &'static str {
+fn exact_decimal(value: Option<f32>, scale: f64) -> String {
     value
         .filter(|value| value.is_finite() && *value > 0.0)
-        .map_or(UNKNOWN, |value| {
-            BANDS[upper_limits.partition_point(|limit| *limit < value)]
+        .map_or_else(String::new, |value| {
+            let rounded = (f64::from(value) * scale).round() / scale;
+            format!("{EXACT}{rounded}")
         })
+}
+
+fn exact_shutter(time: Option<ExposureTime>) -> String {
+    let Some(ExposureTime {
+        numerator,
+        denominator,
+    }) = time.filter(|time| time.numerator > 0 && time.denominator > 0)
+    else {
+        return String::new();
+    };
+    let (mut a, mut b) = (numerator, denominator);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    format!("{EXACT}{}/{}", numerator / a, denominator / a)
+}
+
+fn shutter_parts(value: &str) -> Option<(u64, u64)> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let numerator = numerator.parse::<u32>().ok()?;
+    let denominator = denominator.parse::<u32>().ok()?;
+    (numerator > 0 && denominator > 0).then_some((numerator.into(), denominator.into()))
+}
+
+fn compare_exact(field: Field, left: &str, right: &str) -> std::cmp::Ordering {
+    if field == Field::ShutterSpeed {
+        let a = left.strip_prefix(EXACT).and_then(shutter_parts);
+        let b = right.strip_prefix(EXACT).and_then(shutter_parts);
+        match (a, b) {
+            (Some((an, ad)), Some((bn, bd))) => (an * bd).cmp(&(bn * ad)),
+            _ => a.is_some().cmp(&b.is_some()),
+        }
+    } else {
+        let order = |key: &str| {
+            key.strip_prefix(EXACT)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(f64::to_bits)
+        };
+        order(left).cmp(&order(right))
+    }
 }
 
 fn year_month(key: &str) -> Option<(&str, usize)> {
@@ -225,44 +279,25 @@ fn label(field: Field, key: &str) -> String {
     if key == UNKNOWN {
         return "Unknown".into();
     }
-    let labels: &[&str] = match field {
-        Field::FocalLength => &[
-            "Under 14 mm",
-            "14–24 mm",
-            "25–50 mm",
-            "51–105 mm",
-            "106 mm+",
-        ],
-        Field::Aperture => &[
-            "Up to f/2.8",
-            "Above f/2.8 to f/5.6",
-            "Above f/5.6 to f/11",
-            "Above f/11",
-        ],
-        Field::ShutterSpeed => &[
-            "1/1000 s or faster",
-            "Slower than 1/1000 to 1/250 s",
-            "Slower than 1/250 to 1/60 s",
-            "Slower than 1/60 to 1 s",
-            "Longer than 1 s",
-        ],
-        Field::Iso => &["Up to 400", "401–1600", "Above 1600"],
-        Field::DateTaken => {
-            return year_month(key).map_or_else(
-                || key.to_owned(),
-                |(year, month)| format!("{} {year}", MONTHS[month - 1]),
-            );
-        }
-        Field::FileType => return key.to_ascii_uppercase(),
-        Field::Size => return key.replace('x', " × "),
-        Field::Camera | Field::Lens => return key.to_owned(),
-    };
-    key.parse::<usize>()
-        .ok()
-        .and_then(|i| labels.get(i))
-        .copied()
-        .unwrap_or("Unknown")
-        .into()
+    let value = key.strip_prefix(EXACT).unwrap_or(key);
+    match field {
+        Field::FocalLength => format!("{value} mm"),
+        Field::Aperture => format!("f/{value}"),
+        Field::ShutterSpeed => match shutter_parts(value) {
+            Some((n, 1)) => format!("{n} s"),
+            Some((1, d)) => format!("1/{d} s"),
+            Some((n, d)) if 1000_u64.is_multiple_of(d) => format!("{} s", n as f64 / d as f64),
+            _ => format!("{value} s"),
+        },
+        Field::Iso => format!("ISO {value}"),
+        Field::DateTaken => year_month(key).map_or_else(
+            || key.to_owned(),
+            |(year, month)| format!("{} {year}", MONTHS[month - 1]),
+        ),
+        Field::FileType => key.to_ascii_uppercase(),
+        Field::Size => key.replace('x', " × "),
+        Field::Camera | Field::Lens => key.to_owned(),
+    }
 }
 
 const FIELD_COUNT: usize = Field::ALL.len();
@@ -284,6 +319,7 @@ impl Index {
     pub(super) fn insert(&mut self, photo: &LibraryPhoto) {
         let mut keys = [UNKNOWN; FIELD_COUNT];
         let mut size = String::new();
+        let (focal, aperture, shutter, iso);
         keys[Field::FileType as usize] = match photo.format.as_str() {
             "jpg" => "jpeg",
             extension => extension,
@@ -291,22 +327,17 @@ impl Index {
         if let Some(meta) = &photo.metadata {
             keys[Field::Camera as usize] = meta.model.as_deref().unwrap_or(UNKNOWN).trim();
             keys[Field::Lens as usize] = meta.lens.as_deref().unwrap_or(UNKNOWN).trim();
-            keys[Field::FocalLength as usize] = band(
-                meta.focal_length_mm
-                    .filter(|mm| mm.is_finite() && *mm > 0.0)
-                    .map(|mm| f64::from(mm.round().max(1.0))),
-                &[13.0, 24.0, 50.0, 105.0],
-            );
-            keys[Field::Aperture as usize] = band(
-                meta.f_number.map(f64::from),
-                &[f64::from(2.8_f32), f64::from(5.6_f32), 11.0],
-            );
-            keys[Field::ShutterSpeed as usize] = band(
-                meta.exposure_time
-                    .map(|time| f64::from(time.numerator) / f64::from(time.denominator)),
-                &[1.0 / 1000.0, 1.0 / 250.0, 1.0 / 60.0, 1.0],
-            );
-            keys[Field::Iso as usize] = band(meta.iso.map(f64::from), &[400.0, 1600.0]);
+            focal = exact_decimal(meta.focal_length_mm, 1.0);
+            aperture = exact_decimal(meta.f_number, 10.0);
+            shutter = exact_shutter(meta.exposure_time);
+            iso = meta
+                .iso
+                .filter(|iso| *iso > 0)
+                .map_or_else(String::new, |iso| format!("{EXACT}{iso}"));
+            keys[Field::FocalLength as usize] = &focal;
+            keys[Field::Aperture as usize] = &aperture;
+            keys[Field::ShutterSpeed as usize] = &shutter;
+            keys[Field::Iso as usize] = &iso;
             if let Some(date) = meta.capture_time.as_ref().and_then(|time| time.get(..7))
                 && year_month(date).is_some()
             {
@@ -721,6 +752,10 @@ impl Browser {
                 }
             }
         } else {
+            let mut values: Vec<_> = values.collect();
+            if field.has_exact_values() {
+                values.sort_unstable_by(|a, b| compare_exact(field, a.0, b.0));
+            }
             rows.extend(
                 values
                     .into_iter()
@@ -769,6 +804,7 @@ impl LibraryController {
             if browser.options.columns == columns && browser.options.shown == shown {
                 return;
             }
+
             browser.options.shown = shown;
             browser.selection.retain_columns(&columns);
             for filter in library.filters.values_mut() {
@@ -811,5 +847,81 @@ impl LibraryController {
             }
             library.metadata.publish(library.app.upgrade().as_ref());
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_values_sort_numerically_even_when_a_selected_value_has_no_matches() {
+        let browser = Browser::default();
+        for (field, keys, selected, labels) in [
+            (
+                Field::Aperture,
+                ["v:1.4", "v:11", "v:2.8"],
+                "v:2",
+                ["f/1.4", "f/2", "f/2.8", "f/11", "Unknown"],
+            ),
+            (
+                Field::ShutterSpeed,
+                ["v:30/1", "v:1/250", "v:1/60"],
+                "v:1/4000",
+                ["1/4000 s", "1/250 s", "1/60 s", "30 s", "Unknown"],
+            ),
+            (
+                Field::Iso,
+                ["v:80", "v:100", "v:3200"],
+                "v:200",
+                ["ISO 80", "ISO 100", "ISO 200", "ISO 3200", "Unknown"],
+            ),
+        ] {
+            let counts = Counts {
+                rows: keys
+                    .into_iter()
+                    .chain([UNKNOWN])
+                    .map(|key| (Arc::from(key), 1))
+                    .collect(),
+                ..Default::default()
+            };
+            let rows = browser.display_rows(field, &counts, Some(&[selected.to_owned()].into()));
+            assert_eq!(
+                rows.iter()
+                    .skip(1)
+                    .map(|row| row.label.as_str())
+                    .collect::<Vec<_>>(),
+                labels
+            );
+            assert!(rows.iter().any(|row| row.selected && row.count == "0"));
+        }
+    }
+
+    #[test]
+    fn equivalent_shutter_fractions_share_a_key_and_keep_conventional_labels() {
+        let shutter = |numerator, denominator| {
+            exact_shutter(Some(ExposureTime {
+                numerator,
+                denominator,
+            }))
+        };
+        assert_eq!(shutter(10, 2500), shutter(1, 250));
+        assert_eq!(label(Field::ShutterSpeed, &shutter(5, 10)), "1/2 s");
+        assert_eq!(label(Field::ShutterSpeed, &shutter(10, 10)), "1 s");
+        assert_eq!(label(Field::ShutterSpeed, &shutter(13, 10)), "1.3 s");
+        assert_eq!(shutter(1, 0), UNKNOWN);
+    }
+
+    #[test]
+    fn restoring_a_session_drops_only_obsolete_range_picks() {
+        let mut selection: Selection = serde_json::from_str(
+            r#"{"focal_length":["1"],"aperture":["","2"],"iso":["v:100"],"camera":["X-T5"]}"#,
+        )
+        .unwrap();
+        selection.retain_columns(&Field::ALL);
+        assert_eq!(
+            serde_json::to_value(selection).unwrap(),
+            serde_json::json!({"aperture": [""], "iso": ["v:100"], "camera": ["X-T5"]})
+        );
     }
 }
