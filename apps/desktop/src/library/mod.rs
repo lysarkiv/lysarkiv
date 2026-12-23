@@ -3503,7 +3503,7 @@ impl LibraryController {
 
     fn status_label(&self) -> String {
         if let Err(error) = &self.catalog {
-            return format!("Archive unavailable: {error}");
+            return format!("Library unavailable: {error}");
         }
         if let Some(notice) = &self.notice {
             return notice.clone();
@@ -3636,7 +3636,7 @@ impl LibraryController {
 
     fn empty_label(&self) -> String {
         if let Err(error) = &self.catalog {
-            return format!("The archive is unavailable: {error}");
+            return format!("The Library is unavailable: {error}");
         }
         match (&self.source, &self.status) {
             (None, _) => "Choose a source in the sidebar, or import photos".to_owned(),
