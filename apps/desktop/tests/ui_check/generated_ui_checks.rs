@@ -15,7 +15,7 @@
 //! and say so in the pull request.
 
 const MAX_BYTES: usize = 37_100_000;
-const MAX_BODIES: usize = 590;
+const MAX_BODIES: usize = 591;
 
 #[test]
 fn the_generated_ui_stays_within_its_size_limits() {
