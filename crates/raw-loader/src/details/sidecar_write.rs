@@ -144,7 +144,7 @@ impl fmt::Display for SidecarWriteError {
             Self::Conflict { .. } => f.write_str("the sidecar changed since it was last read"),
             Self::NotAFile(name) => write!(f, "{name} is not a plain file"),
             Self::NotWritable(name) => write!(f, "{name} is read-only"),
-            Self::External(name) => write!(f, "{name} was created or changed outside this catalog"),
+            Self::External(name) => write!(f, "{name} was created or changed outside this archive"),
             Self::Merge(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
             Self::Hook(error) => f.write_str(error),
