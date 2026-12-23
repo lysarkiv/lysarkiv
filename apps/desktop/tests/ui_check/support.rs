@@ -331,29 +331,6 @@ impl Harness {
         });
     }
 
-    /// The bounding box of the active (`Palette.selected`) zoom button in
-    /// the zoom bar: the first band of rows below the toolbar that holds
-    /// the colour (the Draft chip below shares it).
-    pub(super) fn active_zoom_button(&self) -> Option<(u32, u32, u32, u32)> {
-        let selected = self.app.global::<Palette>().get_selected();
-        let selected = (selected.red(), selected.green(), selected.blue());
-        let mut bounds: Option<(u32, u32, u32, u32)> = None;
-        for y in 76..200 {
-            let mut row = false;
-            for x in 0..WIDTH - 280 {
-                if self.pixel(x, y) == selected {
-                    row = true;
-                    let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
-                    bounds = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
-                }
-            }
-            if !row && bounds.is_some() {
-                break;
-            }
-        }
-        bounds
-    }
-
     pub(super) fn shortcut(&self, keys: &[Key], letter: char) {
         for key in keys {
             self.dispatch(WindowEvent::KeyPressed {

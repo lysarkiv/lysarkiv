@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) fn develop_view_click_drag_scroll_keys_and_buttons() {
+    use crate::control::widgets;
+
     let workspace = std::env::temp_dir().join(format!("desktop-view-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -25,6 +27,17 @@ pub(super) fn develop_view_click_drag_scroll_keys_and_buttons() {
     });
     install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
     publish_view(&ui.app, &host.state(), true);
+    let assert_highlighted = |ui: &Harness, id| {
+        let button = widgets::find(&ui.app, id).expect(id);
+        // Sample the button padding, not the label or the surrounding zoom bar.
+        let at = button.point(0.15, 0.5);
+        let selected = ui.app.global::<Palette>().get_selected();
+        assert_eq!(
+            ui.pixel(at.x as u32, at.y as u32),
+            (selected.red(), selected.green(), selected.blue()),
+            "{id} is highlighted",
+        );
+    };
     ui.snapshot("view-1-fit-draft");
     assert!(
         ui.app
@@ -33,7 +46,7 @@ pub(super) fn develop_view_click_drag_scroll_keys_and_buttons() {
             .starts_with("Fit ")
     );
     assert_eq!(ui.app.global::<DevelopInput>().get_active_preset(), "fit");
-    let fit_button = ui.active_zoom_button().expect("active Fit button");
+    assert_highlighted(&ui, "button:Fit");
     let fit_zoom = host.state().zoom();
     assert!(fit_zoom < 0.2, "{fit_zoom}");
 
@@ -161,19 +174,16 @@ pub(super) fn develop_view_click_drag_scroll_keys_and_buttons() {
     assert!(host.state().is_fit());
 
     // The zoom bar buttons: 100 %, 1:2, then Fit.
-    let (left, top, right, bottom) = fit_button;
-    let (button_x, button_y) = ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0);
-    ui.click(button_x + 94.0, button_y);
+    click_widget(&mut ui, "button:100%");
     assert_eq!(host.state().zoom(), 1.0, "100% button");
     assert_eq!(host.take_motion(), Some(glide), "buttons glide");
     assert_eq!(ui.app.global::<DevelopInput>().get_active_preset(), "full");
     ui.snapshot("view-3-button-100");
-    let active = ui.active_zoom_button().expect("active 100% button");
-    assert!(active.0 > fit_button.0 + 80, "100% is highlighted");
-    ui.click(button_x + 47.0, button_y);
+    assert_highlighted(&ui, "button:100%");
+    click_widget(&mut ui, "button:1:2");
     assert_eq!(host.state().zoom(), 0.5, "1:2 button");
     assert_eq!(ui.app.global::<DevelopInput>().get_zoom_label(), "50%");
-    ui.click(button_x, button_y);
+    click_widget(&mut ui, "button:Fit");
     assert!(host.state().is_fit(), "Fit button");
 
     // Z toggles at the pointer to the last zoom used (#196: the Fit button
