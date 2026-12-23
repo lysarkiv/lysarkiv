@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="docs/img/lysarkiv-stack.svg" width="160" alt="">
-</p>
-<h1 align="center">Lysarkiv</h1>
-<p align="center">Sort, keep and develop your photos</p>
+<h1><img src="docs/img/lysarkiv-stack.svg" width="84" align="left" hspace="10" alt="">Lysarkiv<br><sub><sub>Sort, keep and develop your photos</sub></sub></h1>
 
 A fast, nondestructive RAW photo organiser and developer, written in Rust
 with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
