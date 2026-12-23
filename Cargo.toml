@@ -45,6 +45,11 @@ overflow-checks = true
 incremental = true
 debug = "line-tables-only"
 
+# The generated UI's line tables cost about 1.3 GB and 30 s to build (#338);
+# backtraces still name its functions.
+[profile.demo.package.photo-workflow-desktop-ui]
+debug = false
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

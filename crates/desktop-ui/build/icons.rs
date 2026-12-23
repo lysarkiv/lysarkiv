@@ -51,12 +51,21 @@ pub fn drawn(name: &str) -> Option<String> {
 
 /// Writes `contents` to `path` unless it already holds them. Slint reports
 /// the generated file as an input of the UI, and cargo would see a file
-/// rewritten during the build as changed and run the build script again.
+/// rewritten during the build as changed and run the build script again,
+/// compiling the whole UI a second time (#338). So a new file gets an old
+/// modification time: this run already compiles with it, and the files it
+/// comes from are watched themselves.
 pub fn write_if_changed(path: &Path, contents: &str) {
     if fs::read_to_string(path).is_ok_and(|old| old == contents) {
         return;
     }
-    fs::write(path, contents).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let fail = |error: std::io::Error| panic!("{}: {error}", path.display());
+    fs::write(path, contents).unwrap_or_else(fail);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
+        .unwrap_or_else(fail);
 }
 
 /// Where the SVG for `name` lives.
