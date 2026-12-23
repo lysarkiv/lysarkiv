@@ -6920,6 +6920,7 @@ dependencies = [
  "pulldown-cmark",
  "raw-loader",
  "render-core",
+ "resvg",
  "serde_json",
  "sha2",
 ]
