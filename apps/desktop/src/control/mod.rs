@@ -838,6 +838,7 @@ impl Host {
                 &app.global::<LibraryState>().get_status_label(),
                 &app.get_status_label(),
             ),
+            "message": self.editor.message(),
         });
         inspect::diagnostics::add(&mut inspected, self, app);
         inspect::develop::add(&mut inspected, self, app, in_develop);

@@ -634,16 +634,19 @@ impl Live {
             .map_err(|error| error.to_string())
     }
 
+    /// Keeps `message` for `ui.inspect`; the LUTs panel shows what
+    /// changed, so nothing goes over the photo.
     fn report(&self, message: String) {
         crate::help::clear_problem(&self.app);
-        self.app.set_status_label(message.into());
+        self.editor.confirm(message);
     }
 
+    /// Shows a failure in the problem banner (#255) and returns it.
     fn fail(&self, error: impl ToString) -> Result<(), String> {
         let error = error.to_string();
         let message = format!("LUTs: {error}");
         crate::help::show_problem(&self.app, &message);
-        self.app.set_status_label(message.into());
+        self.editor.confirm(message);
         Err(error)
     }
 

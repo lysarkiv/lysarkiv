@@ -414,7 +414,7 @@ committed. To let a recipe say "Classic Negative" without a hash:
   snake-case keys.
 
 When a recipe's simulation has no tagged LUT, the preset applies everything
-else, leaves the LUT as it was, and the status line and the row's ⚠ say
+else, leaves the LUT as it was, and the problem banner and the row's ⚠ say
 "No LUT tagged Classic Negative: Import…". There are no built-in
 approximations of Fujifilm's film simulations. Building our own looks is
 #175's subject, and fitting tables to Fujifilm's output would be derived from

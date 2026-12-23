@@ -14,7 +14,7 @@ use super::{Harness, grid_ids, three_fixtures, wait_for_grid};
 use crate::commands::CommandError;
 use crate::control::widgets;
 use crate::library;
-use crate::{LibraryState, PresetState, install_library, layout};
+use crate::{LibraryState, PresetState, ProblemState, install_library, layout};
 
 fn value(adjustments: &develop_settings::Adjustments, id: ControlId) -> f32 {
     develop_settings::control(id.as_str())
@@ -44,12 +44,15 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
     let run = |id: &str, params: Value| commands.execute(id, &params);
     let failed = |result| matches!(result, Err(CommandError::Failed { .. }));
     let inspect = |ui: &Harness| crate::presets::inspect(&ui.app, &ui.editor);
+    // What a preset command said: the Library's status line, or (in
+    // Develop, where nothing goes over the photo) `ui.inspect`'s message.
+    let editor = Rc::clone(&ui.editor);
     let status = || {
         let state = app.global::<LibraryState>();
         if state.get_active() {
             state.get_status_label().to_string()
         } else {
-            app.get_status_label().to_string()
+            editor.message()
         }
     };
 
@@ -229,6 +232,41 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
     assert_eq!(committed(&ui).lut.id.as_deref(), Some(id.as_str()));
     assert_eq!(committed(&ui).lut.name, "Rotate Look");
     assert!(!committed(&ui).lut.is_missing());
+
+    // Nothing goes over the photo: the status chip is for render status
+    // and problems, and the Presets panel shows what changed. `ui.inspect`
+    // keeps what the command said.
+    let problem = || app.global::<ProblemState>().get_message().to_string();
+    let chip_quiet = || !app.get_status_label().contains("Preset");
+    assert_eq!(status(), "Apply Preset ‘Rotate’");
+    assert!(chip_quiet(), "{}", app.get_status_label());
+    assert_eq!(problem(), "");
+    // Again: it changes nothing, so it says nothing either.
+    run("develop.preset.apply", json!({ "name": "Rotate" })).expect("apply again");
+    assert!(status().contains("already has"), "{}", status());
+    assert!(chip_quiet(), "{}", app.get_status_label());
+    assert_eq!(problem(), "");
+    // A missing LUT needs attention: the rest applies, and the problem
+    // banner says so.
+    // (A copy of Rotate naming a LUT the app has never had: with only
+    // the LUT, it changes nothing here.)
+    let rotate = root.join("Presets/My Looks/Rotate.json");
+    let lost = std::fs::read_to_string(&rotate)
+        .expect("Rotate")
+        .replace(&id, &luts::id_of(b"never imported"))
+        .replace("\"Rotate\"", "\"Lost\"");
+    std::fs::write(rotate.with_file_name("Lost.json"), lost).expect("Lost");
+    run("develop.reset_all", Value::Null).expect("reset all");
+    run("develop.preset.apply", json!({ "name": "Lost" })).expect("apply without its LUT");
+    assert_eq!(
+        problem(),
+        "Presets: Apply Preset: this photo already has “Lost”; \
+         LUT “Rotate Look” missing, so the rest was applied"
+    );
+    assert!(chip_quiet(), "{}", app.get_status_label());
+    // The next preset action puts the banner away.
+    run("develop.preset.delete", json!({ "name": "Lost" })).expect("delete Lost");
+    assert_eq!(problem(), "");
 
     // In the Library: the selection, one grouped step, Amount 100 only.
     run("view.grid", Value::Null).expect("grid");
@@ -1369,9 +1407,9 @@ fn a_large_preset_import_shows_progress_and_stops_on_cancel() {
     assert_eq!(review(&ui), Value::Null);
     assert_eq!(written(), 800, "the presets written before Cancel stay");
     let status = if app.global::<LibraryState>().get_active() {
-        app.global::<LibraryState>().get_status_label()
+        app.global::<LibraryState>().get_status_label().to_string()
     } else {
-        app.get_status_label()
+        ui.editor.message()
     };
     assert_eq!(
         status,
@@ -1501,7 +1539,7 @@ fn imports_and_preset_changes_never_write_the_presets_at_once() {
             json!({ "name": "Teal", "to_group": "Moved" }),
         );
         assert_eq!(
-            app.get_status_label(),
+            app.global::<ProblemState>().get_message(),
             "LUTs: an import is still running or stopping"
         );
         assert_eq!(lut_names(&ui), luts_before, "the LUT kept its name");

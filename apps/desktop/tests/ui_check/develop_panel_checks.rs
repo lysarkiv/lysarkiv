@@ -851,7 +851,11 @@ pub(super) fn luts_panel_previews_applies_renames_moves_and_deletes() {
         serde_json::json!({ "path": film.to_str().expect("utf-8") }),
     );
     assert_eq!(ui.editor.luts.borrow().entries().len(), 2);
-    assert!(ui.app.get_status_label().contains("2 already there"));
+    assert!(ui.editor.message().contains("2 already there"));
+    assert!(
+        !ui.app.get_status_label().contains("already"),
+        "not over the photo"
+    );
 
     // The filter finds and highlights a LUT, which previews.
     run("develop.luts.filter", serde_json::json!({ "text": "prov" }));

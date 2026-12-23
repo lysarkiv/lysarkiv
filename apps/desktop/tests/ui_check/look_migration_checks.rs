@@ -684,14 +684,22 @@ fn settings_profiles_imports_lists_and_removes_with_a_note() {
     )
     .expect("import");
     assert!(user.join("Profiles/Nikon Z 6/Synthetic Film.dcp").is_file());
-    assert_eq!(ui.app.get_status_label(), "Imported 1 profile");
+    assert_eq!(store(&ui)["status"], "Imported 1 profile");
+    assert!(
+        !ui.app.get_status_label().contains("profile"),
+        "nothing over the photo"
+    );
     // Again: already there, not copied twice.
     run(
         "profiles.import",
         json!({ "path": file.to_str().expect("utf-8") }),
     )
     .expect("again");
-    assert!(ui.app.get_status_label().contains("1 already there"));
+    assert!(
+        store(&ui)["status"]
+            .as_str()
+            .is_some_and(|status| status.contains("1 already there"))
+    );
     assert!(
         run(
             "profiles.import",

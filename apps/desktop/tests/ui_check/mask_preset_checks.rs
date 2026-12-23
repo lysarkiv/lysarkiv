@@ -133,7 +133,7 @@ pub(super) fn mask_presets_save_apply_rename_and_delete_in_the_panel() {
     click_widget(&mut ui, "mask.preset.delete");
     assert!(state.get_delete_armed(), "the first click asks");
     assert!(store.find("Burn", None).is_ok(), "and deletes nothing");
-    assert!(ui.app.get_status_label().contains("again"));
+    assert!(ui.editor.message().contains("again"));
     click_widget(&mut ui, "mask.preset.row.0");
     click_widget(&mut ui, "mask.preset.row.0");
     assert!(!state.get_delete_armed(), "a group toggle disarms it");
