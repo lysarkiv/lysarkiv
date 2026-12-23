@@ -181,7 +181,7 @@ export component DevelopViewport inherits Rectangle {
     // A press on the photo (the window gives the stage keyboard focus).
     callback pressed();
 
-    background: Palette.background;
+    background: Palette.surround;
     clip: true;
     accessible-role: image;
     accessible-label: root.caption != "" ? root.caption : root.pane == 0 ? "Photo" : "Compare Candidate";
