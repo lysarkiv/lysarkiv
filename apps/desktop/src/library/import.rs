@@ -197,10 +197,10 @@ impl Entry {
         }
     }
 
-    /// "Already in catalog", "Already imported", "Checking…" or "".
+    /// "Already in the archive", "Already imported", "Checking…" or "".
     fn note(&self, mode: ImportMode) -> &'static str {
         match mode {
-            ImportMode::Add if self.catalogued => "Already in catalog",
+            ImportMode::Add if self.catalogued => "Already in the archive",
             ImportMode::Add if self.left_out_before => "Left out before",
             ImportMode::Copy if self.duplicate == Some(true) => "Already imported",
             ImportMode::Copy if self.suspect() => "Checking…",
@@ -894,7 +894,7 @@ impl LibraryController {
                     .get_mut(index)
                     .ok_or_else(|| format!("no candidate {index}"))?;
                 if !entry.enabled(mode) {
-                    return Err(format!("{} is already in the catalog", entry.name()));
+                    return Err(format!("{} is already in the archive", entry.name()));
                 }
                 entry.choice = Some(checked);
             }
@@ -1891,10 +1891,10 @@ impl LibraryController {
         state.set_mode_note(
             match sheet.mode {
                 ImportMode::Add => {
-                    "Add catalogues the photos where they are. Nothing is copied, moved or changed."
+                    "Add brings the photos into the archive where they are. Nothing is copied, moved or changed."
                 }
                 ImportMode::Copy => {
-                    "Copy verifies each copy before cataloguing it. The originals are not changed."
+                    "Copy verifies each copy before adding it to the archive. The originals are not changed."
                 }
             }
             .into(),
@@ -2192,7 +2192,7 @@ fn list_on_thread(
     };
     let catalog = catalog_path.and_then(|path| {
         Library::open(path)
-            .inspect_err(|error| eprintln!("library: import cannot check the catalog: {error}"))
+            .inspect_err(|error| eprintln!("library: import cannot check the archive: {error}"))
             .ok()
     });
     let result = list_candidates(&resolved, subfolders, cancel, |found, skipped| {
@@ -2298,7 +2298,7 @@ fn import_summary(sheet: &Sheet) -> String {
     }
     if catalogued > 0 {
         parts.push(format!(
-            "{} already in the catalog",
+            "{} already in the archive",
             group_digits(catalogued)
         ));
     }

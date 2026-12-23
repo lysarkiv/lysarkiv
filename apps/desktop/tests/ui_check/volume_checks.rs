@@ -286,7 +286,7 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
     let detail = question.get_detail().to_string();
     assert!(detail.contains("8 of 8 sampled photos"), "{detail}");
     assert!(
-        detail.contains(r#"47,772 photos in this catalog are on "photo on nas""#),
+        detail.contains(r#"47,772 photos in this archive are on "photo on nas""#),
         "{detail}"
     );
     assert_eq!(question.get_accept_label(), r#"Use It for "photo on nas""#);

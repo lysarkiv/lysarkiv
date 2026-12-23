@@ -104,7 +104,7 @@ component EditToggle inherits Rectangle {
     height: LibraryMetrics.info-heading-height;
     accessible-role: button;
     accessible-label: "Edit Metadata";
-    accessible-description: "Title, caption, keywords, creator, copyright and location, kept in the catalog";
+    accessible-description: "Title, caption, keywords, creator, copyright and location, kept in the archive";
     accessible-id: "info.edit";
     accessible-checkable: true;
     accessible-checked: InfoState.editing;
@@ -337,7 +337,7 @@ component EditFields inherits VerticalLayout {
     accessible-label: "Edit Metadata";
     accessible-id: "info.fields";
     Text {
-        text: InfoState.edit-note != "" ? InfoState.edit-note : "Kept in the catalog; the original is not changed.";
+        text: InfoState.edit-note != "" ? InfoState.edit-note : "Kept in the archive; the original is not changed.";
         color: Palette.muted;
         font-size: Metrics.font-sm;
         wrap: word-wrap;

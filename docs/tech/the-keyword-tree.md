@@ -3,7 +3,7 @@
 Keywords follow [Collections and keywords](../design/collections-and-keywords.md):
 one tree, a photo given a keyword implicitly has every keyword above it.
 
-- **Catalog.** `library` v9 moves every photo's effective keywords (the
+- **Archive.** `library` v9 moves every photo's effective keywords (the
   descriptive edit's list if there is one, else the file's) into
   `keywords` (a tree through `parent_id`; sibling names unique by the NFC,
   lower-cased `name_key`, so `ÆRØ` and `ærø` clash and `Æ` never folds to
@@ -16,7 +16,7 @@ one tree, a photo given a keyword implicitly has every keyword above it.
 - **Ownership.** `photos.keywords_origin` is `file` until the keywords are
   changed here (assign, remove, merge, delete), then `catalog`. Indexing
   a file-owned photo replaces its assignments with what the file says,
-  placed as above; a catalog-owned photo's are never touched by a scan.
+  placed as above; an archive-owned photo's are never touched by a scan.
   Renaming, moving and editing keywords keep the origin: the photo's
   keywords are the same keywords. Lightroom's import (step 4) places whole
   paths; see below.
@@ -66,5 +66,5 @@ one tree, a photo given a keyword implicitly has every keyword above it.
   of `photo_keywords` and `photos`, and the commit runs a WAL checkpoint
   (without it, assigning takes 119 ms). Indexing adopts a file's keywords
   for 0.23 ms per photo. Migrating to v9: a copy of a real 102-photo v6
-  catalog 28 ms (v7, v8 and v9 with the backup), 100,000 synthetic photos
+  archive 28 ms (v7, v8 and v9 with the backup), 100,000 synthetic photos
   from v8 4.0 s.

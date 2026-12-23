@@ -213,12 +213,12 @@ export component AppWindow inherits Window {
             title: "File";
             // Catalog lifecycle items stay together, apart from photo import/export.
             MenuItem {
-                title: "New Catalog…";
+                title: "New Archive…";
                 enabled: Commands.is-enabled("catalog.new");
                 activated => { Commands.run("catalog.new", ""); }
             }
             MenuItem {
-                title: "Open Catalog…";
+                title: "Open Archive…";
                 enabled: Commands.is-enabled("catalog.open");
                 activated => { Commands.run("catalog.open", ""); }
             }
@@ -230,7 +230,7 @@ export component AppWindow inherits Window {
                     activated => { Commands.run("catalog.recent", catalog.params); }
                 }
                 MenuItem {
-                    title: "Missing Catalogs…";
+                    title: "Missing Archives…";
                     activated => { Commands.run("catalog.missing", ""); }
                 }
                 MenuItem {
@@ -239,7 +239,7 @@ export component AppWindow inherits Window {
                 }
             }
             MenuItem {
-                title: "Catalog Info…";
+                title: "Archive Info…";
                 activated => { Commands.run("catalog.info", ""); }
             }
             // Adds photos where they are, or copies them from a card
@@ -647,7 +647,7 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("library.source", "{\"kind\":\"missing\"}"); }
             }
             MenuItem {
-                title: "Remove from Catalog…";
+                title: "Remove from Archive…";
                 enabled: Commands.is-enabled("library.folder.remove") && RelinkState.removable;
                 activated => { Commands.run("library.folder.remove", ""); }
             }

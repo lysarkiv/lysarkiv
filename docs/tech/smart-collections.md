@@ -8,7 +8,7 @@ schema change: v8's `collections.rules_json` holds the rules and
 - **Rules.** `catalog_sqlite::CollectionRules` (`smart.rs`) parses and
   writes `{"version": 1, "match", "rules"}` with groups one level deep.
   Unknown versions, fields and operators are refused, not dropped, so a
-  newer catalog's rules are never silently narrowed. References are ids
+  newer archive's rules are never silently narrowed. References are ids
   (keywords, collections, volumes; folders as `{"volume", "path"}`), so
   renames and moves keep them; a keyword given as a path is resolved to its
   id when saved.
@@ -27,7 +27,7 @@ schema change: v8's `collections.rules_json` holds the rules and
   For the same reason the grid's row query (`Condition::rows_sql`) selects
   the matching ids in a subquery and joins the rest by id.
 - **Descriptive fields (#191 D).** Title, caption, copyright, city and
-  country read the catalog's edit when there is one, else the file's
+  country read the archive's edit when there is one, else the file's
   (`descriptive_at`: an edit's `$.edits.city` over the file's
   `$.descriptive.location.city`). Creator reads the edit as a one-entry
   list over the file's `creators`: *is*, *starts with* and *ends with*
@@ -62,9 +62,9 @@ schema change: v8's `collections.rules_json` holds the rules and
   date, range), groups one level deep, match any/all, and the live count.
   What is typed stays a `DraftRule` until counted or saved, when names and
   paths are looked up; errors name the rule and block Save.
-- **Folder picker (#247).** Folder choices use FOLDERS' catalog tree,
+- **Folder picker (#247).** Folder choices use FOLDERS' archive tree,
   independent of its expanded rows, as **volume › relative path**. Empty
-  catalogued roots, intermediate folders and offline volumes are included;
+  registered roots, intermediate folders and offline volumes are included;
   SQL accepts roots and intermediate folders even without their own photos.
   The draft choice ID is the serialized `{"volume": id, "path": "relative/path"}`
   value, not a derived absolute path, so reopening and saving offline or
@@ -93,7 +93,7 @@ schema change: v8's `collections.rules_json` holds the rules and
   lists it with that rule and why. Imported smart collections are placed
   like collections (`lightroom_items`, merge by name); a re-import keeps an
   existing one, and the import's undo keeps one whose rules were edited
-  since. On a copy of Thomas's catalog 11 of 15 smart collections import;
+  since. On a copy of Thomas's Lightroom catalog 11 of 15 smart collections import;
   the rest use *File type is Video*, *Has GPS data* and *Edit date*.
 - **Cost.** `smart_collections_at_scale` (ignored test in
   `crates/catalog-sqlite/tests/smart.rs`) on 100,000 synthetic photos,

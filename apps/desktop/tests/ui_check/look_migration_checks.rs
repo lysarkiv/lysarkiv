@@ -715,7 +715,7 @@ fn settings_profiles_imports_lists_and_removes_with_a_note() {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(note.contains("Other catalogs were not checked"), "{note}");
+    assert!(note.contains("Other archives were not checked"), "{note}");
     run(
         "profiles.remove",
         json!({ "camera": "Nikon Z 6", "name": "Synthetic Film", "confirm": true }),

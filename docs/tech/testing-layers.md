@@ -5,7 +5,7 @@
 - golden-image tests for complete pipeline cases
 - CPU-versus-GPU comparisons
 - malformed-input fuzzing
-- catalog migration tests
+- archive migration tests
 - cache correctness tests
 - scheduling and cancellation tests
 - screenshot-based UI tests (headless Slint tests, and in-process screenshots of

@@ -172,7 +172,7 @@ impl LibraryController {
     pub fn sidecar_settings(&self) -> Result<SidecarSettings, String> {
         self.catalog
             .as_ref()
-            .map_err(|error| format!("Catalog unavailable: {error}"))?
+            .map_err(|error| format!("Archive unavailable: {error}"))?
             .sidecar_settings()
             .map_err(|error| format!("Could not read sidecar settings: {error}"))
     }
@@ -210,7 +210,7 @@ impl LibraryController {
             self.add_problem(
                 error,
                 "",
-                "Your edits are safe in the catalog. Check that the catalog's drive is connected, then choose Library ▸ Metadata ▸ Save to Sidecars.",
+                "Your edits are safe in the archive. Check that the archive's drive is connected, then choose Library ▸ Metadata ▸ Save to Sidecars.",
             );
             self.publish_sidecars();
         }
@@ -285,7 +285,7 @@ impl LibraryController {
 
     fn queue_sidecars(&mut self, request: Request) -> Result<(), String> {
         if self.sidecars.worker.is_none() {
-            let path = self.catalog_path().ok_or("No catalog is open")?;
+            let path = self.catalog_path().ok_or("No archive is open")?;
             self.sidecars.worker = Some(Worker::start(path, Arc::clone(&self.notify))?);
         }
         self.sidecars
@@ -397,7 +397,7 @@ impl LibraryController {
         }
         if let Some(first) = self.sidecars.conflicts.values().next() {
             parts.push(format!(
-                "{conflicts} sidecar conflict(s): {} changed outside the app. See Settings → This catalog.",
+                "{conflicts} sidecar conflict(s): {} changed outside the app. See Settings → This archive.",
                 first.name
             ));
         }
@@ -443,7 +443,7 @@ impl LibraryController {
 fn run(path: &Path, request: Request, stop: &AtomicBool) -> Result<Batch, String> {
     let error = |error| format!("Could not save sidecars: {error}");
     if !path.is_file() {
-        return Err("Could not save sidecars: the catalog is no longer available".into());
+        return Err("Could not save sidecars: the archive is no longer available".into());
     }
     let mut catalog = Library::open(path).map_err(error)?;
     let automatic = matches!(request, Request::Automatic(_));
@@ -468,7 +468,7 @@ fn run(path: &Path, request: Request, stop: &AtomicBool) -> Result<Batch, String
         for (id, conflict) in conflicts {
             if !found.contains(id) {
                 batch.fail(format!(
-                    "{}: Photo is no longer in the catalog",
+                    "{}: Photo is no longer in the archive",
                     conflict.name
                 ));
                 batch.settled.push(id.clone());
@@ -601,7 +601,7 @@ fn merge_conflict(
     }
     if !settings.merge_existing && !expected.is_empty() {
         return Err(WriteProblem::Failed(
-            "This catalog is set to leave other apps' sidecars alone".into(),
+            "This archive is set to leave other apps' sidecars alone".into(),
         ));
     }
 

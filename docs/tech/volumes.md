@@ -1,12 +1,12 @@
 ### Volumes (#227, step 1)
 
-The catalog files every folder under a volume (see [Volumes in the durable
-catalog](../library-and-catalog.md#the-durable-catalog) and
+The archive files every folder under a volume (see [Volumes in the durable
+archive](../library-and-catalog.md#the-durable-archive) and
 [the design](../design/folders-and-volumes.md)). Keeping volume state current
 must never block the UI: a dead SMB share can hold a `stat` for minutes.
 
 - **The monitor.** `library_index::VolumeMonitor` owns one thread and its
-  own catalog connection. It reads the mount table with
+  own archive connection. It reads the mount table with
   `getfsstat(MNT_NOWAIT)` (its own buffer, so it is thread-safe, unlike
   `getmntinfo`), which reports what the kernel already knows without
   asking any file system, every 30 s and whenever asked. Events come back
@@ -14,10 +14,10 @@ must never block the UI: a dead SMB share can hold a `stat` for minutes.
 - **Touching only what matters (#308).** Each mount is first *described*
   without device I/O: the table entry plus what DiskArbitration already
   holds about the disk (`MountSource::describe`). That is enough to match
-  every catalogued disk by its file-system UUID and every share by its
-  URL. A mount the catalog has no folders on, that resembles no
-  catalogued volume and that the app was not asked about is never
-  identified further or probed. Only volumes that matter (catalogued
+  every registered disk by its file-system UUID and every share by its
+  URL. A mount the archive has no folders on, that resembles no
+  registered volume and that the app was not asked about is never
+  identified further or probed. Only volumes that matter (registered
   folders, an open question, Import's source or destination, a path the
   user chose) are *identified* (`identify`, which may read `NSURL` for a
   share's remount URL) and *probed* (a `stat` and listing of the mount
@@ -42,7 +42,7 @@ must never block the UI: a dead SMB share can hold a `stat` for minutes.
   through `ask_system_until`: the same one-at-a-time rule and deadline,
   but a separate guard, so a disk stuck in I/O is still described and
   matched by its UUID (it shows *Not responding*, not Offline, and is
-  never catalogued twice).
+  never registered twice).
 - **The desktop's part.** `library::volumes::DesktopMounts` describes
   disks from DiskArbitration (`DADiskCopyDescription`: file-system UUID,
   volume name, internal, removable media, device protocol), through a few raw bindings to the
@@ -62,10 +62,10 @@ must never block the UI: a dead SMB share can hold a `stat` for minutes.
   default), exercises the real source against the startup disk only.
 - **Quit and the kernel.** Quit stops the monitor without waiting for
   its volume threads (a stop flag ends any wait on a volume within
-  10 ms) and closes the windows and the catalog at once. A thread stuck
+  10 ms) and closes the windows and the archive at once. A thread stuck
   in an uninterruptible kernel wait on a dead disk or share cannot be
   cancelled by anyone; there is at most one per volume, it holds no
-  catalog connection, and the process exits around it. If macOS itself
+  archive connection, and the process exits around it. If macOS itself
   cannot finish tearing down that I/O the process may linger as a zombie
   until the device times out; nothing in user space can avoid that.
 - **Scans.** `IndexService` asks the monitor which volume holds a folder

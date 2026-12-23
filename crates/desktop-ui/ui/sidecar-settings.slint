@@ -60,7 +60,7 @@ export component SidecarSettings inherits VerticalLayout {
             accessible-id: "settings.sidecars.status";
         }
         if CatalogSidecarState.has-conflicts: Button {
-            text: "Merge Catalog Values";
+            text: "Merge Archive Values";
             accessible-id: "settings.sidecars.resolve";
             enabled: CatalogSidecarState.available && !CatalogSidecarState.busy;
             focusable: true;

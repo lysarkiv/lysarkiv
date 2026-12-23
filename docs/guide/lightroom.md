@@ -4,7 +4,7 @@
 Lightroom Classic catalog (a `.lrcat` file) into the Library. Lightroom
 does not need to be installed: the catalog is read from disk, **read
 only**. It is opened as an immutable SQLite file, so neither it nor its
-lock file is ever changed, and nothing is written to this app's catalog
+lock file is ever changed, and nothing is written to this app's archive
 until you click **Import**.
 
 While reading, the dialog shows the current step, its count when known,
@@ -49,9 +49,9 @@ straight away, rather than hanging. Retry those changes after the import.
 Develop controls also refuse changes during the pause and say
 **this change was not applied**. A drag crossing into the saving phase
 returns to the last saved value. Changes already saved before the pause
-remain in the catalog; there is no queue of unsaved edits.
+remain in the archive; there is no queue of unsaved edits.
 
-The app's **Quit** menu item, **Open Catalog…**, **New Catalog…** or **Open Recent** while an
+The app's **Quit** menu item, **Open Archive…**, **New Archive…** or **Open Recent** while an
 import runs first asks **Cancel import?** **Keep Importing** leaves
 everything as it was; **Cancel Import and Quit** (or **and Switch**) rolls
 the import back, then goes on.
@@ -64,7 +64,7 @@ rolls back, and the import does not resume automatically.
    **dry run**: how many photos Lightroom has, how many are RAW files
    this app opens, how many are other formats (skipped), how many virtual
    copies will become versions, how many it found **on disk** by their full path,
-   how many are **missing**, how many are new to this catalog and how many
+   how many are **missing**, how many are new to this archive and how many
    would change. **Lightroom previews** counts the matched photos
    Lightroom has a preview of (see *The Lightroom reference* below); a note
    names the first photos it has none of, or says the catalog's
@@ -103,7 +103,7 @@ rolls back, and the import does not resume automatically.
 5. **Import N Photos** writes it all in one step: **Cmd-Z** in the Library
    (or **Photo ▸ Undo Library Step**) takes the whole import back, like a
    culling change. Like culling undo, it lasts for the session; every
-   import is also logged in the catalog with the dry run you confirmed.
+   import is also logged in the archive with the dry run you confirmed.
 
 ### Lightroom virtual copies
 

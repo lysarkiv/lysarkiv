@@ -248,13 +248,13 @@ mod tests {
         messages.scan(
             root,
             ScanOutcome::Failed,
-            Some("the catalog is busy"),
+            Some("the archive is busy"),
             Vec::new(),
         );
         assert_eq!(messages.list.len(), 1);
         assert_eq!(
             messages.list[0].title,
-            "This folder couldn't be indexed: the catalog is busy"
+            "This folder couldn't be indexed: the archive is busy"
         );
         assert_eq!(messages.list[0].detail, "Trip");
         assert!(messages.list[0].hint.contains("Open the folder again"));

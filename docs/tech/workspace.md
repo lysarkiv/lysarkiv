@@ -23,7 +23,7 @@ crates/
   ui-bridge/            Slint-facing application API
   ui-render-bridge/     Connection between UI and image viewport
 
-  catalog/              Catalog domain model
+  archive/              Archive domain model
   catalog-sqlite/       SQLite persistence
   metadata/             Normalized metadata types
   sidecar/              Nondestructive edit serialization

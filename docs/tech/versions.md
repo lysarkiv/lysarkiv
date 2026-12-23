@@ -14,7 +14,7 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
   `preview_cache`, `collection_photos` and `lightroom_develop` are rebuilt
   keyed on `version_id`, with their other columns unchanged.
   `current_version` has no foreign key (the photo and its versions would
-  point at each other, and SQLite cannot drop such a column); the catalog
+  point at each other, and SQLite cannot drop such a column); the archive
   calls keep it pointing at one of the photo's versions.
 - **The migration keeps every id.** Each photo gets one version named
   "Original" whose id is the photo's id, so every saved edit, history
@@ -79,7 +79,7 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
 - Export uses the open look in Develop, or the current look in the grid
   (from step 3, the exact versions of an open stack's selected cells).
   `pwl render` and `pwl export` can read current looks with `--catalog`
-  without writing to the catalog.
+  without writing to the archive.
 - Library undo records create, rename, make current and delete as
   `Versions` steps. Undoing a delete restores the exact settings, history
   and collection places. Cache files no other version uses are removed
@@ -131,7 +131,7 @@ current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/i
   collection is per photo: the nested collection's per-version rules are
   wrapped in their own `EXISTS` over versions before the negation.
 - **Delete.** Delete on an open stack's selected cells
-  (`library.stack.delete`) removes those versions from the catalog as one
+  (`library.stack.delete`) removes those versions from the archive as one
   `Versions` step, with no dialog, never the file. A photo whose every
   version is selected keeps them all and goes to Remove Photo… (#316),
   which asks first. Versions are deleted only when every selected cell is

@@ -41,7 +41,7 @@ Existing photography applications often involve one or more compromises:
 - cloud-oriented workflows
 - dated or highly technical interfaces
 - slow browsing of large libraries
-- weak catalog functionality
+- weak archive functionality
 - limited platform support
 - tightly coupled processing pipelines
 - difficulty extending or testing individual transformations
@@ -66,7 +66,7 @@ A photographer who:
 - shoots some combination of RAW and JPEG
 - wants fast culling, tagging, filtering, and nondestructive editing
 - may keep recent work on fast storage and older work on archival storage
-- prefers local files and local catalogs
+- prefers local files and local archives
 - wants a polished alternative to subscription software
 
 ### Possible secondary users
@@ -118,7 +118,7 @@ A photographer who:
 - Transfer originals, sidecars, metadata, edits, versions, relationships, and selected collection structure.
 - Verify copied files and destination records before removing anything from the source.
 - Resume safely after interruption, a full disk, or an unavailable archive volume.
-- Choose whether to move catalog data only, move originals and catalog data, or copy rather than move.
+- Choose whether to move archive data only, move originals and archive data, or copy rather than move.
 
 ### Export
 
@@ -134,7 +134,7 @@ The application may also keep multiple independent libraries open in one workspa
 
 Each library retains its own database, edits, collections, cache index, storage configuration, backup lifecycle, and stable identity. Cross-library operations should be explicit, resumable, and failure-safe.
 
-See [Library and Catalog Direction](library-and-catalog.md) for the proposed culling, metadata, filtering, multi-library, and transfer model.
+See [Library and Archive Direction](library-and-catalog.md) for the proposed culling, metadata, filtering, multi-library, and transfer model.
 
 ## Experience principles
 
@@ -176,7 +176,7 @@ The project can learn from established workflows without copying another applica
 
 ### Essential
 
-- Folder and catalog browsing
+- Folder and archive browsing
 - large libraries spanning multiple folders and storage volumes
 - offline-original and storage-relocation handling
 - JPEG and PNG support
@@ -189,8 +189,8 @@ The project can learn from established workflows without copying another applica
 - exposure and white balance
 - crop and rotation
 - undo and edit history
-- sidecar or catalog-based edit storage
-- catalog backup, migration, integrity checking, and repair
+- sidecar or archive-based edit storage
+- archive backup, migration, integrity checking, and repair
 - basic export
 - macOS and Linux support
 

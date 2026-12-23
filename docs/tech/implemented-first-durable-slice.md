@@ -13,7 +13,7 @@ Develop view no longer uses it.) The final display conversion alone maps negativ
 clips values above the display range.
 
 This is a deliberate vertical boundary, not a commitment to collapse the later
-catalog, pipeline, scheduler, or color-management architecture into these six
+archive, pipeline, scheduler, or color-management architecture into these six
 packages. See [Durable RAW exposure vertical slice](../raw-exposure-vertical-slice.md)
 for ownership, copy behavior, spike disposition, and limitations.
 
@@ -23,19 +23,19 @@ registry, process-version policy, and snapshot undo history, and
 `catalog-sqlite` persists per-photo develop state and history. See
 [Develop settings, controls, and process versions](develop-settings.md#develop-settings-controls-and-process-versions).
 
-The catalog spike now contains a deliberately isolated application adapter over
+The archive spike now contains a deliberately isolated application adapter over
 those durable crates. It keeps the spike's one SQLite/cache implementation,
-maps a stable catalog asset plus selection generation onto a process-local
+maps a stable archive asset plus selection generation onto a process-local
 `ImageId`, uses the shared `FrameSession` for revision/sequence creation, and
 imports a developed texture only after both selection admission and durable
 `AdmissionGate` admission succeed. This proves the seam without prematurely
 promoting the spike UI or schema into the workspace.
 
 The spike's proven library schema and incremental indexing design have since
-been rewritten durably: `catalog-sqlite` is one catalog for the library and
+been rewritten durably: `catalog-sqlite` is one archive for the library and
 develop state (roots, scans, file identity, availability, metadata,
 preview-cache index, culling, settings and history, with backed-up
 per-component migrations), and `library-index` indexes folders in the
 background into it, making thumbnails from embedded previews read through
 `raw-loader`. Neither depends on `spikes/`. See
-[The durable catalog](../library-and-catalog.md#the-durable-catalog).
+[The durable archive](../library-and-catalog.md#the-durable-archive).

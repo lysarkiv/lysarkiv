@@ -20,8 +20,8 @@ No schema change.
   choice)` puts them into the `Descriptive` the writer embeds:
   `dc:subject` and IPTC-IIM 2:25 get the flat list, and
   `lr:hierarchicalSubject` (an `rdf:Bag` in the `lr` namespace) the
-  `|`-separated paths. Without catalog keywords (the CLI, or a photo with
-  no catalog record) the file's own keywords are used, its paths kept with
+  `|`-separated paths. Without archive keywords (the CLI, or a photo with
+  no archive record) the file's own keywords are used, its paths kept with
   hierarchy and dropped with leaves only.
 - **Shortening.** The XMP packet must fit one APP1 segment: paths are
   dropped from the end first, then the caption is cut (to ¾ each pass),
@@ -36,7 +36,7 @@ No schema change.
   (`hierarchy` or `leaves`), and `ui.inspect`'s `export` reports it.
   `pwl export` gains `--keywords hierarchy|leaves`.
 - **Tests.** `export_keywords_follow_the_flags_and_cut_paths_at_excluded_levels`
-  (catalog), the writer's unit tests (namespace, shortening order, IIM
+  (archive), the writer's unit tests (namespace, shortening order, IIM
   fitting), `keyword_choices_are_embedded_and_read_back` (render-core;
   read back by raw-loader, by an IPTC-only reader and by exiftool when it
   is installed) and the desktop's

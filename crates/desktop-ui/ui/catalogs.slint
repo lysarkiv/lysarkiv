@@ -38,7 +38,7 @@ export component CatalogInfo inherits Rectangle {
             background: Palette.panel;
             border-radius: Metrics.radius-md;
             accessible-role: groupbox;
-            accessible-label: "Catalog Info";
+            accessible-label: "Archive Info";
             accessible-id: "catalog.info.dialog";
             panel := VerticalLayout {
                 padding: Metrics.space-lg;
@@ -55,7 +55,7 @@ export component CatalogInfo inherits Rectangle {
                     single-line: false;
                     wrap: char-wrap;
                     color: Palette.text;
-                    accessible-label: "Open catalog path";
+                    accessible-label: "Open archive path";
                     accessible-id: "catalog.info.path";
                 }
                 Button {
@@ -72,7 +72,7 @@ export component CatalogInfo inherits Rectangle {
 
 export component CatalogFailure inherits Window {
         in property <string> problem;
-        title: "Cannot open catalog — Photo Workflow Lab";
+        title: "Cannot open archive — Photo Workflow Lab";
         preferred-width: 600px;
         preferred-height: 240px;
         background: Palette.background;

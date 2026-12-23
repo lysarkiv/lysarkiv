@@ -21,7 +21,7 @@ fn collections(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Bo
         library["sidebar"]["shown"] == true
             && library["sidebar"]["sections"]["catalog"] == true
             && library["sidebar"]["sections"]["collections"] == true,
-        "the Library sidebar shows CATALOG and COLLECTIONS",
+        "the Library sidebar shows ARCHIVE and COLLECTIONS",
     )?;
     check(
         library["source"]["kind"] == "folder",

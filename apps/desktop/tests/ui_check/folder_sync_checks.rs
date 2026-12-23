@@ -142,7 +142,7 @@ fn opening_folders_adds_nothing_unless_synced_or_chosen() {
     assert_eq!(all_count(&library.borrow()), "1");
     let status = app.global::<LibraryState>().get_status_label();
     assert!(
-        status.contains("1 new photo not in the catalog"),
+        status.contains("1 new photo not in the archive"),
         "{status}"
     );
     ui.snapshot("folder-sync-2-check");

@@ -589,7 +589,7 @@ impl LightroomController {
         // so that request still gets its answer (#371).
         let quitting = self.pending == Some(Pending::Quit) || crate::quit_event::waiting() > 0;
         if quitting && matches!(pending, Pending::Command(..)) {
-            eprintln!("catalogs: switch refused, quitting once the import has stopped");
+            eprintln!("archives: switch refused, quitting once the import has stopped");
             return true;
         }
         if !self.import_running() {
@@ -1215,10 +1215,10 @@ fn plan_backfill(
 ) -> Result<(Backfill, BackfillReport), String> {
     let started = std::time::Instant::now();
     progress
-        .start("Opening this Library's catalog", None)
+        .start("Opening this Library's archive", None)
         .map_err(|error| error.to_string())?;
     let mut library = Library::open(target)
-        .map_err(|error| format!("Could not open the Library's catalog: {error}"))?;
+        .map_err(|error| format!("Could not open the Library's archive: {error}"))?;
     let backfill = Backfill::plan_observed(&library, progress)
         .map_err(|error| format!("Could not read the links: {error}"))?;
     progress
@@ -1245,10 +1245,10 @@ fn read_plan(
     let started = std::time::Instant::now();
     let lightroom = Catalog::read_observed(catalog, progress).map_err(|error| error.to_string())?;
     progress
-        .start("Opening this Library's catalog", None)
+        .start("Opening this Library's archive", None)
         .map_err(|error| error.to_string())?;
     let library = Library::open(target)
-        .map_err(|error| format!("Could not open the Library's catalog: {error}"))?;
+        .map_err(|error| format!("Could not open the Library's archive: {error}"))?;
     let plan = Plan::new_observed(lightroom, &library, progress)
         .map_err(|error| format!("Could not match the photos: {error}"))?;
     eprintln!(
@@ -1441,7 +1441,7 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
         rows.push(count(
             "Offline",
             report.matched_in_catalog,
-            "known to this catalog, on a volume that is not mounted",
+            "known to this archive, on a volume that is not mounted",
         ));
     }
     if report.matched_offline > 0 {
@@ -1462,7 +1462,7 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
     ));
     if report.new_photos > 0 {
         rows.push(count(
-            "New to this catalog",
+            "New to this archive",
             report.new_photos,
             plural(
                 report.new_photos,
@@ -1560,7 +1560,7 @@ fn root_status(root: &lightroom_import::RootReport) -> String {
         }
         let known = root.matched.saturating_sub(root.offline);
         if known > 0 {
-            status.push_str(&format!("; {} already in this catalog", photos(known)));
+            status.push_str(&format!("; {} already in this archive", photos(known)));
         }
         return status;
     }
@@ -2306,7 +2306,7 @@ fn go_on(app: &AppWindow, ready: Option<Pending>) {
         // A Dock Quit or logout that arrived before its `app.quit` ran
         // wins over the catalog command, as in `ask_cancel` (#371).
         Some(Pending::Command(..)) if crate::quit_event::waiting() > 0 => {
-            eprintln!("catalogs: switch dropped, a quit request is waiting");
+            eprintln!("archives: switch dropped, a quit request is waiting");
             quit(app);
         }
         Some(Pending::Command(command, params)) => app

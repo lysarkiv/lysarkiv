@@ -15,7 +15,7 @@ on).
   eviction index; and `library_settings` for the budget (20 GB) and where
   thumbnails go. `collections.offline` is v8's. #228 step 2 takes v9;
   the migration list skips it.
-- **The durable store.** `<catalog>.previews/` beside the catalog, outside
+- **The durable store.** `<archive>.previews/` beside the archive, outside
   `~/Library/Caches`, so macOS never purges it: `thumbnails/…` for every
   photo on a network or external volume (`ThumbnailKeeping::Durable`, a
   trial; `cache` moves them back) and `previews/…`, 2048 px JPEGs at
@@ -39,7 +39,7 @@ on).
   collection, a settings paste or sync, a scan or synchronisation
   finishing, a volume coming or going) bumps a generation; the pass waits
   750 ms after the last poke, so a run of culling plans once, then reads
-  every offline-capable volume's candidates from the catalog in one query,
+  every offline-capable volume's candidates from the archive in one query,
   moves thumbnails, marks stale previews, evicts and makes missing pinned
   previews: the open folder's first, one at a time, two render workers
   for a developed one. It yields to any foreground scan (`ScanGate`),
@@ -111,7 +111,7 @@ on).
   the network. Switching back to *Selected* plans in under a second and
   deletes nothing. `cargo run --release -p library-index --example
   offline_previews -- /Volumes/<share>/<folder> [--edited N]` measures a
-  real share (its catalog and store go to a temporary folder).
+  real share (its archive and store go to a temporary folder).
 - **Viewing offline.** `develop_blocker` no longer refuses an offline
   photo (`export_blocker` still does): the sequence marks it `offline`,
   and `Surroundings.offline` opens it read-only. `EditController::
@@ -136,7 +136,7 @@ on).
   it is opened again (`reopen`).
 - **Offline Previews….** `ui/offline.slint`, a sheet over the window
   (`library.previews.show`, Library menu). Each row's policy comes from
-  the catalog at once, its usage and costs from the pass's last summary;
+  the archive at once, its usage and costs from the pass's last summary;
   segments, rule chips and buttons run the `library.previews.*`
   commands, so the sheet has no state of its own beyond the disclosure.
   It fits the 13" window (1440×891).

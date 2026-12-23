@@ -320,7 +320,7 @@ impl LibraryController {
         }
         let path = self
             .catalog_path()
-            .ok_or("no catalog location")?
+            .ok_or("no archive location")?
             .to_path_buf();
         self.spawn_job(
             Work::Holding,
@@ -411,7 +411,7 @@ impl LibraryController {
         let mounts = self.deletion_mounts()?;
         let path = self
             .catalog_path()
-            .ok_or("no catalog location")?
+            .ok_or("no archive location")?
             .to_path_buf();
         let count = totals(&entries).0;
         let status = if restore {
@@ -713,7 +713,7 @@ fn run_holding(
     restore: bool,
 ) -> Result<HoldingRun, String> {
     let mut catalog = catalog_sqlite::Library::open(catalog_path)
-        .map_err(|error| format!("could not open the catalog to check holding files: {error}"))?;
+        .map_err(|error| format!("could not open the archive to check holding files: {error}"))?;
     let current: BTreeMap<_, HeldFiles> = catalog
         .held_photos()
         .map_err(|error| error.to_string())?
@@ -803,7 +803,7 @@ fn run_holding(
                 result
                     .conflicts
                     .into_iter()
-                    .map(|file| format!("{file}: could not restore the catalog entry")),
+                    .map(|file| format!("{file}: could not restore the archive entry")),
             );
         }
     }

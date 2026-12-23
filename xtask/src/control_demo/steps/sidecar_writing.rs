@@ -33,7 +33,7 @@ pub(super) fn run(
     let shot = client.call("ui.screenshot", json!({"name": "sidecars-settings"}))?;
     check(
         shot["inspect"]["library"]["sidecars"]["auto_write"] == true,
-        "Settings enables sidecars for this catalog",
+        "Settings enables sidecars for this archive",
     )?;
     client.execute("app.settings", json!({"shown": false}))?;
     client.execute("info.set", json!({"field": "caption", "value": "Morning light on the water"}))?;
@@ -42,7 +42,7 @@ pub(super) fn run(
     check(
         written.descriptive.title.as_deref() == Some("A walk by the harbour")
             && written.descriptive.caption.as_deref() == Some("Morning light on the water"),
-        "automatic save writes current catalog metadata",
+        "automatic save writes current archive metadata",
     )?;
     client.execute("library.keyword.assign", json!({"keywords": "Places > Harbour"}))?;
     settle(&mut client)?;
@@ -53,7 +53,7 @@ pub(super) fn run(
 
     let outside = fs::read_to_string(&sidecar)?.replace("Morning light on the water", "A caption from another app");
     fs::write(&sidecar, &outside)?;
-    client.execute("info.set", json!({"field": "caption", "value": "Updated caption in the catalog"}))?;
+    client.execute("info.set", json!({"field": "caption", "value": "Updated caption in the archive"}))?;
     let view = settle(&mut client)?;
     check(
         view["library"]["sidecars"]["conflicts"] == json!([COPY])
@@ -73,8 +73,8 @@ pub(super) fn run(
         "the external edit was backed up before merging",
     )?;
     check(
-        raw_loader::read_xmp_sidecar(&photo).is_some_and(|xmp| xmp.descriptive.caption.as_deref() == Some("Updated caption in the catalog")),
-        "the resolution wrote the catalog's caption",
+        raw_loader::read_xmp_sidecar(&photo).is_some_and(|xmp| xmp.descriptive.caption.as_deref() == Some("Updated caption in the archive")),
+        "the resolution wrote the archive's caption",
     )?;
     client.execute("app.settings", json!({"shown": false}))?;
     app.quit(&mut client)?;

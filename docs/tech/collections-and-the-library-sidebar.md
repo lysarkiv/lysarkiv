@@ -3,10 +3,10 @@
 Collections, collection sets and the Quick Collection follow
 [Collections and keywords](../design/collections-and-keywords.md); the
 Library sidebar is the shell of
-[Folders and volumes](../design/folders-and-volumes.md) with CATALOG and
+[Folders and volumes](../design/folders-and-volumes.md) with ARCHIVE and
 COLLECTIONS only.
 
-- **Catalog.** `library` v8 adds `collections` (a tree through
+- **Archive.** `library` v8 adds `collections` (a tree through
   `parent_id`, `ON DELETE CASCADE`; sibling names unique by an NFC,
   lower-cased `name_key`; `AUTOINCREMENT` ids, so undo puts a deleted
   collection back under its id and nothing else can have taken it) and
@@ -19,11 +19,11 @@ COLLECTIONS only.
   v8 applies on top of #227's v7; until v7 lands there is no v7 entry.
 - **Sources.** `library::collections::Source` is what the grid shows: a
   folder (scanned by the indexer as before), All Photos, or a collection.
-  Catalog sources are read synchronously when shown and again when their
+  Archive sources are read synchronously when shown and again when their
   members change (a current photo that left steps to the one in its
   place); the filter is kept per source. A folder's scan keeps running
   when another source is shown; #227's FOLDERS lists the folder (this step
-  kept a CATALOG row for the folder last opened until then).
+  kept an ARCHIVE row for the folder last opened until then).
 - **Sidebar.** `Sidebar` keeps the collection list, the target collection
   and its members (for ●), and flattens the open levels of the tree into
   `CollectionState.rows`, one Slint list item per visible row, so
@@ -53,7 +53,7 @@ COLLECTIONS only.
   counts), `collection_dialog` and `in_target`; `info` gains
   `collections`; Survey's tiles `in_target`.
 - **Cost.** Measured on an M-series laptop under heavy load (release):
-  migrating a copy of a real 102-photo v6 catalog to v8 took 11 ms
+  migrating a copy of a real 102-photo v6 archive to v8 took 11 ms
   (with the backup). With 50,000 synthetic photos in 20 collections of
   2,000 under one set: All Photos read 102 ms, a 2,000-photo collection
   5 ms, the set (11,500 distinct photos) 34 ms, the collection tree with

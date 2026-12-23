@@ -2,32 +2,32 @@
 
 `raw-loader` merges descriptive metadata into `.xmp` sidecars beside photos.
 The desktop writes on demand (**Library ▸ Metadata ▸ Save to Sidecars**) or
-after a metadata edit when the current catalog opts in (**Settings ▸ This
-catalog**). The original is never written.
+after a metadata edit when the current archive opts in (**Settings ▸ This
+archive**). The original is never written.
 
 ## What triggers a save
 
 - Automatic saving is off by default. It runs after descriptive edits,
-  keyword assignments or tree changes, imports of catalog metadata, and
-  their undo and redo. All affected photo IDs are read from the catalog,
+  keyword assignments or tree changes, imports of archive metadata, and
+  their undo and redo. All affected photo IDs are read from the archive,
   not just the current grid. Keyword lists and paths use the export view
   of the keyword tree. The desktop does not write culling or GPS.
-- Explicit Save to Sidecars applies to the whole catalog even when the
+- Explicit Save to Sidecars applies to the whole archive even when the
   switch is off. `library.sidecars.save` can also target the selection.
   Requests are processed in order off the UI thread, one photo at a time.
   Missing, offline, changed originals and write errors are reported
-  without undoing catalog edits.
+  without undoing archive edits.
 - The policy is stored in `library_settings`. A sidecar changed since it
   was last read or saved is skipped by default. The user can retry with
-  catalog values for the reported conflicts, or prefer catalog values on
-  future saves. Both paths reread the changed file before applying catalog
-  edits and recheck the stamps, so file values without catalog overrides
+  archive values for the reported conflicts, or prefer archive values on
+  future saves. Both paths reread the changed file before applying archive
+  edits and recheck the stamps, so file values without archive overrides
   are not rolled back.
   Merging other apps' sidecars is on by default and keeps a one-time
-  backup. The app can instead merge only sidecars this catalog created
+  backup. The app can instead merge only sidecars this archive created
   and that still match its last write.
-- Library schema v18 records the catalog's last installed sidecar stamp
-  for each photo and whether this catalog created the file. The stamps
+- Library schema v18 records the archive's last installed sidecar stamp
+  for each photo and whether this archive created the file. The stamps
   the indexer expects are updated without adopting the app's output as
   new file metadata, so Undo can return to the values before the edit.
   Neither the settings schema nor the render process version changes.
@@ -38,10 +38,10 @@ catalog**). The original is never written.
   a rescan to finish, so the sidecar is checked for outside changes after
   the hook, just before the rename. If that check or the rename fails,
   `cancel_sidecar_write` restores the previous record.
-- A rescan also treats a sidecar as the catalog's output when another
+- A rescan also treats a sidecar as the archive's output when another
   photo in the same folder recorded that exact stamp. This is the RAW of
   a RAW+DNG or RAW+JPEG pair: its `NAME.xmp` is the shared file the DNG
-  reads while it has no `NAME.dng.xmp`, so the RAW's catalog values do not
+  reads while it has no `NAME.dng.xmp`, so the RAW's archive values do not
   become the DNG's file metadata. A later change from outside the app has
   a new stamp and reaches both photos.
 - v18 also keeps `photo_sidecar_pending`: each photo whose save was
@@ -53,7 +53,7 @@ catalog**). The original is never written.
   clears it only if the generation is still the one it read before
   reading the photo, so a newer edit is not lost. Conflicts and failures
   (offline volume, read-only file or folder) leave it set, and so does
-  quitting or switching catalogs with saves still queued. With automatic
+  quitting or switching archives with saves still queued. With automatic
   saving on, the waiting photos are saved again at launch, when a volume
   comes back and when the switch is turned on. Save to Sidecars includes
   them too. Settings and the status bar show how many are still waiting.
@@ -115,16 +115,16 @@ else another app put in the sidecar are kept as they are.
   `NAME.xmp` still supplies the same metadata as before. Both names are
   stamped, so creation and removal are detected on scan. The v18 migration
   invalidates old DNG-specific stamps so a DNG that already has a private
-  sidecar checks it on its next scan. The catalog only indexes RAW (which
+  sidecar checks it on its next scan. The archive only indexes RAW (which
   includes DNG), so JPEG support is in the writer, not the Library.
 - **Changed since we read it** (decision 4): with
   `SidecarExpectation::Unchanged(stamps)` the write is refused as a
   `Conflict` when the photo's sidecar stamps (#351's size and nanosecond
   mtime per candidate) differ. They are checked before reading, after
   reading and last, after the install hook and just before the rename, so
-  a change during the write, or while the hook waits on the catalog, is
+  a change during the write, or while the hook waits on the archive, is
   caught too. `SidecarWritten::stamps` are the stamps after the write, for
-  the catalog to expect next time. `Any` skips the first check only.
+  the archive to expect next time. `Any` skips the first check only.
 - **Backup** (decision 5): `SidecarBackup::Once` copies an existing sidecar
   to `SIDECAR.pwl-backup` before it is first changed, unless that file
   exists. The reader does not treat backups as sidecars.
@@ -155,11 +155,11 @@ else another app put in the sidecar are kept as they are.
   must always see a whole sidecar.
 - `catalog-sqlite` `tests/keywords.rs` checks that edits mark their
   sidecars waiting only when automatic saving is on, and that the marks
-  survive closing the catalog before any save is queued.
+  survive closing the archive before any save is queued.
   `tests/lightroom_sidecars.rs` does the same for a Lightroom import, a
   backfill and their undo and redo; a backfill's dry run marks nothing.
 - `library-index` `tests/paired_sidecar.rs` runs a real RAF+DNG pair through
-  the catalog: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
+  the archive: import stores `[NAME.xmp]` stamps for the DNG; a rescan keeps
   its title, keywords and stamps; both photos then write with the stored
   stamps without a false conflict; the next rescan reads the correct title
   for each photo. A second test saves the RAF into the shared `NAME.xmp`

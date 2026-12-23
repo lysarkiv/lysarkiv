@@ -22,7 +22,7 @@ largest V700 ones, 13920×14095 RGB 16-bit, are 588 million samples
   IFD's size patched to 1×1 and its crop tags hidden), and the frame is
   read from the file in 4 MiB runs of rows into k×k block means, the
   active area and default crop scaled by k. k is the smallest from 2 that
-  fits rawler's limits and 400 MB of decoded samples. The catalog and the
+  fits rawler's limits and 400 MB of decoded samples. The archive and the
   develop both see the reduced size, so edits, crops and exports are of
   that frame; `CameraMetadata::decode_reduction` records k. Tiling the
   develop over the full-resolution frame would keep every pixel, but

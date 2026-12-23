@@ -400,7 +400,7 @@ fn map_rule(rule: &SmartRule) -> Result<CollectionRule, Unmapped> {
                 "PSD" => "psd",
                 "PNG" => "png",
                 "HEIC" => "heic",
-                "VIDEO" => return Err(unmapped("videos are not catalogued here")),
+                "VIDEO" => return Err(unmapped("videos are not added to the archive")),
                 _ => return Err(unmapped("this file type has no equivalent here")),
             };
             let op = match op {
@@ -617,7 +617,7 @@ mod tests {
         let video = r#"s = { { criteria = "fileFormat", operation = "==", value = "VIDEO", },
             combine = "intersect", }"#;
         let error = map_smart(&smart_group(video).unwrap()).unwrap_err();
-        assert_eq!(error.reason, "videos are not catalogued here");
+        assert_eq!(error.reason, "videos are not added to the archive");
         let words = r#"s = { { criteria = "keywords", operation = "any", value = "!clara", },
             combine = "union", }"#;
         assert!(map_smart(&smart_group(words).unwrap()).is_err());

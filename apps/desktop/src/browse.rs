@@ -334,7 +334,7 @@ fn cull_develop_photo(
     }
     let photo = editor.edits.borrow().photo_id().cloned();
     let Some(photo) = photo else {
-        app.set_status_label("Culling is unavailable: this photo is not in the catalog".into());
+        app.set_status_label("Culling is unavailable: this photo is not in the archive".into());
         return;
     };
     // Look ahead first: the photo may leave a filtered sequence.

@@ -38,8 +38,8 @@ File > Export does. An INPUT is a RAW file in one of these formats:
 {formats}
 
 Common options:
-      --catalog PATH   Read each input's current version from this catalog.
-                       The inputs must already be in the catalog. Cannot
+      --catalog PATH   Read each input's current version from this archive.
+                       The inputs must already be in the archive. Cannot
                        be combined with develop overrides such as --set.
       --preset FILE    Apply a preset first, as the app's Apply Preset does
                        at 100 %: a PWL preset, or a Lightroom or Camera
@@ -710,7 +710,7 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         .as_deref()
         .map(catalog_sqlite::EditCatalog::open_read_only)
         .transpose()
-        .map_err(|error| Failure::Render(format!("cannot read the catalog: {error}")))?;
+        .map_err(|error| Failure::Render(format!("cannot read the archive: {error}")))?;
     match command {
         Command::Render => {
             if let Some(catalog) = &catalog {
@@ -734,7 +734,7 @@ fn catalog_look(
     let photo = catalog
         .find_source(source)
         .map_err(|error| failed(error.to_string()))?
-        .ok_or_else(|| failed("not in the catalog".to_owned()))?;
+        .ok_or_else(|| failed("not in the archive".to_owned()))?;
     let version = catalog
         .current_version(&photo)
         .map_err(|error| failed(error.to_string()))?;

@@ -56,7 +56,7 @@ Potential contents:
 - albums or collections
 - recent imports
 - saved searches
-- basic catalog navigation
+- basic archive navigation
 
 ### Center area
 
@@ -150,7 +150,7 @@ Slider updates should exercise the intended scheduling behavior:
 
 Mock all of these states deliberately:
 
-- empty catalog
+- empty archive
 - importing
 - indexing metadata
 - generating thumbnails

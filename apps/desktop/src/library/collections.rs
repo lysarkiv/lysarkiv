@@ -587,7 +587,10 @@ impl LibraryController {
         if let Source::Volume(volume) = source
             && self.folders.tree.volume(volume).is_none()
         {
-            return Err(format!("no catalogued folder on volume {}", volume.value()));
+            return Err(format!(
+                "no folder in the archive on volume {}",
+                volume.value()
+            ));
         }
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
         self.restore_availability(&source);
@@ -1504,7 +1507,7 @@ impl LibraryController {
             };
         let mut rows = Vec::new();
         let catalog = RowKey::Section("catalog");
-        let mut heading = row(&catalog, "section", "Catalog", None, 0);
+        let mut heading = row(&catalog, "section", "Archive", None, 0);
         heading.expandable = true;
         heading.expanded = open(&catalog);
         rows.push((catalog.clone(), heading));
@@ -1874,10 +1877,10 @@ impl LibraryController {
                          never deleted."
                     ),
                     (CollectionKind::Smart, _) => "Its rules go with it; the photos they match stay \
-                         in the catalog and on disk. Edit ▸ Undo brings it back."
+                         in the archive and on disk. Edit ▸ Undo brings it back."
                         .to_owned(),
                     _ => format!(
-                        "It has {}; they stay in the catalog and on disk. Edit ▸ Undo brings it \
+                        "It has {}; they stay in the archive and on disk. Edit ▸ Undo brings it \
                          back.",
                         photos_label(usize::try_from(collection.photos).unwrap_or(usize::MAX))
                     ),

@@ -8,7 +8,7 @@ most macOS's `setrlimit` accepts), and never lowers it. `ui.inspect`
 reports `open_files` (the count from `/dev/fd`, the soft and hard limits
 and the budget).
 
-The app's own use is small and bounded: each catalog connection holds the
+The app's own use is small and bounded: each archive connection holds the
 database, its WAL and its shared-memory file; the indexer's workers (at
 most six) and the developed-thumbnail renderer's two threads each hold the
 RAW they are reading; thumbnails and caches are written and closed. The
@@ -26,7 +26,7 @@ most while indexing, 17 at most in the whole session, 4 after shutdown.
 
 The UI checks used to leak instead: a shown Slint window keeps its
 component alive until hidden, and with it the `Rc<Editor>` and
-`Rc<LibraryController>` its callbacks hold and their catalog connections.
+`Rc<LibraryController>` its callbacks hold and their archive connections.
 The harness never hid its window, so each check left about ten
 descriptors open, about 250 by the end of a run; at macOS's 256 the
 parallel checks then failed with "Too many open files" and "unable to

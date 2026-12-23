@@ -152,7 +152,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.relink.confirm",
             "Relink",
             "The relink sheet's Relink: points the plan's photos at their files' new place in \
-             one catalog transaction, on a background thread. Photo ids stay, so culling, \
+             one archive transaction, on a background thread. Photo ids stay, so culling, \
              settings, metadata, collections and keywords follow; rows a scan registered at \
              the new place are merged away. One undo step.",
         ),
@@ -178,7 +178,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.relink.conflicts",
             "Keep the Older Photos' Work",
-            "For photos the plan found also catalogued at the new place with work of their \
+            "For photos the plan found already in the archive at the new place with work of their \
              own: `keep: true` relinks the older photos and merges the new rows (and their \
              work) away; `false` (the default) leaves both.",
         )
@@ -240,9 +240,9 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.folder.remove",
-            "Remove from Catalog…",
-            "Removes photos from the catalog, never touching their files: the grid's \
-             selection, or a catalogued folder and everything below it (`folder`, a path), a \
+            "Remove from Archive…",
+            "Removes photos from the archive, never touching their files: the grid's \
+             selection, or a folder in the archive and everything below it (`folder`, a path), a \
              volume's photos and folders (`volume`) or Missing Photos (`missing: true`). \
              Their culling, settings, metadata and collection memberships go with them. Asks \
              first, saying what is lost, unless `confirm` is true. One undo step.",
@@ -251,7 +251,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         .param(ParamSpec::optional(
             "folder",
             ParamKind::Text,
-            "A catalogued folder's path.",
+            "The path of a folder in the archive.",
         ))
         .param(ParamSpec::optional(
             "volume",

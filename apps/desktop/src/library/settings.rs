@@ -163,7 +163,7 @@ impl LibraryController {
             let path = self
                 .catalog_path
                 .as_deref()
-                .ok_or("develop settings are unavailable: no catalog location")?;
+                .ok_or("develop settings are unavailable: no archive location")?;
             let catalog = EditCatalog::open(path)
                 .map_err(|error| format!("develop settings are unavailable: {error}"))?;
             self.edit_catalog = Some(catalog);

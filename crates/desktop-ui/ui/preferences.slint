@@ -306,7 +306,7 @@ component InfoSet inherits VerticalLayout {
 // it changes.
 export component SettingsView inherits Rectangle {
     // The sections down the left side, in order.
-    property <[string]> sections: ["Appearance", "At Launch", "Info Overlay", "This catalog", "Folders", "Previews", "Profiles"];
+    property <[string]> sections: ["Appearance", "At Launch", "Info Overlay", "This archive", "Folders", "Previews", "Profiles"];
     property <[string]> section-ids: ["appearance", "launch", "info-overlay", "catalog", "folders", "previews", "profiles"];
     property <bool> tokens-open: false;
     // The section chosen in the list, while Settings stays scrolled
@@ -538,15 +538,15 @@ export component SettingsView inherits Rectangle {
                         launch := Section {
                             title: "At Launch";
                             Setting {
-                                label: "Catalog";
+                                label: "Archive";
                                 Radio {
-                                    text: "Open the last catalog";
+                                    text: "Open the last archive";
                                     accessible-id: "settings.catalog.last";
                                     checked: !CatalogState.always-default;
                                     clicked => { Commands.run("catalog.at_launch", "{\"open\":\"last\"}"); }
                                 }
                                 Radio {
-                                    text: "Always open the default catalog";
+                                    text: "Always open the default archive";
                                     accessible-id: "settings.catalog.default";
                                     checked: CatalogState.always-default;
                                     clicked => { Commands.run("catalog.at_launch", "{\"open\":\"default\"}"); }
@@ -628,7 +628,7 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                         catalog := Section {
-                            title: "This catalog";
+                            title: "This archive";
                             SidecarSettings {
                                 run(id, params) => { Commands.run(id, params); }
                             }
@@ -645,7 +645,7 @@ export component SettingsView inherits Rectangle {
                                     toggled(on) => { Commands.run("library.folder.auto_add", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
                                 }
                                 OptionNote {
-                                    text: "Clicking a folder shows the photos already in the catalog. New photos come in with Import or Sync Folder…, unless this is on.";
+                                    text: "Clicking a folder shows the photos already in the archive. New photos come in with Import or Sync Folder…, unless this is on.";
                                 }
                             }
                         }

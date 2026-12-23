@@ -9,7 +9,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.sidecars.settings",
             "Sidecar Settings",
-            "Change how this catalog saves metadata to XMP sidecars. Other catalogs are not changed.",
+            "Change how this archive saves metadata to XMP sidecars. Other archives are not changed.",
         )
         .param(ParamSpec::optional("auto_write", ParamKind::Bool, "Save metadata edits automatically."))
         .param(ParamSpec::optional("merge_changed", ParamKind::Bool, "Merge into sidecars that changed after they were read."))
@@ -34,13 +34,13 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.sidecars.save",
             "Save to Sidecars",
-            "Save catalog metadata to XMP sidecars now, even with automatic saving off.",
+            "Save archive metadata to XMP sidecars now, even with automatic saving off.",
         )
         .menu("Library")
         .param(ParamSpec::optional(
             "selection",
             ParamKind::Bool,
-            "Only save the selected photos. Omit to save the whole catalog.",
+            "Only save the selected photos. Omit to save the whole archive.",
         )),
         context.when(|app| {
             let state = app.global::<CatalogSidecarState>();
@@ -55,8 +55,8 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.sidecars.merge_conflicts",
-            "Merge Catalog Values",
-            "Resolve the reported sidecar conflicts using catalog values. Skip a sidecar if it has changed again.",
+            "Merge Archive Values",
+            "Resolve the reported sidecar conflicts using archive values. Skip a sidecar if it has changed again.",
         ),
         context.when(|app| {
             let state = app.global::<CatalogSidecarState>();

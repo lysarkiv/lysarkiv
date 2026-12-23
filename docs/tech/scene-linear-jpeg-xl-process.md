@@ -30,7 +30,7 @@ under process 14 because they would apply on top.
   block of zeros, so rawler reads every tag as from the file (geometry is
   exact, unlike #285's 1×1 proxy) and allocates the frame without
   decoding a codestream; `jxl.rs` fills it scene-linear, in bands of 64
-  rows a tile. The fingerprint, which is catalog identity and the grain
+  rows a tile. The fingerprint, which is archive identity and the grain
   seed, keeps rawler's tone-mapped samples: each of its 4,096 is
   tone-mapped beside the linear decode through jxl-color's transform on
   its 8-aligned block of 8 pixels, which jxl-color's SIMD steps (chunks

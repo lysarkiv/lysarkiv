@@ -17,7 +17,7 @@ You need macOS, a recent stable Rust (edition 2024) and Git.
 cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/pentax-k10d-iso100.pef
 
-# Open a folder in the Library with a throwaway catalog:
+# Open a folder in the Library with a throwaway archive:
 cargo run --release --locked -p photo-workflow-desktop -- \
   --catalog /tmp/try.sqlite3 fixtures/raw
 
@@ -219,10 +219,10 @@ cargo run --release --locked -p photo-workflow-render-cli -- export \
   fixtures/raw/pentax-k10d-iso100.pef --size 2048 --quality 90 -d /tmp/pwl-export
 ```
 
-`pwl render` and `pwl export` can take `--catalog CATALOG_PATH` to read
-the current version of each original already in that catalog. With it,
+`pwl render` and `pwl export` can take `--catalog ARCHIVE_PATH` to read
+the current version of each original already in that archive. With it,
 `pwl export --name '{original}-{version}'` uses the saved version name.
-The catalog is read-only and develop overrides such as `--set` are not
+The archive is read-only and develop overrides such as `--set` are not
 accepted in this mode. Without `--catalog` these commands work on files
 alone as before.
 
@@ -349,7 +349,7 @@ apps/
 crates/
   image-domain/          Image/color types, process version, identities, and admission
   develop-settings/      Settings document, control registry, and undo history
-  catalog-sqlite/        The durable catalog: library, metadata, previews, culling, edits
+  catalog-sqlite/        The durable archive: library, metadata, previews, culling, edits
   library-index/         Background folder indexing and embedded-preview thumbnails
   raw-loader/            rawler adapter, format registry and support tiers; develops
   viewport-renderer/     Slint-free wgpu renderer
@@ -411,12 +411,12 @@ cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
   wgpu texture through a shared device and queue with no pixel readback,
   upload or CPU conversion in the visible path; the wgpu-major coupling
   remains a risk.
-- The **catalog/browser** spike measures migrated SQLite state, embedded
+- The **archive/browser** spike measures migrated SQLite state, embedded
   preview extraction, sharded thumbnail storage, warm-cache reuse, offline
   originals, visible-first decode, `ListView` virtualization at 1,000
   records, bounded background incremental indexing, and the browse-to-edit
   seam. Run `--self-check` first to index the fixtures and create the
-  catalog, then `--browse`; a second `SOURCE_ROOT` starts a live
+  archive, then `--browse`; a second `SOURCE_ROOT` starts a live
   background scan. `--native-check` opens the browser in a real window,
   clicks a tile with a synthetic pointer event, asserts that the
   selection changed, and exits.

@@ -301,7 +301,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "lightroom.stop",
             "Cancel Lightroom Import",
             "Cancels the running import, in its dialog or in the background. It rolls back, \
-             so the catalog is not changed.",
+             so the archive is not changed.",
         ),
         when(app, |app| {
             let state = app.global::<LightroomState>();
@@ -345,7 +345,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
         CommandSpec::new(
             "lightroom.confirm",
             "Answer Cancel Import?",
-            "Answers Cancel import?, asked before quitting or switching catalogs while a \
+            "Answers Cancel import?, asked before quitting or switching archives while a \
              Lightroom import runs. `cancel` rolls the import back, then quits or switches; \
              `keep` stays and keeps importing.",
         )

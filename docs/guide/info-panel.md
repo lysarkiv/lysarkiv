@@ -60,7 +60,7 @@ An empty field says **No line** when you aren't editing it. The defaults are:
 Metadata**) opens fields for the **Title**, **Caption**, **Keywords**,
 **Creator**, **Copyright** and the location (**Sublocation**, **City**,
 **State**, **Country**, **Country code**). They edit the grid's selection,
-or in the Loupe the photo it shows. Edits are kept in the catalog by
+or in the Loupe the photo it shows. Edits are kept in the archive by
 default; the original photo is never changed. Exports embed those edits
 (see [Export](export.md#export)).
 
@@ -71,7 +71,7 @@ default; the original photo is never changed. Exports embed those edits
   undoes the typing, not the Library.
 - **Keywords** are comma-separated names or `>` paths in the
   [keyword tree](keywords.md#keywords). As you type one, keywords already in the
-  catalog are suggested below the field: click one, or press **Tab** for
+  archive are suggested below the field: click one, or press **Tab** for
   the first. A name in several places is suggested as its path. The paths
   of keywords in the tree show below the field.
 - With several photos selected, a field whose value differs shows
@@ -84,13 +84,13 @@ default; the original photo is never changed. Exports embed those edits
 
 ### Saving metadata to sidecars
 
-Turn on **Settings ▸ This catalog ▸ Save sidecars automatically** to
+Turn on **Settings ▸ This archive ▸ Save sidecars automatically** to
 write metadata next to the originals in `.xmp` files. It's off for every
-catalog until you turn it on. Descriptive and keyword edits, including undo
-and redo, save the latest catalog values. Keyword paths, parents and
+archive until you turn it on. Descriptive and keyword edits, including undo
+and redo, save the latest archive values. Keyword paths, parents and
 synonyms follow the same export settings as exported JPEGs.
 
-**Library ▸ Metadata ▸ Save to Sidecars** saves the whole catalog now,
+**Library ▸ Metadata ▸ Save to Sidecars** saves the whole archive now,
 even with automatic saving off. Use it for photos you edited before
 turning the switch on or photos that were offline at the time. Files
 that are missing, offline, read-only or unreadable are skipped and
@@ -100,21 +100,21 @@ leaving that other photo's `NAME.xmp` alone. Until the DNG has its own
 file, it shows the shared `NAME.xmp`. Saving the other photo doesn't
 change the DNG's metadata.
 
-A save that hasn't happened yet is remembered with the catalog: one that
+A save that hasn't happened yet is remembered with the archive: one that
 failed, one for a photo on a disconnected volume, and any still queued
-when you quit or switch catalogs. Settings and the status bar show how
+when you quit or switch archives. Settings and the status bar show how
 many are waiting. With automatic saving on, the app tries them again when
 it starts, when the volume comes back and when you turn the switch on.
 With it off, use Save to Sidecars.
 
 If a sidecar has changed since the app read or saved it, the app leaves
-it alone by default and reports a conflict. In **Settings ▸ This catalog**
-you can **Merge Catalog Values** for the reported photos or leave the
+it alone by default and reports a conflict. In **Settings ▸ This archive**
+you can **Merge Archive Values** for the reported photos or leave the
 files as they are. Turn on **Merge changed sidecars** to prefer your
-catalog values automatically. **Merge other apps' sidecars** is on by
+archive values automatically. **Merge other apps' sidecars** is on by
 default: the app keeps other fields (such as develop settings), and keeps
 the first copy as `.xmp.pwl-backup` before changing the file. Turn this off
-to write only new sidecars or ones this catalog created and no other app
+to write only new sidecars or ones this archive created and no other app
 has changed.
 
 Saving sidecars doesn't write develop settings, culling, GPS coordinates,

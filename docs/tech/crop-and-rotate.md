@@ -186,7 +186,7 @@ keep their typed label but compare by proportion in either orientation,
 since every preset applies in the crop's own orientation and X turns it. A
 typed ratio equal to a built-in one is that built-in. Saved ratios are an
 app preference, not a develop setting: the desktop keeps up to 12, one
-label per line, in `<catalog>.crop-presets` next to the catalog. When the
+label per line, in `<archive>.crop-presets` next to the archive. When the
 tool opens on a crop that matches no built-in, the first saved ratio it has
 becomes the shown preset. Stored crops stay normalised rectangles, so the
 settings schema is unchanged. The panel's ratio field (Aspect ▸ Custom…) and the commands
@@ -210,7 +210,7 @@ region through the same map.
 preview, which covers the whole developed frame at a smaller size (a GFX
 shot at 1:1 still embeds the full 4:3 frame), so they apply the geometry
 themselves. `develop_pyramid::frame_preview` builds a `Framing` on the
-display-oriented preview with the in-camera aspect, from the catalog's
+display-oriented preview with the in-camera aspect, from the archive's
 `photo_metadata` (or the inspection, for stand-ins), as the default crop,
 and samples it bilinearly through `output_to_stored`; it returns `None` when
 nothing changes. Because the crop is normalised, the preview and the
@@ -219,7 +219,7 @@ framing difference remain. The thumbnail cache keeps the whole frame, so an
 edit never rewrites it. The Library frames each decoded grid thumbnail on its
 decode thread and keys the decoded image by the cache key plus the framing,
 so a re-framed photo is decoded anew while its previous image stays on
-screen. It learns a photo's committed geometry from the catalog
+screen. It learns a photo's committed geometry from the archive
 (`EditCatalog::committed_settings`) for edited photos when rows load, after
 its own paste, sync, undo and redo, and from Develop on each committed step
 of the open photo (crop, rotate, paste, undo, redo, reload). Develop's

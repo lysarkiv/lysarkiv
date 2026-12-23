@@ -55,7 +55,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         cancelled["lightroom"]["dialog_open"] == false
             && cancelled["library"]["photos"] == photos
             && fs::read(&large.catalog)? == large_before,
-        "cancelling the read closes it without changing either catalog",
+        "cancelling the read closes it without changing the Lightroom catalog or the archive",
     )?;
     let importing =
         lightroom_import::synthetic::create_import_progress(&dir.join("import-progress"), 20_000)?;

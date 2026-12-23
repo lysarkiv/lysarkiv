@@ -18,7 +18,7 @@ This policy establishes practical engineering hygiene for code, algorithms, depe
 
 ## Algorithm and implementation provenance
 
-For each material image-processing, codec, metadata, profile, catalog, or rendering component, identify at least one appropriate basis:
+For each material image-processing, codec, metadata, profile, archive, or rendering component, identify at least one appropriate basis:
 
 - a public standard or specification;
 - a published paper, book, or technical article;

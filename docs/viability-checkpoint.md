@@ -8,7 +8,7 @@ boundaries can support the proposed application. No current evidence requires
 replacing the stack.
 
 The repository is now a browse-to-edit technical demonstrator, not yet a usable
-photo workflow. The principal unanswered risk has moved from joining catalog
+photo workflow. The principal unanswered risk has moved from joining archive
 selection to RAW-to-GPU development toward representative large-source
 performance, scalable full-resolution editing, and understandable
 cross-platform product interaction. Off-UI-thread incremental indexing with
@@ -32,9 +32,9 @@ whole-mosaic, non-cancellable decode and GPU stage-cache memory. See the
 | RAW and color | Reviewed PEF plus Bayer/X-Trans RAF development, typed color boundaries, and a prototype ICC/JPEG comparison | Broad camera support, trusted visual comparison, production demosaic/color quality, monitor profiles, export, and shipping-license review |
 | GPU viewport | CPU/GPU agreement, explicit tolerance, identity preservation, and measured Metal behavior | Vulkan, DX12, GLES, device-loss, and broader hardware evidence |
 | Slint/wgpu integration | Project-owned textures display through Slint without CPU pixel readback | Unstable wgpu-major coupling, surface/device recovery, dependency breadth, and distribution choice |
-| Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export. `raw-loader` now also offers regional develop and binned levels from the retained mosaic, not yet used by the app |
-| Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, explicit offline/synthetic gating, and a bounded background incremental indexing service with generation-tagged cancellation/replacement safety and visible progress reachable from the real Slint browser | Isolated spike adapter; no filesystem watcher, filtering breadth, cache repair/eviction, or reviewed (non-automated) cross-platform interaction |
-| Durable catalog and indexing | One SQLite catalog (`catalog-sqlite`) unifying the #38 develop component with the spike-proven library schema (roots, scans, file identity, availability, index state, capture metadata, preview-cache index, M2 culling fields and SQL filters); backed-up, forward-only, per-component migrations that keep #38 photo ids and edits; `library-index` background indexing with generation-tagged cancellation, visible-first priorities, and oriented embedded-preview thumbnails (first thumbnail ~0.1 s, warm 1,002-file reopen 10 ms; see [library-and-catalog](library-and-catalog.md#library-indexing)). `apps/desktop` shows it (#48): Open Folder…/recent/CLI folder, a virtualised recycled-slot grid with off-thread thumbnail decode and a bounded image LRU, keyboard navigation, and Library ↔ Develop round trips by `PhotoId` through the Develop view's own open path. Headless end-to-end checks and a scroll-while-indexing bench: first thumbnail drawn after 0.10–0.14 s cold and 0.03–0.04 s warm on 1,002 files; p95 frame 6.8 ms while wheel-scrolling with the software renderer ([The Library view](library-and-catalog.md#the-library-view)) | No move detection, path remapping, integrity/repair tooling, or cache eviction |
+| Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the archive adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export. `raw-loader` now also offers regional develop and binned levels from the retained mosaic, not yet used by the app |
+| Browse-to-edit adapter | One authoritative migrated archive/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, explicit offline/synthetic gating, and a bounded background incremental indexing service with generation-tagged cancellation/replacement safety and visible progress reachable from the real Slint browser | Isolated spike adapter; no filesystem watcher, filtering breadth, cache repair/eviction, or reviewed (non-automated) cross-platform interaction |
+| Durable archive and indexing | One SQLite archive (`catalog-sqlite`) unifying the #38 develop component with the spike-proven library schema (roots, scans, file identity, availability, index state, capture metadata, preview-cache index, M2 culling fields and SQL filters); backed-up, forward-only, per-component migrations that keep #38 photo ids and edits; `library-index` background indexing with generation-tagged cancellation, visible-first priorities, and oriented embedded-preview thumbnails (first thumbnail ~0.1 s, warm 1,002-file reopen 10 ms; see [library-and-catalog](library-and-catalog.md#library-indexing)). `apps/desktop` shows it (#48): Open Folder…/recent/CLI folder, a virtualised recycled-slot grid with off-thread thumbnail decode and a bounded image LRU, keyboard navigation, and Library ↔ Develop round trips by `PhotoId` through the Develop view's own open path. Headless end-to-end checks and a scroll-while-indexing bench: first thumbnail drawn after 0.10–0.14 s cold and 0.03–0.04 s warm on 1,002 files; p95 frame 6.8 ms while wheel-scrolling with the software renderer ([The Library view](library-and-catalog.md#the-library-view)) | No move detection, path remapping, integrity/repair tooling, or cache eviction |
 | Tiled full-resolution Develop | Physical-pixel Fit/100%/zoom/pan geometry, screen-density level choice, stable neighbor-aware tiles, bounded visible-first replacement scheduling, exact frame+view admission, byte-bounded CPU/GPU tile caches, immutable viewport composition from small RGBA32F textures, deterministic lazy 100.7 MP evidence, interactive Slint delivery, and two private different-camera RAF observations | Isolated spike; rawler still decodes the whole mosaic before tiles (development is now regional through `raw-loader` `MosaicSource`, not yet wired in), private evidence is single-host only, and no disk tile store, neighborhood edit, export, or cross-platform evidence exists |
 | Zoom-level editing and regional RAW source | Level pyramid with stage keys and a final pass (#34), binned coarse levels (#33), an interactive non-blocking demo (#35), and regional develop from the retained `u16` mosaic, bit-identical with the whole-frame develop at 0.74 vs 2.28 GiB GFX window peak RSS (#36); region develop and binned levels are now durable in `raw-loader` with fixture tests | Not yet wired into `apps/desktop`; GPU stage planes are still RGBA32F; decode is still whole-mosaic and non-cancellable; see the decision record below |
 | Fast stepping in Develop (#52) | `DevelopPool` keeps the open photo's view plus its two nearest neighbours (mosaic, draft and Fit tiles) under a 640 MiB mosaic budget; the visible photo's non-cancellable decode always goes first, prefetch runs one job at a time, and a held arrow key delays decodes until a photo is dwelt on. Oriented embedded-preview stand-ins (or the grid thumbnail) show at the step. Prefetched draft in 6–35 ms, settled in 6–87 ms; a held key through ten private RAFs peaks at 712 MiB RSS (`step_bench`, [Stepping between photos](tech/stepping-between-photos.md#stepping-between-photos-52)) | The first photo's cold embedded-preview decode (0.1–0.2 s on GFX) is covered only by the 512 px grid thumbnail; in-app timings need a by-hand trace run |
@@ -60,8 +60,8 @@ Originals and edit parameters are authoritative. Thumbnails, quick previews,
 developed intermediates, GPU resources, and encoded previews are replaceable,
 versioned derivatives.
 
-The catalog should store cache identity and metadata without requiring preview
-bytes to live in the catalog database. Begin behind a `PreviewStore`-style
+The archive should store cache identity and metadata without requiring preview
+bytes to live in the archive database. Begin behind a `PreviewStore`-style
 boundary with a sharded encoded-file cache and SQLite records. Compare SQLite
 BLOBs or packed cache files later if evidence shows that filesystem scale,
 transactions, or eviction require a different implementation.
@@ -74,7 +74,7 @@ The focused browse-to-edit slice now covers:
    bounded background incremental scan of a live source folder directly from
    the browser UI (`--browse WORK_ROOT SOURCE_ROOT`), publishing usable rows
    in small committed batches while the scan continues off the UI thread.
-2. Persist a minimal migrated SQLite catalog with stable asset identity, source
+2. Persist a minimal migrated SQLite archive with stable asset identity, source
    location, core metadata, rating/flag, availability, and cache records.
 3. Extract metadata and embedded RAW thumbnails/previews without full RAW
    development when the source supports them.
@@ -100,7 +100,7 @@ Measure at least:
 - peak memory, queue depth, cancellation/coalescing, and stale-result rejection;
 - restart behavior and interrupted-index recovery.
 
-The spike should use generated catalog scale plus a separately reviewed or local
+The spike should use generated archive scale plus a separately reviewed or local
 representative image corpus. Include the available approximately 8k x 8k,
 16-bit TIFF medium-format film scans from a Nikon Coolscan 9000 as private local
 evidence. These files exercise large high-bit-depth raster decode, thumbnail
@@ -124,13 +124,13 @@ from the small committed fixture set.
 The standalone storage/extraction/browser increment and its isolated durable
 viewport adapter are now implemented in
 `spikes/catalog-preview/`. On one 2026-08-19 optimized macOS run over the three
-reviewed RAW fixtures, the check populated 1,003 catalog/preview records and
+reviewed RAW fixtures, the check populated 1,003 archive/preview records and
 completed an unchanged restart scan in 20 ms with zero source hashing or image
-decode. Catalog reopen to usable took 1.859 ms and cached selected JPEG delivery
+decode. Archive reopen to usable took 1.859 ms and cached selected JPEG delivery
 took 2.213 ms. These are local wall-clock observations, not product budgets or
 broad throughput claims.
 
-On a final focused release self-check, catalog reopen to usable took 1.621 ms
+On a final focused release self-check, archive reopen to usable took 1.621 ms
 and cached selected JPEG delivery took 2.240 ms. The Pentax selected RAW
 measured 97.088 ms decode, 124.432 ms development, 17.484 ms RGBA32F packing,
 51.243 ms source upload through device completion, 5.939 ms viewport rendering
@@ -160,7 +160,7 @@ over the unchanged folder reported `generated=0 cache_hits=7
 in_flight_high_water=0`, confirming no re-hash/re-decode. Removing one file,
 adding a new one, and touching a third's mtime, then re-running, reported
 `generated=2 cache_hits=5 committed=7`, and the removed file's row was
-confirmed `available = 0` in the catalog rather than deleted. These are small
+confirmed `available = 0` in the archive rather than deleted. These are small
 local functional observations confirming the incremental/cancellation/
 warm-cache contracts hold end to end through the real UI, not a large-corpus
 performance claim.
@@ -313,7 +313,7 @@ Consequences:
 
 ## Implementation comparison policy
 
-Do not run a broad backend contest before the catalog/preview workload and
+Do not run a broad backend contest before the archive/preview workload and
 budgets exist. Keep metadata reading, embedded-preview extraction, and RAW
 development behind separate project-owned capabilities so one backend does not
 unnecessarily own the whole pipeline.

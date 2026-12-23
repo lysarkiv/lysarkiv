@@ -42,8 +42,8 @@ a photo shot with it.
 | Control registry | `develop_settings::registry` | Stable dotted ids (`light.highlights`, `color.saturation`, `lut.strength` …) that "are persisted by history labels and future presets, so they are never renamed or reused". A preset names its values by these ids |
 | `SettingsTransfer` and `Section` (#58) | `develop_settings::transfer`, `ui/settings-sync.slint` | Apply-onto-a-photo semantics: only chosen sections, the target keeps its process, guides follow `guides_after`, one undo step or one grouped Library step |
 | Settings schema and migrations | `SETTINGS_SCHEMA_VERSION` (15) | Presets store values at a schema version and are migrated forward by the same code as photos |
-| LUT library (#81) | `<catalog>.luts/<sha256>.cube` and `luts.json` | A preset refers to a LUT by hash; film simulations resolve to the user's own Fujifilm LUTs |
-| Crop presets (#100) | `<catalog>.crop-presets` | Precedent for presets as small files; develop presets go one level up, to the per-user folder, so every catalog has them |
+| LUT library (#81) | `<archive>.luts/<sha256>.cube` and `luts.json` | A preset refers to a LUT by hash; film simulations resolve to the user's own Fujifilm LUTs |
+| Crop presets (#100) | `<archive>.crop-presets` | Precedent for presets as small files; develop presets go one level up, to the per-user folder, so every archive has them |
 | Fujifilm recipe parsing (#179) | `photo_metadata::FujifilmRecipe`, `labels.rs` | Film simulation (`FilmMode`, monochrome in `Saturation`), grain roughness and size, Colour Chrome and FX Blue, white balance, kelvin and R/B shift, highlight and shadow tone, sharpness, high-ISO NR, clarity, and the three DR tags |
 | As-shot dynamic range (#174) | process 8 | The file's own DR 200 %/400 % baseline is already applied, so a recipe's DR is not a slider |
 | `EditDocument` history | `develop_settings::history` | Apply is one step; the Amount slider amends that step while it is on top |
@@ -207,27 +207,27 @@ this proposal.
 
 ### Where presets are stored
 
-Thomas wants presets available in every catalog, so they belong to the app,
-not to a catalog:
+Thomas wants presets available in every archive, so they belong to the app,
+not to an archive:
 
 | Option | For | Against |
 |---|---|---|
-| **A per-user folder of JSON files**, `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json` | Shared by every catalog; a preset file *is* the export format; easy to back up, share and inspect; survives a catalog rebuild | A preset can refer to a LUT that the open catalog lacks (solved below); writes must be atomic; names must be made filename-safe |
-| A folder beside each catalog, `<catalog>.presets/` (the first draft) | Next to the LUT library it refers to, like the crop presets (#100) | Each catalog has its own presets |
-| A table in a catalog | Transactions | Per catalog; needs separate import and export |
+| **A per-user folder of JSON files**, `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json` | Shared by every archive; a preset file *is* the export format; easy to back up, share and inspect; survives an archive rebuild | A preset can refer to a LUT that the open archive lacks (solved below); writes must be atomic; names must be made filename-safe |
+| A folder beside each archive, `<archive>.presets/` (the first draft) | Next to the LUT library it refers to, like the crop presets (#100) | Each archive has its own presets |
+| A table in an archive | Transactions | Per archive; needs separate import and export |
 
 **Recommended, as Thomas suggested: the per-user folder.** It sits beside the
-default catalog's own folder, but does not move with a catalog opened from
+default archive's own folder, but does not move with an archive opened from
 elsewhere. The subfolders are the groups (one level). The app watches nothing;
 it re-reads the folder when the Develop panel opens or **⋯ ▸ Show Presets
 Folder** is used. Unreadable or newer-format files are listed greyed with the
 reason, and are never rewritten. Writes go to a temporary file and are renamed
 into place, as export does.
 
-**LUTs across catalogs.** Since #368 LUTs live in one app-wide store,
+**LUTs across archives.** Since #368 LUTs live in one app-wide store,
 `Photo Workflow Lab/LUTs/<folder>/<name>.cube` beside the `Presets` folder,
-and every catalog and preset uses it, by fingerprint (SHA-256). The earlier
-per-catalog `<catalog>.luts/` libraries and the presets' `Preset LUTs` shelf
+and every archive and preset uses it, by fingerprint (SHA-256). The earlier
+per-archive `<archive>.luts/` libraries and the presets' `Preset LUTs` shelf
 are moved into it, a file at a time once its copy is verified. The store is
 the user's own local copy: it is never exported with a preset or committed,
 so Fujifilm's LUTs are still never redistributed. **Export…** writes only
@@ -281,7 +281,7 @@ calibration (see [Calibration](#calibration)).
   - `white_balance.shift`: a red/blue shift on top of the target's as-shot
     (or Auto) balance;
   - `lut.film_simulation`: "the LUT tagged as Classic Negative" (in the
-    catalog's library, else on the presets' LUT shelf) instead of a hash (a user-saved preset stores the `id` hash, as a photo
+    archive's library, else on the presets' LUT shelf) instead of a hash (a user-saved preset stores the `id` hash, as a photo
     does).
 - **`settings_schema`** is the schema of the values. Loading migrates them
   forward through the photo migrations; a preset from a newer build is
@@ -301,7 +301,7 @@ calibration (see [Calibration](#calibration)).
 flowchart TD
   A["Preset file"] --> B["Migrate values to the current schema"]
   B --> C{"Resolve relative parts<br/>for this photo"}
-  C -->|"LUT"| C1["By hash or film-simulation tag:<br/>catalog library, then the shelf<br/>(else: skip and report)"]
+  C -->|"LUT"| C1["By hash or film-simulation tag:<br/>archive library, then the shelf<br/>(else: skip and report)"]
   C -->|"WB shift"| C2["Target as-shot multipliers,<br/>its own shift removed,<br/>preset shift applied, then temperature and tint"]
   C1 --> D["Target settings: listed ids and parts<br/>replaced, everything else kept"]
   C2 --> D
@@ -360,7 +360,7 @@ sluggish on the laptop, the preview can leave WB out and show a "WB not
 previewed" hint; this is to be measured in step 2.
 
 **Exports** are unchanged: a preset costs nothing at export beyond the
-controls it set. A Library apply is one catalog transaction plus developed
+controls it set. A Library apply is one archive transaction plus developed
 thumbnail refreshes (#108), as a paste is.
 
 ## Camera recipes
@@ -532,7 +532,7 @@ against camera JPEGs at Weak and Strong.
   - round trip, migration of values from an older schema, refusing a newer
     format, unknown ids skipped and reported, clamping;
   - atomic writes, and names made filename-safe without collisions;
-  - a preset saved in one catalog applies in another: its LUT comes from
+  - a preset saved in one archive applies in another: its LUT comes from
     the shelf and is imported once, by hash; with the LUT on neither, the
     rest applies and the LUT is reported.
 - **Apply:**
@@ -593,9 +593,9 @@ Thomas reviewed the first draft on 2026-11-21. He agreed with questions 2 to
 questions 10 to 12 are new, raised by the redirections.
 
 1. **Storage.** *Thomas:* central to the app, so presets are available in
-   every catalog. *Now:* a per-user folder of JSON files,
+   every archive. *Now:* a per-user folder of JSON files,
    `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json`,
-   with a LUT shelf so presets that use a LUT work in any catalog. The file
+   with a LUT shelf so presets that use a LUT work in any archive. The file
    is also the export format.
 2. **Partial presets.** *Decided:* registry ids as the unit, saved by
    section, with Light split into Exposure and Tone for presets.
@@ -630,6 +630,6 @@ questions 10 to 12 are new, raised by the redirections.
 11. **Section position and default.** *Recommended:* first in the panel's
     scrolling content (below the pinned histogram), expanded by default.
     Once sections can be reordered, Thomas can move it.
-12. **LUTs across catalogs.** *Recommended:* the presets' own LUT shelf now,
-    so #81's per-catalog library is unchanged. Moving the whole LUT library
+12. **LUTs across archives.** *Recommended:* the presets' own LUT shelf now,
+    so #81's per-archive library is unchanged. Moving the whole LUT library
     to the per-user folder is a separate issue if wanted.

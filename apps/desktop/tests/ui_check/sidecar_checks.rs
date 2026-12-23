@@ -56,7 +56,7 @@ fn info_panel_refreshes_sidecar_state() {
     let report = library.borrow().info_report().unwrap();
     assert_eq!(
         state(&report).as_deref(),
-        Some("Read (catalog edits take priority)")
+        Some("Read (archive edits take priority)")
     );
     assert_eq!(
         report["details"]["sidecar"]["descriptive"]["title"],

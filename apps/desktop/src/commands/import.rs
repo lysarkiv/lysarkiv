@@ -20,7 +20,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.import.open",
             "Import Photos…",
             "Opens the import sheet (Shift-Cmd-I): photos from a card or folder, added to the \
-             catalog where they are or copied into a destination first. With `path`, lists \
+             archive where they are or copied into a destination first. With `path`, lists \
              that folder at once; otherwise a connected card is listed, or the user chooses. \
              `ui.inspect` `library.import` has the sheet.",
         )
@@ -107,7 +107,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Check Photos",
             "Checks (`checked`, true by default) or unchecks candidate `index` (in listing \
              order, as `ui.inspect` gives it), or with `all` checks (true) or unchecks (false) \
-             every one. Add cannot check photos already in the catalog; Check All leaves Copy's \
+             every one. Add cannot check photos already in the archive; Check All leaves Copy's \
              already imported ones unchecked, though each can be checked.",
         )
         .param(ParamSpec::optional(
@@ -146,8 +146,8 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.import.mode",
             "Import Mode",
-            "Add (catalogue the photos where they are) or Copy (copy them into the destination, \
-             verified, and catalogue the copies). Remembered for the kind of source: Copy for \
+            "Add (add the photos to the archive where they are) or Copy (copy them into the destination, \
+             verified, and add the copies to the archive). Remembered for the kind of source: Copy for \
              a card and Add otherwise at first.",
         )
         .param(ParamSpec::required(
@@ -167,7 +167,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.import.destination",
             "Choose Destination…",
             "Copy's destination: the folder `path`, or one chosen in the folder picker. \
-             Remembered; it becomes the catalogued folder.",
+             Remembered; it becomes the folder in the archive.",
         )
         .param(ParamSpec::optional(
             "path",
@@ -246,7 +246,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.import.file_culling",
             "Use Ratings and Labels From Files",
-            "Adopt file stars and colour labels at first index only; never replace catalog culling.",
+            "Adopt file stars and colour labels at first index only; never replace archive culling.",
         )
         .param(ParamSpec::required("on", ParamKind::Bool, "Adopt file culling.")),
         context.when(sheet_open),
@@ -295,7 +295,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.import.start",
             "Import",
-            "Imports the checked photos (Return): closes the sheet, shows CATALOG's Previous \
+            "Imports the checked photos (Return): closes the sheet, shows ARCHIVE's Previous \
              Import as the photos arrive, and the import bar with its progress. Copy first \
              checks the destination has room; it says why not under Copy's choices.",
         ),
@@ -323,7 +323,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.import.stop",
             "Cancel Import",
-            "Stops the running import: the photos already taken in stay catalogued. Copy stops \
+            "Stops the running import: the photos already taken in stay in the archive. Copy stops \
              at the next chunk; what is verified stays, and no unfinished copy is left.",
         ),
         context.when(|app| app.global::<ImportState>().get_running()),

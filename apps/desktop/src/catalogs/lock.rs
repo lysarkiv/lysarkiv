@@ -32,7 +32,7 @@ impl CatalogLock {
             .open(&lock_path)
             .map_err(|error| format!("Cannot lock {}: {error}", path.display()))?;
         file.try_lock().map_err(|error| format!(
-            "Cannot open {}: this catalog is already open in another Photo Workflow Lab instance, or its disk cannot lock files ({error}). Close the other instance and try again.",
+            "Cannot open {}: this archive is already open in another Photo Workflow Lab instance, or its disk cannot lock files ({error}). Close the other instance and try again.",
             path.display()
         ))?;
         file.set_len(0)
@@ -63,7 +63,7 @@ impl CatalogLock {
         // SAFETY: exec failed, so self still owns fd.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } < 0 {
             eprintln!(
-                "catalog: could not restore close-on-exec: {}",
+                "archive: could not restore close-on-exec: {}",
                 std::io::Error::last_os_error()
             );
         }
@@ -85,26 +85,26 @@ fn inherited(path: &Path, lock_path: &Path) -> Result<Option<File>, String> {
     let Ok((pid, fd, expected)) =
         serde_json::from_str::<(u32, i32, PathBuf)>(&value.to_string_lossy())
     else {
-        return Err("Invalid inherited catalog lock".into());
+        return Err("Invalid inherited archive lock".into());
     };
     if pid != std::process::id() || expected != path || fd < 3 {
-        return Err("Inherited catalog lock does not match this launch".into());
+        return Err("Inherited archive lock does not match this launch".into());
     }
     // SAFETY: fcntl validates the supplied descriptor, returning a new,
     // independently owned descriptor, or -1. No ownership of fd is assumed.
     let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
     if duplicate < 0 {
-        return Err("Inherited catalog lock is no longer open".into());
+        return Err("Inherited archive lock is no longer open".into());
     }
     // SAFETY: duplicate is a newly owned descriptor from fcntl.
     let file = unsafe { File::from_raw_fd(duplicate) };
     let actual = file.metadata().map_err(|error| error.to_string())?;
     let expected = std::fs::metadata(lock_path).map_err(|error| error.to_string())?;
     if actual.dev() != expected.dev() || actual.ino() != expected.ino() {
-        return Err("Inherited catalog lock points to a different file".into());
+        return Err("Inherited archive lock points to a different file".into());
     }
     file.try_lock()
-        .map_err(|error| format!("Cannot reclaim inherited catalog lock: {error}"))?;
+        .map_err(|error| format!("Cannot reclaim inherited archive lock: {error}"))?;
     // SAFETY: the inherited descriptor has now been validated and duplicated.
     unsafe { libc::close(fd) };
     Ok(Some(file))

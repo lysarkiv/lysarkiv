@@ -77,7 +77,7 @@ fn folders(
         library["sidebar"]["rows"]
             .as_array()
             .is_some_and(|rows| rows.iter().all(|row| row["key"] != "folder")),
-        "CATALOG no longer lists the folder opened last",
+        "ARCHIVE no longer lists the folder opened last",
     )?;
 
     // A trip with a day in a subfolder: the demo's own links to the
@@ -104,10 +104,10 @@ fn folders(
     let (library, took) = wait(client, "Trip in FOLDERS", &|library| {
         catalogued(library, "Trip").is_some_and(|trip| trip["photos"] == expected) && idle(library)
     })?;
-    eprintln!("Add Folder to Catalog…: Trip's {expected} photos catalogued in {took} ms");
+    eprintln!("Add Folder to Archive: Trip's {expected} photos added in {took} ms");
     check(
         library["source"]["kind"] == "folder" && library["photos"] == photos,
-        "Add Folder to Catalog… leaves the source",
+        "Add Folder to Archive leaves the source",
     )?;
 
     client.execute(

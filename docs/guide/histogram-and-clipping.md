@@ -3,7 +3,7 @@
 Use the selector in the Histogram heading to choose **Colour** (overlapping
 red, green and blue), **Luminance** (brightness only), or **RGB Parade**
 (three side-by-side plots on the same scale). The app remembers your choice
-across photos and catalogs. The histogram shows the part of the photo
+across photos and archives. The histogram shows the part of the photo
 visible in the viewport and updates as you edit.
 
 The histogram's triangles light up when shadows (left) or highlights
@@ -15,5 +15,5 @@ Exports never show it. Click the Histogram heading to fold the plot, or
 right-click the panel and uncheck **Histogram** to hide it completely. When
 shown, it stays pinned above the scrolling controls. Check **Histogram** again
 or choose **Reset Panel Layout** to bring it back. The app remembers whether
-it is hidden across catalogs and restarts, and hiding it keeps your fold and
+it is hidden across archives and restarts, and hiding it keeps your fold and
 histogram type. **J** and **View ▸ Show Clipping** still work while it is hidden.

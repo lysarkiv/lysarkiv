@@ -35,7 +35,7 @@ for the session. O, not L: L is the Presets panel's in Develop (#188).
   pipeline version extracts again.
 - **On the stage.** `library::reference::ReferenceView` (owned by the
   `LibraryController`, told of every photo Develop opens) runs one worker
-  thread with its own catalog connection; the latest request wins, and a
+  thread with its own archive connection; the latest request wins, and a
   result for a photo already stepped past is only remembered. The pane
   (`ui/reference.slint`) is a fitted image with a chip, or why there is
   none (not imported from Lightroom, no previews folder, never rendered,

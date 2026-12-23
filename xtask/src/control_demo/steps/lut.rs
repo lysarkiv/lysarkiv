@@ -98,7 +98,7 @@ fn lut(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error
         inspect["luts"]
             .as_array()
             .is_some_and(|luts| luts.iter().any(|lut| lut["id"] == inspect["lut"]["id"])),
-        "the LUT is listed in the catalog's library",
+        "the LUT is listed in the app's LUT library",
     )?;
     check(
         inspect["history"]["undo"] == "Undo LUT: Channel Swap",

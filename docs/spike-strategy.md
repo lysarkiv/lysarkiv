@@ -27,7 +27,7 @@ Questions:
 - Is the boundary between Slint and application/rendering code narrow?
 
 The original mock covers visual direction and basic interaction. The separate
-catalog-browser spike now supplies fixed-row `ListView` virtualization evidence;
+archive-browser spike now supplies fixed-row `ListView` virtualization evidence;
 automated interaction, sustained visible performance, and custom viewport
 integration remain open.
 
@@ -113,24 +113,24 @@ unstable wgpu-major API, Slint-owned surface/presentation, broad dependency
 graph, occluded automation environment, device/surface recovery, and
 cross-platform behavior remain explicit limitations.
 
-### Catalog browser and preview cache
+### Archive browser and preview cache
 
 Location: `spikes/catalog-preview/`
 
 Questions:
 
-- Can one migrated SQLite catalog retain offline/culling state and reuse a
+- Can one migrated SQLite archive retain offline/culling state and reuse a
   sharded encoded preview cache?
 - Can fixed workers prioritize selected/visible thumbnails through bounded,
   coalescing queues without UI-thread decode or writes?
 - Can Slint virtualize generated 1,000-record scale as fixed four-tile rows?
 - Can selection produce a project-owned typed handoff and consume the durable
-  viewport crates without duplicating catalog or renderer implementations?
+  viewport crates without duplicating archive or renderer implementations?
 
 The spike now answers these questions at a deterministic headless and locally
 runnable UI boundary. `ListView` owns row delegate virtualization; runtime
 callbacks expose actual delegate creation and a viewport/row/overscan
-calculation keeps the headless model bound independent of catalog size. The
+calculation keeps the headless model bound independent of archive size. The
 headless check does not instantiate or assert live Slint delegates. The cached
 selection is the immediate quick display; available real RAW selections now
 enter the durable off-thread development path and exact stable-asset/selection/
@@ -284,7 +284,7 @@ Before the viability decision, the tracks should meet in one thin workflow:
 
 1. Open a folder containing real JPEG and representative RAW fixtures.
 2. Index metadata and generate thumbnails away from the UI thread.
-3. Browse at least 1,000 catalog records through a virtualized grid.
+3. Browse at least 1,000 archive records through a virtualized grid.
 4. Open an image in a zoomable viewport.
 5. Adjust exposure and white balance nondestructively.
 6. Show progressive previews while rejecting stale render results.
@@ -339,7 +339,7 @@ The initial viability phase now records a conditional-go checkpoint through the
 isolated browse-to-edit slice. The next focused experiment is a
 resolution-pyramid/tiled viewport before full-resolution editing is claimed;
 representative private-corpus evidence remains part of
-the catalog follow-through, alongside visible cross-platform interaction
+the archive follow-through, alongside visible cross-platform interaction
 review. Bounded off-UI-thread incremental indexing with generation-tagged
 cancellation/replacement safety is now implemented and exercised through the
 real Slint browser. Broad RAW-backend comparison waits for those workloads and budgets

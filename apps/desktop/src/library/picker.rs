@@ -22,7 +22,7 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
 pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Open",
-        "Choose a Photo Workflow Lab catalog.",
+        "Choose a Photo Workflow Lab archive.",
         Choose::File,
         None,
     )
@@ -32,7 +32,7 @@ pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
 pub async fn pick_new_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Create",
-        "Create a new Photo Workflow Lab catalog.",
+        "Create a new Photo Workflow Lab archive.",
         Choose::Save,
         None,
     )

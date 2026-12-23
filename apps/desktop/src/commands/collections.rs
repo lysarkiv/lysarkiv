@@ -108,7 +108,7 @@ pub fn toggle(
         report(
             app,
             library,
-            Err("this photo is not in the catalog".to_owned()),
+            Err("this photo is not in the archive".to_owned()),
         );
         return;
     };
@@ -160,8 +160,8 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              (Previous Import, #305), `collection` (by `id`; a set shows every \
              photo of its collections), `keyword` (by `id`: the photos with it or a keyword \
              below it), `volume` (by `id`: every photo on it, from the \
-             catalog) or `folder` (by `path`, or by the catalog `id` in `ui.inspect`'s \
-             `folders`: what the catalog has there, checked while it shows and added to only \
+             archive) or `folder` (by `path`, or by the archive `id` in `ui.inspect`'s \
+             `folders`: what the archive has there, checked while it shows and added to only \
              as Settings ▸ Folders says, #399). `subfolders` turns Library ▸ \
              Include Subfolders on or off for the session (alone, it applies to the source \
              shown). The filter is kept per source for the session.",
@@ -497,7 +497,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.collection.remove",
             "Remove from Collection",
             "Removes the photos B applies to from `collection`, or without it from the \
-             collection the grid shows (Delete or Backspace). The photos stay in the catalog \
+             collection the grid shows (Delete or Backspace). The photos stay in the archive \
              and on disk. One undo step.",
         )
         .param(id_param(
@@ -602,7 +602,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.collection.clear",
             "Clear Quick Collection",
-            "Takes every photo out of the Quick Collection (the photos stay in the catalog \
+            "Takes every photo out of the Quick Collection (the photos stay in the archive \
              and on disk). One undo step.",
         )
         .menu("Library"),

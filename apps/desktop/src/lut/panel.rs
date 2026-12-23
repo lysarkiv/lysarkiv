@@ -579,7 +579,7 @@ fn register(ui: &Ui, registry: &Registry) {
             "develop.luts.delete",
             "Delete LUT",
             "Without `confirm`, opens the Delete dialog, which says which photos in this \
-             catalog and which presets use the LUT (other catalogs are not checked). With \
+             archive and which presets use the LUT (other archives are not checked). With \
              `confirm`, deletes its file.",
         )
         .param(name_param())
@@ -1059,10 +1059,10 @@ impl Live {
             .unwrap_or_default();
         let photos_text = match &photos {
             Some(Ok(paths)) if paths.is_empty() => {
-                format!("No photo in this catalog (“{catalog_name}”) uses it.")
+                format!("No photo in this archive (“{catalog_name}”) uses it.")
             }
             Some(Ok(paths)) => format!(
-                "{} in this catalog (“{catalog_name}”) {} it: {}.",
+                "{} in this archive (“{catalog_name}”) {} it: {}.",
                 counted(paths.len(), "photo", "photos"),
                 if paths.len() == 1 { "uses" } else { "use" },
                 list_names(paths.iter().map(|path| {
@@ -1073,9 +1073,9 @@ impl Live {
                 }))
             ),
             Some(Err(error)) => {
-                format!("This catalog (“{catalog_name}”) could not be checked: {error}.")
+                format!("This archive (“{catalog_name}”) could not be checked: {error}.")
             }
-            None => "No catalog is open, so no photos were checked.".to_owned(),
+            None => "No archive is open, so no photos were checked.".to_owned(),
         };
         let presets_text = if presets.is_empty() {
             "No preset uses it.".to_owned()
@@ -1094,7 +1094,7 @@ impl Live {
             )
         };
         format!(
-            "{photos_text} {presets_text} Other catalogs were not checked; photos there \
+            "{photos_text} {presets_text} Other archives were not checked; photos there \
              that use it will show it as missing. The file is deleted."
         )
     }

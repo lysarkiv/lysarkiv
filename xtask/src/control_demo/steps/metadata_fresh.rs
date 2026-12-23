@@ -48,7 +48,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
             .map(|row| row["value"].clone())
     };
     check(
-        row("Sidecar state").is_some_and(|value| value == "Read (catalog edits take priority)"),
+        row("Sidecar state").is_some_and(|value| value == "Read (archive edits take priority)"),
         "Info reports the sidecar as read",
     )?;
     check(

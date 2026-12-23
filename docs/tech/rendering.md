@@ -14,7 +14,7 @@ responsibilities:
 Original files and nondestructive edit parameters remain authoritative. Every
 derived artifact must identify its source fingerprint, edit revision,
 dimensions or resolution level, color/pipeline version, and encoding version.
-Cache storage and catalog records belong behind a project-owned boundary so
+Cache storage and archive records belong behind a project-owned boundary so
 encoded files, SQLite BLOBs, or packed stores can be compared without changing
 application policy.
 

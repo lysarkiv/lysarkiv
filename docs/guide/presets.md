@@ -1,11 +1,11 @@
 ### Presets
 
 A preset is a saved set of develop settings: some groups of them, such as
-Tone and Colour, or all of them. Presets are yours, not the catalog's:
+Tone and Colour, or all of them. Presets are yours, not the archive's:
 they live in `~/Library/Application Support/Photo Workflow Lab/Presets/`,
-one `.json` file each, in a folder per group, so every catalog sees the
+one `.json` file each, in a folder per group, so every archive sees the
 same presets. A preset that uses a LUT keeps a copy of it next to the
-presets, so the LUT follows the preset into another catalog.
+presets, so the LUT follows the preset into another archive.
 
 The **Presets** section is first in the Develop panel, under the
 histogram. It lists the groups and their presets; click a group to open

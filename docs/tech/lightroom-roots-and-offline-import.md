@@ -3,14 +3,14 @@
 [The design's Lightroom import](../design/folders-and-volumes.md#lightroom-import-of-folders-and-volumes)
 with volumes. No schema change: library v11 already has what it needs.
 
-- **Roots as catalogued folders.** Every Lightroom root with importable
+- **Roots as registered folders.** Every Lightroom root with importable
   images becomes a `library_roots` row (`catalog_sqlite::place_roots`, in
   the import's transaction) unless one is already there. The volume comes
-  from the path: a catalog volume whose mount path contains it, else the
+  from the path: an archive volume whose mount path contains it, else the
   `/Volumes/<name>` it names, created as a volume of kind `unknown`. These
   rows are recorded with `last_opened_unix_ms = 0`, and `recent_roots`
   leaves them out: they were imported, not opened. `ImportOutcome.roots_added`
-  counts them, and a re-import adds only what is missing, so a catalog
+  counts them, and a re-import adds only what is missing, so a Lightroom catalog
   imported before this step gains its roots.
 - **No volume identifier in Lightroom.** Thomas's catalog (a clone, read
   by SQLite introspection) has none. `AgLibraryRootFolder` has
@@ -71,7 +71,7 @@ with volumes. No schema change: library v11 already has what it needs.
   `offline`, `root_choices` and `thumbnails` (the task's progress: busy,
   queued, made, without_preview, failed, references, elapsed_ms,
   last_error). `cargo xtask control-demo --only lightroom-offline` runs
-  the step in a launch of its own, with its own catalog and volume name.
+  the step in a launch of its own, with its own archive and volume name.
 - **Cost.** Measured on a clone of Thomas's 1.3 GB catalog, with
   `/Volumes/Photos` not mounted, release build, on a heavily loaded M
   laptop, with a local measurement example (kept out of the repository

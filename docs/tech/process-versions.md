@@ -159,5 +159,5 @@ Both processes run in the same checkout. This measures what happens when
 a photo is updated, not whether an old process changed between revisions.
 Use `--only K10D` or `--only 'X-Pro2 (synthetic bias)'` for a smaller run.
 The XF10 uses the [RAW corpus cache](../development.md) and its download sources;
-use `--offline` to require the cached copy. No catalog is opened or
+use `--offline` to require the cached copy. No archive is opened or
 rendered images saved.

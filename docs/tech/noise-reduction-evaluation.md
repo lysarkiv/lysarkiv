@@ -5,7 +5,7 @@ This is the first of two PRs for #321. It adds an isolated experiment,
 path. No application defaults, controls, saved settings or process versions
 change. RAW inputs are developed at **V16**. **V17** is reserved for the
 follow-up integration, along with settings document schema 25; neither is
-introduced here. The catalog component and library schema stay unchanged.
+introduced here. The archive component and library schema stay unchanged.
 
 ## Recommendation
 

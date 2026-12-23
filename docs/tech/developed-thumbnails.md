@@ -36,7 +36,7 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
     renderer records the key of each such photo's developed thumbnail it
     makes or reads (`ThumbnailStore::remember_developed`, a small file
     beside the thumbnails, in the durable store when there is one, as the
-    render threads have no catalog connection), for photos on volumes that
+    render threads have no archive connection), for photos on volumes that
     can be away (network and external ones, or one not known yet). The
     pass's step 1 deletes the records of photos that are gone or no longer
     need one. When the current key's file
@@ -91,14 +91,14 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
   that is still on disk (or to the embedded look), and a changed file has a
   new fingerprint. Update to Current Process (#140) is a new key too, since
   the render key includes the process. A renderer change bumps the version.
-  The catalog does not index them (its `preview_cache` keeps one row per photo and kind);
+  The archive does not index them (its `preview_cache` keeps one row per photo and kind);
   the directory is trimmed to 512 MiB (`DEVELOPED_BUDGET_BYTES`, about
   10 000 thumbnails at 20–75 KB) on start and after every 64 writes, least
   recently used first (reading a thumbnail touches its mtime). Decoded
   images share the Library's LRU of Slint images (192 at least, three
   screens of tiles), keyed `developed:KEY`.
 - **When.** The Library learns each photo's committed settings from the
-  catalog when rows load and after its own paste, sync, undo, redo,
+  archive when rows load and after its own paste, sync, undo, redo,
   Reset All and process update, and from Develop on every committed step of the open photo
   (with its mosaic). A photo whose look changes gets a render job at once;
   Develop's commits wait 300 ms (`DEVELOP_DEBOUNCE`) so a run of commits

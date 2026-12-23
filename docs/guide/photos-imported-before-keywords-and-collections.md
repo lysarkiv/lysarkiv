@@ -18,7 +18,7 @@ kept with each photo, without importing again:
   at those characters; the details list the collection paths that were
   split, so you can check them.
 - Empty collections, empty sets and smart collections were not kept with
-  the photos, so they are not created; importing the catalog again brings
+  the photos, so they are not created; importing the Lightroom catalog again brings
   them.
 - **Cmd-Z** in the Library takes it back as one step. Running it again
   says there is nothing to apply.

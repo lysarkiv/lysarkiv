@@ -317,7 +317,7 @@ impl Ui {
             Err(error) => return self.report(format!("Cannot sync settings: {error}")),
         };
         let Some(source) = source else {
-            return self.report("Cannot sync settings: this photo is not in the catalog".into());
+            return self.report("Cannot sync settings: this photo is not in the archive".into());
         };
         let targets: Vec<PhotoId> = self
             .library

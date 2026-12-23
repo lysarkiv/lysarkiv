@@ -842,7 +842,7 @@ export component LightroomConfirm inherits Rectangle {
                     accessible-id: "lightroom.confirm.title";
                 }
                 Text {
-                    text: (LightroomState.confirm == "quit" ? "Quitting" : "Switching catalogs")
+                    text: (LightroomState.confirm == "quit" ? "Quitting" : "Switching archives")
                         + " cancels the import from " + LightroomState.catalog-name
                         + ". Nothing in this Library changes; you can import the catalog again later.";
                     color: Palette.text;

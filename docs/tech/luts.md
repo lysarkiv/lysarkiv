@@ -22,11 +22,11 @@ and the output to `[0, 1]`.
 one folder for the whole app, `LUTs` beside `Presets` and `Profiles` in
 the per-user data folder (`develop_settings::luts::LutStore`), as ordinary
 `<name>.cube` files, or `<folder>/<name>.cube` for one level of folders.
-Every catalog uses the same store. Photos and presets reference a LUT by
+Every archive uses the same store. Photos and presets reference a LUT by
 its fingerprint (the SHA-256 of its file) and keep its name for display,
 so moving or deleting the original breaks nothing, importing the same
 file twice is one LUT, and renaming or moving a LUT in the store keeps
-every look that uses it (stored names follow; a catalog closed during a
+every look that uses it (stored names follow; an archive closed during a
 rename catches up when it opens). A hidden `.index.json` caches each
 file's fingerprint by size and time, with the input encoding it was
 imported with. Tables are parsed once and interned for the process
@@ -39,9 +39,9 @@ back. The render key carries the missing flag, so thumbnails redraw when
 the file is back. No LUT is bundled or committed: tests and the control
 demo generate theirs.
 
-Before #368 each catalog had its own library, `<catalog>.luts/` of
+Before #368 each archive had its own library, `<archive>.luts/` of
 `<sha256>.cube` files with a `luts.json` of names, and presets kept their
-LUTs in a `Preset LUTs` shelf. Opening a catalog (and the presets folder)
+LUTs in a `Preset LUTs` shelf. Opening an archive (and the presets folder)
 moves such a folder into the store (`LutStore::migrate_library`): a file
 leaves the old folder only once its copy is on the disk and hashes to the
 same fingerprint. A file that fails stays where it was and is reported
@@ -144,8 +144,8 @@ Finder and Delete… (`develop.luts.rename`, `.move`, `.duplicate`,
 `.reveal`, `.delete`). The panel's ⋯ imports a `.cube` file or a folder
 of them (`develop.luts.import {path?, folder?}`; a folder's subfolder
 becomes the LUTs' folder). Delete asks first and says which photos in
-**this catalog** (named) and which presets use the LUT, and that other
-catalogs were not checked: their photos keep the reference and show it
+**this archive** (named) and which presets use the LUT, and that other
+archives were not checked: their photos keep the reference and show it
 missing. `ui.inspect`'s `luts_panel` reports the rows, filter, highlight,
 preview and any open dialog; `luts` lists the store and `luts_store` its
 folder and what moving older folders did.

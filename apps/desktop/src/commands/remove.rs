@@ -19,15 +19,15 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Reviews photos before removing them: every rejected \
              photo of the grid's source, those the filter hides too (`rejected: true`, Delete \
              Rejected Photos…, ⌘⌫), the photos `ids`, or the selection (Remove Photo…, Delete). \
-             Remove from Catalog is the default. Move to Trash also takes companions and uses \
+             Remove from Archive is the default. Move to Trash also takes companions and uses \
              a holding folder on shares without Trash. Delete Permanently asks a second time \
-             and cannot be undone. `mode` skips review only for catalog removal or Trash.",
+             and cannot be undone. `mode` skips review only for archive removal or Trash.",
         )
         .menu("Photo")
         .param(ParamSpec::optional(
             "mode",
             ParamKind::choice(&["catalog", "trash"]),
-            "Remove without asking: from the catalog, or to the Trash.",
+            "Remove without asking: from the archive, or to the Trash.",
         ))
         .param(ParamSpec::optional(
             "rejected",

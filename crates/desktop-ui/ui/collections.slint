@@ -649,7 +649,7 @@ component SidebarRowView inherits Rectangle {
                 clicked => { CollectionState.row-action(root.index, "locate"); }
             }
             MenuRow {
-                label: "Remove from Catalog…";
+                label: "Remove from Archive…";
                 danger: true;
                 clicked => { CollectionState.row-action(root.index, "remove"); }
             }
@@ -665,7 +665,7 @@ component SidebarRowView inherits Rectangle {
         VerticalLayout {
             padding: Metrics.space-xs;
             MenuRow {
-                label: "Remove All from Catalog…";
+                label: "Remove All from Archive…";
                 danger: true;
                 clicked => { CollectionState.row-action(root.index, "remove"); }
             }

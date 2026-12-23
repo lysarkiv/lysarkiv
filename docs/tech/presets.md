@@ -99,14 +99,14 @@ profile (#254), the crop, spots and masks are the preset's at any Amount
 above 0. A Colour Grading hue (#267) takes the shorter way round the
 wheel while both ends tint, and otherwise the hue of the end that tints. While the application is the photo's latest step, changing the
 Amount amends that step (`EditDocument::amend_latest`: the step is replaced under a new
-sequence number, since the catalog treats saved steps as immutable;
+sequence number, since the archive treats saved steps as immutable;
 Amount 0 removes it), and the label gains the Amount ("Apply Preset
 ‘Punch’ 50 %"). After undo, another edit, or another photo, the Amount
 is fixed.
 
-**Storage.** Presets are per user, not per catalog:
+**Storage.** Presets are per user, not per archive:
 `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json`
-(the default catalog's folder, also when `--catalog` names another), one
+(the default archive's folder, also when `--catalog` names another), one
 level of group folders; files directly in `Presets` are the group "". New
 presets go to "My Looks". Names compare case-insensitively within a group;
 saving over a name needs `replace`, and names that map to the same file
@@ -118,7 +118,7 @@ set, so they never touch the user's.
 
 **LUTs and profiles (#368).** A preset refers to its LUT by fingerprint,
 like a photo, and LUTs live in the app-wide LUT store (`LUTs` beside
-`Presets`, see [LUTs](luts.md)), so a preset made in one catalog works in
+`Presets`, see [LUTs](luts.md)), so a preset made in one archive works in
 every other. The older `Preset LUTs` shelf is moved into the store when
 the presets folder is opened. A LUT the store lacks is reported ("LUT “X”
 missing, so the rest was applied") and the rest of the preset applies.
@@ -144,7 +144,7 @@ histogram), so `develop.section` collapses it and the layout file keeps
 it; the section is placed in one spot in `adjustments.slint`, and its key
 (**L**, `develop.preset.focus`) is one `DEVELOP_KEYS` entry, both
 provisional until Thomas settles them. The rows are groups then their
-presets; which groups are closed is kept in the catalog's layout file as
+presets; which groups are closed is kept in the archive's layout file as
 `presets.collapsed=A/B` (`develop.preset.group`). Rust owns the state
 (`PresetState`): it publishes the rows when the presets, the filter, the
 highlight or a group change, updating the model in place so a row's hover
@@ -187,7 +187,7 @@ passes over its rows, so leaving it ends the preview as the pointer
 moves, with no timer, and passing from row to row never flashes the
 photo without one. A hover never imports a LUT: the
 presets' LUT shelf is registered with the LUT resolver, so a shelved LUT
-previews from there, and applying imports it into the catalog as before.
+previews from there, and applying imports it into the archive as before.
 Dragging the Amount previews `PresetApplication::preview_amount` and the
 release commits `develop.preset.amount`, amending the same step.
 `ui.inspect`'s `presets.panel` reports the section: expanded, filter,

@@ -10,7 +10,7 @@ panel and the filmstrip.
   **Show Info Panel** and **Show Filmstrip** pick them one by one.
 - Drag the edge of the side panel or the filmstrip to resize it.
 - The Library, Compare, the Loupe and Develop each remember their own
-  panels and sizes, next to the catalog.
+  panels and sizes, next to the archive.
 - **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) shows Settings in the
   main window, over the view you were in. **Esc**, **Done** or **Cmd-,**
   again goes back to exactly where you were. The list on the left goes to
@@ -40,10 +40,10 @@ panel and the filmstrip.
   column beside each slider. Every Develop, crop and mask control still
   fits a 13" MacBook's screen's width (the Develop panel scrolls for its
   lower sections). Like the theme, it applies at once and is
-  remembered for every catalog.
+  remembered for every archive.
 - **At Launch**, in Settings, chooses what a launch without a photo or
   folder shows: **Reopen where I left off** (the default) or **Show the
-  import screen**. See [Opening photos and the catalog](opening-photos.md#opening-photos-and-the-catalog).
+  import screen**. See [Opening photos and the archive](opening-photos.md#opening-photos-and-the-archive).
 - **Info Overlay**, in Settings, sets the lines of the Loupe's
   and Develop's [info overlay](info-panel.md#info-overlay), whether it shows briefly
   when changing photos or always, and its size: Small, Medium or Large.
@@ -57,8 +57,8 @@ panel and the filmstrip.
   `parade`, and `develop.panel.order` and `develop.panel.hidden` list the
   Develop panel's sections in a changed order and those hidden; see
   [The develop panel](the-develop-panel.md#the-develop-panel)). On the first launch without that file, the
-  current catalog's old appearance, text-size and launch choices are adopted
-  once. Later catalogs cannot override them. Layout files keep panel layout
+  current archive's old appearance, text-size and launch choices are adopted
+  once. Later archives cannot override them. Layout files keep panel layout
   only; old preference lines are harmless and disappear when layout is saved.
   Changes apply and save immediately; close the window or press **Esc** when done.
   Unknown preferences are preserved when other choices change. A preferences

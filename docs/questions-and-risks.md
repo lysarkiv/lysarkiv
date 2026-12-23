@@ -5,8 +5,8 @@ This document is intended to provoke discussion rather than provide final answer
 ## Product questions
 
 1. Is this primarily a photo organizer with development features, or a RAW developer with organization features?
-2. Should users import files into a catalog, browse folders directly, or support both?
-3. Should edits live in the catalog, sidecar files, or both?
+2. Should users import files into an archive, browse folders directly, or support both?
+3. Should edits live in the archive, sidecar files, or both?
 4. What is the minimum RAW workflow that would make the application genuinely useful?
 5. Which operating system should receive the most polish first?
 6. Is Windows a first-release requirement or a compatibility goal?
@@ -35,7 +35,7 @@ This document is intended to provoke discussion rather than provide final answer
 5. What color-management behavior is required for the first useful release?
 6. How should camera, ICC, DCP, and creative profiles be represented?
 7. Should lens correction initially use Lensfun?
-8. What is the smallest useful catalog schema?
+8. What is the smallest useful archive schema?
 9. How portable are filesystem watching and removable-volume behaviors?
 10. How will corrupted files and untrusted metadata be isolated?
 
@@ -137,7 +137,7 @@ When sharing the concept, ask reviewers:
 4. Which existing tool comes closest to what you want?
 5. What frustrates you most about your current photo workflow?
 6. Would local-only operation be a benefit or limitation?
-7. Do you care more about cataloging, culling, or development?
+7. Do you care more about organising photos, culling, or development?
 8. What would immediately make the UI feel unprofessional?
 9. Which features should explicitly not be built?
 10. Would you contribute code, design feedback, test photos, or testing time?
@@ -149,7 +149,7 @@ When sharing the concept, ask reviewers:
 | Working project name | Open; “Photo Workflow Lab” remains a working concept |
 | Primary target user | Direction documented around photographers with large local libraries; validate with users |
 | Primary operating system | Open; technical evidence is currently macOS/Metal only |
-| Folder browsing versus managed catalog | Direction selected: ordinary user-controlled originals indexed by a local catalog |
+| Folder browsing versus managed archive | Direction selected: ordinary user-controlled originals indexed by a local archive |
 | Cached-to-developed display | Validated for reviewed available RAWs with exact stable asset/selection/frame admission; cached and developed color are not claimed identical |
 | Initial mock scope and visual direction | Completed in the disposable Slint UI spike |
 | Slint prototype acceptance | Conditional: continue with a narrow boundary while validating grids, automation, platforms, recovery, and licensing |
@@ -164,7 +164,7 @@ state, extracts embedded previews, fills a versioned thumbnail cache, drives a
 virtualized 1,000-record grid, remains useful with offline originals, opens
 the exact selected reviewed RAW through the durable viewport, and indexes a
 live source folder incrementally on a bounded worker pool off the UI thread
-with generation-tagged cancellation/replacement safety. The remaining catalog
+with generation-tagged cancellation/replacement safety. The remaining archive
 boundary is visible cross-platform interaction review, filtering/metadata
 breadth, cache repair/eviction, and representative private-corpus evidence.
 

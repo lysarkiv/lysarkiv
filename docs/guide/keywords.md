@@ -11,7 +11,7 @@ inside the same keyword, where names are compared ignoring case (`ÆRØ` and
 A photo's keywords come from its file when it is first indexed (a file's
 hierarchical keywords, such as Lightroom's `Places|Denmark|Copenhagen`,
 put each keyword at its place) and keep following the file while you have
-not changed them here. Once you change them, they are the catalog's.
+not changed them here. Once you change them, they are the archive's.
 
 **Giving photos keywords**
 
@@ -60,14 +60,14 @@ not changed them here. Once you change them, they are the catalog's.
 
 **Disks and shares: offline and missing**
 
-The catalog knows which disk or network share each folder is on (its
+The archive knows which disk or network share each folder is on (its
 **volume**: *This Mac*, an external disk, or a share such as *photo on
 nas*), so it can tell a photo that is away from one that is gone:
 
 - **OFFLINE** (dimmed): the photo's disk is unplugged or its share is not
   connected, not responding, or not allowed (see below). Its thumbnail,
   culling, metadata and edits stay, and nothing about it changes in the
-  catalog. When the disk or share is back, the photos are available again
+  archive. When the disk or share is back, the photos are available again
   by themselves and an open folder is checked again. The status line says
   which volume is away, e.g. *photo on nas is not connected*.
 
@@ -75,7 +75,7 @@ nas*), so it can tell a photo that is away from one that is gone:
   says **not responding** in the sidebar. The app asks it once and then
   leaves it alone until it answers again or is ejected and connected
   again; the rest of the Library keeps working, and **Quit** still
-  closes the app. Disks the catalog has no folders on are never asked at
+  closes the app. Disks the archive has no folders on are never asked at
   all, so a stuck drive you are not using cannot slow the app down.
 - **MISSING** (dimmed, in red): the volume is here but the file was not
   found when its folder was last scanned, e.g. it was moved to the Bin.
@@ -97,8 +97,8 @@ ratings, labels, keywords and metadata still work; Export leaves it out.
 
 Photos on an external disk or a share stay visible while it is away:
 
-- **Thumbnails** of every such photo are kept with the catalog (in
-  *catalog*`.previews`, beside it), not in a cache macOS may empty.
+- **Thumbnails** of every such photo are kept with the archive (in
+  *archive*`.previews`, beside it), not in a cache macOS may empty.
 - **Offline previews**, 2048 pixels wide and about 0.6 MB each, are kept
   for some photos, by the volume's **policy**: *None* (thumbnails only),
   *As viewed* (photos you open in the Loupe, Compare, Survey or
@@ -153,8 +153,8 @@ so the Loupe and Compare show them at once, also large raws:
 - **Clear Previews…** asks, then deletes every stored preview that isn't
   kept for offline use.
 
-Previews are kept next to the catalog, in its `.previews` folder (for
-example `Photos.sqlite3.previews`); move or back it up with the catalog.
+Previews are kept next to the archive, in its `.previews` folder (for
+example `Photos.sqlite3.previews`); move or back it up with the archive.
 
 **Marks.** Right-click a folder or volume in FOLDERS for **Available
 Offline** or **Not Offline**, or a collection or set in COLLECTIONS for

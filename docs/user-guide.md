@@ -13,8 +13,8 @@ platforms. Every menu item and key runs a named command (`cull.flag`,
 their menus and keys, as JSON.
 
 <!-- Topic links also keep the former in-page anchors working. -->
-- [Catalogs: New, Open, Open Recent and At Launch](guide/catalogs.md#catalogs)
-- <a name="opening-photos-and-the-catalog"></a>[Opening photos and the catalog](guide/opening-photos.md#opening-photos-and-the-catalog)
+- [Archives: New, Open, Open Recent and At Launch](guide/catalogs.md#archives)
+- <a name="opening-photos-and-the-catalog"></a>[Opening photos and the archive](guide/opening-photos.md#opening-photos-and-the-archive)
   - <a name="importing-photos"></a>[Importing photos](guide/opening-photos.md#importing-photos)
     - <a name="copying-from-a-card"></a>[Copying from a card](guide/opening-photos.md#copying-from-a-card)
 - <a name="library"></a>[Library](guide/library.md#library)

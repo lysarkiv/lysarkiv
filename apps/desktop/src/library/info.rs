@@ -321,7 +321,7 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
             "Sidecar state",
             Some(
                 if details.sidecar.is_some() {
-                    "Read (catalog edits take priority)"
+                    "Read (archive edits take priority)"
                 } else if details.sidecar_stamps.is_empty() {
                     "Absent"
                 } else {
@@ -466,7 +466,7 @@ pub(super) fn show_saved_sidecar(sections: &mut [Section], name: &str) {
     };
     for (label, text) in [
         ("Sidecar", name),
-        ("Sidecar state", "Saved by this catalog"),
+        ("Sidecar state", "Saved by this archive"),
     ] {
         if let Some((_, value)) = file.rows.iter_mut().find(|(row, _)| *row == label) {
             *value = text.to_owned();

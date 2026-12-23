@@ -1,12 +1,12 @@
 ## Reopening where you left off (#315, #369)
 
 This updates the original [#315 implementation note](https://github.com/tkjaer/photo-workflow-lab/pull/322).
-`session.rs` still saves the catalog's view, source, filter, selection and
-grid scroll to `<catalog>.session`. It checks for changes once a second
+`session.rs` still saves the archive's view, source, filter, selection and
+grid scroll to `<archive>.session`. It checks for changes once a second
 and writes atomically, flushing at quit. An unavailable source opens All
 Photos without replacing the saved source. Settings ▸ At Launch can
 show Import instead, and an explicit photo or folder takes precedence
-over the saved catalog view.
+over the saved archive view.
 
 Compare saves the ordered select and candidate version IDs, and reopens
 the stacks needed to select those exact versions on Esc. Survey saves
@@ -21,7 +21,7 @@ show first: the renderer applies the saved zoom only when it has the
 photo's matching framing and a usable viewport. It discards the zoom
 on a different photo or framing.
 
-The macOS window is independent of the catalog and is saved alongside
+The macOS window is independent of the archive and is saved alongside
 app-wide preferences (`preferences.window` by default). The saved
 content rectangle is the unzoomed, windowed one; native zoom and full
 screen are separate flags. Slint's winit window attributes place and

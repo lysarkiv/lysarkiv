@@ -35,7 +35,7 @@ without reading the Lightroom catalog again.
 - [Export](#export)
 - [Lightroom import](#lightroom-import)
 - [Interactions](#interactions)
-- [Data model and catalog schema](#data-model-and-catalog-schema)
+- [Data model and archive schema](#data-model-and-archive-schema)
 - [Performance](#performance)
 - [Commands and `ui.inspect`](#commands-and-uiinspect)
 - [Menus and keys](#menus-and-keys)
@@ -49,9 +49,9 @@ without reading the Lightroom catalog again.
 
 | Piece | Where | What this proposal uses it for |
 |---|---|---|
-| The Library sidebar | [folders-and-volumes.md](folders-and-volumes.md#the-library-sidebar) | The CATALOG, COLLECTIONS and KEYWORDS sections, sources, the virtualised tree, its keyboard and filter field, the header's source label |
+| The Library sidebar | [folders-and-volumes.md](folders-and-volumes.md#the-library-sidebar) | The ARCHIVE, COLLECTIONS and KEYWORDS sections, sources, the virtualised tree, its keyboard and filter field, the header's source label |
 | Photo ids | `photos.id`, a UUID | Memberships and keyword assignments are keyed by photo id, so they follow a relinked photo (#227) and work for offline photos |
-| Descriptive metadata (#191, #209) | `photo-metadata` (`Descriptive`, `DescriptiveEdits`), `photo_metadata.descriptive_json`, `photo_descriptive_edits` | Keywords today: the file's own list, replaced as a whole by a catalog edit. The file's `hierarchical_keywords` (read from `lr:hierarchicalSubject`, `\|`-separated) is already parsed and stored, but unused |
+| Descriptive metadata (#191, #209) | `photo-metadata` (`Descriptive`, `DescriptiveEdits`), `photo_metadata.descriptive_json`, `photo_descriptive_edits` | Keywords today: the file's own list, replaced as a whole by an archive edit. The file's `hierarchical_keywords` (read from `lr:hierarchicalSubject`, `\|`-separated) is already parsed and stored, but unused |
 | Keyword matching | `normalize_keywords`, `same_keyword` (Unicode lower case) | Case-insensitive identity that handles æ, ø and å, unlike SQLite's ASCII-only `NOCASE` |
 | Edit Metadata | Info panel, `info.set` | The comma-separated Keywords field with completion and the shared/some-have lists for a selection |
 | Library filter | `PhotoFilter`, the search field's **+ keyword** chips | Filtering by keyword; today matched in Rust after the SQL query |
@@ -78,7 +78,7 @@ without reading the Lightroom catalog again.
    original files.
 
 Not goals: writing keywords or collections back to files or sidecars
-(#171), a separate catalog per collection, publishing services, keyword
+(#171), a separate archive per collection, publishing services, keyword
 sets (quick palettes) and face or people keywords. Some of these are
 listed under [Later](#phasing).
 
@@ -119,19 +119,19 @@ listed under [Later](#phasing).
 | **Collection set** | Collections, smart collections and other sets; no photos of its own | A folder-like row; its count is the number of distinct photos below it |
 | **Collection** | A hand-picked list of photos | A row with its count |
 | **Smart collection** (phase 2) | Rules; its photos are whatever matches now | A row with a ⚙ glyph and a live count |
-| **Quick Collection** | One per catalog, always present, a collection like any other except that it cannot be deleted or renamed | In CATALOG, at the top of the sidebar |
+| **Quick Collection** | One per archive, always present, a collection like any other except that it cannot be deleted or renamed | In ARCHIVE, at the top of the sidebar |
 
 A photo can be in any number of collections. Collections hold photos from
 any folder or volume; offline and missing photos stay members, shown as
 in any other source (#227). Removing a photo from a collection never
-touches the file or the catalog row. Removing a photo from the catalog
-(#227's explicit Remove from Catalog…) removes it from its collections,
+touches the file or the archive row. Removing a photo from the archive
+(#227's explicit Remove from Archive…) removes it from its collections,
 and its undo puts it back.
 
 ### The sidebar's COLLECTIONS section
 
 ```text
-│ CATALOG                    │
+│ ARCHIVE                    │
 │   All Photos       52,386  │
 │   Quick Collection ●    12 │   ● = the target collection (B)
 │   Missing Photos       412 │
@@ -206,7 +206,7 @@ Deleting it makes the Quick Collection the target again.
 
 ### Collections and offline photos
 
-Collection membership is catalog data, so it can be changed for offline
+Collection membership is archive data, so it can be changed for offline
 and missing photos (#227's offline table). A collection whose members are
 on an offline volume shows them greyed with their thumbnails, or their
 offline previews where #227's preview policy made them; exporting it
@@ -250,8 +250,8 @@ Unicode lower case, so `ÆRØ` and `ærø` are the same keyword).
 
 ### Who owns a photo's keywords
 
-Today a photo's keywords are the file's, until a catalog edit replaces
-the whole list. With a tree, keywords become catalog data:
+Today a photo's keywords are the file's, until an archive edit replaces
+the whole list. With a tree, keywords become archive data:
 
 - **When a photo is first indexed**, its keywords are adopted from the
   file. A file keyword that appears as the last level of one of the file's
@@ -263,7 +263,7 @@ the whole list. With a tree, keywords become catalog data:
   re-indexed, they are adopted again. This is today's "the file's,
   unless edited" rule.
 - **Once they are changed in this app** (by any of the means below, by a
-  Lightroom import or by a backfill), they are the catalog's, and changes
+  Lightroom import or by a backfill), they are the archive's, and changes
   to the file's keywords no longer apply, as today.
 
 ### Assigning keywords
@@ -350,7 +350,7 @@ a field, an operator and a value. Sets of rules can nest one level (an
 | Has develop settings | yes, no |
 | Lightroom link | from a given catalog, none |
 
-Rules are stored as versioned JSON in the catalog (`rules_json`), our own
+Rules are stored as versioned JSON in the archive (`rules_json`), our own
 format, translated to one SQL query when the collection is shown or
 counted. The editor is a sheet with one row per rule (field, operator,
 value) and **+** and **−** buttons, and a live count ("88 photos match")
@@ -374,7 +374,7 @@ it is never out of date.
   take *has any* and name matches (*name contains*, which also reads
   the keywords above and synonyms, as Lightroom's keyword text rule does); rating also takes
   *is not*; capture date also takes *is on* and *is not in the last*.
-- **Counts** run on a worker thread with its own catalog connection
+- **Counts** run on a worker thread with its own archive connection
   (`apps/desktop/src/library/smart.rs`): every smart collection's count,
   and every set's with one below it, at most twice a second after a
   change (the UI's own writes say so at once, other connections' commits
@@ -426,8 +426,8 @@ The import keeps its dry run and its single undo step, and gains:
   with none here; *Take Lightroom's values* replaces this app's keywords
   with Lightroom's paths; *Keep ours* leaves photos that differ alone.
   Keywords already in the tree (same path, case-insensitive) are reused.
-  Synonyms and export flags are imported if the catalog has them (to be
-  verified by studying a copy of Thomas's catalog, see
+  Synonyms and export flags are imported if the Lightroom catalog has them
+  (to be verified by studying a copy of Thomas's catalog, see
   [Clean room](#clean-room)). Unused Lightroom keywords are not imported
   unless "Also import unused keywords (N)" is ticked.
 - **Collections and sets.** All of Lightroom's sets and collections are
@@ -438,7 +438,7 @@ The import keeps its dry run and its single undo step, and gains:
   "Quick Collection (Lightroom)", so it does not mix with this app's.
 - **Where they go.** At the top level, merged by path: a set or
   collection that already exists here with the same path is reused, so
-  re-importing the same catalog adds members instead of duplicating
+  re-importing the same Lightroom catalog adds members instead of duplicating
   collections. Each created collection and keyword records which
   Lightroom catalog and item it came from, so a re-import after a rename
   here still finds it.
@@ -487,7 +487,7 @@ without reading the Lightroom catalog:
 4. A **dry run** shows the counts first, and the limits of what was
    stored:
    - empty collections and sets were not stored, so they are not
-     created (re-importing from the catalog creates them);
+     created (re-importing from the Lightroom catalog creates them);
    - collection names containing `/` cannot be told apart from nesting in
      the stored form, and keyword names containing `|` likewise; these
      paths are listed;
@@ -495,9 +495,9 @@ without reading the Lightroom catalog:
 5. **Apply** is one Library step. It records what it did, so running it
    again changes nothing.
 
-Re-importing the catalog (with the same policy) does everything the
+Re-importing the Lightroom catalog (with the same policy) does everything the
 backfill does, plus empty collections, smart collections and synonyms,
-so the backfill is a convenience for Thomas's catalog as imported today,
+so the backfill is a convenience for Thomas's archive as imported today,
 and for when the `.lrcat` is not at hand.
 
 ### Import undo
@@ -517,10 +517,10 @@ says so.
 | **Export dialog** | The Keywords choice above; exporting a collection source exports its selected or all photos, skipping offline and missing ones (#227) |
 | **Culling and the filter** | Unchanged. Auto-advance after B is only with Shift-B |
 | **Develop's history** | Collections and keywords are Library steps, not develop history; see [Undo](#undo) |
-| **Folders and volumes** (#227) | Memberships and keywords are keyed by photo id: they survive relinking, offline volumes and remounts. Removing photos from the catalog removes their memberships (undoable) |
+| **Folders and volumes** (#227) | Memberships and keywords are keyed by photo id: they survive relinking, offline volumes and remounts. Removing photos from the archive removes their memberships (undoable) |
 | **Survey and Compare** | B acts on the active photo or side; the ● badge shows on their tiles |
 
-## Data model and catalog schema
+## Data model and archive schema
 
 ### Library v8
 
@@ -590,20 +590,20 @@ CREATE TABLE lightroom_items (
 ```
 
 The SQL is a sketch of the shape, not the final migration. The parent of
-a collection must be a set; the catalog API enforces it.
+a collection must be a set; the archive API enforces it.
 `name_key` is computed in Rust, because SQLite's `NOCASE` folds only
 ASCII and would treat `Ærø` and `ærø` as different.
 
 ### Migration
 
 Forward-only, in one immediate transaction after the usual backup,
-reading only the catalog:
+reading only the archive:
 
 1. Create the tables and the Quick Collection.
-2. For each photo, take its effective keywords (the catalog edit's list
+2. For each photo, take its effective keywords (the archive edit's list
    if it has one, otherwise the file's), and place each one by the rule
    in [Who owns a photo's keywords](#who-owns-a-photos-keywords), using
-   the file's stored hierarchical keywords. Photos with a catalog edit of
+   the file's stored hierarchical keywords. Photos with an archive edit of
    their keywords get `keywords_origin = 'catalog'`.
 3. Remove the keywords from `photo_descriptive_edits` (the other fields
    stay), so there is one place that holds them; delete edit rows left
@@ -631,7 +631,7 @@ hierarchy, which is the point).
 
 ## Performance
 
-Measured on a synthetic catalog of 100,000 photos with 2,000 keywords
+Measured on a synthetic archive of 100,000 photos with 2,000 keywords
 (300,000 assignments) and 500 collections (200,000 memberships):
 
 | Operation | Budget |
@@ -768,13 +768,13 @@ assets from other applications. The Lightroom catalog is read as data,
 read-only, as #212 does: anything still unknown about it (where it keeps
 keyword synonyms and export flags, how smart-collection rules are stored)
 is learnt by inspecting the schema and rows of a **copy** of Thomas's
-catalog with SQLite, never the original, and only the facts needed to map
+Lightroom catalog with SQLite, never the original, and only the facts needed to map
 data are written down. The rule names in the dry run's "skipped" list are
-shown as the catalog stores them, so Thomas can recognise them.
+shown as the Lightroom catalog stores them, so Thomas can recognise them.
 
 ## Testing
 
-- **Catalog:**
+- **Archive:**
   - the migration: effective keywords preserved exactly, placement from
     the file's hierarchical keywords, `keywords_origin`, edits cleaned,
     links untouched; Danish names (`Ærø`/`ærø` the same sibling);
@@ -824,15 +824,15 @@ flowchart LR
 
 | Step | Scope | Visible result |
 |---|---|---|
-| 1. Collections | `collections` and `collection_photos` (library v8, with the keyword tables created empty so the version is not split), the COLLECTIONS section and CATALOG's Quick Collection, sets, New Collection… (Cmd-N), the target collection, B and Shift-B in every view, the ● badge, Delete in a collection source, Add to Collection…, the Info panel's Collections row, undo steps, `library.collection.*` | Picking a book's photos with one key |
-| 2. Keyword tree | The keyword migration (effective keywords into the tree), the file-or-catalog ownership, the KEYWORDS section with counts and checkboxes, Edit Metadata and Cmd-K with paths, rename, move, merge, delete, purge, synonyms and export flags (Edit Keyword…), filtering in SQL with subtrees, `library.keyword.*` | Places › Denmark › Copenhagen, and clicking Denmark |
+| 1. Collections | `collections` and `collection_photos` (library v8, with the keyword tables created empty so the version is not split), the COLLECTIONS section and ARCHIVE's Quick Collection, sets, New Collection… (Cmd-N), the target collection, B and Shift-B in every view, the ● badge, Delete in a collection source, Add to Collection…, the Info panel's Collections row, undo steps, `library.collection.*` | Picking a book's photos with one key |
+| 2. Keyword tree | The keyword migration (effective keywords into the tree), the file-or-archive ownership, the KEYWORDS section with counts and checkboxes, Edit Metadata and Cmd-K with paths, rename, move, merge, delete, purge, synonyms and export flags (Edit Keyword…), filtering in SQL with subtrees, `library.keyword.*` | Places › Denmark › Copenhagen, and clicking Denmark |
 | 3. Export | The Keywords choice, `lr:hierarchicalSubject`, the flags, shortening order. *Implemented:* see [technical direction](../tech/exporting-keywords-with-their-hierarchy.md#exporting-keywords-with-their-hierarchy-228-step-3); paths are dropped first, then the caption is cut, then flat keywords | Exports that other apps file under the right keywords |
-| 4. Lightroom | The import's keyword tree and collections (including empty ones and the Quick Collection), merge by path, `lightroom_items`, structured paths in the links, the dry run's new section, import undo; the backfill command with its dry run; re-checking a copy of Thomas's catalog for synonyms, export flags and smart-collection rules | His Lightroom collections and keywords, also for what he already imported |
+| 4. Lightroom | The import's keyword tree and collections (including empty ones and the Quick Collection), merge by path, `lightroom_items`, structured paths in the links, the dry run's new section, import undo; the backfill command with its dry run; re-checking a copy of Thomas's Lightroom catalog for synonyms, export flags and smart-collection rules | His Lightroom collections and keywords, also for what he already imported |
 | 5. Smart collections (**done**) | Rules JSON and its SQL translation, the editor sheet, live counts, Lightroom smart collections imported when every rule maps | "Five stars, last 12 months" keeps itself up to date; 11 of Thomas's 15 Lightroom smart collections import |
 | Later | Custom order of collections and of photos in a collection; drag and drop onto the sidebar; keyword sets (a palette of nine keywords on number keys in a mode); writing keywords to XMP sidecars (#171) | Each its own issue |
 
 If collections are wanted before #227's step 2, step 1 can bring the
-sidebar shell (CATALOG and COLLECTIONS) itself, and #227 adds FOLDERS to
+sidebar shell (ARCHIVE and COLLECTIONS) itself, and #227 adds FOLDERS to
 it later. The library versions then swap: this proposal's tables would be
 v7 and #227's rebuild v8. Neither migration depends on the other.
 
@@ -856,7 +856,7 @@ as a trial default.
    paths are accepted.
 5. **Keyword ownership.** *Decided:* a photo's keywords are adopted from
    the file when it is first indexed and follow the file until changed
-   here; then they are the catalog's.
+   here; then they are the archive's.
 6. **Synonyms.** *Decided:* in step 2, searchable and optionally exported.
 7. **Export default.** *Decided:* **With hierarchy** (keywords with their
    parents, plus `lr:hierarchicalSubject`), with **Leaves only** as the
@@ -908,5 +908,5 @@ Recorded on #228's step 5 PR; each can be changed.
   undoing an import keeps a smart collection whose rules were edited
   since.
 - The backfill (Apply Lightroom Collections and Keywords…) does not create
-  smart collections: the links do not record them. Importing the catalog
+  smart collections: the links do not record them. Importing the Lightroom catalog
   again does.
