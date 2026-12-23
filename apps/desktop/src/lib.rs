@@ -684,6 +684,10 @@ pub struct Editor {
     grading_view: Cell<colour_grading::GradingView>,
     /// The Tone Curve editor's drag, on the plot or the photo (#248).
     curve_tool: tone_curve::CurveTool,
+    /// What the last preset, LUT or profile command said when it worked
+    /// in Develop. It is not shown on the photo (the status chip is for
+    /// render status and problems); `ui.inspect` has it as `message`.
+    message: RefCell<String>,
 }
 
 type FramingListener = Box<dyn Fn(&Version, &develop_settings::DevelopSettings, Option<Mosaic>)>;
@@ -741,7 +745,20 @@ impl Editor {
             mixer: RefCell::new(colour_mixer::MixerUi::default()),
             grading_view: Cell::new(colour_grading::GradingView::default()),
             curve_tool: tone_curve::CurveTool::default(),
+            message: RefCell::default(),
         }
+    }
+
+    /// Keeps `message`, a Develop command's confirmation, for
+    /// `ui.inspect` only: the panel that ran it already shows what
+    /// changed.
+    pub fn confirm(&self, message: String) {
+        *self.message.borrow_mut() = message;
+    }
+
+    /// The last confirmation kept by [`Editor::confirm`].
+    pub fn message(&self) -> String {
+        self.message.borrow().clone()
     }
 
     /// Whether two photos are being compared.

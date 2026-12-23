@@ -310,9 +310,10 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
     publish(app, editor);
 }
 
+/// Shows `status` in Settings › Profiles, beside the list it is about;
+/// not over the photo.
 fn set_status(app: &AppWindow, editor: &Editor, status: String) {
     editor.profiles.borrow_mut().status.clone_from(&status);
-    app.set_status_label(status.into());
     publish(app, editor);
 }
 

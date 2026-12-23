@@ -537,17 +537,26 @@ impl Live {
         self.show(message);
     }
 
-    /// Shows `message` in the status line: the Library's, or Develop's.
+    /// Reports something that worked, but not fully (a missing LUT): in
+    /// Develop it shows in the problem banner, as a failure does.
+    fn warn(&self, message: String) {
+        crate::help::show_problem(&self.app, &format!("Presets: {message}"));
+        self.show(message);
+    }
+
+    /// Shows `message` in the Library's status line. Develop keeps it for
+    /// `ui.inspect` only: the status chip over the photo is for render
+    /// status and problems, and the Presets panel shows what changed.
     fn show(&self, message: String) {
         if self.in_library() {
             self.library.borrow_mut().report(message);
         } else {
-            self.app.set_status_label(message.into());
+            self.editor.confirm(message);
         }
     }
 
-    /// Reports a failure, in the status line and the problem banner
-    /// (#255), and returns it.
+    /// Reports a failure, in the problem banner (#255) and the Library's
+    /// status line, and returns it.
     fn fail(&self, error: impl ToString) -> Result<(), String> {
         let error = error.to_string();
         let message = format!("Presets: {error}");
@@ -621,6 +630,7 @@ impl Live {
                 Some(format!("; LUT “{name}” missing, so the rest was applied")),
             ),
         };
+        let lut_missing = lut_note.is_some();
         let note = lut_note.unwrap_or_default();
         if in_library {
             let targets = self.library.borrow().selection_ids();
@@ -667,7 +677,13 @@ impl Live {
             presets.applied = application.map(|application| (photo, application));
             drop(presets);
             self.editor.apply(Ok(Change::None));
-            self.report(message);
+            // A missing LUT needs attention; anything else the Presets
+            // panel shows.
+            if lut_missing {
+                self.warn(message);
+            } else {
+                self.report(message);
+            }
             Ok(())
         }
     }
