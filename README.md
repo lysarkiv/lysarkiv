@@ -1,11 +1,15 @@
-# Photo Workflow Lab
+<p align="center">
+  <img src="docs/img/lysarkiv-stack.svg" width="160" alt="">
+</p>
+<h1 align="center">Lysarkiv</h1>
+<p align="center">Sort, keep and develop your photos</p>
 
 A fast, nondestructive RAW photo organiser and developer, written in Rust
 with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 
-> **Early development, macOS only.** Photo Workflow Lab is not released
-> yet: there are no signed builds, no license has been chosen, and the
-> archive and develop formats can still change.
+> **Early development, macOS only.** Lysarkiv is not released yet: there
+> are no signed builds, no license has been chosen, and the archive and
+> develop formats can still change.
 
 ![The Library: a grid of RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
 
