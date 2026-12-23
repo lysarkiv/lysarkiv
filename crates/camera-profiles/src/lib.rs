@@ -15,9 +15,9 @@ pub use dcp::{DcpError, DcpHeader, parse, parse_dng, read_header, write};
 pub use library::{
     ENV_DIRS, LoadError, Lookup, MAX_INTERNED_BYTES, MISSING_RECHECK, ProfileEntry, Resolved,
     adobe_dirs, adobe_folders, camera_model, default_dirs, dirs, has_profile_named, hash_of,
-    index_ready, indexed_files, intern_embedded, load, normalise_model, profiles_for, refresh,
-    rescan, resolve, set_adobe_folders, set_dirs, set_store, settled, stage_for, try_resolve,
-    try_stage_for, warm,
+    index_ready, indexed_files, indexed_profiles, intern_embedded, load, normalise_model,
+    profiles_for, refresh, rescan, resolve, set_adobe_folders, set_dirs, set_store, settled,
+    stage_for, try_resolve, try_stage_for, warm,
 };
 pub use store::{
     ImportedProfile, KnownFiles, PROFILES_DIR, ProfileStore, StoreError, StoredProfile,

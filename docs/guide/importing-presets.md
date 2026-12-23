@@ -25,6 +25,15 @@ why at the top of the review.
 - **Presets**: how many were found, how many will be imported, and how
   many have nothing to import (they only set tools PWL does not have, or
   nothing at all) or were imported already.
+- **Profiles**: choices for presets that use an
+  Adobe profile, a film profile made only for other cameras, or a film
+  profile that isn't available. By default, Adobe profiles use PWL colour,
+  presets made only for other cameras are skipped, and presets missing a
+  profile keep their other settings without it. With no photos that name a
+  camera, presets made for other cameras are kept. A film preset stays if
+  its profile works with at least one camera in the catalog; it can still
+  show a note on photos from the other cameras. Choose **Show all** to see
+  the full list when there are more names than shown.
 - **Groups**: each pack becomes a group, named after its folder (an `.xmp`
   preset's own group, if it names one; a lone PWL preset goes into **My
   Looks**). Each preset's row shows its format. Click a group to see its presets
@@ -44,7 +53,10 @@ before you cancel stay, and the status line says how many. Until the
 import is done, presets can't be saved, renamed or deleted, and no other
 import starts.
 
-**Import N Presets** writes them as normal PWL presets. A preset sets
+**Import N Presets** writes them as normal PWL presets. If the selected
+folder contains DCPs that the new presets need, Import copies those to
+**Settings › Profiles** first. Undo removes the presets, not the shared
+profiles. A preset sets
 only what the Lightroom preset held, so a preset that only lifts the
 blacks leaves the rest of the photo alone, and a Tone Curve preset that
 holds only the RGB curve leaves the colour curves alone. The same preset
@@ -72,7 +84,8 @@ in the Library and in Develop alike, until you dismiss it (**×**) or the
 next preset action works. The log has it too.
 
 From the command line, `pwl presets import <file or folder> --dry-run`
-prints the same review, and without `--dry-run` imports the presets
+prints a review without changing profile references, and without
+`--dry-run` imports the presets
 (`--group NAME`, `--to FOLDER`, `--verbose` for every field); see
 [Command line](help-and-the-command-line.md#command-line) and
 [`apps/render-cli`](../../apps/render-cli/README.md).
@@ -88,7 +101,10 @@ presets**, **Curves** and **Local adjustment presets** to import them
 (curves become presets in a **Curves** group; local adjustment presets
 become [mask presets](masks.md#mask-presets), in a group named after
 the folder they are in, or **Lightroom** when they sit straight in the
-folder you chose). The review names the local adjustments PWL's masks do
+folder you chose). The same **Profiles** choices apply to develop presets.
+Unticking **Camera profiles** leaves out those DCPs unless they're already
+installed, and the review updates the preset choices accordingly.
+The review names the local adjustments PWL's masks do
 not have yet, with how many presets use each, such as "Dehaze (3),
 Sharpness (1)"; those are left out. Some things
 are listed but not imported, with why: Adobe's `.xmp` profiles and Looks

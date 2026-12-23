@@ -20,6 +20,7 @@ pub mod lua;
 pub mod mapping;
 pub mod migrate;
 mod plan;
+pub mod profiles;
 
 pub use fields::{
     CRS_NAMESPACE, FieldValue, LightroomSettings, ReadError, format_number, read_develop_text,
@@ -31,6 +32,6 @@ pub use mapping::{
 };
 pub use plan::{
     Action, EXTENSIONS, Existing, FALLBACK_GROUP, Format, MAX_FILE_BYTES, MAX_FILES,
-    MAX_FOLDER_DEPTH, Plan, Planned, ToolUse, Written, apply, apply_with, find_files, plan,
-    plan_found, read_file, read_preset, remove_written, report, restore_written, to_write,
+    MAX_FOLDER_DEPTH, Plan, Planned, ToolUse, Written, apply, apply_with, find_files, find_pack,
+    plan, plan_found, read_file, read_preset, remove_written, report, restore_written, to_write,
 };

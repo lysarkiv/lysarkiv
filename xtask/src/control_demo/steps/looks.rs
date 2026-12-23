@@ -68,12 +68,42 @@ fn looks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     };
     check(
         kind("profiles")["new"] == 1
-            && kind("presets")["new"] == 3
+            && kind("presets")["new"] == 2
+            && kind("presets")["reason"] == "1 skipped by profile choice"
             && kind("local_adjustments")["new"] == 1
             && kind("other")["found"] == 1,
         "the review sorts the backup by kind",
     )?;
+    let choices: Vec<_> = state["profiles"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| (row["problem"].clone(), row["choice"].clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    check(
+        choices
+            == [
+                (json!("adobe"), json!("without")),
+                (json!("uncovered"), json!("skip")),
+                (json!("missing"), json!("without")),
+            ],
+        "the review's Profiles section offers the defaults (#436)",
+    )?;
     client.check_labelled("the Lightroom / Camera Raw review")?;
+    // Keep every reference, so the Profile section below can show each note.
+    for problem in ["adobe", "uncovered", "missing"] {
+        client.execute(
+            "migrate.profile_choice",
+            json!({ "problem": problem, "choice": "keep" }),
+        )?;
+    }
+    let kept = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        kept["inspect"]["migrate"]["to_import"] == 5,
+        "keeping the references imports all three presets",
+    )?;
     client.call("ui.click", json!({ "id": "migrate.import" }))?;
     let done = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
