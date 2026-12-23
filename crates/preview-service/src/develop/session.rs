@@ -189,6 +189,9 @@ pub struct ComposedFrame {
     pub image: FrameImage,
     pub key: PresentationKey,
     pub report: ComposeReport,
+    /// The viewport (physical pixels) it was composed for. A CPU draft's
+    /// image is smaller; the display scales it up to this size (#461).
+    pub viewport: (u32, u32),
 }
 
 #[derive(Debug)]
@@ -2715,7 +2718,12 @@ impl DevelopView {
         } else {
             image
         };
-        Ok(Ok(ComposedFrame { image, key, report }))
+        Ok(Ok(ComposedFrame {
+            image,
+            key,
+            report,
+            viewport: self.viewport,
+        }))
     }
 
     /// Starts counting `image`'s histogram, composed for `view`: on the GPU

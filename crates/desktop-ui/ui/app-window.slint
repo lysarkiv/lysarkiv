@@ -75,6 +75,9 @@ export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, Colour
 export component AppWindow inherits Window {
     in property <string> window-title: "Photo Workflow Lab";
     in-out property <image> viewport-texture;
+    // The viewport size `viewport-texture` was composed for (#461).
+    in property <int> viewport-frame-width: 0;
+    in property <int> viewport-frame-height: 0;
     in property <image> standin-image;
     in property <bool> standin-visible: false;
     // The developed frame waits under the stand-in until it is complete,
@@ -1034,6 +1037,8 @@ export component AppWindow inherits Window {
                                         caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
                                             + (CompareState.active ? CompareState.select-name : "");
                                         texture <=> root.viewport-texture;
+                                        frame-width: root.viewport-frame-width;
+                                        frame-height: root.viewport-frame-height;
                                         standin: root.standin-image;
                                         standin-visible: root.standin-visible;
                                         frame-held: root.frame-held;
@@ -1089,6 +1094,8 @@ export component AppWindow inherits Window {
                                         highlighted: CompareState.active-pane == 1;
                                         caption: CompareState.candidate-name;
                                         texture: CompareState.candidate-texture;
+                                        frame-width: CompareState.candidate-frame-width;
+                                        frame-height: CompareState.candidate-frame-height;
                                         standin: CompareState.candidate-standin;
                                         standin-visible: CompareState.candidate-standin-visible;
                                         status-label: CompareState.candidate-status;

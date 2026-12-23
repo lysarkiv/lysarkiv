@@ -376,7 +376,83 @@ pub(super) fn animated_zooms_land_exactly_where_the_jumps_do() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A frame is drawn at the viewport size it was composed for, centred,
+/// not stretched into a viewport that has since changed size (#461): Tab
+/// hiding the side panel leaves the photo where it was until a frame for
+/// the wider view lands. A CPU draft composed smaller still fills its size.
+pub(super) fn frames_keep_their_size_when_the_viewport_changes() {
+    let workspace = std::env::temp_dir().join(format!("desktop-frame-size-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let red = |width: u32, height: u32| {
+        let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+        pixels
+            .make_mut_slice()
+            .fill(slint::Rgba8Pixel::new(255, 0, 0, 255));
+        slint::Image::from_rgba8(pixels)
+    };
+    let show = |ui: &mut Harness, image: (u32, u32), frame: (u32, u32)| {
+        ui.app.set_viewport_texture(red(image.0, image.1));
+        ui.app.set_viewport_frame_width(frame.0 as i32);
+        ui.app.set_viewport_frame_height(frame.1 as i32);
+        ui.render();
+    };
+    let viewport = |ui: &Harness| {
+        let (left, top, width, height) = crate::control::widgets::find(&ui.app, "develop.viewport")
+            .expect("viewport")
+            .rect();
+        (left as u32, top as u32, width as u32, height as u32)
+    };
+    let is_red = |ui: &Harness, x: u32, y: u32| ui.pixel(x, y) == (255, 0, 0);
+
+    assert!(ui.app.global::<LayoutState>().get_side_panel());
+    let (left, top, width, height) = viewport(&ui);
+    let composed = (
+        ui.app.get_requested_texture_width() as u32,
+        ui.app.get_requested_texture_height() as u32,
+    );
+    assert_eq!(composed, (width, height));
+    show(&mut ui, composed, composed);
+    let middle = top + height / 2;
+    assert!(is_red(&ui, left + 1, middle) && is_red(&ui, left + width - 2, middle));
+
+    // Tab: the view widens, the frame keeps its size, centred.
+    ui.app.global::<LayoutState>().set_side_panel(false);
+    ui.render();
+    let (left, top, wide, height) = viewport(&ui);
+    assert!(wide > width + 100, "{wide} vs {width}");
+    assert_eq!(
+        (
+            ui.app.get_requested_texture_width() as u32,
+            ui.app.get_requested_texture_height() as u32
+        ),
+        (wide, height)
+    );
+    let inset = left + (wide - width) / 2;
+    assert!(
+        !is_red(&ui, left + 1, middle),
+        "not stretched to the left edge"
+    );
+    assert!(
+        !is_red(&ui, left + wide - 2, middle),
+        "nor to the right edge"
+    );
+    assert!(!is_red(&ui, inset - 2, middle) && is_red(&ui, inset + 2, middle));
+    assert!(is_red(&ui, inset + width - 3, middle) && !is_red(&ui, inset + width + 1, middle));
+
+    // A CPU draft for the wide view, composed at half size, fills it.
+    show(&mut ui, (wide / 2, height / 2), (wide, height));
+    assert!(is_red(&ui, left + 1, top + 1) && is_red(&ui, left + wide - 2, top + height - 2));
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 legacy_checks!(develop_view_checks;
     develop_view_click_drag_scroll_keys_and_buttons,
     animated_zooms_land_exactly_where_the_jumps_do,
+    frames_keep_their_size_when_the_viewport_changes,
 );
