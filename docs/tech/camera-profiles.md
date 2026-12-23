@@ -52,7 +52,7 @@ threads (it waits for the resolution, as their render does) or, in the
 grid, on `settled_render_key_for(camera)`, which is `None` while pending:
 the tile keeps what it showed (else its framed embedded thumbnail) and is
 asked for again when resolution settles. The camera comes from the
-catalog's make and model (`library_index::photo_camera`). A render whose
+archive's make and model (`library_index::photo_camera`). A render whose
 profile resolved differently by the time it finished (installed or
 removed meanwhile) is shown but not written under the key.
 
@@ -157,8 +157,8 @@ under the camera it is for, skips a file already there (same bytes) and
 gives a different file of the same name the next free name. The copy is
 written under a hidden name, checked, then linked into its free name, so
 it never replaces a file another copy of the app put there. Remove asks
-first and says which photos in **this catalog** and which presets name a
-profile of that name, and that other catalogs were not checked.
+first and says which photos in **this archive** and which presets name a
+profile of that name, and that other archives were not checked.
 `ui.inspect`'s `profiles_store` reports the store, its profiles, a
 pending removal and the last status. File › **Import from Lightroom /
 Camera Raw…** brings profiles, presets and curves over in one review (see
@@ -172,7 +172,7 @@ with `kind`):
   Artistic/B&W/Modern/Vintage NN): "Lightroom used X; shown with PWL
   colour." Calm: its collapsed heading names the profile, not "Missing".
   Imports correct `KAdobe Standard` to `Adobe Standard`; the note also
-  corrects the spelling for existing catalog entries.
+  corrects the spelling for existing archive entries.
   Re-importing an otherwise identical preset with the old spelling does
   not create a duplicate or change the saved preset.
 - `other_camera`, a profile installed for other cameras only: "X is not

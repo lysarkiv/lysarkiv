@@ -1,6 +1,6 @@
 ## Collections
 
-A **collection** is a named group of photos, kept in the catalog: picking
+A **collection** is a named group of photos, kept in the archive: picking
 a book's photos, a client's selects, a trip's best. A photo can be in any
 number of collections, and taking it out of one never touches the file or
 its other collections. **Collection sets** group collections (and other
@@ -29,7 +29,7 @@ shows every photo of the collections in it.
 - **Library ▸ Add to Collection…** opens a list of collections: type to
   filter it, **Up**/**Down** and **Enter** (or a click) to add the photos.
 - With a collection shown in the grid, **Delete** or **Backspace** takes
-  the selected photos out of it; they stay in the catalog and on disk.
+  the selected photos out of it; they stay in the archive and on disk.
 - **Library ▸ Clear Quick Collection** empties the Quick Collection.
 - The [Info panel](info-panel.md#info-panel) lists the photo's collections; **×**
   takes it out of one and **+** opens Add to Collection….
@@ -52,7 +52,7 @@ rate, flag, keyword or add photos.
   rule after the row and **−** removes it; **Add Rule** adds one at the
   end. **Add Group** adds a group of rules with its own all/any, one level
   deep, for "five stars and (Rome or Copenhagen)".
-- **Folder** offers the folders already in the catalog as **volume › path**,
+- **Folder** offers the folders already in the archive as **volume › path**,
   including offline folders. Choose one instead of typing a disk path.
   The rule includes its subfolders and keeps working when the volume is
   remounted or reconnected at a different path.
@@ -64,7 +64,7 @@ rate, flag, keyword or add photos.
 - **Return** (or **Create**/**Save**) keeps it, **Esc** cancels.
 - Right-click a smart collection and choose **Edit Rules…** to change
   them; rename, move and delete work as for any collection. Deleting one
-  deletes only its rules: the photos stay in the catalog and on disk.
+  deletes only its rules: the photos stay in the archive and on disk.
 - A smart collection is never the target collection and takes no photos:
   Add to Collection… does not offer it, and **Delete** does nothing while
   it is the source. To change what it shows, change the photos (or the
@@ -81,7 +81,7 @@ rate, flag, keyword or add photos.
 | Keyword | has none, has any | — |
 | Keyword | name contains, names contain all of, no name contains, name starts with | words, matched in the keyword's name, the names above it and its synonyms |
 | Collection | is in, is not in | its name, or `Set ▸ Name` when names repeat |
-| Folder | is in, is not in (including its subfolders) | a catalogued folder, from the volume › path list |
+| Folder | is in, is not in (including its subfolders) | a folder in the archive, from the volume › path list |
 | Volume | is on, is not on | a volume, from the list |
 | Availability | is, is not | online, offline, missing |
 | Capture date | is in the last, is not in the last | a number of days, weeks, months or years |

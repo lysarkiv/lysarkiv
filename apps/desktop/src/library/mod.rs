@@ -551,7 +551,7 @@ impl LibraryController {
                 Err(error) => (Err(error), None, None, None, None),
             },
             None => (
-                Err("no catalog location".to_owned()),
+                Err("no archive location".to_owned()),
                 None,
                 None,
                 None,
@@ -2311,7 +2311,7 @@ impl LibraryController {
             .map(|id| {
                 self.culling_of(id)
                     .map(|culling| (id.clone(), culling))
-                    .ok_or_else(|| format!("photo {id} is not in the catalog"))
+                    .ok_or_else(|| format!("photo {id} is not in the archive"))
             })
             .collect()
     }
@@ -3225,7 +3225,7 @@ impl LibraryController {
         }
         if gone > 0 {
             let error = format!(
-                "The {} typed was not saved for {gone} {} no longer in the catalog.",
+                "The {} typed was not saved for {gone} {} no longer in the archive.",
                 pending.field.label().to_lowercase(),
                 if gone == 1 { "photo" } else { "photos" },
             );
@@ -3233,7 +3233,7 @@ impl LibraryController {
             self.add_problem(
                 error,
                 "",
-                "Nothing to fix: those photos were removed from the catalog while you typed.",
+                "Nothing to fix: those photos were removed from the archive while you typed.",
             );
         }
         Ok(targets)
@@ -3609,7 +3609,7 @@ impl LibraryController {
             && self.progress.uncatalogued > 0
         {
             parts.push(format!(
-                "{} not in the catalog",
+                "{} not in the archive",
                 count_label(
                     usize::try_from(self.progress.uncatalogued).unwrap_or(usize::MAX),
                     "new photo"
@@ -3641,10 +3641,10 @@ impl LibraryController {
         match (&self.source, &self.status) {
             (None, _) => "Choose a source in the sidebar, or import photos".to_owned(),
             (Some(Source::Folder(_)), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
-                "No photos from this folder in the catalog".to_owned()
+                "No photos from this folder in the archive".to_owned()
             }
             (Some(Source::All), _) if self.rows.is_empty() => {
-                "The catalog has no photos yet: import some to start".to_owned()
+                "The archive has no photos yet: import some to start".to_owned()
             }
             (Some(Source::Collection(id)), _) if self.rows.is_empty() => {
                 match self.collection(*id).map(|collection| collection.kind) {
@@ -3826,7 +3826,7 @@ fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileS
 /// The content-probe question's explanation.
 fn question_detail(question: &VolumeQuestion) -> String {
     format!(
-        "{} of {} sampled photos are there with the same size and content. {} in this catalog {} on \"{}\".",
+        "{} of {} sampled photos are there with the same size and content. {} in this archive {} on \"{}\".",
         question.matched,
         question.sampled,
         count_label(

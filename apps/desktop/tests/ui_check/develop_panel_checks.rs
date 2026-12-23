@@ -935,11 +935,11 @@ pub(super) fn luts_panel_previews_applies_renames_moves_and_deletes() {
         .expect("note")
         .to_owned();
     assert!(
-        note.contains("1 photo in this catalog (“catalog”) uses it"),
+        note.contains("1 photo in this archive (“catalog”) uses it"),
         "{note}"
     );
     assert!(note.contains("No preset uses it"), "{note}");
-    assert!(note.contains("Other catalogs were not checked"), "{note}");
+    assert!(note.contains("Other archives were not checked"), "{note}");
     state.invoke_dialog_cancel();
     assert!(root.join("LUTs/Slide/Provia 100F.cube").is_file());
     run(

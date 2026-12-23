@@ -34,7 +34,7 @@ fn smart_folder_picker_and_legacy_paths_survive_offline_remount() {
         "never offer a raw path field, even in an empty catalog"
     );
     assert_eq!(row.value_items.row_count(), 0);
-    assert_eq!(row.value_label, "No catalogued folders");
+    assert_eq!(row.value_label, "No folders in the archive");
     state.set_name("Empty".into());
     state.invoke_confirm();
     assert!(state.get_open(), "a folder must be chosen before saving");

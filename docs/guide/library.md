@@ -22,10 +22,10 @@ show it. **Tab** in the grid (or **Library ▸ Show Library Sidebar**) hides
 and shows it; drag its edge to widen it. Click a section's heading to
 fold it. The Library remembers all of this with the layout.
 
-- **CATALOG**: **All Photos** (every photo in the catalog), the
+- **ARCHIVE**: **All Photos** (every photo in the archive), the
   **Quick Collection** and, while any photo is missing, **Missing
   Photos**.
-- **FOLDERS**: every catalogued folder, grouped by the disk or share it is
+- **FOLDERS**: every folder in the archive, grouped by the disk or share it is
   on; see [Folders](#folders).
 - **COLLECTIONS**: your [collections](collections.md#collections) and the sets that
   group them. **+** on the heading makes a new one.
@@ -38,24 +38,23 @@ fold it. The Library remembers all of this with the layout.
 **Folders**
 
 FOLDERS lists each volume (*This Mac*, a disk, a share) with the folders
-you have catalogued on it, and their subfolders below them (**▸** opens
+you have added from it, and their subfolders below them (**▸** opens
 one). The counts include subfolders' photos. A folder you open or add
-inside one already catalogued is shown inside it; a folder added around
-catalogued ones becomes their parent. **+** on the heading opens
-[Import Photos…](opening-photos.md#importing-photos), which adds folders to the catalog.
+inside one already in the archive is shown inside it; a folder added
+around existing folders becomes their parent. **+** on the heading opens
+[Import Photos…](opening-photos.md#importing-photos), which adds folders to the archive.
 
-- Click a folder to show the photos the catalog has in it and below it.
+- Click a folder to show the photos the archive has in it and below it.
   Clicking never adds photos. In a folder you added (with Import, or by
-  opening it by path) the catalogued photos are checked, so moved or
+  opening it by path) photos already in the archive are checked, so moved or
   deleted files show as missing, and the status line says how many new
-  photos are not in the catalog yet. A photo moved to another place in
+  photos are not in the archive yet. A photo moved to another place in
   the folder is offered as a move (see *Missing photos and relinking*
   below). A folder above the ones you added,
   such as *Pictures* or *This Mac*, is not read at all; the added folders
   inside it are checked in the background. An empty folder says *No
-  photos from this folder in the catalog*, with **Import Photos…** and
-  **Sync Folder…**. Click a volume to see every catalogued photo on it,
-  straight from the catalog.
+  photos from this folder in the archive*, with **Import Photos…** and
+  **Sync Folder…**. Click a volume to see all its photos in the archive.
 - **Library ▸ Include Subfolders** (also **Subfolders** in the header)
   decides whether a folder shows its subfolders' photos too. It is on
   until you turn it off, for as long as the app runs.
@@ -63,11 +62,11 @@ catalogued ones becomes their parent. **+** on the heading opens
   Folder…**) looks for new photos in the folder and below it, and shows
   them in the [Import Photos…](opening-photos.md#importing-photos) review,
   ready to add in place. Nothing is added until you click **Import**. It
-  works on any folder, also one with no photos in the catalog yet.
-- **Check Photos** on a volume's right-click menu reads its catalogued
-  folders again in the background: removed photos are marked missing,
+  works on any folder, also one with no photos in the archive yet.
+- **Check Photos** on a volume's right-click menu reads its folders in
+  the archive again in the background: removed photos are marked missing,
   and nothing is added.
-- When a disk or share connects, its catalogued folders are checked the
+- When a disk or share connects, its folders in the archive are checked the
   same way in the background. Background reading is slow on purpose and
   waits while you open a folder; three dots turn on the volume's row
   while it runs (they stand still with **Reduce Motion**).
@@ -85,11 +84,11 @@ catalogued ones becomes their parent. **+** on the heading opens
 
 **Missing photos and relinking**
 
-A photo whose file is no longer where the catalog says shows *MISSING*,
+A photo whose file is no longer where the archive says shows *MISSING*,
 with its thumbnail, culling and edits. (A photo on a disk or share that is
 just not connected is *OFFLINE* instead, and comes back by itself.)
-Relinking points the catalog at where the files are now. Each photo keeps
-its place in the catalog, so its flags, ratings, edits, keywords,
+Relinking points the archive at where the files are now. Each photo keeps
+its place in the archive, so its flags, ratings, edits, keywords,
 collections and cached previews follow it. Nothing on disk is changed.
 
 The usual case is moving a folder to a NAS. Copy it to the share (in the
@@ -104,14 +103,14 @@ photos match."* (The status line says *1 move to review*, also from
 
 - **Review…** shows the plan: how many photos were found, how many differ,
   and what happens to the share's copies. **Relink** applies it.
-- When some of the photos also have copies in another catalogued folder,
+- When some of the photos also have copies in another folder in the archive,
   the banner says so (*"Copies also in NAS ▸ Selects."*). The folder that
   holds the most of them is proposed, and Review…'s **To** list offers
   the others.
 - **Dismiss** stops asking about that move.
 - Nothing is relinked without asking.
 
-To point the catalog at a folder yourself:
+To point the archive at a folder yourself:
 
 - **Library ▸ Find Missing Folder…** (or the right-click menu of a folder
   with missing photos) asks where the folder is now.
@@ -127,22 +126,22 @@ result before anything changes:
 - **Differs**: a file with the right name that is not the same photo.
   These are left alone.
 - **Not found**.
-- **Catalogued twice**: when the copy is already in the catalog, the two
+- **Duplicate entries**: when the copy is already in the archive, the two
   become one. The missing photo's work is kept, and the copy's own row
   goes, unless the copy has culling or edits of its own. Then the sheet
   offers **Keep the older photos' work** or, by default, leaves both.
 
-A folder you relink to that is not catalogued yet becomes catalogued.
+If you relink to a folder that is not yet in the archive, it is added.
 
-**Library ▸ Show Missing Photos** (or **Missing Photos** in CATALOG) shows
+**Library ▸ Show Missing Photos** (or **Missing Photos** in ARCHIVE) shows
 every missing photo.
 
-**Library ▸ Remove from Catalog…** takes the selected photos out of the
-catalog, and with them their culling, edits, keywords and collection
+**Library ▸ Remove from Archive…** takes the selected photos out of the
+archive, and with them their culling, edits, keywords and collection
 memberships. The files stay on disk. The confirmation says what would be
 lost. A folder's or volume's right-click menu removes it with everything
-below it; Missing Photos' menu has **Remove All from Catalog…**. A removed
-photo whose file is still there stays out of the catalog when its folder is
+below it; Missing Photos' menu has **Remove All from Archive…**. A removed
+photo whose file is still there stays out of the archive when its folder is
 checked or opened again, and starts unchecked in Sync Folder…; to bring it back as a new photo, check it in
 **File ▸ Import Photos…**, where it is marked *Left out before*. Relinking and removing are each one undo
 step; **Edit ▸ Undo** restores a removal while the app is open.

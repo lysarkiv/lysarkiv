@@ -18,7 +18,7 @@ pub fn check_catalog(path: &Path) -> Result<(), CatalogError> {
     };
     if !table("photos")? || !table("develop_state")? {
         return Err(CatalogError::InvalidValue(
-            "not a Photo Workflow Lab catalog",
+            "not a Photo Workflow Lab archive",
         ));
     }
     // These columns also identify the original develop-only catalogs.

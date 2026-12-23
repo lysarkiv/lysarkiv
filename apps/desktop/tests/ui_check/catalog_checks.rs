@@ -137,6 +137,19 @@ fn catalog_missing_recent_explains_the_path_and_preferences_writes_keep_recent()
     assert!(!entry.available);
     assert!(entry.label.contains("missing"));
     let commands = std::rc::Rc::clone(&ui.editor.commands);
+    let described = commands.describe();
+    for (id, label) in [
+        ("catalog.open", "Open Archive…"),
+        ("lightroom.open", "Import Lightroom Catalog…"),
+    ] {
+        let command = described
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["id"] == id)
+            .unwrap_or_else(|| panic!("missing command {id}"));
+        assert_eq!(command["label"], label);
+    }
     assert!(
         commands
             .execute("catalog.recent", &json!({"path": missing}))
@@ -144,11 +157,9 @@ fn catalog_missing_recent_explains_the_path_and_preferences_writes_keep_recent()
     );
     assert!(!missing.exists());
     commands.execute("catalog.missing", &json!({})).unwrap();
-    assert!(
-        crate::help::inspect_problem(&ui.app)
-            .to_string()
-            .contains("Disconnected.sqlite3")
-    );
+    let problem = crate::help::inspect_problem(&ui.app).to_string();
+    assert!(problem.contains("Missing archives"));
+    assert!(problem.contains("Disconnected.sqlite3"));
     commands
         .execute("catalog.at_launch", &json!({"open": "default"}))
         .unwrap();
@@ -170,7 +181,8 @@ fn catalog_missing_recent_explains_the_path_and_preferences_writes_keep_recent()
     commands.execute("catalog.info", &json!({})).unwrap();
     ui.render();
     assert!(ui.app.global::<CatalogState>().get_info_open());
-    crate::control::widgets::find(&ui.app, "catalog.info.path").unwrap();
+    let path = crate::control::widgets::find(&ui.app, "catalog.info.path").unwrap();
+    assert_eq!(path.to_json()["label"], "Open archive path");
     commands.execute("catalog.info.close", &json!({})).unwrap();
     assert!(!ui.app.global::<CatalogState>().get_info_open());
     ui.render();

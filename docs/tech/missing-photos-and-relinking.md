@@ -26,7 +26,7 @@ being touched. Nothing on disk is changed.
   named alike and wholly missing, so a moved year is one question, not
   one per trip. `dismiss_moves` stamps `dismissed_unix_ms`.
 - **Several twins.** A photo can have more than one candidate, e.g. a
-  stray copy in another catalogued folder, made while the original was
+  stray copy in another registered folder, made while the original was
   still there. Each missing photo takes the twin whose folder holds the
   most of its old folder's missing photos, then the one keeping the most
   trailing folder names, then the newer row, then path order. So one
@@ -54,35 +54,35 @@ being touched. Nothing on disk is changed.
   `relink-apply` thread:
   - it deletes merge rows;
   - repoints the targets;
-  - removes catalogued roots that were missing and are now empty;
-  - catalogues the destination's common folder unless it is inside a
-    catalogued one.
+  - removes registered roots that were missing and are now empty;
+  - registers the destination's common folder unless it is inside a
+    registered one.
   It returns a `RelinkRecord` with every old value. `undo_relink`
   restores them, merged rows included, and `LibraryStep::Relink` holds
   the record (in an `Rc<RefCell>`, as redo produces a new one). Undo and
   redo run on the UI thread.
-- **Remove from Catalog….** `removal_summary` counts what is lost;
-  `remove_photos` deletes the photos and the catalogued roots at or below
+- **Remove from Archive….** `removal_summary` counts what is lost;
+  `remove_photos` deletes the photos and the registered roots at or below
   a removed folder or volume, and returns everything it deleted.
   `restore_removed` puts it back. A restored photo counts as seen by the
   latest scan, so a scan that listed its folder while the file was away
   does not mark it missing. The next scan checks it again. A walk can list
   a file just before Move to Trash moves it and register it after its photo
   is removed; it then drops the new row it just made, because the file is
-  gone (`forget_vanished`). A photo a scan catalogued again while its file
+  gone (`forget_vanished`). A photo a scan registered again while its file
   was still in place stays, and Undo reports that one as a conflict. The snapshot lives in the
   `LibraryStep::Remove` undo step for the session. The app removes with
   `remove_photos_keeping_files_out` (#316): each removed photo outside a
   removed root gets a file-level `import_excluded` row (`subtree = 0`,
   `excluded = 1`, `origin = 'removal'`, library v15), so the next sync
-  does not catalogue the file again; the rows it replaced are in
+  does not register the file again; the rows it replaced are in
   `RemovedPhotos` and undo puts them back. Adding or opening the folder
   again (`include_left_out`) lifts only `origin = 'import'` rows, and
-  removing a catalogued folder keeps a removal's rows, so the files come
+  removing a registered folder keeps a removal's rows, so the files come
   back only through undo or when Import checks them (an Import listing
   them unchecked keeps the row's origin).
   `restore_removed` returns `Restored`, with the file names of photos
-  that could not come back because another photo is catalogued at their
+  that could not come back because another photo is registered at their
   place; undo's status line names them.
 - **Photo removal and deletion (#316, #372).** The review shows cached
   thumbnails and the file actions available for each photo:
@@ -93,7 +93,7 @@ being touched. Nothing on disk is changed.
     honoured only with `--control`); `NoTrash` by default under
     test mode. A failed Trash move never permanently deletes a file.
   - `ShareTrash` uses `.pwl-deleted/<batch>/<relative path>` when a writable
-    share has no Trash. It never copies files to another volume. The catalog
+    share has no Trash. It never copies files to another volume. The archive
     keeps the held file identities and removed rows for **Put Back** after
     restart. Each same-share move is recorded before it starts. On restart,
     PWL puts back files from interrupted moves rather than treating them as
@@ -104,41 +104,41 @@ being touched. Nothing on disk is changed.
     the empty file that reserved the name, when its `.reserve` marker names
     it) and keeps the photo. Any other file there is left alone. A file that
     cannot go back (its name is taken, or it changed) becomes a normal held
-    record, with the photo removed from the catalog only if its original is
+    record, with the photo removed from the archive only if its original is
     held. The interrupted record is always cleared, and **Empty Deleted
     Photos…** still opens, listing those files and why. **Empty Deleted
     Photos…** deletes only the reviewed, tracked files after confirmation;
     there is no automatic cleanup.
   - `photo_files` gives a photo's companions: its XMP sidecars and, for a
-    RAW, a same-stem JPEG, unless another catalogued photo keeps that stem.
+    RAW, a same-stem JPEG, unless another registered photo keeps that stem.
     `trash_photos` checks each original is still a regular file of the
-    catalogued size and moves the originals first, then the companions
+    recorded size and moves the originals first, then the companions
     (worked out again once the originals have moved, so a shared one
     stays with a photo that stays).
-  - Only the photos whose originals moved leave the catalog, through
+  - Only the photos whose originals moved leave the archive, through
     `remove_photos`; offline, missing or Trash-less photos stay and the
-    dialog then offers Remove from Catalog for them. If the catalog step
+    dialog then offers Remove from Archive for them. If the archive step
     fails, the files are put back.
   - `LibraryStep::Trash` holds the trashed URLs (with each file's size,
     mtime, device and inode) and the removal snapshot. Undo moves each
     original back (if the same file is still in the Trash and its name is
     free; the same file already back, after Finder's Put Back or an undo
-    whose catalog half failed, counts as back) and restores just those
+    whose archive half failed, counts as back) and restores just those
     photos with `RemovedPhotos::only`; what could not come back is in the
     status line. Undo and Deleted Photos mark verified returned originals
     online, even if a scan marked them missing between the file move and
-    the catalog removal. Redo moves them to the Trash again. Move to Trash
+    the archive removal. Redo moves them to the Trash again. Move to Trash
     removes with `remove_photos` (no exclusion: the files are gone).
   - From `BACKGROUND_FROM` (24) files, the moves and an undo's moves back
     run on a `library-trash` thread; `drain_trash` shows "k of N files"
-    in the status line and, when they are done, applies the catalog
+    in the status line and, when they are done, applies the archive
     change and records the step on the UI thread. A Move to Trash or its
     redo there is recorded (or redone) only then, so a step recorded while
     the files move (`record` truncates at the cursor) comes before it, as
-    its catalog change does: undo brings the photos back first, then takes
+    its archive change does: undo brings the photos back first, then takes
     that step back (`now_done` records the redo anew when that step
     dropped it). An undo there moves the cursor when it starts, so a step
-    recorded meanwhile drops it like any redo branch; if its catalog half
+    recorded meanwhile drops it like any redo branch; if its archive half
     fails, `now_done` makes the step done again. A redo whose undo brought
     nothing back (the Trash was emptied), or that moved nothing, still
     passes the cursor, with a note. `SystemTrash` wraps each call in an autorelease pool.
@@ -160,9 +160,9 @@ being touched. Nothing on disk is changed.
   - `MoveBanner` sits above the grid.
   - `LocateLine` is in the Info panel for a missing photo.
 
-  `Source::Missing` is CATALOG's Missing Photos (shown while any photo is
+  `Source::Missing` is ARCHIVE's Missing Photos (shown while any photo is
   missing). Folder rows with missing photos get Find Missing Folder…, and
-  every place row gets Remove from Catalog…. The status line adds *N
+  every place row gets Remove from Archive…. The status line adds *N
   moves to review*.
 - **Commands and inspection.**
   - `library.relink.folder` (`folder`, `to`, `apply`) and
@@ -187,7 +187,7 @@ being touched. Nothing on disk is changed.
   - `removal` while the Remove dialog is open.
 
   The control demo's relink step mounts a disk image under /Volumes as the
-  share. Its photos are content-unique copies, so files catalogued by
+  share. Its photos are content-unique copies, so files registered by
   earlier steps are not twins, plus one deliberate stray copy that must be
   offered and not proposed.
 - **Cost.** Measured on an M-series laptop under heavy load (release),
@@ -196,9 +196,9 @@ being touched. Nothing on disk is changed.
   | Operation | Time |
   | --- | --- |
   | Plan, fingerprints read from 10,000 files | 1,272 ms |
-  | Plan, destination already catalogued | 24 ms |
-  | Catalog: proposals | ~50 ms |
-  | Catalog: subjects and destination rows | ~50 ms |
+  | Plan, destination already registered | 24 ms |
+  | Archive: proposals | ~50 ms |
+  | Archive: subjects and destination rows | ~50 ms |
   | `relink` | 1.3–1.5 s |
   | `undo_relink` | ~1.0 s |
 

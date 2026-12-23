@@ -42,7 +42,7 @@ photo in Develop, as JPEGs with their develop settings:
 
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The choices, and the profile last exported with, are
-remembered for the catalog. The same render is available from the command
+remembered for the archive. The same render is available from the command
 line as `pwl export` (`--name` takes the same templates,
 `--keywords hierarchy|leaves` and `--output-sharpen` the same sharpening;
 see
@@ -85,7 +85,7 @@ Export in Develop uses the open version's edits and name, even if it is
 not current. Export from the Library grid uses each photo's current
 version.
 
-The capture time is the camera's own clock as the catalog read it from
+The capture time is the camera's own clock as the archive read it from
 EXIF, with no time-zone conversion. A photo without one uses its file's
 modification time on this Mac; with neither, the date tokens read
 `unknown`. Tokens are case-sensitive; an unknown token, an unclosed `{`,
@@ -96,7 +96,7 @@ so they never add folders; a part that comes out empty is named
 `unknown`.
 
 With the destination `~/Pictures/Web`, `{YYYY}/{MM}/{date}-{original}`
-writes `~/Pictures/Web/2026/12/20261203-DSCF1234.jpg`. A catalog that
+writes `~/Pictures/Web/2026/12/20261203-DSCF1234.jpg`. An archive that
 remembered a suffix such as `-web` from an earlier version reads it as
 `{original}-web`.
 
@@ -152,7 +152,7 @@ without changing the dialog's remembered choices. If the profile's folder
 is missing or cannot be written to, the dialog opens with the profile
 chosen and says so; a missing folder is created when you click **Export**.
 
-Profiles are yours, shared by every catalog, in
+Profiles are yours, shared by every archive, in
 `~/Library/Application Support/Photo Workflow Lab/Export Profiles.json`,
 next to the [presets](presets.md#presets) folder. A profiles file written by a newer
 version of the app is used but never changed (the dialog says it is

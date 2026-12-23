@@ -5,14 +5,14 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 
 > **Early development, macOS only.** Photo Workflow Lab is not released
 > yet: there are no signed builds, no license has been chosen, and the
-> catalog and develop formats can still change.
+> archive and develop formats can still change.
 
 ![The Library: a grid of RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
 
 Open a folder of RAW files and the grid shows the first thumbnails within a
 fraction of a second, from the files' embedded previews. Cull from the keyboard, look at photos large in
 the Loupe, develop them on the GPU, and export JPEGs. Edits, ratings and flags
-live in a local SQLite catalog, not in the originals. In **Photo ▸ Delete
+live in a local SQLite archive, not in the originals. In **Photo ▸ Delete
 Rejected Photos…** or **Remove Photo…**, you can explicitly move originals
 to Trash (or a holding folder on a share), or confirm permanent deletion.
 
@@ -45,7 +45,7 @@ You need macOS, a recent stable Rust (edition 2024) and Git.
 git clone https://github.com/tkjaer/photo-workflow-lab.git
 cd photo-workflow-lab
 
-# Open a folder in the Library, with a throwaway catalog:
+# Open a folder in the Library, with a throwaway archive:
 cargo run --release --locked -p photo-workflow-desktop -- \
   --catalog /tmp/try.sqlite3 fixtures/raw
 
@@ -54,7 +54,7 @@ cargo xtask bundle-mac --install
 ```
 
 The bundle is unsigned and for local use; launched from Finder it opens the
-Library (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the catalog is
+Library (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the archive is
 `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`.
 The bundle also holds the command line tool, `pwl`, in
 `Contents/MacOS/pwl` (**Help ▸ Command Line Tool…** links it into
@@ -90,7 +90,7 @@ The [user guide](docs/user-guide.md) describes every view, tool, menu and key.
 - [Development](docs/development.md): building, testing, the app bundle, benchmarks and tooling
 - [Product vision](docs/product-vision.md): goals, pillars and priorities
 - [Technical direction](docs/technical-direction.md): architecture, develop settings, process versions and rendering
-- [Library and catalog](docs/library-and-catalog.md): the catalog, indexing, culling and metadata
+- [Library and archive](docs/library-and-catalog.md): the archive, indexing, culling and metadata
 - [Questions, decisions and risks](docs/questions-and-risks.md)
 - Design proposals: [local adjustments](docs/design/local-adjustments.md) (#198), [presets](docs/design/presets.md) (#188), [folders and volumes](docs/design/folders-and-volumes.md) (#227) and [collections and keywords](docs/design/collections-and-keywords.md) (#228)
 - [Viability checkpoint](docs/viability-checkpoint.md) and [spike strategy](docs/spike-strategy.md)

@@ -175,7 +175,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     );
     let note = report["dialog"]["note"].as_str().expect("note");
     assert!(
-        note.starts_with("Remove from Catalog leaves the files on disk.")
+        note.starts_with("Remove from Archive leaves the files on disk.")
             && note.contains("culling on 3 photos"),
         "{note}"
     );
@@ -223,7 +223,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     ui.press_key(Key::Return);
     ui.render();
     assert!(!dialog.get_open());
-    assert_eq!(status(), "Removed 3 photos from the catalog");
+    assert_eq!(status(), "Removed 3 photos from the archive");
     run("library.filter", json!({ "clear": true })).expect("clear the filter");
     ui.render();
     assert_eq!(names(&library), ["d.pef"]);
@@ -271,7 +271,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     ui.render();
     assert_eq!(names(&library), ["a.pef", "b.pef", "c.pef", "d.pef"]);
     assert!(
-        status().contains("Undid Remove from Catalog (3 Photos)"),
+        status().contains("Undid Remove from Archive (3 Photos)"),
         "{}",
         status()
     );
@@ -381,7 +381,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
     ui.snapshot("remove-2-not-moved");
     click_id(&mut ui, "remove_photos.catalog");
     ui.render();
-    assert_eq!(status(), "Removed 1 photo from the catalog");
+    assert_eq!(status(), "Removed 1 photo from the archive");
     assert_eq!(names(&library), ["a.pef", "b.pef"]);
     assert!(shoot.join("d.pef").exists());
     run("library.undo", json!({})).expect("undo the removal");

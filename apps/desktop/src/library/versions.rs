@@ -96,7 +96,7 @@ impl LibraryController {
             .current_version(photo)
             .map_err(|error| error.to_string())?;
         self.version(&id)?
-            .ok_or_else(|| format!("version {id} is not in this catalog"))
+            .ok_or_else(|| format!("version {id} is not in this archive"))
     }
 
     pub fn version_at_path(&self, path: &std::path::Path) -> Result<Option<Version>, String> {
@@ -114,7 +114,7 @@ impl LibraryController {
         self.version_catalog()?
             .version_photo(version)
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("version {version} is not in this catalog"))
+            .ok_or_else(|| format!("version {version} is not in this archive"))
     }
 
     pub fn new_version(

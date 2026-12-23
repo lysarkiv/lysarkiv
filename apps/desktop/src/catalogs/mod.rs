@@ -38,7 +38,7 @@ pub fn prepare(path: &Path, create: bool) -> Result<CatalogLock, String> {
                 // Without its identity, remove the file create_new just made.
                 drop(file);
                 if let Err(remove) = std::fs::remove_file(path) {
-                    eprintln!("catalog: could not remove {}: {remove}", path.display());
+                    eprintln!("archive: could not remove {}: {remove}", path.display());
                 }
                 return Err(format!("Cannot create {}: {error}", path.display()));
             }
@@ -70,7 +70,7 @@ fn remove_created(path: &Path, created: &std::fs::Metadata) {
     #[cfg(not(unix))]
     let _ = created;
     if let Err(error) = std::fs::remove_file(path) {
-        eprintln!("catalog: could not remove {}: {error}", path.display());
+        eprintln!("archive: could not remove {}: {error}", path.display());
     }
 }
 
@@ -107,9 +107,9 @@ pub fn startup(
         Ok(prefs) => prefs,
         Err(error) => {
             return Ok((
-                default.ok_or("No default catalog folder is available")?,
+                default.ok_or("No default archive folder is available")?,
                 Some(format!(
-                    "Could not read catalog preferences: {error}. Opened the default catalog."
+                    "Could not read archive preferences: {error}. Opened the default archive."
                 )),
             ));
         }
@@ -121,15 +121,15 @@ pub fn startup(
             return Ok((last, None));
         }
         return Ok((
-            default.ok_or("No default catalog folder is available")?,
+            default.ok_or("No default archive folder is available")?,
             Some(format!(
-                "The last catalog is missing: {}. Its disk may be disconnected. Opened the default catalog instead; no catalog was moved or deleted.",
+                "The last archive is missing: {}. Its disk may be disconnected. Opened the default archive instead; no archive was moved or deleted.",
                 last.display()
             )),
         ));
     }
     Ok((
-        default.ok_or("No default catalog folder is available")?,
+        default.ok_or("No default archive folder is available")?,
         None,
     ))
 }
@@ -182,7 +182,7 @@ pub fn sync_settings(app: &AppWindow) {
         Ok(prefs) => app
             .global::<CatalogState>()
             .set_always_default(prefs.always_default),
-        Err(error) => eprintln!("catalog settings: {error}"),
+        Err(error) => eprintln!("archive settings: {error}"),
     }
 }
 
@@ -231,7 +231,7 @@ pub fn install(
             if let Some(app) = weak.upgrade()
                 && let Err(error) = publish(&app)
             {
-                eprintln!("recent catalogs: {error}");
+                eprintln!("recent archives: {error}");
             }
         },
     );
@@ -251,9 +251,9 @@ pub fn install(
     }
 
     for (id, label, create) in [
-        ("catalog.new", "New Catalog…", true),
-        ("catalog.open", "Open Catalog…", false),
-        ("catalog.recent", "Open Recent Catalog", false),
+        ("catalog.new", "New Archive…", true),
+        ("catalog.open", "Open Archive…", false),
+        ("catalog.recent", "Open Recent Archive", false),
     ] {
         let (weak, pending, current) = (app.as_weak(), Rc::clone(&pending), current.clone());
         let exec = Rc::clone(&exec);
@@ -263,13 +263,13 @@ pub fn install(
             CommandSpec::new(
                 id,
                 label,
-                "Switch catalogs after safely stopping current work.",
+                "Switch archives after safely stopping current work.",
             )
             .menu("File")
             .param(ParamSpec::optional(
                 "path",
                 ParamKind::Text,
-                "Catalog path; without it, show a sheet.",
+                "Archive path; without it, show a sheet.",
             )),
             move || {
                 enabled
@@ -325,7 +325,7 @@ pub fn install(
                         }
                         let target = prepare(&path, create)?;
                         if pending.borrow().is_some() {
-                            return Err("A catalog switch is already pending".into());
+                            return Err("An archive switch is already pending".into());
                         }
                         let app = crate::library::picker::parent()?;
                         app.global::<CatalogState>().set_switching(true);
@@ -351,7 +351,7 @@ pub fn install(
                                         && let Err(error) = slint::quit_event_loop()
                                     {
                                         exec.set(false);
-                                        eprintln!("catalog switch: {error}");
+                                        eprintln!("archive switch: {error}");
                                     }
                                 }
                                 Err(error) => {
@@ -391,7 +391,7 @@ pub fn install(
         CommandSpec::new(
             "catalog.clear_recent",
             "Clear Menu",
-            "Clear recent catalogs, keeping the launch choice and last catalog.",
+            "Clear recent archives, keeping the launch choice and last archive.",
         )
         .menu("File"),
         || true,
@@ -405,12 +405,12 @@ pub fn install(
     );
     let weak = app.as_weak();
     editor.commands.register(
-        CommandSpec::new("catalog.missing", "Missing Catalogs…", "Explain where missing recent catalogs were.").menu("File"),
+        CommandSpec::new("catalog.missing", "Missing Archives…", "Explain where missing recent archives were.").menu("File"),
         || true,
         move |_, _| {
             let missing: Vec<_> = Preferences::load()?.recent.into_iter().filter(|path| !path.is_file()).map(|path| path.display().to_string()).collect();
             if let Some(app) = weak.upgrade() {
-                crate::help::show_problem(&app, &format!("Missing catalogs (their disks may be disconnected): {}. Reconnect the disk, then use Open Catalog…. Nothing was moved or deleted.", missing.join("; ")));
+                crate::help::show_problem(&app, &format!("Missing archives (their disks may be disconnected): {}. Reconnect the disk, then use Open Archive…. Nothing was moved or deleted.", missing.join("; ")));
             }
             Ok(())
         },
@@ -419,13 +419,13 @@ pub fn install(
     editor.commands.register(
         CommandSpec::new(
             "catalog.at_launch",
-            "Catalog At Launch",
-            "Choose the last or the default catalog at launch.",
+            "Archive At Launch",
+            "Choose the last or the default archive at launch.",
         )
         .param(ParamSpec::required(
             "open",
             ParamKind::choice(&["last", "default"]),
-            "Which catalog to open.",
+            "Which archive to open.",
         )),
         || true,
         move |_, params| {
@@ -442,8 +442,8 @@ pub fn install(
     editor.commands.register(
         CommandSpec::new(
             "catalog.info",
-            "Catalog Info",
-            "Show the open catalog's full path.",
+            "Archive Info",
+            "Show the open archive's full path.",
         )
         .menu("File"),
         || true,
@@ -459,8 +459,8 @@ pub fn install(
     editor.commands.register(
         CommandSpec::new(
             "catalog.info.close",
-            "Close Catalog Info",
-            "Close the catalog's path.",
+            "Close Archive Info",
+            "Close the archive's path.",
         ),
         || true,
         move |_, _| {

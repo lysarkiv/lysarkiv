@@ -187,7 +187,7 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
             "profiles.import",
             "Import Profile…",
             "Copies a .dcp camera profile, or every one in a folder, into the app's profile \
-             store under the camera it is for, so every catalog can use it. A profile \
+             store under the camera it is for, so every archive can use it. A profile \
              already there is not copied again; Adobe's own are refused.",
         )
         .param(ParamSpec::optional(
@@ -226,8 +226,8 @@ pub fn install(app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "profiles.remove",
             "Remove Profile…",
-            "Without `confirm`, asks first: says which photos in this catalog and which \
-             presets use a profile of that name (other catalogs are not checked). With \
+            "Without `confirm`, asks first: says which photos in this archive and which \
+             presets use a profile of that name (other archives are not checked). With \
              `confirm`, deletes its file from the store. `cancel` lets go of the question.",
         )
         .param(ParamSpec::optional(
@@ -414,10 +414,10 @@ fn usage_note(editor: &Editor, profile: &StoredProfile) -> String {
             .and_then(|catalog| catalog.photos_using_profile(&profile.name))
         {
             Ok(paths) if paths.is_empty() => {
-                format!("No photo in this catalog (“{catalog_name}”) uses it.")
+                format!("No photo in this archive (“{catalog_name}”) uses it.")
             }
             Ok(paths) => format!(
-                "{} in this catalog (“{catalog_name}”) {} a profile of this name: {}.",
+                "{} in this archive (“{catalog_name}”) {} a profile of this name: {}.",
                 counted(paths.len(), "photo", "photos"),
                 if paths.len() == 1 { "uses" } else { "use" },
                 list_names(paths.iter().map(|path| {
@@ -427,9 +427,9 @@ fn usage_note(editor: &Editor, profile: &StoredProfile) -> String {
                         .into_owned()
                 }))
             ),
-            Err(error) => format!("This catalog (“{catalog_name}”) could not be checked: {error}."),
+            Err(error) => format!("This archive (“{catalog_name}”) could not be checked: {error}."),
         },
-        None => "No catalog is open, so no photos were checked.".to_owned(),
+        None => "No archive is open, so no photos were checked.".to_owned(),
     };
     let presets = editor
         .presets
@@ -454,7 +454,7 @@ fn usage_note(editor: &Editor, profile: &StoredProfile) -> String {
         )
     };
     format!(
-        "{photos} {presets} Other catalogs were not checked. Photos of the {} that use it \
+        "{photos} {presets} Other archives were not checked. Photos of the {} that use it \
          show “Profile not installed” until it is imported again.",
         profile.camera_model
     )

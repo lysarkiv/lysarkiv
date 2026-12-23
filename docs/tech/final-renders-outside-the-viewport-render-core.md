@@ -68,8 +68,8 @@ failure leaves no partial file. `run_batch` exports photos one after another
 with strips in parallel, reporting progress per photo and honouring an
 overwrite policy (skip, number, overwrite). The desktop app runs it on one
 background thread at the utility QoS class with at most half the cores (up to
-four), and reads each photo's settings from the catalog; File ▸ Export…'s
-choices are kept in `CATALOG_PATH.export-settings`. A full-size GFX 50R
+four), and reads each photo's settings from the archive; File ▸ Export…'s
+choices are kept in `ARCHIVE_PATH.export-settings`. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
 **Names and paths (#298).** `render_core::export::naming` owns the file
@@ -82,9 +82,9 @@ braces and parts over 255 bytes. `relative_path(source, &NamingFacts,
 profile)` expands it into a `RelativePath` of normal components only;
 token values go through `sanitise` (`/`, `\`, `:` and control characters
 become `_`, an empty part `unknown`), so they never add a folder. Each
-`ExportJob` carries its `NamingFacts` (the catalog's `capture_time` in
+`ExportJob` carries its `NamingFacts` (the archive's `capture_time` in
 camera-local time with no zone conversion, else the file's mtime in local
-time through `localtime_r`; the catalog's camera `model`), and
+time through `localtime_r`; the archive's camera `model`), and
 `ExportBatch.profile` names the profile. `run_batch` creates subfolders
 under the destination as needed and applies the overwrite policy to the
 full path. A batch never replaces or skips against its own output, even
@@ -102,10 +102,10 @@ are app-wide: `Export Profiles.json` in the per-user data folder (next to
 a long edge in pixels or `"original"`)
 written atomically with sorted keys. Unknown keys and entries this version
 cannot read are kept on save; a newer version or a file that does not parse
-is used read-only and never written. Profiles and catalog export settings
+is used read-only and never written. Profiles and archive export settings
 write `metadata` as `all`, `all-except-location`, `copyright-and-contact-only`
 or `none` but still read the old boolean `metadata` and `strip_gps` fields.
-The catalog's `.export-settings` gains
+The archive's `.export-settings` gains
 `template=` (an old `suffix=-web` reads as `{original}-web`, and a
 template that is `{original}` plus plain text also writes `suffix=` for
 older builds) and `profile=`, the profile the dialog last exported with. File ▸ Export with ▸ *profile*

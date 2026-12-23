@@ -198,7 +198,7 @@ fn lightroom_roots_on_a_volume_that_is_not_connected_import_as_offline() {
     wait(&mut ui);
     assert_eq!(
         root_of(&fixture.offline_root).status,
-        format!("{volume_name}: not connected; 3 photos already in this catalog").as_str()
+        format!("{volume_name}: not connected; 3 photos already in this archive").as_str()
     );
     let choices: Vec<String> = state
         .get_root_choices()

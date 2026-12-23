@@ -84,7 +84,7 @@ nothing else, as PWL presets already are.
 
 The desktop reviews settle Adobe and film profile choices before checking
 for duplicates. They compare DCP camera models against the distinct
-camera metadata in the open catalog, not the current grid selection.
+camera metadata in the open archive, not the current grid selection.
 The review uses the same profile folders as Develop. A matching preset
 already saved with its original profile reference counts as imported;
 the review does not rewrite it.

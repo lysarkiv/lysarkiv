@@ -15,12 +15,12 @@ See [Look stability](tech/process-versions.md#look-stability-199) for the
 policy on changing how photos look and the report to run for a process bump.
 
 [XMP sidecar writing](tech/xmp-sidecar-writing.md) covers the atomic writer,
-per-catalog settings, conflict handling, last-write stamps and saves that
+per-archive settings, conflict handling, last-write stamps and saves that
 still wait (library schema v18, #191).
 
 [JPEG export metadata](tech/final-renders-outside-the-viewport-render-core.md)
 covers Exif, XMP, IPTC and the four export privacy choices (#191), without
-changing the catalog or develop settings schemas.
+changing the archive or develop settings schemas.
 
 [Lightroom import progress](tech/lightroom-import-progress.md) covers the
 bounded orientation reads, progress checkpoints and atomic cancellation
@@ -28,7 +28,7 @@ bounded orientation reads, progress checkpoints and atomic cancellation
 status bar while the Library stays usable.
 
 <!-- Topic links also keep the former in-page anchors working. -->
-- [Catalog switching (#333)](tech/catalog-switching.md#catalog-switching-333)
+- [Archive switching (#333)](tech/catalog-switching.md#archive-switching-333)
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)
 - <a name="architectural-goals"></a>[Architectural goals](tech/architectural-goals.md#architectural-goals)
 - <a name="tentative-workspace"></a>[Tentative workspace](tech/workspace.md#tentative-workspace)

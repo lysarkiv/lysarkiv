@@ -15,7 +15,7 @@ pub fn cameras(catalog: Option<&Path>) -> Result<Vec<(String, String)>, String> 
         .map(catalog_sqlite::Library::camera_models)
         .transpose()
         .map(Option::unwrap_or_default)
-        .map_err(|error| format!("Cannot read the catalog's cameras: {error}"))
+        .map_err(|error| format!("Cannot read the archive's cameras: {error}"))
 }
 
 pub fn command(id: &'static str) -> CommandSpec {

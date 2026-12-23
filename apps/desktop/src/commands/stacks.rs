@@ -87,7 +87,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.stack.delete",
             "Delete Versions",
             "Delete or Backspace on an open stack's selected cells: removes those versions \
-             from the catalog, never the file, as one undo step. A photo whose every version \
+             from the archive, never the file, as one undo step. A photo whose every version \
              is selected keeps them and goes to Remove Photo… (#316), which asks first. With \
              other photos selected too, Remove Photo… asks about those and the stacks with \
              every version selected, and deletes no version.",

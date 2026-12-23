@@ -148,7 +148,7 @@ fn focused(app: &AppWindow, library: &LibraryController, editor: &Editor) -> Opt
 fn known(library: &LibraryController, id: &str) -> Result<Version, String> {
     library
         .version(&VersionId::from_catalog(id))?
-        .ok_or_else(|| format!("version {id} is not in this catalog"))
+        .ok_or_else(|| format!("version {id} is not in this archive"))
 }
 
 pub(crate) fn control(
@@ -313,7 +313,7 @@ pub(crate) fn list(
         .ok_or("Select a photo first")?;
     let versions = library.versions(&photo)?;
     if versions.is_empty() {
-        return Err(format!("photo {photo} is not in this catalog"));
+        return Err(format!("photo {photo} is not in this archive"));
     }
     let open = editor.edits.borrow();
     let candidate = editor.candidate_version();

@@ -23,7 +23,7 @@ active photo). The keys are also in the **Photo** menu.
 - Badges show on the grid and filmstrip tiles and at the bottom left of
   the Loupe; in Develop a short message says what the key did. Rejected
   photos are dimmed in the grid.
-- Culling is saved in the catalog at once. **Cmd-Z** in the Library,
+- Culling is saved in the archive at once. **Cmd-Z** in the Library,
   Compare or the Loupe (and **Photo ▸ Undo Library Step**, Option-Cmd-Z,
   anywhere) undoes the last culling change or multi-photo settings paste;
   Option-Shift-Cmd-Z redoes it. That undo lasts for the session and is
@@ -45,12 +45,12 @@ original is offline or cannot be moved. Click **Included** on a tile to
 leave it out without changing its reject flag. Select a thumbnail and
 press **Space** to see it larger; press **Space** again to go back.
 
-- **Remove from Catalog** (the default, **Return**): the photos leave the
-  catalog with their culling, edits, keywords, collection memberships and
+- **Remove from Archive** (the default, **Return**): the photos leave the
+  archive with their culling, edits, keywords, collection memberships and
   snapshots. The files stay on disk, and synchronising or opening the
   folder again does not bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
-  sidecars and paired JPEG, and the photo leaves the catalog. On a writable
+  sidecars and paired JPEG, and the photo leaves the archive. On a writable
   share without a Mac Trash, PWL moves the files to `.pwl-deleted/` on the
   same share instead. Neither move deletes files.
 - **Delete Permanently…**: review the full list of files, including hidden
@@ -60,26 +60,26 @@ press **Space** to see it larger; press **Space** again to go back.
 - **Cancel** (**Esc**).
 
 Offline, missing and read-only originals can only be removed from the
-catalog. Originals shared by more than one version cannot be moved or
+archive. Originals shared by more than one version cannot be moved or
 deleted from this dialog. Photos that could not be moved stay in the
-catalog, and PWL offers to remove them from the catalog instead (**Keep**
+archive, and PWL offers to remove them from the archive instead (**Keep**
 leaves them). A failed move never causes a permanent deletion. If a file
 has changed since review or could not be deleted, the results list says
 what was left and why.
 
-**Remove from Catalog** and **Move to Trash** are undoable (**Cmd-Z** in
-the Library, or **Photo ▸ Undo Library Step**). Undo restores the catalog
+**Remove from Archive** and **Move to Trash** are undoable (**Cmd-Z** in
+the Library, or **Photo ▸ Undo Library Step**). Undo restores the archive
 entries and, for Move to Trash, puts the files back if it can. A file
 already put back with Finder's **Put Back** counts as back. PWL reports
 files that are gone or can't be restored without replacing something else.
 
-The Library header shows the number and size of files this catalog has
+The Library header shows the number and size of files this archive has
 on record as held on shares. **Library ▸ Empty Deleted Photos…** shows
 those totals per share. Choose **Put Back** to restore them, even after restarting
 PWL. Choose **Empty…** and then confirm to permanently delete the files
 held on connected, writable shares. PWL never empties the holding folder
 automatically. If PWL finds that a held file is already back at its
-original path, it restores the catalog entry instead of removing it.
+original path, it restores the archive entry instead of removing it.
 
 If PWL stopped in the middle of moving files to the holding folder, it
 puts them back when it starts again or when you open Deleted Photos. A file

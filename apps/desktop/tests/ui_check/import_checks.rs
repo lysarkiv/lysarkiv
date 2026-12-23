@@ -321,13 +321,14 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     let gfx = candidate(&report, "fujifilm-gfx-50r-iso100-compressed.raf");
     assert_eq!(gfx["catalogued"], true);
     assert_eq!(gfx["checked"], false);
+    assert_eq!(gfx["note"], "Already in the archive");
     let gfx = gfx["index"].as_u64().expect("index");
     assert!(run("library.import.check", json!({ "index": gfx })).is_err());
     assert!(
         report["sheet"]["summary"]
             .as_str()
             .expect("summary")
-            .contains("2 already in the catalog, 1 left out before"),
+            .contains("2 already in the archive, 1 left out before"),
         "{report:#}"
     );
     assert_eq!(state.get_start_label(), "Add Photos");

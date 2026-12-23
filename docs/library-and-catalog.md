@@ -1,14 +1,14 @@
-# Library and Catalog Direction
+# Library and Archive Direction
 
 ## Purpose
 
 The application should make large, long-lived photo collections practical to browse, cull, organize, edit, and preserve.
 
-A primary target is a photographer whose collection spans decades, terabytes of originals, multiple storage devices, and periods when some originals are offline. Catalog operations should remain fast because browsing and filtering use indexed metadata and cached previews rather than repeatedly reading original RAW files.
+A primary target is a photographer whose collection spans decades, terabytes of originals, multiple storage devices, and periods when some originals are offline. Archive operations should remain fast because browsing and filtering use indexed metadata and cached previews rather than repeatedly reading original RAW files.
 
 ## Library model
 
-A **library** is a logical catalog containing:
+A **library** is a logical archive containing:
 
 - stable asset identities;
 - references to originals and sidecars;
@@ -20,7 +20,7 @@ A **library** is a logical catalog containing:
 - storage-volume and file-availability state;
 - migration, integrity, and transfer records.
 
-Original images remain ordinary user-controlled files outside the catalog database.
+Original images remain ordinary user-controlled files outside the archive database.
 
 A single library should be able to span:
 
@@ -28,7 +28,7 @@ A single library should be able to span:
 - multiple folders and storage volumes;
 - internal, external, network, and archival storage;
 - originals that are temporarily offline;
-- catalog, preview, and original files stored on different devices.
+- archive, preview, and original files stored on different devices.
 
 Users should not need to split a collection merely because it is large or distributed across several disks.
 
@@ -46,7 +46,7 @@ Workspace
 
 Each library should retain its own:
 
-- catalog database;
+- archive database;
 - edit and migration state;
 - collections and saved searches;
 - cache index;
@@ -65,7 +65,7 @@ Moving completed work into an archive is a core multi-library workflow:
 2. Cull, tag, rate, group, and develop the images.
 3. Select the completed shoot and choose **Archive selected photos…** or **Move to Library → Archive**.
 4. Review which originals, sidecars, metadata, edits, versions, and relationships will transfer.
-5. Choose whether to move catalog data only, move originals and catalog data, or copy everything.
+5. Choose whether to move archive data only, move originals and archive data, or copy everything.
 6. Copy records and files into a temporary destination state.
 7. Verify sizes and cryptographic checksums.
 8. Commit the destination assets and relationships.
@@ -80,14 +80,14 @@ The underlying transfer system should support:
 
 - **Copy to library** — create a complete destination asset while retaining the source.
 - **Move to library** — verify the destination before removing source records or files.
-- **Link/import from library** — catalog the same original in another library without duplicating the file.
+- **Link/import from library** — archive the same original in another library without duplicating the file.
 - **Merge libraries** — transfer a large set with duplicate and metadata-conflict handling.
 - **Export transfer package** — create a portable package for transfer through offline storage.
 
 Users should be able to choose independently whether to transfer:
 
-- catalog records only;
-- originals and catalog records;
+- archive records only;
+- originals and archive records;
 - sidecars;
 - previews that are expensive to regenerate;
 - collection or album structure;
@@ -123,7 +123,7 @@ Recommended identity behavior:
 - retain a relationship to the source identity when useful for provenance or duplicate detection;
 - identify query results as `(library_id, asset_id)`;
 - avoid using mutable file paths as asset identity;
-- record file checksums independently from catalog identity.
+- record file checksums independently from archive identity.
 
 ## Failure-safe transfers
 
@@ -183,7 +183,7 @@ Selection, rating, and filtering feedback should not wait for original-file acce
 
 ## Metadata and tagging
 
-The catalog should normalize and browse relevant EXIF, IPTC, and XMP metadata, including:
+The archive should normalize and browse relevant EXIF, IPTC, and XMP metadata, including:
 
 - capture and import dates;
 - filename, format, dimensions, and storage location;
@@ -194,11 +194,11 @@ The catalog should normalize and browse relevant EXIF, IPTC, and XMP metadata, i
 - ratings, flags, labels, and custom metadata;
 - online, offline, missing, or changed file state.
 
-Metadata write-back should be explicit and should detect conflicts between catalog state, sidecars, and changed originals.
+Metadata write-back should be explicit and should detect conflicts between archive state, sidecars, and changed originals.
 
-## Catalog and XMP authority
+## Archive and XMP authority
 
-The catalog is authoritative for nondestructive edits and application-specific metadata.
+The archive is authoritative for nondestructive edits and application-specific metadata.
 
 XMP sidecar mirroring is optional and disabled by default. Users may enable automatic mirroring per library, enable it for selected locations, or invoke it manually for selected assets.
 
@@ -209,21 +209,21 @@ Mirroring must:
 - avoid modifying original RAW files;
 - detect sidecars changed outside the application;
 - never silently overwrite conflicting external changes;
-- preserve unsupported application-specific state in the catalog;
+- preserve unsupported application-specific state in the archive;
 - support retrying interrupted or failed writes.
 
-Library transfers use catalog data as the complete source of truth and include existing or newly generated sidecars according to the selected transfer policy.
+Library transfers use archive data as the complete source of truth and include existing or newly generated sidecars according to the selected transfer policy.
 
-Portable descriptive metadata such as ratings, captions, copyright, and keywords may be mirrored through XMP, but an XMP sidecar should not be presented as a complete backup of application-specific edits, history, relationships, or catalog state.
+Portable descriptive metadata such as ratings, captions, copyright, and keywords may be mirrored through XMP, but an XMP sidecar should not be presented as a complete backup of application-specific edits, history, relationships, or archive state.
 
-## The durable catalog
+## The durable archive
 
-`crates/catalog-sqlite` is the one durable catalog: a single SQLite file holds
+`crates/catalog-sqlite` is the one durable archive: a single SQLite file holds
 the photo library and every photo's nondestructive edits, keyed by the same
 stable photo ids. It rewrites the schema proven by `spikes/catalog-preview`
 (roots, scans, file identity, availability, previews, culling) and the #38
 develop component into one forward-migrated database. Production code does not
-depend on the spike. It is one library per catalog for now; multiple open
+depend on the spike. It is one library per archive for now; multiple open
 libraries and `(library_id, asset_id)` addressing remain the policy above.
 
 **Components and migrations.** Each component records its own schema version
@@ -237,13 +237,13 @@ database keeps its own number):
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
-catalog at once migrate it once. A component version newer than the build
+archive at once migrate it once. A component version newer than the build
 supports is refused (`NewerSchema`), never downgraded. `library` v1 rebuilds
 `photos` in place (create, copy, drop, rename, then `foreign_key_check`) so
 every existing photo id, and therefore every saved setting and history entry,
-is kept. A catalog written by #38 opens unchanged in content. `library` v2
+is kept. An archive written by #38 opens unchanged in content. `library` v2
 (#87) only adds `photo_metadata.aspect_width` and `aspect_height`, so opening
-a catalog never waits on originals. Photos stay indexed, with their culling,
+an archive never waits on originals. Photos stay indexed, with their culling,
 edits, metadata and thumbnail; the indexer re-reads the aspect in the
 background (see *Extractor versions* below). `library` v3 (#191) likewise
 only adds the nullable `photo_metadata.details_json`. `library` v4 (#191,
@@ -265,31 +265,31 @@ one, matched to the real disk or share when it is next mounted); everything
 else is filed under *This Mac*. A volume with no folder on disk at the
 migration (an unmounted share) is **offline**, not missing; photos the last
 completed scan of a mounted folder did not see become **missing**. A copy of
-a real 102-photo v6 catalog with a Lightroom import migrates in 42 ms, a
+a real 102-photo v6 archive with a Lightroom import migrates in 42 ms, a
 synthetic 100,000-photo one in 1.1 s. `library` v8 (#228) only adds
 tables (and the defaulted `photos.keywords_origin`) on top of v7 and inserts
 the Quick Collection; no existing row changes (see
 [Collections and keywords](design/collections-and-keywords.md)). Collection
 ids use `AUTOINCREMENT`, so an id is never reused after a delete and undo
-can put a deleted collection back under its own id. A v6 catalog runs both
+can put a deleted collection back under its own id. A v6 archive runs both
 migrations in order. `library` v9 (#228, step 2) moves every photo's
-effective keywords (its catalog edit's list if it has one, otherwise its
+effective keywords (its archive edit's list if it has one, otherwise its
 file's) into the keyword tree, at the place the file's hierarchical keywords
 give (`Places|Denmark|Copenhagen`), or at the top level; a name that only
 occurs as a leaf joins the one keyword of that name if there is exactly one.
 Photos whose keywords were edited here are marked `keywords_origin =
 'catalog'`; the others follow their file: a rescan that reads changed
-keywords from the file replaces them, while catalog-owned keywords are
+keywords from the file replaces them, while archive-owned keywords are
 never touched by a scan. The keywords leave `photo_descriptive_edits`, so
-the tree is the only place that holds them. A copy of a real 102-photo v6 catalog
+the tree is the only place that holds them. A copy of a real 102-photo v6 archive
 migrates to v9 in 28 ms, a synthetic 100,000-photo v8 one in 4.0 s.
 
-**Backups.** Before the first pending migration changes a catalog that already
-holds data, the catalog is copied with `VACUUM INTO` to
-`<catalog>.backup-<unix-ms>-before-<component>-v<version>` beside it (a
+**Backups.** Before the first pending migration changes an archive that already
+holds data, the archive is copied with `VACUUM INTO` to
+`<archive>.backup-<unix-ms>-before-<component>-v<version>` beside it (a
 consistent copy, including WAL contents). The newest five are kept. A new
-catalog, or one that is already current, is not backed up. Restoring is
-replacing the catalog file with a backup while the app is closed.
+archive, or one that is already current, is not backed up. Restoring is
+replacing the archive file with a backup while the app is closed.
 
 **Photos and identity.** A `photos` row gives each canonical source path a
 stable UUID the first time a scan finds it or the desktop app opens it. Its
@@ -357,8 +357,8 @@ message). Unsupported and failed files are shown, not hidden, and are not
 retried until their identity changes, with one exception: when the decoder
 learns to open files it refused before, the indexer's `SUPPORT_VERSION`
 grows (1 since #279 added LinearRaw DNGs), and a scan reads each
-`unsupported` photo indexed before the catalog first saw that version once
-more. The catalog keeps `version:unix_ms` under
+`unsupported` photo indexed before the archive first saw that version once
+more. The archive keeps `version:unix_ms` under
 `library_settings.index.support_version`. Results are recorded only if the photo
 still has the identity they were computed for.
 
@@ -402,7 +402,7 @@ watching sidecars is a later phase.
 
 **Descriptive edits (#191, phase 2).** The Info panel's Edit Metadata
 fields change a photo's title, caption, keywords, creator, copyright and
-location (sublocation, city, state, country, country code) in the catalog
+location (sublocation, city, state, country, country code) in the archive
 only; originals and sidecars are never written. `photo_metadata.descriptive_json`
 holds what the file says (the sidecar's field over the embedded one), copied
 out of the details at index time so a grid row carries it without decoding
@@ -417,12 +417,12 @@ Edits are keyed by photo id, so re-indexing a changed original refreshes
 writes complete per-photo edit documents for a selection in one transaction
 (an edit that equals the file's value is dropped); the Library's undo and
 redo write the before and after documents back the same way.
-`Library::descriptive_keywords` lists every keyword in the catalog, once
+`Library::descriptive_keywords` lists every keyword in the archive, once
 regardless of case, for the keyword completion and the filter bar's
 suggestions.
 
 **Sidecar writing (later, #171).** Writing the edits to `<name>.xmp`
-sidecars will be a per-catalog option in Settings, off by default.
+sidecars will be a per-archive option in Settings, off by default.
 The desktop app already calls a `SidecarWriter` hook
 (`apps/desktop/src/library/describe.rs`) with every changed photo's path and
 effective descriptive metadata after each edit, undo and redo; it is not
@@ -477,7 +477,7 @@ group back. The group itself is not persisted: it is a step on the Library's
 session undo stack, while the per-photo entries survive relaunch.
 
 **Legacy spike import.** When `develop` is first created inside a database
-that contains the catalog/preview spike's `assets` and
+that contains the archive/preview spike's `assets` and
 `edit_state.exposure_ev` tables, each non-synthetic edited asset is imported
 once, keeping its spike asset id and exact exposure, under process 1 with no
 history. The spike's tables are read, never modified, and later spike writes
@@ -489,17 +489,17 @@ through its own `Library` handle while the UI reads, culls and edits through
 others; every write is a short transaction. Write transactions are
 `IMMEDIATE`: in WAL mode a deferred transaction that reads before writing
 fails at once, without waiting, if another connection commits in between.
-Several connections may open a catalog that does not exist yet at the same
+Several connections may open an archive that does not exist yet at the same
 time (the indexer and the editor at first launch). Switching to WAL is
 retried within the busy timeout, because SQLite does not wait for that
 lock. The migration check runs under the write lock, and connections in one
-process migrate one at a time, so none of them backs up a catalog that
+process migrate one at a time, so none of them backs up an archive that
 another has only just created.
 
-**Failure behavior.** The desktop app opens the catalog at `--catalog PATH`
-or the platform data directory. If the catalog cannot be opened or a save
+**Failure behavior.** The desktop app opens the archive at `--catalog PATH`
+or the platform data directory. If the archive cannot be opened or a save
 fails, editing continues in memory with a visible warning; viewing never
-depends on the catalog.
+depends on the archive.
 
 Open: integrity checks and repair tooling, a restore command, path remapping
 for the Library's own roots (the Lightroom import remaps only Lightroom's)
@@ -526,13 +526,13 @@ run and makes the import one Library undo step.
   `crates/lightroom-import/src/catalog.rs` and
   [the technology register](legal/technology-register.md).
 - **Matching.** A Lightroom image's original is root folder + folder path
-  + file name. The dry run looks it up in this catalog by canonical path
+  + file name. The dry run looks it up in this archive by canonical path
   (so offline photos the Library already knows match too), then on disk.
   Each root folder can be remapped to a replacement folder the user
   chooses (a moved drive or folder); the plan is matched again and the
   remapping is recorded in the import log. Only the RAW formats the app opens
   are imported; other formats are counted by extension. Virtual copies are counted and
-  skipped. Matched originals the catalog has not seen get a pending
+  skipped. Matched originals the archive has not seen get a pending
   `photos` row with no file identity, so the next scan of their folder
   indexes them and keeps the id, culling and edits.
 - **Fields.** Pick/reject → flag; rating → stars; the colour label *name*
@@ -543,7 +543,7 @@ run and makes the import one Library undo step.
   tree, under the same policy (#228 step 4). The keyword tree (the
   applied keywords and their ancestors, or all with "Also import unused
   keywords") and the sets and collections, empty ones included, are
-  placed in this catalog, found again through `lightroom_items` or merged
+  placed in this archive, found again through `lightroom_items` or merged
   by path; photos join their collections under every policy. Smart
   collections are skipped and listed with their first rule. See
   [the technical direction](tech/lightroom-keywords-and-collections-and-the-backfill.md#lightroom-keywords-and-collections-and-the-backfill-228-step-4).
@@ -588,7 +588,7 @@ one file) or, from recent Lightroom versions, one JPEG per level named
 `<uuid>-<digest>_<long edge>`; they are read with plain reads, and nothing
 in the Lightroom folder is written, locked or created. One level (at least
 2560 px on the long edge, else the largest) is decoded, scaled to 2560 px
-at most, converted to sRGB, turned upright and written to this catalog's
+at most, converted to sRGB, turned upright and written to this archive's
 preview cache (`references/xx/yy/<key>.jpg`, quality 92) with a
 `preview_cache` row of kind `reference`, origin `lightroom`. The row's
 source fingerprint records the preview (uuid-digest), level, quality,
@@ -604,10 +604,10 @@ Info panel. The layout of the folder is described in
 
 ### Library indexing
 
-`crates/library-index` keeps the catalog in step with a folder on background
+`crates/library-index` keeps the archive in step with a folder on background
 threads ([`IndexService`](../crates/library-index/src/service.rs)):
 
-1. Starting a scan first publishes the catalog's rows under the root, so a
+1. Starting a scan first publishes the archive's rows under the root, so a
    folder opened before shows its cached thumbnails without touching an
    original.
 2. A coordinator walks the folder depth-first in path order (hidden entries
@@ -635,7 +635,7 @@ Apple-silicon Mac (6 workers):
 | 1,002 APFS clones of the fixtures | 6 ms | 98 ms | 20.4 s (49 files/s) | 70 ms (all 1,002 cached rows at 10 ms) |
 
 Cold throughput is bounded by decoding the cameras' large embedded JPEGs
-(the GFX 50R's is 4000×3000); a warm open is one catalog query plus one
+(the GFX 50R's is 4000×3000); a warm open is one archive query plus one
 `stat` per file.
 
 ### The Library view
@@ -645,11 +645,11 @@ is the window's starting point when there is no photo to open:
 
 - **Bringing photos in.** File ▸ Import Photos… (Shift-Cmd-I; #305) lists
   a card or folder (Choose Folder… is a native `NSOpenPanel` on macOS
-  through `objc2-app-kit`) and catalogues the checked photos in place;
-  CATALOG ▸ Previous Import shows them (the catalog's `imports` and
+  through `objc2-app-kit`) and registers the checked photos in place;
+  ARCHIVE ▸ Previous Import shows them (the archive's `imports` and
   `import_photos`). A folder path on the command line opens it in the
   Library; a RAW file path still opens Develop directly. (File ▸ Open
-  Folder…, Open Recent and Add Folder to Catalog… were removed with #305.)
+  Folder…, Open Recent and Add Folder to Archive… were removed with #305.)
 - **Indexing.** `IndexService` notifies a coalesced wake-up through
   `slint::invoke_from_event_loop`. The UI thread then drains the events,
   replaces the rows on `Snapshot`, upserts by `PhotoId` on `Updated` (keeping
@@ -683,7 +683,7 @@ is the window's starting point when there is no photo to open:
   6–9 toggle the red, yellow, green and blue labels (a key toggles a label
   off only when every target already has it). The Photo menu lists them.
   `library::culling` decodes the keys. `LibraryController::cull` writes
-  through the catalog's atomic setters and updates the rows in place, so the
+  through the archive's atomic setters and updates the rows in place, so the
   badges change without a rescan. A few session overrides are re-applied
   over index events that were read before the write. Tiles show the flag on
   the thumbnail and the label dot and stars beside the name; rejected photos
@@ -711,7 +711,7 @@ is the window's starting point when there is no photo to open:
   View ▸ Filter run the `library.filter` command (#109), which scripts
   and the control channel use too. The filter is a
   `catalog_sqlite::PhotoFilter`, evaluated in memory with
-  `PhotoFilter::matches` over the rows the scan already read; the catalog
+  `PhotoFilter::matches` over the rows the scan already read; the archive
   tests prove it agrees with the SQL in `Library::photos_under`. No original
   is read, and the grid follows culling live: a photo culled out of the
   filter leaves the grid at once and the next shown photo becomes current,
@@ -719,7 +719,7 @@ is the window's starting point when there is no photo to open:
   also leave the selection. The grid, keyboard navigation, Select All and
   the sequence all use the filtered list, and the status line reads
   "12 of 340 photos". The filter is kept per folder for the session, not in
-  the catalog. On 1,000 photos a filter change takes well under 100 ms; the
+  the archive. On 1,000 photos a filter change takes well under 100 ms; the
   headless check asserts the budget, and the app logs each change's time.
 - **The photo sequence.** `library::sequence::PhotoSequence` is an
   immutable, cheaply cloned snapshot of the photos the grid shows (after
@@ -751,7 +751,7 @@ is the window's starting point when there is no photo to open:
 - **Quitting while indexing.** After the event loop returns,
   `LibraryController::shutdown` cancels the scan and joins the indexer and
   decode threads. Each worker finishes only the file it is on (about 0.1 s
-  in a release build). Its result is recorded in one catalog transaction,
+  in a release build). Its result is recorded in one archive transaction,
   and the thumbnail is written atomically. The rest stays pending, and
   photos are not taken offline, so the next open resumes the scan. The
   headless check
@@ -759,20 +759,20 @@ is the window's starting point when there is no photo to open:
   covers this.
 
 The thumbnail cache lives in `~/Library/Caches/Photo Workflow Lab` next to
-the default catalog. With `--catalog PATH` it lives in `PATH.cache`. It is
+the default archive. With `--catalog PATH` it lives in `PATH.cache`. It is
 never placed next to the originals. Edited photos' developed thumbnails
 (#108) live in its `thumbnails/developed/` directory, keyed by their
 settings and trimmed to 512 MiB; see [Developed
 thumbnails](tech/developed-thumbnails.md#developed-thumbnails-108). The headless check
 `library_indexes_navigates_opens_develop_and_returns_by_id` (in
-`apps/desktop/tests/ui_check/mod.rs`) indexes `fixtures/raw` into a temp catalog,
+`apps/desktop/tests/ui_check/mod.rs`) indexes `fixtures/raw` into a temp archive,
 renders the grid with Slint's software renderer, selects a photo with the
 keyboard, opens it in Develop and returns with the selection kept by id.
 
 The ignored `library_bench` test drives the real grid on a folder. It
 scrolls by mouse wheel on every frame while indexing runs, renders with the
 software renderer (a pessimistic stand-in for the GPU window), and keeps the
-catalog and cache in a temp dir. To run it:
+archive and cache in a temp dir. To run it:
 
 ```sh
 PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
@@ -839,7 +839,7 @@ Searches should paginate or stream results and should not load every matching re
 
 ## Preview and cache model
 
-Catalog browsing must not require full RAW development. Prefer the source's
+Archive browsing must not require full RAW development. Prefer the source's
 embedded thumbnail or preview when available, then generate project-rendered
 derivatives asynchronously when useful.
 
@@ -856,7 +856,7 @@ Keep these artifacts distinct:
 - transient scene-linear resolution levels or tiles for live editing;
 - a fresh full-resolution result for export.
 
-The catalog records preview identity, state, dimensions, encoding, source
+The archive records preview identity, state, dimensions, encoding, source
 fingerprint, edit revision, pipeline version, and cache key. Encoded bytes may
 initially live in a sharded cache directory behind a replaceable storage
 interface. The database must not assume that cache entries are durable or
@@ -875,7 +875,7 @@ readback.
 
 ## Large-library behavior
 
-The catalog should:
+The archive should:
 
 - become usable without rescanning the complete library at launch;
 - answer metadata queries without reading RAW originals;
@@ -884,25 +884,25 @@ The catalog should:
 - keep useful previews available while originals are offline;
 - detect moved folders and volumes and support path remapping;
 - separate durable previews from disposable caches;
-- back up catalog data without copying all originals;
+- back up archive data without copying all originals;
 - provide migrations, integrity checks, repair tools, and recovery documentation;
 - tolerate interrupted indexing and resume safely.
 
-The durable catalog and `library-index` (see [The durable
-catalog](#the-durable-catalog)) now implement background incremental indexing,
+The durable archive and `library-index` (see [The durable
+archive](#the-durable-archive)) now implement background incremental indexing,
 interrupted-scan resume, visible-first thumbnails, offline originals that keep
 their previews, volumes that tell offline from missing (#227), and
 pre-migration backups. Relinking moved folders, offline previews,
 integrity checks and repair tooling remain open.
 
-Catalog performance depends primarily on asset count, metadata volume, preview strategy, and indexes—not only on the byte size of the originals.
+Archive performance depends primarily on asset count, metadata volume, preview strategy, and indexes—not only on the byte size of the originals.
 
 ## Initial priorities
 
 1. One very large library spanning multiple folders and volumes.
 2. Fast culling, tagging, metadata browsing, and saved filters.
 3. Offline-original and storage-relocation handling.
-4. Catalog backup, integrity checking, migration, and repair.
+4. Archive backup, integrity checking, migration, and repair.
 5. Multiple libraries open in one workspace.
 6. Failure-safe Working → Archive transfers.
 7. Unified read-only searches across open libraries.

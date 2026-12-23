@@ -184,7 +184,7 @@ fn folder_sync(
         back["inspect"]["library"]["source"]["kind"] == "folder"
             && back["inspect"]["library"]["photos"] == photos
             && all(&back["inspect"]["library"]) == Some(before),
-        "the folder is the source again, and the catalog as it was",
+        "the folder is the source again, and the archive is as it was",
     )?;
     client.execute("library.select", json!({ "index": 0 }))?;
     Ok(())

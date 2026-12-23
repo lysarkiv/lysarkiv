@@ -344,7 +344,7 @@ fn register_reference(registry: &Registry, context: &Context) {
             "Shows Lightroom's own preview of the photo in Develop beside our develop of it \
              (O), for a photo imported from a Lightroom catalog: the old Lightroom look. The \
              first view extracts it from the catalog's Previews.lrdata (read only) into this \
-             catalog's preview cache; later views read only the cache. Off by default.",
+             archive's preview cache; later views read only the cache. Off by default.",
         )
         .menu("View")
         .param(ParamSpec::optional(
@@ -586,7 +586,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             "Open Folder",
             "Shows a folder in the Library, scanning it: `path`, or one chosen in the folder \
              picker. Not in a menu: File ▸ Import Photos… (#305) brings photos in, and FOLDERS \
-             shows the catalogued ones.",
+             shows the ones in the archive.",
         )
         .param(ParamSpec::optional("path", ParamKind::Text, "Folder path.")),
         context.when(always),
@@ -920,7 +920,7 @@ fn register_info(registry: &Registry, context: &Context) {
             "Opens (or with `on` false closes) the Info panel's Edit Metadata fields \
              (#191), showing the Info panel first: the title, caption, keywords, creator, \
              copyright and location of the grid's selection or the Loupe's photo, kept in \
-             the catalog and never written into the originals. Toggles without `on`.",
+             the archive and never written into the originals. Toggles without `on`.",
         )
         .menu("Photo")
         .param(ParamSpec::optional("on", ParamKind::Bool, "Open or close.")),
@@ -945,7 +945,7 @@ fn register_info(registry: &Registry, context: &Context) {
             "Set Metadata",
             "Sets one descriptive field on the grid's selection or the Loupe's photo, as \
              typing it in Edit Metadata and pressing Return does (#191): one undo step, \
-             kept in the catalog only. Keywords are comma-separated and replace the \
+             kept in the archive only. Keywords are comma-separated and replace the \
              photos' own; on a selection that differs, the keywords all of them share \
              are replaced and the rest kept. An empty value clears the field.",
         )

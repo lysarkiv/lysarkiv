@@ -48,7 +48,7 @@ show their stored edits.
 - **Keys and culling.** Shift+Left and Shift+Right choose the active side
   (accent border; Tab switches, and a click on a pane makes it active),
   culling keys cull it without auto-advance, Return picks it (flags it
-  Picked through the catalog culling setters), keeps it on the left and
+  Picked through the archive culling setters), keeps it on the left and
   brings in the next candidate after both photos. Culling and the filter
   apply as usual: candidates come from the filtered sequence, and a pair a
   filter hides stays on screen until it is replaced.

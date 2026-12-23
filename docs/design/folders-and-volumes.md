@@ -4,7 +4,7 @@
 Steps 1 (Volumes, #232) to 5 (Lightroom roots and offline import) are
 implemented; see
 [technical-direction.md](../tech/folders-and-the-library-sidebar.md#folders-and-the-library-sidebar-227-step-2)
-for what step 2 deferred (Volume Info…, Remove from Catalog…, Find Missing
+for what step 2 deferred (Volume Info…, Remove from Archive…, Find Missing
 Folder…, the rows' ⋯ button and the sidebar's filter field) and its
 measurements. He took every recommended answer except
 offline previews, which became a per-volume policy (see
@@ -24,13 +24,13 @@ folder (or a selection) to the NAS, move the local copy to the Trash, and
 then point the catalogue at the new place.
 
 Today the Library shows one folder at a time (File ▸ Open Folder…), the
-catalog knows photos by their absolute path, a moved file becomes a new
+archive knows photos by their absolute path, a moved file becomes a new
 photo while the old one goes offline, and "offline" means both "the disk
-is not there" and "the file is gone". This proposal makes the catalog
-understand **volumes**, shows every catalogued folder in a **Library
+is not there" and "the file is gone". This proposal makes the archive
+understand **volumes**, shows every registered folder in a **Library
 sidebar**, separates **offline** (the volume is away) from **missing**
 (the volume is here but the file is not), keeps everything usable from the
-catalog and durable thumbnails and previews while the NAS is away, and **relinks** moved
+archive and durable thumbnails and previews while the NAS is away, and **relinks** moved
 photos so their edits, metadata, collections and caches follow them.
 
 ## Contents
@@ -45,7 +45,7 @@ photos so their edits, metadata, collections and caches follow them.
 - [Missing photos and relinking](#missing-photos-and-relinking)
 - [Later: Move to…](#later-move-to)
 - [Lightroom import of folders and volumes](#lightroom-import-of-folders-and-volumes)
-- [Data model and catalog schema](#data-model-and-catalog-schema)
+- [Data model and archive schema](#data-model-and-archive-schema)
 - [Scanning, slow shares and responsiveness](#scanning-slow-shares-and-responsiveness)
 - [Previews for offline photos](#previews-for-offline-photos)
 - [Commands and `ui.inspect`](#commands-and-uiinspect)
@@ -61,23 +61,23 @@ photos so their edits, metadata, collections and caches follow them.
 
 | Piece | Where | What this proposal uses it for |
 |---|---|---|
-| Catalog `library` v6 | `crates/catalog-sqlite` (`schema.rs`, `library.rs`) | `library_roots` (opened folders, also the recent list), `folders` (one row per directory path), `photos` (UUID id, `source_path` unique, `folder_id`, file identity, `fingerprint`, `availability` online/offline), `scans` (per root, outcome `completed`/`cancelled`/`failed`/`root-offline`) |
+| Archive `library` v6 | `crates/catalog-sqlite` (`schema.rs`, `library.rs`) | `library_roots` (opened folders, also the recent list), `folders` (one row per directory path), `photos` (UUID id, `source_path` unique, `folder_id`, file identity, `fingerprint`, `availability` online/offline), `scans` (per root, outcome `completed`/`cancelled`/`failed`/`root-offline`) |
 | Photo ids are UUIDs | `Library::register` | Ids are not derived from paths, so a relink that keeps the id keeps everything keyed by it: `develop_state` and its history, culling, `photo_descriptive_edits`, `lightroom_links`, `preview_cache`, and #228's collections and keywords |
-| Content fingerprint | `library_index::discover::fingerprint`, `sha256-headtail-v1` | SHA-256 over the size and the first and last 64 KiB. Cheap enough for every file over SMB (two small reads), and already computed for every indexed file. "Meant for later move detection" in the catalog docs |
+| Content fingerprint | `library_index::discover::fingerprint`, `sha256-headtail-v1` | SHA-256 over the size and the first and last 64 KiB. Cheap enough for every file over SMB (two small reads), and already computed for every indexed file. "Meant for later move detection" in the archive docs |
 | Cache keys | `thumbnail.rs`, `developed.rs` | Thumbnails and developed thumbnails are keyed by photo id + source fingerprint (+ settings), **not by path**, so a relinked photo with the same content finds its cached images unchanged |
 | Offline rules | `Library::finish_scan` | Only a completed scan changes availability; a cancelled or failed one never hides photos; an unreachable root marks its photos offline. Offline photos keep metadata, thumbnail, culling and edits. Nothing deletes a row today |
 | `IndexService` | `crates/library-index/src/service.rs` | Background walk, batched registering, a bounded worker pool, visible-first priority, generations so stale events are dropped. One scan at a time; a new scan cancels the old one |
 | Library view | `apps/desktop/src/library/`, `ui/library.slint` | Virtualised grid, the filter bar (kept per folder for the session), the photo sequence that Develop, the Loupe, Compare, Survey and the filmstrip follow, the Info panel on the right (I), tile states including OFFLINE |
 | Export | `apps/desktop/src/export.rs` | Already leaves out offline and unsupported photos and says why |
-| Lightroom import | `crates/lightroom-import` (`catalog.rs`, `plan.rs`) | Lightroom's root folders (`absolutePath`, `name`), per-root remapping in the dry run (#212), `Found::Catalog` for photos this catalog already knows offline, pending rows for matched photos not yet seen, and reference previews read from `Previews.lrdata` beside the `.lrcat` |
+| Lightroom import | `crates/lightroom-import` (`catalog.rs`, `plan.rs`) | Lightroom's root folders (`absolutePath`, `name`), per-root remapping in the dry run (#212), `Found::Catalog` for photos this archive already knows offline, pending rows for matched photos not yet seen, and reference previews read from `Previews.lrdata` beside the `.lrcat` |
 | Native macOS calls | `objc2`, `objc2-app-kit`, `objc2-foundation` (already dependencies) | `NSOpenPanel` today; `NSWorkspace` volume notifications and `NSURL` volume resource keys in this proposal |
 | Splitter | `ui/layout.slint` | The resizable pane edge the sidebar uses |
 
 ## Goals
 
-1. **Every catalogued folder in one place**, grouped by volume, with
+1. **Every registered folder in one place**, grouped by volume, with
    counts, without opening folders one at a time.
-2. **The NAS can be away.** Its photos stay in the catalog, greyed, with
+2. **The NAS can be away.** Its photos stay in the archive, greyed, with
    their thumbnails, and with large previews of the photos a per-volume
    policy chose (picks, say, and whatever was viewed); culling, metadata, keywords and
    collections still work; nothing is ever removed because a volume is
@@ -94,12 +94,12 @@ photos so their edits, metadata, collections and caches follow them.
    different disk that happens to mount at the same path is not mistaken
    for it.
 6. **The window never waits on the network.** No file-system call on a
-   catalogued volume runs on the UI thread.
+   registered volume runs on the UI thread.
 7. **Lightroom's folder tree comes along**, and photos on a share that is
    offline during the import arrive offline, not missing.
 
-Not goals here: multiple catalogs open at once, and transfers between
-catalogs (both remain the policy in
+Not goals here: multiple archives open at once, and transfers between
+archives (both remain the policy in
 [library-and-catalog.md](../library-and-catalog.md)); writing XMP sidecars
 (#171); watching sidecars.
 
@@ -123,12 +123,12 @@ catalogs (both remain the policy in
   name, size, content fingerprint and capture time. He clicks Relink. Rome
   now lives under the NAS with its edits, picks and keywords, and its
   thumbnails did not need to be rebuilt.
-- *Locating by hand.* The share was not catalogued, or he renamed the
+- *Locating by hand.* The share was not registered, or he renamed the
   folder on the way. He right-clicks the missing folder, chooses Find
   Missing Folder…, picks the new folder, sees the same review, and
   relinks.
 - *A different mount name.* The share mounts as `/Volumes/photo-1` because
-  something else took `/Volumes/photo`. The catalog recognises the share
+  something else took `/Volumes/photo`. The archive recognises the share
   by its URL and uses the new path; the other volume is not mistaken for
   it.
 - *Lightroom.* He imports his Lightroom catalog while the NAS is off. The
@@ -160,7 +160,7 @@ with the layout (`catalog.sqlite3.layout`), as the other panes are.
 │ (header: source "photo on nas ▸ 2024 ▸ Rome · incl. subfolders", filter bar)│
 ├────────────────────────────┬──────────────────────────────────┬───────────┤
 │ 🔍 Filter sidebar          │                                  │  Info (I) │
-│ CATALOG                    │                                  │           │
+│ ARCHIVE                    │                                  │           │
 │   All Photos       52,386  │                                  │           │
 │   Quick Collection ●    18 │          thumbnail grid          │           │
 │   Missing Photos       412 │                                  │           │
@@ -189,9 +189,9 @@ follows the filtered source, so nothing downstream changes.
 
 | Source | Shows | Row |
 |---|---|---|
-| All Photos | Every photo in the catalog | CATALOG |
-| Quick Collection | #228's default target collection | CATALOG |
-| Missing Photos | Every missing photo (shown only while there are any) | CATALOG |
+| All Photos | Every photo in the archive | ARCHIVE |
+| Quick Collection | #228's default target collection | ARCHIVE |
+| Missing Photos | Every missing photo (shown only while there are any) | ARCHIVE |
 | A volume | Every photo on it | FOLDERS, volume row |
 | A folder | Its photos, and its subfolders' photos unless that is turned off | FOLDERS |
 | A collection | Its members (#228) | COLLECTIONS |
@@ -232,7 +232,7 @@ follows the filtered source, so nothing downstream changes.
 - **Virtualised.** The tree is flattened to its visible rows, and only
   those rows exist as Slint items, as the grid does with tiles. A NAS with
   several thousand folders costs only the rows on screen.
-- **Live counts.** Counts come from the catalog (see
+- **Live counts.** Counts come from the archive (see
   [Performance](#scanning-slow-shares-and-responsiveness)) and update in
   place as scans register photos, relinks move them and #228 changes
   memberships.
@@ -241,7 +241,7 @@ follows the filtered source, so nothing downstream changes.
 
 ### Volume rows
 
-Each volume that holds a catalogued folder is a top-level row under
+Each volume that holds a registered folder is a top-level row under
 FOLDERS:
 
 | Glyph | Kind | Name shown |
@@ -265,13 +265,13 @@ touch the disk. A volume row's badges:
 Volume context menu: **Connect** (offline network shares: asks macOS to
 mount the share's URL; Finder handles the password and Keychain, and this
 app never sees credentials), **Show in Finder**, **Synchronize** (rescan
-all its catalogued folders now), **Rename…**, **Volume Info…** (kind,
+all its registered folders now), **Rename…**, **Volume Info…** (kind,
 file system, identity, mount path, last seen, aliases), and **Remove from
-Catalog…** (see [Removing photos from the catalog](#removing-photos-from-the-catalog)).
+Archive…** (see [Removing photos from the archive](#removing-photos-from-the-archive)).
 
 ### Folder rows
 
-Under each volume, the **catalogued folders** (today's library roots) are
+Under each volume, the **registered folders** (today's library roots) are
 the top level, shown by their path on the volume ("Pictures",
 "Archive 2019", or "Users/tk/Pictures" in the hover hint). Below them, the
 tree holds every folder with photos, and the folders between them.
@@ -281,22 +281,22 @@ Folder badges and actions:
 
 | State | Badge | Actions |
 |---|---|---|
-| Normal | none | Show in Finder, Synchronize Folder, Include Subfolders, Add Folder Inside… (catalog a subfolder of a not-yet-catalogued area), Remove from Catalog… |
+| Normal | none | Show in Finder, Synchronize Folder, Include Subfolders, Add Folder Inside… (add a subfolder of a not-yet-registered area), Remove from Archive… |
 | Some photos missing | ⚠ "23 missing" | Find Missing Photos… (Locate), Review Move… when a likely move was detected |
 | The folder itself is gone | ⚠ name greyed, "missing folder" | Find Missing Folder…, Review Move… |
 | On an offline volume | greyed | Connect (for its volume), Show Cached Only |
 
-**Adding folders.** **File ▸ Add Folder to Catalog…** (Shift-Cmd-O) picks
-a folder in `NSOpenPanel`, adds it as a catalogued folder on its volume
+**Adding folders.** **File ▸ Add Folder to Archive…** (Shift-Cmd-O) picks
+a folder in `NSOpenPanel`, adds it as a registered folder on its volume
 and scans it in the background, without changing the source.
 **File ▸ Open Folder…** (Cmd-O) keeps its meaning: add the folder if
-needed, and show it. A folder inside an existing catalogued folder is
-already catalogued and is simply shown. A folder that contains catalogued
+needed, and show it. A folder inside an existing registered folder is
+already registered and is simply shown. A folder that contains registered
 folders becomes their parent: the existing ones become ordinary folders
 under it, keeping their photos.
 
 *Superseded by #305:* **File ▸ Import Photos…** (Shift-Cmd-I) replaced
-Open Folder…, Open Recent and Add Folder to Catalog…; its Add mode adds
+Open Folder…, Open Recent and Add Folder to Archive…; its Add mode adds
 the checked photos of a folder or card as described here. See
 [Importing photos](../tech/importing-photos.md#importing-photos-305).
 
@@ -304,7 +304,7 @@ the checked photos of a folder or card as described here. See
 
 ### Identity
 
-A catalogued folder belongs to a **volume**, and the catalog remembers
+A registered folder belongs to a **volume**, and the archive remembers
 how to recognise that volume independently of where macOS mounts it.
 
 | Kind | Primary identity | Fallbacks | Notes |
@@ -317,9 +317,9 @@ how to recognise that volume independently of where macOS mounts it.
 
 **The mount path is not the identity.** It is only where the volume's
 folders currently start (`/Volumes/photo`). When the same share mounts at
-`/Volumes/photo-1`, the catalog moves the volume's mount path; every
+`/Volumes/photo-1`, the archive moves the volume's mount path; every
 folder and photo path under it follows, because paths are stored relative
-to their volume (see [Data model](#data-model-and-catalog-schema)).
+to their volume (see [Data model](#data-model-and-archive-schema)).
 
 **A different volume at a known path is not taken for the old one.**
 Before a volume's folders are scanned, the app checks that the volume
@@ -340,7 +340,7 @@ they do, the app asks once:
 │ Is "photo on 192.168.1.20" the same as "photo on nas"?       │
 │                                                              │
 │ 8 of 8 sampled photos are there with the same size and       │
-│ content. 47,772 photos in this catalog are on "photo on nas".│
+│ content. 47,772 photos in this archive are on "photo on nas".│
 │                                                              │
 │            [Keep Separate]   [Use It for "photo on nas"]     │
 └──────────────────────────────────────────────────────────────┘
@@ -392,7 +392,7 @@ no-wait `getmntinfo` poll every 30 seconds and on wake from sleep, as a
 safety net. Neither touches the volumes, so neither can block. On every
 mount event a **volume monitor** thread describes the volume from the
 mount table and DiskArbitration (no I/O to the disk), matches it against
-the catalog, and publishes the new state to the UI; `NSURL` resource
+the archive, and publishes the new state to the UI; `NSURL` resource
 values are read only for volumes that matter (see below).
 
 **Unresponsive shares.** A mounted share whose server is gone can make a
@@ -409,16 +409,16 @@ any `stat`, `NSURL` read or listing of it in an uninterruptible kernel
 wait. So the monitor first *describes* each mount without any I/O to it:
 the mount table (`getfsstat(MNT_NOWAIT)`) and what DiskArbitration
 already holds about the disk (its file-system UUID and name), which is
-enough to recognise catalogued disks and shares. Only volumes that matter
+enough to recognise registered disks and shares. Only volumes that matter
 are then identified fully (the `NSURL` remount URL, for shares) and
-probed: ones holding catalogued folders or resembling a catalogued
+probed: ones holding registered folders or resembling a registered
 volume that is not mounted, Import's source and destination, and paths
-the user chose. A disk the catalog does not use is never asked. Import
+the user chose. A disk the archive does not use is never asked. Import
 tells cards from disks the same way, from what DiskArbitration says
 (removable media, or an SD slot), without looking for `DCIM` on every
 disk. The answers are kept per mount (its path and kernel file-system
 ID) for the session. Asking the system about a disk never waits behind a
-stuck read of it, so a stuck catalogued disk is still recognised: it is
+stuck read of it, so a stuck registered disk is still recognised: it is
 *not responding*, never offline or a new volume.
 
 **One probe per stuck volume.** A probe that misses its deadline leaves
@@ -430,12 +430,12 @@ folder at launch asks the same way, briefly: if the folder's disk does
 not answer, the Library opens on All Photos and says the folder is on a
 disk that is not responding. The back-off retries
 cost nothing while it is stuck. Quit does not wait for such a thread: it
-closes the windows and the catalog promptly. A thread stuck in the
+closes the windows and the archive promptly. A thread stuck in the
 kernel cannot be killed by the app; at most one per volume is left, and
 the process exits around it.
 
 **FSEvents** is a later step (see [Phasing](#phasing)): for local and
-external volumes it can tell the app which catalogued folders changed
+external volumes it can tell the app which registered folders changed
 while it was closed, so they are rescanned instead of the whole volume.
 It is not used for shares, because changes made by the NAS itself or by
 rsync from another machine do not appear in it.
@@ -458,7 +458,7 @@ user declined, reads fail with "operation not permitted". The rules:
   folder, so one unreadable subfolder does not block missing-detection in
   the rest.
 
-Should the app ever be sandboxed, each catalogued folder would need a
+Should the app ever be sandboxed, each registered folder would need a
 stored security-scoped bookmark. The schema below leaves room for one, but
 it is not part of this proposal.
 
@@ -471,8 +471,8 @@ it is not part of this proposal.
 | Info panel, Edit Metadata, keywords, collections (#228) | Yes | **Yes** | Yes |
 | Loupe, Compare, Survey | Rendered from the original | **The offline preview** if the volume's [preview policy](#the-preview-policy) made one, with an "Original offline" chip, zoom up to its size; otherwise the thumbnail with **"Thumbnail only · original offline"** (see [How an offline photo is shown](#how-an-offline-photo-is-shown)) | The same, with "Original missing" and **Locate…** |
 | Develop | Edit | **Read-only**: shows the offline preview (or the thumbnail) with "The original is on 'photo on nas', which is not connected. Connect it to edit." and **Connect**; sliders disabled (decision 1) | Read-only: "The original is missing" with **Locate…** |
-| Photo ▸ Paste, Sync, Apply Preset, Reset (Library) | Yes | **Yes**: settings are catalog data. The tile gets a small ↻ badge until a developed thumbnail can be rendered; parts of a preset that must be read from the original are skipped and reported | Yes, as offline |
-| Copy Settings from the photo | Yes | Yes (from the catalog) | Yes |
+| Photo ▸ Paste, Sync, Apply Preset, Reset (Library) | Yes | **Yes**: settings are archive data. The tile gets a small ↻ badge until a developed thumbnail can be rendered; parts of a preset that must be read from the original are skipped and reported | Yes, as offline |
+| Copy Settings from the photo | Yes | Yes (from the archive) | Yes |
 | Export | Yes | **Skipped and reported**: the dialog says "40 photos will be skipped: the original is offline (photo on nas)" with **Connect**; a volume lost mid-export reports those photos as offline, not as failures | Skipped: "original missing" |
 | Lightroom reference (O) | Yes | Yes, if extracted (it lives in this app's cache) | Yes |
 | Developed thumbnail rendering | Yes | Waits for the volume | Waits for a relink |
@@ -497,11 +497,11 @@ A photo becomes **missing** only when a scan that listed its folder
 completely, on an online volume with the expected identity, did not find
 it. Nothing else makes a photo missing: not an offline or unresponsive
 volume, not a permission error, not a cancelled scan. A **missing folder**
-is a catalogued folder whose directory is gone from a volume that is
+is a registered folder whose directory is gone from a volume that is
 online.
 
 Missing photos keep everything. They show in their folder with ⚠, in
-**Missing Photos** in the sidebar's CATALOG section, and in the status
+**Missing Photos** in the sidebar's ARCHIVE section, and in the status
 line ("412 missing").
 
 ### Find Missing Folder… and Locate…
@@ -540,14 +540,14 @@ The plan is shown before anything changes:
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-**Relink** is one catalog transaction: the photos' folder rows (and any
+**Relink** is one archive transaction: the photos' folder rows (and any
 subfolders) are pointed at their new volume and relative path, each
 relinked photo records its new file identity (size, modification time,
 change token) with its verified fingerprint, and it becomes online. No
 re-index is needed, because the content is the same; the metadata, the
 thumbnail and the developed thumbnail stay valid (their cache keys hold
 the photo id and the fingerprint, not the path). If the new place is not
-inside a catalogued folder, the chosen folder becomes a catalogued folder
+inside a registered folder, the chosen folder becomes a registered folder
 on its volume.
 
 ### What moves with a relinked photo
@@ -577,7 +577,7 @@ offers "Keep the older photo's work" or "Leave both".
 ### Detecting moves automatically
 
 Thomas's workflow should not need Find Missing Folder at all when the
-destination is catalogued (for example, the whole share is a catalogued
+destination is registered (for example, the whole share is a registered
 folder). Two events can reveal a move, in either order:
 
 ```mermaid
@@ -592,7 +592,7 @@ flowchart TD
 ```
 
 - The lookup uses a new index on `(file_name, byte_size)`, so it costs one
-  indexed query per batch, not a scan of the catalog.
+  indexed query per batch, not a scan of the archive.
 - Candidates are **grouped by folder pair**, so a moved folder is one
   proposal, not 412.
 - A candidate needs name, size and fingerprint to match. The capture time
@@ -610,17 +610,17 @@ flowchart TD
 
 | He does | The app does |
 |---|---|
-| rsync `~/Pictures/2024/Rome` (or a selection) to the share | Nothing yet; if the share's folder is catalogued and shown, its next scan registers the new files as new photos |
+| rsync `~/Pictures/2024/Rome` (or a selection) to the share | Nothing yet; if the share's folder is registered and shown, its next scan registers the new files as new photos |
 | Moves the local folder (or files) to the Trash | The next scan of `~/Pictures/2024` (when he shows it, or when a later FSEvents step notices) marks the files missing |
 | Opens the app | Matching name, size, fingerprint and capture time; one proposal "Rome moved to photo on nas ▸ 2024 ▸ Rome" |
 | Clicks Review…, then Relink 412 | One transaction; Rome is now under the NAS with all its work; the duplicate new rows are merged away |
-| (Or, if the share's folder is not catalogued) Find Missing Folder… → picks the NAS folder | The same plan and relink, and the NAS folder becomes catalogued |
+| (Or, if the share's folder is not registered) Find Missing Folder… → picks the NAS folder | The same plan and relink, and the NAS folder becomes registered |
 
-### Removing photos from the catalog
+### Removing photos from the archive
 
-Nothing removes a photo from the catalog automatically, whether it is
+Nothing removes a photo from the archive automatically, whether it is
 offline or missing. Photos that Thomas deleted on purpose can be removed
-explicitly: **Remove from Catalog…** on a photo selection, a folder, a
+explicitly: **Remove from Archive…** on a photo selection, a folder, a
 volume, or on Missing Photos. It never touches files. The confirmation
 says what is lost ("412 photos with develop settings on 37, keywords on
 200, and in 3 collections") and the removal is one Library step that Cmd-Z
@@ -643,7 +643,7 @@ follows the failure-safe transfer rules in
    fingerprint, which is enough to *recognise* a file but not to prove a
    copy).
 4. **Rename** each verified copy into place.
-5. **Relink** in one catalog transaction, as above.
+5. **Relink** in one archive transaction, as above.
 6. **Trash** the source files (`NSFileManager`'s trash call; the Trash
    keeps a last way back).
 
@@ -657,16 +657,16 @@ step after the rest of this proposal, as #227 says.
 
 Today the import matches each image under its Lightroom root folder (or a
 replacement chosen in the dry run), finds it on disk or among this
-catalog's photos, and skips images found nowhere as missing. With volumes:
+archive's photos, and skips images found nowhere as missing. With volumes:
 
-- **Lightroom's roots become catalogued folders.** Each root folder with
-  importable images becomes a catalogued folder on its volume, so the
+- **Lightroom's roots become registered folders.** Each root folder with
+  importable images becomes a registered folder on its volume, so the
   sidebar's tree matches Lightroom's. Its volume is found from the path:
   an existing volume whose mount path is a prefix, or a new volume of
   unknown kind named after the `/Volumes/<name>` component. Lightroom's
   root folder table records an absolute path and a display name; no
   volume identifier was found in the columns studied so far. Step 5
-  re-checked a copy of Thomas's catalog (read-only, by SQLite
+  re-checked a copy of Thomas's Lightroom catalog (read-only, by SQLite
   introspection) and found none. `AgLibraryRootFolder` has only ids,
   `absolutePath`, `name` and `relativePathFromCatalog`. The
   `AgLibrary_volumeInfo` entry of `Adobe_variablesTable` has a name,
@@ -693,12 +693,12 @@ catalog's photos, and skips images found nowhere as missing. With volumes:
   a root at a new place. With volumes it can also point a root at a
   volume that is not connected ("This root is on photo on nas"), so
   photos import offline under the right volume.
-- **Already imported catalogs.** Photos imported before this step are
+- **Already imported archives.** Photos imported before this step are
   already rows with paths. The volume migration gives them volumes like
   every other photo. Re-running the import adds Lightroom's roots as
-  catalogued folders; its links make it idempotent.
+  registered folders; its links make it idempotent.
 
-## Data model and catalog schema
+## Data model and archive schema
 
 ### Paths relative to their volume
 
@@ -726,7 +726,7 @@ otherwise the one after) adds:
 ```sql
 CREATE TABLE volumes (
     id INTEGER PRIMARY KEY,
-    uuid TEXT NOT NULL UNIQUE,            -- this catalog's own stable id
+    uuid TEXT NOT NULL UNIQUE,            -- this archive's own stable id
     kind TEXT NOT NULL CHECK (kind IN ('system', 'internal', 'external', 'network', 'unknown')),
     name TEXT NOT NULL,                   -- as last seen (or from the path)
     label TEXT,                           -- the user's own name for it
@@ -747,7 +747,7 @@ CREATE TABLE volumes (
 CREATE UNIQUE INDEX volumes_fs_uuid ON volumes(volume_uuid) WHERE volume_uuid IS NOT NULL;
 CREATE UNIQUE INDEX volumes_share ON volumes(share_url) WHERE share_url IS NOT NULL;
 
--- library_roots: the catalogued folders.
+-- library_roots: the registered folders.
 ALTER TABLE library_roots ADD COLUMN volume_id INTEGER REFERENCES volumes(id);
 ALTER TABLE library_roots ADD COLUMN relative_path TEXT;   -- from the volume's mount path
 ALTER TABLE library_roots ADD COLUMN bookmark BLOB;        -- reserved, unused (sandboxing)
@@ -848,10 +848,10 @@ entry and cache key is unchanged.
 ### Scan scheduling
 
 `IndexService` scans one root at a time, and a new scan cancels the old
-one. With many catalogued folders on several volumes it becomes a
+one. With many registered folders on several volumes it becomes a
 **scheduler**:
 
-- **Scopes.** A scan covers a folder subtree (a catalogued folder or any
+- **Scopes.** A scan covers a folder subtree (a registered folder or any
   folder under it). Showing a folder queues a scan of that folder first;
   others wait.
 - **Per volume.** At most one walk per volume runs at a time, so a local
@@ -859,9 +859,9 @@ one. With many catalogued folders on several volumes it becomes a
   disk or share. Indexing work (fingerprints, embedded previews) shares
   the existing worker pool, with a per-volume limit (two concurrent reads
   on a network volume, to start; measured in step 2).
-- **No full rescan at launch.** The catalog is shown at once. The current
+- **No full rescan at launch.** The archive is shown at once. The current
   source's folder is checked in the background, as today. When a volume
-  comes online, its catalogued folders are synchronised in the background
+  comes online, its registered folders are synchronised in the background
   at low priority (decision 4), shown by the spinner on its row, and
   interrupted at once by anything the user asks for.
 - **Cancelling** a scan keeps today's rule: it writes no availability.
@@ -870,9 +870,9 @@ one. With many catalogued folders on several volumes it becomes a
 
 | Concern | Rule |
 |---|---|
-| UI thread | No file-system call on a catalogued volume, ever. Today Open Folder canonicalises the chosen path on the UI thread (`library/mod.rs`); that moves to the volume monitor's thread. The grid, sidebar, filter and counts read only the catalog and the local cache |
+| UI thread | No file-system call on a registered volume, ever. Today Open Folder canonicalises the chosen path on the UI thread (`library/mod.rs`); that moves to the volume monitor's thread. The grid, sidebar, filter and counts read only the archive and the local cache |
 | Directory listing | On macOS, list with `getattrlistbulk`, which returns names, types, sizes and times for many entries per call, instead of a `stat` per file. Over SMB this turns a round trip per file into a round trip per batch. To be measured against `read_dir` + `metadata` on Thomas's share in step 2 |
-| Unchanged files | Cost one listing entry (size, modification time and change token compared in the catalog), as today's one `stat` |
+| Unchanged files | Cost one listing entry (size, modification time and change token compared in the archive), as today's one `stat` |
 | New files | Read only what indexing needs: the fingerprint's two 64 KiB reads, the metadata and the embedded preview |
 | Timeouts | Every volume read runs with a deadline on a per-volume I/O thread; a missed deadline makes the volume unresponsive and pauses its work, rather than hanging a worker indefinitely |
 | Opening a NAS photo | The cached preview shows at once (see below); the RAW is read on the preview worker as today. For a 50 MB RAF, about half a second on gigabit Ethernet, longer over Wi-Fi |
@@ -880,7 +880,7 @@ one. With many catalogued folders on several volumes it becomes a
 ### Budgets
 
 Targets for the implementation steps to measure, on Thomas's machines and
-share (and on a synthetic catalog of 100,000 photos in 5,000 folders):
+share (and on a synthetic archive of 100,000 photos in 5,000 folders):
 
 | Operation | Budget |
 |---|---|
@@ -957,7 +957,7 @@ photos that were only glanced at; the grid's thumbnails cover that use.
 **Pinned and unpinned.** A preview required by *All*, a rule or an
 Available Offline mark is **pinned**: never evicted. Previews made only
 because a photo was viewed are **unpinned** and share one **budget** for
-the whole catalog (default 20 GB; set in Offline Previews…), evicted least
+the whole archive (default 20 GB; set in Offline Previews…), evicted least
 recently shown first. When a photo stops qualifying (unpicked, a folder
 unmarked) its preview becomes unpinned rather than deleted. Previews of a
 photo whose volume is **offline** are never evicted, pinned or not:
@@ -989,7 +989,7 @@ and which are pinned, and a background pass brings the store in line.
   volume is offline, nothing is evicted; the trim waits until it is back.
   **Free Space Now** in the sheet evicts at once instead.
 - **Nothing else changes.** Photos, thumbnails, develop settings, metadata
-  and the catalog are untouched in both directions; no rescan or
+  and the archive are untouched in both directions; no rescan or
   re-index is needed. Switching back and forth costs only the network
   reads for previews that had been evicted in between.
 - **A pass in progress** follows the latest choice: switching back from
@@ -1049,12 +1049,12 @@ encoding dominate) and 2.75 s per developed one. Thomas's share:
 
 ### Videos
 
-The catalog does not hold videos: the indexer registers only the RAW
+The archive does not hold videos: the indexer registers only the RAW
 formats the app opens (`raw_loader::formats`), and the Lightroom import counts
 videos with the other skipped formats. Video files on the NAS are listed
 by the folder walk (one directory entry each, which is cheap) and are
 never read, previewed or counted, so the 2.8 TB of the share is not what
-the policy works on: only the photos are. If the catalog ever holds
+the policy works on: only the photos are. If the archive ever holds
 videos, they get a thumbnail and one poster frame at preview size, never a
 proxy of the video itself (decision 17).
 
@@ -1075,7 +1075,7 @@ before he leaves, and Offline Previews… shows per volume "61,200 of
 ### Where it is stored
 
 Thumbnails of photos on network and external volumes, and every offline
-preview, live in a **durable preview store** beside the catalog in
+preview, live in a **durable preview store** beside the archive in
 Application Support (`catalog.sqlite3.previews/`), with the cache's
 sharding and atomic writes, because the system or a cleaning tool may
 empty `~/Library/Caches`, and these are the only view of those photos
@@ -1118,10 +1118,10 @@ menus, keys, the control channel and scripts share them:
 | Command | Parameters | Does |
 |---|---|---|
 | `library.source` | `kind` (`all`, `quick`, `missing`, `volume`, `folder`, `collection`, `keyword`), `id`, `subfolders` | Show a source |
-| `library.folder.add` | `path`, `show` | Add a catalogued folder (File ▸ Add Folder to Catalog…; `library.open_folder` calls it with `show`) |
+| `library.folder.add` | `path`, `show` | Add a registered folder (File ▸ Add Folder to Archive…; `library.open_folder` calls it with `show`) |
 | `library.folder.sync` | `folder` | Rescan a folder subtree now |
 | `library.folder.locate` | `folder` or `photos`, `to`, `apply` (false: return the plan) | Find Missing Folder… and Locate… |
-| `library.folder.remove` | `folder`, `photos` | Remove from Catalog (an undoable step) |
+| `library.folder.remove` | `folder`, `photos` | Remove from Archive (an undoable step) |
 | `library.move.review` | `from`, `to` | The plan for a detected move |
 | `library.move.dismiss` | `from`, `to` | Dismiss a proposal |
 | `library.volume.connect` | `volume` | Ask macOS to mount a share |
@@ -1184,7 +1184,7 @@ File                          Library
                                 Offline Previews…
                                 Available Offline
                                 ──────────────
-                                Remove from Catalog…
+                                Remove from Archive…
                                 ──────────────
                                 (#228: New Collection…, Add Keywords…, …)
 ```
@@ -1203,7 +1203,7 @@ Cmd-], Shift-Cmd-C, -V, -S, -N, -R, and Cmd-0, -1, -2.
 | Key | Where | Does | Why it is free and Danish-safe |
 |---|---|---|---|
 | **Tab** | Grid | Show or hide the Library sidebar | Unbound in the grid (inside the search and keyword fields it still takes the first suggestion); it is "side panel" in the Loupe and Develop, so it means the same thing; no modifier |
-| **Shift-Cmd-O** | Menu | Add Folder to Catalog… (removed by #305, whose Import Photos… is Shift-Cmd-I) | No menu item uses it; Shift and Cmd only |
+| **Shift-Cmd-O** | Menu | Add Folder to Archive… (removed by #305, whose Import Photos… is Shift-Cmd-I) | No menu item uses it; Shift and Cmd only |
 | Up, Down, Left, Right, Return, Esc | Sidebar (focused) | Move, close, open, show, return to the grid | Only while the sidebar has focus |
 
 No key is proposed for Find Missing Folder, Relink or Connect: they are
@@ -1218,8 +1218,8 @@ grid, Option-Cmd-Z anywhere) gains:
 | Step | Holds | Undo |
 |---|---|---|
 | Relink N photos | Each photo's old and new folder, file identity and availability; merged rows | Points them back (they become missing again) and restores merged rows |
-| Remove N photos from the catalog | The removed rows and everything keyed by them | Restores them; rows are purged when the app quits |
-| Add folder to catalog | The new root | Removes it if nothing was edited since; otherwise not undoable (Remove from Catalog instead) |
+| Remove N photos from the archive | The removed rows and everything keyed by them | Restores them; rows are purged when the app quits |
+| Add folder to archive | The new root | Removes it if nothing was edited since; otherwise not undoable (Remove from Archive instead) |
 
 Volume identity answers, renames and Connect are settings, not steps.
 **Move to…** (later) is journaled, not undone; its summary offers Move
@@ -1232,13 +1232,13 @@ knowledge of macOS and of photo organisers; no code, text or assets from
 other applications. Lightroom's catalog is read as data, read-only and
 immutable, as #212 does. What is still unknown about it (whether its root
 folder records carry a volume identifier) is learnt by inspecting the
-schema and rows of a **copy** of Thomas's catalog with SQLite, never the
+schema and rows of a **copy** of Thomas's Lightroom catalog with SQLite, never the
 original, and only the facts needed to map data are written down.
 
 ## Testing
 
-- **Catalog:**
-  - the v7 migration on catalogs with photos online, offline after a
+- **Archive:**
+  - the v7 migration on archives with photos online, offline after a
     completed scan (→ missing) and offline after an unreachable root
     (→ online under an offline volume), on `/Volumes/<name>` and local
     paths; ids, settings, history, culling, edits, links and cache rows
@@ -1271,7 +1271,7 @@ original, and only the facts needed to map data are written down.
   shown.
 - **Control demo:** unplug a test disk image (`hdiutil detach`) while
   showing its folder; reattach it under another name; trash a folder
-  after copying it into another catalogued folder and relink.
+  after copying it into another registered folder and relink.
 - **Offline previews:** each policy and rule decides the right photos;
   viewing makes a preview without an extra read of the original; the
   budget evicts the least recently shown unpinned previews and never a
@@ -1302,10 +1302,10 @@ flowchart LR
 | Step | Scope | Visible result |
 |---|---|---|
 | 1. Volumes | `volumes` table and library v7 (folders and photos rebuilt, derived paths, offline vs missing); the volume monitor (`NSWorkspace` notifications, no-wait `getmntinfo` poll, wake, probes with deadlines); identity binding and the content-probe question; no-access handling; Open Folder's canonicalisation off the UI thread; `library.volume.*`; `ui.inspect` `volumes` | Unplugging the NAS greys its photos without writing a row; remounting under another name just works; a trashed photo says *missing*, not offline |
-| 2. Sidebar and Folders | The Library sidebar shell (CATALOG and FOLDERS; COLLECTIONS and KEYWORDS arrive with #228), the tree, counts, sources and the header label, Library ▸ Include Subfolders, Tab, Add Folder to Catalog…, the Library menu, nested catalogued folders; the scan scheduler (per-volume walks, scopes, background sync on mount); `getattrlistbulk` listing and the SMB measurement; `library.source`, `library.folder.*`, `library.sidebar` | Every catalogued folder, grouped by volume, one click away |
+| 2. Sidebar and Folders | The Library sidebar shell (ARCHIVE and FOLDERS; COLLECTIONS and KEYWORDS arrive with #228), the tree, counts, sources and the header label, Library ▸ Include Subfolders, Tab, Add Folder to Archive…, the Library menu, nested registered folders; the scan scheduler (per-volume walks, scopes, background sync on mount); `getattrlistbulk` listing and the SMB measurement; `library.source`, `library.folder.*`, `library.sidebar` | Every registered folder, grouped by volume, one click away |
 | 3. Offline previews | The durable store (all thumbnails of network and external photos, and offline previews); the `preview` kind (2048 px, embedded and developed); the per-volume policy and rules, the budget with least-recently-shown eviction and the low-disk guard, the background pass, Offline Previews…, Available Offline and Not Offline on folders (and on collections once #228 has them), `library.previews.*`; stand-ins from the store; the Loupe, Compare and Survey offline with the "thumbnail only" and "Lightroom preview" cases; the availability filter's new choices; Develop's read-only notice with Connect; the export dialog's skip report; ↻ badges for settings applied offline; measured sizes and times on Thomas's share | Browsing his picks on the train at full size, and every other photo as a thumbnail that says so |
-| 4. Missing and relinking | Find Missing Folder… and Locate…, the relink plan and sheet, merging duplicates, `move_candidates` and the banner, Missing Photos, Remove from Catalog…, undo steps | rsync, trash, one click |
-| 5. Lightroom roots and offline import | Roots as catalogued folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a catalog copy for volume ids (none found) | His Lightroom tree, NAS included, while the NAS is off |
+| 4. Missing and relinking | Find Missing Folder… and Locate…, the relink plan and sheet, merging duplicates, `move_candidates` and the banner, Missing Photos, Remove from Archive…, undo steps | rsync, trash, one click |
+| 5. Lightroom roots and offline import | Roots as registered folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a Lightroom catalog copy for volume ids (none found) | His Lightroom tree, NAS included, while the NAS is off |
 | Later | Move to… with its journal; FSEvents catch-up for local volumes; offline editing from stored proxies; choosing several folders as one source; duplicates | Each its own issue |
 
 Steps 1 to 5 have landed; only *Later* remains, each part as its own
@@ -1347,7 +1347,7 @@ later (see [Changing the policy](#changing-the-policy) and
    one-click Review…; an automatic option can follow if the proposals
    prove always right.
 4. **Syncing a volume when it comes online.** *Decided:* all its
-   catalogued folders, in the background at low priority, interrupted by
+   registered folders, in the background at low priority, interrupted by
    anything Thomas does, with a spinner on the volume. For 100,000 photos
    in a few thousand folders this is a listing of the share (minutes over
    SMB, measured in step 2), not a re-read of the files.
@@ -1356,11 +1356,11 @@ later (see [Changing the policy](#changing-the-policy) and
 6. **The sidebar's key and place.** *Decided:* **Tab** in the grid, and
    the sidebar shows in the grid only.
 7. **Open Folder and Add Folder.** *Decided:* keep **Open Folder…**
-   (Cmd-O) and add **Add Folder to Catalog…** (Shift-Cmd-O). *Superseded
+   (Cmd-O) and add **Add Folder to Archive…** (Shift-Cmd-O). *Superseded
    by #305:* both, and Open Recent, gave way to **Import Photos…**
    (Shift-Cmd-I).
 8. **Removing photos.** *Decided:* only by an explicit **Remove from
-   Catalog…**, with a confirmation that says what is lost, undoable for
+   Archive…**, with a confirmation that says what is lost, undoable for
    the session.
 9. **A share under another host name.** *Decided:* ask once when the
    content matches, and remember the answer.
@@ -1403,8 +1403,8 @@ later (see [Changing the policy](#changing-the-policy) and
     from the screen when viewed, and rendered in the background for pinned
     photos, which reads the whole RAW (about 40 MB, 7 minutes on Ethernet
     per 1,000 edited photos).
-17. **Videos.** *Decided (trial):* videos stay out of the catalog, so they
-    are not previewed, counted or read. If the catalog ever holds them, a
+17. **Videos.** *Decided (trial):* videos stay out of the archive, so they
+    are not previewed, counted or read. If the archive ever holds them, a
     thumbnail and one poster frame each, never a video proxy.
 18. **Lightroom previews as a fallback.** *Decided (trial):* an offline
     photo with no offline preview of its own shows the Lightroom preview

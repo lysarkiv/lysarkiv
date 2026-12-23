@@ -243,10 +243,10 @@ impl RemovalPlan {
             text.push_str(&count_label(summary.collections, "collection"));
         }
         if !self.roots.is_empty() && self.roots.len() == 1 {
-            text.push_str(", and its catalogued folder");
+            text.push_str(", and its folder in the archive");
         } else if !self.roots.is_empty() {
             text.push_str(&format!(
-                ", and {} catalogued folders",
+                ", and {} folders in the archive",
                 group(self.roots.len() as u64)
             ));
         }
@@ -258,7 +258,7 @@ impl RemovalPlan {
 
     pub fn title(&self) -> String {
         format!(
-            "Remove {} from Catalog",
+            "Remove {} from Archive",
             match self.summary.photos {
                 1 => "1 Photo".to_owned(),
                 count => format!("{} Photos", group(count)),
@@ -405,7 +405,7 @@ impl LibraryController {
         };
         let (volume, relative) = self
             .place_of(&path)
-            .ok_or_else(|| format!("{} is not in the catalog", path.display()))?;
+            .ok_or_else(|| format!("{} is not in the archive", path.display()))?;
         Ok((Place::Folder(volume, relative), path))
     }
 
@@ -945,14 +945,14 @@ impl LibraryController {
             .remove_photos_keeping_files_out(&plan.photos, &plan.roots)
             .map_err(|error| format!("could not remove the photos: {error}"))?;
         eprintln!(
-            "library: removed {} photos and {} catalogued folders in {} ms",
+            "library: removed {} photos and {} folders from the archive in {} ms",
             removed.count,
             removed.roots,
             started.elapsed().as_millis()
         );
         let label = match removed.count {
-            1 => "Remove from Catalog (1 Photo)".to_owned(),
-            count => format!("Remove from Catalog ({} Photos)", group_digits(count)),
+            1 => "Remove from Archive (1 Photo)".to_owned(),
+            count => format!("Remove from Archive ({} Photos)", group_digits(count)),
         };
         let gone: HashSet<&PhotoId> = plan.photos.iter().collect();
         self.selection.retain(|id| !gone.contains(id));
@@ -1199,7 +1199,7 @@ fn plan_on_thread(
     total(source.subjects.len());
     let rows = catalog
         .rows_under(destination)
-        .map_err(|error| format!("could not read the catalog: {error}"))?;
+        .map_err(|error| format!("could not read the archive: {error}"))?;
     drop(catalog);
     let done = std::sync::atomic::AtomicBool::new(false);
     let plan = thread::scope(|scope| {
@@ -1275,7 +1275,7 @@ fn plan_rows(plan: &RelinkPlan) -> Vec<RelinkRow> {
         line(
             "conflict",
             plan.conflicts(),
-            "also catalogued there, with work of their own",
+            "already in the archive there, with work of their own",
             names_text(names, plan.conflicts()),
         );
     }

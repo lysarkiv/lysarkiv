@@ -13,7 +13,7 @@ macOS are not allowed them anyway.
   request carries the 128-bit token. Screenshots are only written inside
   `DIR`, under plain file names. Each worktree or agent uses its own `DIR`
   (and `--catalog`), so parallel runs never share a port, a token or a
-  catalog. `control.json` is removed when the app quits.
+  archive. `control.json` is removed when the app quits.
 - **Protocol.** One JSON object per line each way:
   `{"id", "token", "method", "params"}` in, `{"id", "ok", "result"}` or
   `{"id", "ok": false, "error"}` out, in order per connection (at most
@@ -107,7 +107,7 @@ offscreen frame at 2240x1520 takes about 150 ms.
 through v0.1 as a person would. It launches the app built with the `demo`
 profile (optimised, with debug assertions and overflow checks, #312; the
 debug build with `--debug`) on links to the five
-validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fresh catalog and channel directory under
+validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fresh archive and channel directory under
 `target/control-demo`, sizes the window to 1440x900 (a 13" MacBook), then:
 1. waits for the Library and saves `01-library.png`; shows the Info panel
    (`01-info.png`), then opens Edit Metadata (`info.edit`), gives the first
@@ -207,7 +207,7 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    the header's Done (`compare.done`), which ends in the grid with the pair
    selected;
 7. leaves Develop's panes at 400 px and 160 px with `ui.layout`, quits,
-   launches the app again on the same catalog and checks that Develop
+   launches the app again on the same archive and checks that Develop
    shows them (`09-panes-relaunched.png`) and Compare its own filmstrip
    height (#160).
 8. in a fourth launch, on a folder of its own (the X-Pro2's RAF as

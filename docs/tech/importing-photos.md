@@ -1,24 +1,24 @@
 ### Importing photos (#305)
 
 File ▸ Import Photos… (Shift-Cmd-I) replaces File ▸ Open Folder…, Open
-Recent and Add Folder to Catalog… (Cmd-O and Shift-Cmd-O are free again).
+Recent and Add Folder to Archive… (Cmd-O and Shift-Cmd-O are free again).
 The empty state's **Import…** and FOLDERS' **+** open it too.
 `library.open_folder` (the command-line path) and `library.folder.add`
 stay as commands without a menu; `library.open_recent` is gone, and so
 are the empty state's recent folders (`LibraryState.open-recent` is now
 `open-path`).
 
-- **Catalog (library v12).** `imports` logs each import (`mode` add or
+- **Archive (library v12).** `imports` logs each import (`mode` add or
   copy, `source_path`, `destination_path`, start and finish times) and
-  `import_photos` the photos it catalogued, as they are registered. Only
+  `import_photos` the photos as they are registered. Only
   the last `IMPORTS_KEPT` (5) imports keep their photos.
-  `Library::last_import` is CATALOG ▸ Previous Import (kind `import`,
+  `Library::last_import` is ARCHIVE ▸ Previous Import (kind `import`,
   `Source::Import`), which therefore survives a relaunch;
   `recent_import_sources` is FROM's RECENT; `catalogued_paths` is the
-  Add duplicate rule (a path already in the catalog).
-- **Exclusions (library v13).** Add catalogues the source folder, so a
+  Add duplicate rule (a path already in the archive).
+- **Exclusions (library v13).** Add registers the source folder, so a
   later scan or sync (a folder opened by path, Sync Folder…'s review,
-  `IndexService::sync`) would otherwise catalogue what the import left
+  `IndexService::sync`) would otherwise register what the import left
   out.
   `import_excluded` keeps, by volume and relative path, each listed photo
   left unchecked (a file row) and, without Include Subfolders, each of
@@ -33,22 +33,22 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   inside the folder is replaced by this choice and the folder gets an
   included subtree row, and without, the folder gets one if a folder
   above excluded it. An unlisted subfolder is not excluded if photos
-  inside it are catalogued or it is at, inside or above another
-  catalogued folder. `Library::register` skips an excluded file the
-  catalog does not have (a catalogued one is always kept, so nothing goes
+  inside it are registered or it is at, inside or above another
+  registered folder. `Library::register` skips an excluded file the
+  archive does not have (a registered one is always kept, so nothing goes
   missing) and the scan counts it (`ScanProgress::left_out`, shown once
   as *N photos left out by an earlier import*); the import's own feed
   uses `register_chosen`, which does not. Checks (#399: showing a folder
   from FOLDERS, Check Photos, a volume's return) use `register_known`,
-  which registers no file the catalog lacks and counts the ones no import
+  which registers no file the archive lacks and counts the ones no import
   left out as `ScanProgress::uncatalogued`; a
   folder named explicitly (`IndexService::scan_explicitly` for
   `library.open_folder` and the command-line folder, `add_folder` for
   `library.folder.add`) lifts them at and under it
-  (`Library::include_left_out`). Remove from Catalog of a folder or
-  volume deletes the rows under its catalogued folders, undoably. Since
+  (`Library::include_left_out`). Remove from Archive of a folder or
+  volume deletes the rows under its registered folders, undoably. Since
   library v15 (#316) each row has an `origin`: `import` for these, and
-  `removal` for the row Remove from Catalog leaves on a removed photo's
+  `removal` for the row Remove from Archive leaves on a removed photo's
   file. `include_left_out` and a folder's removal leave the `removal` rows
   alone; with Include Subfolders, an import replaces only `import` rows
   and a checked photo loses its row whatever its origin.
@@ -58,7 +58,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   without subfolders) on its own thread, in batches, with the same RAW
   test as a scan; videos (`VIDEO_EXTENSIONS`), other files and unreadable
   folders are counted, not listed (XMP sidecars apart, as `sidecars`).
-  Each batch is checked against the catalog on the listing thread's own
+  Each batch is checked against the archive on the listing thread's own
   connection: `catalogued_paths` for Add, `import_twins` (photos with the
   same file name and size, with their capture time and fingerprint) for
   Copy. Three preview workers
@@ -89,15 +89,15 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   card becomes the source if none was chosen yet. The mode follows the
   kind of the place holding the source (Copy for a card, Add otherwise,
   then the last one used per kind) until the user picks one.
-- **Adding.** `IndexService::import` catalogues the checked paths, fed in
-  batches of 100, at foreground priority: the source becomes a catalogued
+- **Adding.** `IndexService::import` registers the checked paths, fed in
+  batches of 100, at foreground priority: the source becomes a registered
   folder (or nests under one) and each photo is logged with the import
   as it is registered, then indexed. The import's scan is recorded as
   cancelled, so it marks nothing missing and claims no coverage. Events:
   `IndexEvent::Import {import, folder, Started | Updated | Finished}`;
   the Library upserts Previous Import's rows as they arrive and shows a
   bar with the progress. Cancel stops the feed: what was fed is still
-  catalogued.
+  registered.
 - **Copying.** `library_index::copy_verified` copies one photo on the
   `import-copy` thread (`library/import/copy.rs`), following
   [failure-safe transfers](../library-and-catalog.md#failure-safe-transfers):
@@ -132,7 +132,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   mount leaves the empty file be. A name taken
   by a different file, or a sidecar's name taken, moves on to `NAME-1`,
   `NAME-2`…; a byte-identical file already there (same size, same hash)
-  is kept (`Placement::Existing`) and catalogued under the name its
+  is kept (`Placement::Existing`) and registered under the name its
   folder lists (on a case-insensitive volume `img_0001.cr3` finds
   `IMG_0001.CR3`: `on_disk_name` matches by `dev`/`ino`), its sidecars
   named after it. Sidecars (`NAME.xmp`, `NAME.EXT.xmp`) are copied the
@@ -154,7 +154,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   (the export's template engine; the source's extension, sanitised, is
   kept). Capture time and camera come from the sheet's preview read, or
   are read by the copy thread when the names need them. The choices and
-  the mode per kind of source live in `CATALOG_PATH.import-settings`
+  the mode per kind of source live in `ARCHIVE_PATH.import-settings`
   (`key=value` lines); Eject after import is not remembered.
 - **Running a copy.** `start_copy` checks the names, that the destination
   is not inside the source, and on a thread with a 5 s deadline makes the
@@ -162,7 +162,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   checked photos' bytes), then begins a `copy`
   import of the source with the destination and starts
   `IndexService::import` on the destination, which the copy thread feeds
-  each verified copy. The destination therefore becomes the catalogued
+  each verified copy. The destination therefore becomes the registered
   folder. Cancel sets the copy's flag only (the feed must deliver what is
   verified); the thread sends `Finished` before it drops the feed, and
   the import's `Finished` drains the copy's messages before it builds the
@@ -178,7 +178,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   where both are known. Until it is read it shows *Checking…* and is
   unchecked; a suspected duplicate shows *Already imported*, starts
   unchecked (Check All leaves it so) and can still be checked. A photo's
-  own catalogue entry is not its twin.
+  own archive entry is not its twin.
 - **Commands and inspection.** `library.import.open` (`path`), `.source`
   (`index` or `path`), `.choose`, `.subfolders` (`on`), `.check`
   (`index` and `checked`, or `all`), `.mode` (`add` or `copy`),
@@ -204,4 +204,4 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   a sidecar and a clip) at a mount point under the demo folder, takes the bar's offer, copies by date into a temporary
   destination with Eject after import, checks each copy byte for byte,
   attaches the image again read-only to check the card is unchanged, and
-  removes the destination from the catalog.
+  removes the destination from the archive.

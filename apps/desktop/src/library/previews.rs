@@ -188,7 +188,7 @@ impl LibraryController {
         let state = app.global::<crate::PreviewSettingsState>();
         let Ok(catalog) = &self.catalog else {
             state.set_available(false);
-            state.set_usage("Previews are unavailable: the catalog could not be opened".into());
+            state.set_usage("Previews are unavailable: the archive could not be opened".into());
             return;
         };
         let status = self.offline.as_ref().map(|offline| offline.status());

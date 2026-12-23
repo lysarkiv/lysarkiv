@@ -65,10 +65,10 @@ use state::AppState;
 
 pub use photo_workflow_desktop_ui::*;
 
-const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] \
+const USAGE: &str = "usage: photo-workflow-desktop [--catalog ARCHIVE_PATH] [--control DIR] \
                      [--presets-root DIR] [RAW_PATH | FOLDER] | --commands";
 const HELP: &str = "\
-Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [--presets-root DIR]
+Usage: photo-workflow-desktop [--catalog ARCHIVE_PATH] [--control DIR] [--presets-root DIR]
                              [RAW_PATH | FOLDER]
        photo-workflow-desktop --commands
 
@@ -80,10 +80,10 @@ ProRAW; cameras outside the reviewed fixtures open with a
 \"Camera not validated\" note, and files that cannot be developed (Sigma
 X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, the app
 reopens where the last session left off (the view, the source and its
-filter, the selection and the grid's scroll, kept in CATALOG_PATH.session);
+filter, the selection and the grid's scroll, kept in ARCHIVE_PATH.session);
 Photo Workflow Lab > Settings… > At Launch > Show the import screen opens File > Import Photos…
 instead. A source that is gone or offline gives way to All Photos. Without a
-session, a source-checkout run on the default catalog, without --catalog,
+session, a source-checkout run on the default archive, without --catalog,
 opens the reviewed Pentax K10D PEF fixture;
 the macOS app bundle opens the Library. The bundle logs to
 ~/Library/Logs/Photo Workflow Lab/.
@@ -99,15 +99,15 @@ not found on a connected volume shows MISSING. A share mounted under
 another name or host is recognised; if it is only recognised by its
 photos, the app asks once whether it is the same. The Library sidebar
 beside the grid (Tab hides it) lists the sources the grid shows: All
-Photos, the Quick Collection, every catalogued folder grouped by volume
+Photos, the Quick Collection, every folder in the archive grouped by volume
 (FOLDERS; counts include subfolders), your collections and sets, and your
 keywords.
 File > Import Photos... (Shift-Cmd-I) lists a memory card or folder by
-day with thumbnails and adds the checked photos to the catalog where they
-are (photos already catalogued are dimmed; videos and other files are
-skipped); CATALOG > Previous Import shows them. Library > Include Subfolders shows a
+day with thumbnails and adds the checked photos to the archive where they
+are (photos already in the archive are dimmed; videos and other files are
+skipped); ARCHIVE > Previous Import shows them. Library > Include Subfolders shows a
 folder's subfolders' photos too; Library > Synchronize Folder rescans it.
-A volume's catalogued folders are synchronised in the background when it
+A volume's folders in the archive are synchronised in the background when it
 connects, while a dot spinner turns on its row.
 
 Library > Offline Previews... sets what each external disk or share keeps
@@ -123,16 +123,16 @@ shows the thumbnail-only ones with a dashed ring), and Export skips them.
 When photos go missing because their folder moved (say, copied to a NAS
 share and the original put in the Trash), the next scans notice the copies
 and a banner above the grid asks whether Rome moved there; Review... shows
-what would be relinked and Relink points the catalog at the new place,
+what would be relinked and Relink points the archive at the new place,
 keeping every photo's culling, edits, keywords and collections. Nothing is
 relinked without asking. Library > Find Missing Folder... and Locate...
 do the same for a folder or the selected photos you point at; matches need
 the same name, size, content and capture time. When copies also sit in
 another folder, Review...'s To list offers it too. Library > Show Missing
-Photos lists them; Remove from Catalog... takes photos, a folder or a
-volume out of the catalog, never off the disk. Both are one undo step.
+Photos lists them; Remove from Archive... takes photos, a folder or a
+volume out of the archive, never off the disk. Both are one undo step.
 
-Collections group photos in the catalog. Library > New Collection...
+Collections group photos in the archive. Library > New Collection...
 (Cmd-N) makes one, and can make it the target collection, which B adds to
 and whose photos show a dot. B puts the selection (or the photo shown in
 the Loupe, Develop, Compare's active side or Survey's active photo) in the
@@ -170,7 +170,7 @@ Cull from the keyboard in the Library (the selection), the Loupe or Develop
 the red, yellow, green and blue labels. With Photo > Auto Advance, Caps Lock,
 or Shift with P/X/U, the next photo follows. The Loupe shows the photo's
 culling; Develop shows what a key did for a moment. Culling is saved in the
-catalog; Cmd-Z undoes it in the Library and the Loupe, Alt-Cmd-Z anywhere.
+archive; Cmd-Z undoes it in the Library and the Loupe, Alt-Cmd-Z anywhere.
 The filter bar above the grid narrows it by flag, minimum stars, colour
 label and never-culled photos; the filmstrip shows the same photos, and a
 click opens one.
@@ -201,27 +201,27 @@ or hide the Info panel, the photo's read-only metadata: beside the grid
 (hidden at first), or the Loupe's side panel. In the Loupe and Develop, I
 (View > Info Overlay) cycles a few lines of it over the photo: Off, Info 1,
 Info 2, chosen in Settings > Info Overlay. The Library, Compare, the Loupe and Develop each remember their own
-panels, in CATALOG_PATH.layout. Photo Workflow Lab > Settings… (Cmd-,) keeps
+panels, in ARCHIVE_PATH.layout. Photo Workflow Lab > Settings… (Cmd-,) keeps
 Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
 Photo Workflow Lab/preferences file.
 
-File > New Catalog… creates an empty catalog without replacing a file;
-File > Open Catalog… opens an existing PWL catalog. Open Recent lists eight,
-with missing disks noted. The title names the open catalog; File > Catalog
+File > New Archive… creates an empty archive without replacing a file;
+File > Open Archive… opens an existing PWL archive. Open Recent lists eight,
+with missing disks noted. The title names the open archive; File > Archive
 Info… shows its path. Switching cancels imports safely, finishes a Move to
 Trash, then restarts through the normal quit path. A second app cannot open
-the same catalog; crash locks are released automatically. Settings > At Launch
-chooses the last catalog (default) or always the default; a missing last catalog
+the same archive; crash locks are released automatically. Settings > At Launch
+chooses the last archive (default) or always the default; a missing last archive
 falls back to the default with a note. --catalog overrides that choice.
 
-The catalog holds the Library and every photo's develop settings and undo
-history. CATALOG_PATH defaults to the platform data directory (on macOS
+The archive holds the Library and every photo's develop settings and undo
+history. ARCHIVE_PATH defaults to the platform data directory (on macOS
 ~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3), with
 thumbnails in the platform cache directory (~/Library/Caches/Photo Workflow
-Lab/); an explicit CATALOG_PATH keeps them in CATALOG_PATH.cache/.
-Develop presets are per user, shared by every catalog: DIR/Presets, one
+Lab/); an explicit ARCHIVE_PATH keeps them in ARCHIVE_PATH.cache/.
+Develop presets are per user, shared by every archive: DIR/Presets, one
 JSON file per preset in group folders, with their LUTs in DIR/Preset LUTs.
-DIR is the platform data directory above (the default catalog's folder)
+DIR is the platform data directory above (the default archive's folder)
 unless --presets-root DIR names another.
 
 Click the photo to zoom to 100 % at that pixel and click again for Fit; drag
@@ -311,11 +311,11 @@ pub fn main() {
             window.set_problem(error.to_string().into());
             window.on_dismiss(|| {
                 if let Err(error) = slint::quit_event_loop() {
-                    eprintln!("catalog error window: {error}");
+                    eprintln!("archive error window: {error}");
                 }
             });
             if let Err(error) = window.run() {
-                eprintln!("catalog error window: {error}");
+                eprintln!("archive error window: {error}");
             }
         }
         std::process::exit(1);
@@ -382,9 +382,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             command.arg("--presets-root").arg(dir);
         }
         #[cfg(unix)]
-        return Err(format!("Could not restart on {}: {}. Photo Workflow Lab has quit; reopen it and use Open Catalog to try again.", target.path.display(), target.exec(&mut command)).into());
+        return Err(format!("Could not restart on {}: {}. Photo Workflow Lab has quit; reopen it and use Open Archive to try again.", target.path.display(), target.exec(&mut command)).into());
         #[cfg(not(unix))]
-        return Err("Catalog switching requires a Unix platform".into());
+        return Err("Archive switching requires a Unix platform".into());
     }
     Ok(())
 }
@@ -486,7 +486,7 @@ fn run_window(
     launch_note: Option<String>,
 ) -> Result<Option<catalogs::lock::CatalogLock>, Box<dyn Error>> {
     if let Some(catalog_path) = &catalog_path {
-        eprintln!("catalog: {}", catalog_path.display());
+        eprintln!("archive: {}", catalog_path.display());
     }
     let window_session =
         window_session::enabled(control_dir.is_some()).then(window_session::WindowSession::load);
@@ -786,12 +786,12 @@ impl Editor {
     fn version_edits(&self, version: &VersionId) -> Result<EditParameters, String> {
         let mut catalog = self.neighbour_catalog.borrow_mut();
         if catalog.is_none() {
-            let path = self.catalog_path.as_deref().ok_or("no catalog location")?;
+            let path = self.catalog_path.as_deref().ok_or("no archive location")?;
             *catalog = Some(EditCatalog::open(path).map_err(|error| error.to_string())?);
         }
         catalog
             .as_ref()
-            .ok_or("no catalog location")?
+            .ok_or("no archive location")?
             .load_version(version)
             .map_err(|error| error.to_string())?
             .committed()
@@ -833,7 +833,7 @@ impl Editor {
                 EditController::open_catalogued(catalog_path, photo, None)
             }
             (Some(catalog_path), None, None) => EditController::open(catalog_path, path),
-            (None, _, _) => EditController::unsaved("edits will not be saved: no catalog location"),
+            (None, _, _) => EditController::unsaved("edits will not be saved: no archive location"),
         };
         edits.set_catalog_writing(self.commands.catalog_writing());
         if let Some(warning) = edits.warning() {

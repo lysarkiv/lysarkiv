@@ -7,8 +7,8 @@ with the camera's as-shot white balance away from the UI thread, and presents
 interactive exposure changes in a native Slint viewport. Reviewed examples
 cover a Pentax K10D PEF, Fujifilm X-Pro2 X-Trans RAF, and Fujifilm GFX 50R Bayer
 RAF. Develop settings and their undo history persist per photo in a narrow
-SQLite edit catalog (see [Library and catalog](library-and-catalog.md#durable-develop-state-and-history)).
-The slice deliberately excludes library/catalog browsing, file picking,
+SQLite edit archive (see [Library and archive](library-and-catalog.md#durable-develop-state-and-history)).
+The slice deliberately excludes library/archive browsing, file picking,
 thumbnails, export, crop/rotation, broad controls, production caching, and
 visual polish.
 
@@ -34,7 +34,7 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 
 Edits are saved to the platform data directory by default (on macOS
 `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`). Use a
-throwaway catalog to experiment:
+throwaway archive to experiment:
 
 ```sh
 cargo run --release --locked -p photo-workflow-desktop -- \
@@ -46,7 +46,7 @@ value) and release: that is one undo step. Double-click the slider or its label
 to reset it (one step). Arrow keys nudge the focused slider by its registry
 step; a held key is one step. Undo/redo with Cmd-Z / Shift-Cmd-Z (Ctrl on other
 platforms), the Edit menu, or the panel buttons. Quit and relaunch with the same
-catalog: the settings and the undo/redo history are restored.
+archive: the settings and the undo/redo history are restored.
 
 Print the accepted CLI shape without launching the UI:
 
@@ -155,7 +155,7 @@ the UI-side admission gate imports only the exact current
 `ImageId`/`EditRevision`/`Sequence`.
 
 `FrameSession` is the promoted request-state boundary used by both the durable
-single-file app and the catalog adapter. Persisted edits initialize a new
+single-file app and the archive adapter. Persisted edits initialize a new
 selection without inventing an edit revision; real changes (live slider
 previews, resets, undo, redo, or a process change) advance revision once,
 including changes made while source development is still loading. Committing a
@@ -241,7 +241,7 @@ runnable.
 - Edit-model tests pin the settings JSON, tolerant decoding, the legacy
   exposure migration, registry round-trip/clamp/format for every id, drag = one
   step, reset = one step, exact undo/redo, redo-branch truncation, bounded
-  history, history surviving a catalog reopen, and the one-time spike import.
+  history, history surviving an archive reopen, and the one-time spike import.
 - A headless desktop test drives the real `AppWindow` with synthetic pointer
   and key events: drag, click, double-click reset, Ctrl-Z / Shift-Ctrl-Z through
   the Edit menu, and arrow-key nudges. Set

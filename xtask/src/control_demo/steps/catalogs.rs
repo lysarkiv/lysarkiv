@@ -17,7 +17,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     });
     check(
         !trip.exists(),
-        "the demo's new catalog does not already exist",
+        "the demo's new archive does not already exist",
     )?;
     switch(demo, "catalog.new", &trip)?;
     demo.client
@@ -31,7 +31,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         .screenshot("catalogs-new")?;
     check(
         shot["inspect"]["catalog"]["title"] == "Trip 2026 — Photo Workflow Lab",
-        "the window title names the new catalog",
+        "the window title names the new archive",
     )?;
     #[cfg(target_os = "macos")]
     if std::env::var_os("PHOTO_WORKFLOW_CATALOG_NATIVE_SHOTS").is_some() {
@@ -39,7 +39,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     }
     check(
         shot["inspect"]["library"]["photos"] == 0,
-        "the new catalog starts empty",
+        "the new archive starts empty",
     )?;
     switch(demo, "catalog.open", &original)?;
     switch(demo, "catalog.recent", &trip)?;
@@ -58,13 +58,13 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         missing["inspect"]["problem"]
             .to_string()
             .contains("Trip 2026.sqlite3"),
-        "the missing-catalog note gives its former path",
+        "the missing-archive note gives its former path",
     )?;
     client.execute("catalog.info", json!({}))?;
     let restored = client.screenshot("catalogs-restored")?;
     check(
-        restored["inspect"]["catalog"]["path"] == original.to_str().ok_or("catalog path")?,
-        "the demo's own catalog is restored for later steps",
+        restored["inspect"]["catalog"]["path"] == original.to_str().ok_or("archive path")?,
+        "the demo's own archive is restored for later steps",
     )?;
     client.execute("catalog.info.close", json!({}))?;
     client.call("window.resize", size)?;
@@ -75,7 +75,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 fn native_shots(demo: &Demo<'_>, catalog: &Value) -> Result<(), Box<dyn Error>> {
     let window = catalog["native_window_id"]
         .as_i64()
-        .ok_or("no native catalog window")?;
+        .ok_or("no native archive window")?;
     let title_path = demo.dir.join("catalogs-window-title.png");
     check(
         Command::new("screencapture")
@@ -124,7 +124,7 @@ fn switch(demo: &mut Demo<'_>, command: &str, path: &Path) -> Result<(), Box<dyn
     let deadline = Instant::now() + LAUNCH_TIMEOUT;
     loop {
         if let Some(status) = demo.app.child.try_wait()? {
-            return Err(format!("catalog switch exited: {status}").into());
+            return Err(format!("archive switch exited: {status}").into());
         }
         let changed = fs::read_to_string(demo.dir.join("control.json"))
             .ok()
@@ -135,7 +135,7 @@ fn switch(demo: &mut Demo<'_>, command: &str, path: &Path) -> Result<(), Box<dyn
         }
         check(
             Instant::now() < deadline,
-            "the restarted catalog opens its control channel",
+            "the restarted archive opens its control channel",
         )?;
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -143,8 +143,8 @@ fn switch(demo: &mut Demo<'_>, command: &str, path: &Path) -> Result<(), Box<dyn
     let state = client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
     check(
         state["inspect"]["catalog"]["path"]
-            == path.canonicalize()?.to_str().ok_or("catalog path")?,
-        &format!("{command} opens the chosen catalog"),
+            == path.canonicalize()?.to_str().ok_or("archive path")?,
+        &format!("{command} opens the chosen archive"),
     )?;
     demo.client = Some(client);
     Ok(())

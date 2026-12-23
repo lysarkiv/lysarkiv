@@ -390,7 +390,7 @@ fn trash_original(
     if !metadata.is_file() || byte_size.is_some_and(|size| size != metadata.len()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the file changed since it was catalogued",
+            "the file changed since it was added to the archive",
         ));
     }
     let trashed = trash.trash(original)?;

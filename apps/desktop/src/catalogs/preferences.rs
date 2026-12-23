@@ -56,7 +56,7 @@ impl Preferences {
                 "catalog.launch" => match value.trim() {
                     "default" => prefs.always_default = true,
                     "last" => prefs.always_default = false,
-                    _ => return Err("Unknown catalog launch choice".into()),
+                    _ => return Err("Unknown archive launch choice".into()),
                 },
                 "catalog.recent" => {
                     prefs.recent =

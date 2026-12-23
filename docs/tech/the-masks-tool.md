@@ -88,7 +88,7 @@ edits (`MaskEdits`, not its shape, Amount, inversion or visibility) as a
 JSON file, `{"format":"photo-workflow-lab-mask-preset","version":1,
 "name","edits"}`, in `Mask Presets/<group>/<name>.json` under the app's
 presets folder, beside the develop presets and like them app-wide, so
-every catalog sees them. Values are clamped to each slider's range on
+every archive sees them. Values are clamped to each slider's range on
 read. The panel's PRESETS section and the commands
 `develop.mask.preset.{list,save,apply,rename,delete,close}` are in
 `apps/desktop/src/mask_presets.rs`; applying is one undo step ("Apply

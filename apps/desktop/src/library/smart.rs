@@ -136,7 +136,7 @@ fn count_loop(
     notify: &thumbnails::Notify,
 ) {
     let library = Library::open(path)
-        .map_err(|error| eprintln!("library: the smart counter cannot open the catalog: {error}"))
+        .map_err(|error| eprintln!("library: the smart counter cannot open the archive: {error}"))
         .ok();
     let version = |library: &Option<Library>| {
         library
@@ -199,7 +199,7 @@ fn count_loop(
                 seq: seen_seq,
                 preview: preview.take().map(|(serial, ..)| Preview {
                     serial,
-                    count: Err("the catalog could not be opened".into()),
+                    count: Err("the archive could not be opened".into()),
                     took: Duration::ZERO,
                 }),
                 ..Answer::default()
@@ -644,7 +644,7 @@ impl LibraryController {
                 {
                     let (volume, relative) = controller
                         .rule_folder(path)
-                        .ok_or_else(|| format!("{path} is not a catalogued folder"))?;
+                        .ok_or_else(|| format!("{path} is not a folder in the archive"))?;
                     rule["value"] = json!({ "volume": volume.value(), "path": relative });
                 }
             }
@@ -900,7 +900,7 @@ impl LibraryController {
             .unwrap_or_else(|| {
                 if rule.field == RuleField::Folder {
                     if rule.value.is_empty() {
-                        "No catalogued folders".to_owned()
+                        "No folders in the archive".to_owned()
                     } else {
                         let value = serde_json::from_str::<Value>(&rule.value).ok();
                         let path = value
@@ -1089,9 +1089,9 @@ impl LibraryController {
                     if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(text) {
                         value
                     } else {
-                        let (volume, relative) = self
-                            .rule_folder(text)
-                            .ok_or_else(|| Some(format!("{text} is not a catalogued folder")))?;
+                        let (volume, relative) = self.rule_folder(text).ok_or_else(|| {
+                            Some(format!("{text} is not a folder in the archive"))
+                        })?;
                         json!({ "volume": volume.value(), "path": relative })
                     }
                 }

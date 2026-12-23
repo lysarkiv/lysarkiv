@@ -300,7 +300,7 @@ impl Unmoved {
             Self::Offline => "offline".to_owned(),
             Self::NoTrash => format!("no Trash on {their} volume"),
             Self::NotFound => "file not found".to_owned(),
-            Self::Changed => "changed since catalogued".to_owned(),
+            Self::Changed => "changed since it was added to the archive".to_owned(),
             Self::Failed(error) => error.clone(),
         }
     }
@@ -427,7 +427,7 @@ impl LibraryController {
                     .map(|volume| (volume.id, volume))
                     .collect()
             })
-            .map_err(|error| format!("could not identify the catalogued volumes: {error}"))
+            .map_err(|error| format!("could not identify the volumes in the archive: {error}"))
     }
 
     /// Opens the dialog for `which`.
@@ -566,16 +566,16 @@ impl LibraryController {
         match (blocked, blocked == count) {
             (0, _) => {}
             (_, true) => trash_note.push_str(&format!(
-                "Only Remove from Catalog is available. See {} above.",
+                "Only Remove from Archive is available. See {} above.",
                 if count == 1 {
                     "the reason"
                 } else {
                     "the reasons"
                 }
             )),
-            (1, false) => trash_note.push_str(" 1 photo can only be removed from the catalog."),
+            (1, false) => trash_note.push_str(" 1 photo can only be removed from the archive."),
             (blocked, false) => trash_note.push_str(&format!(
-                " {} photos can only be removed from the catalog.",
+                " {} photos can only be removed from the archive.",
                 group_digits(blocked)
             )),
         }
@@ -652,7 +652,7 @@ impl LibraryController {
             photos,
             title,
             note: format!(
-                "{}. Remove them from the catalog instead? Their files stay where they are. {}",
+                "{}. Remove them from the archive instead? Their files stay where they are. {}",
                 capitalised(&reasons(unmoved)),
                 catalog_note(&summary)
             ),
@@ -711,7 +711,7 @@ impl LibraryController {
             "catalog" if !dialog.photos.is_empty() => RemoveMode::Catalog,
             "catalog" => return Err("no photos are included".to_owned()),
             "trash" if dialog.can_trash => RemoveMode::Trash,
-            "trash" => return Err("these photos can only be removed from the catalog".to_owned()),
+            "trash" => return Err("these photos can only be removed from the archive".to_owned()),
             other => {
                 return Err(format!(
                     "`answer` is `catalog`, `trash` or `cancel`, not `{other}`"
@@ -796,7 +796,7 @@ impl LibraryController {
         }
         let path = self
             .catalog_path()
-            .ok_or("no catalog location")?
+            .ok_or("no archive location")?
             .to_path_buf();
         let moving = photos.iter().map(|photo| photo.id.clone()).collect();
         self.spawn_job(
@@ -809,7 +809,7 @@ impl LibraryController {
                     catalog_sqlite::Library::open(&path)
                         .map(|catalog| review::delete(photos, &catalog, &mounts))
                         .map_err(|error| {
-                            format!("could not open the catalog to check the photos: {error}")
+                            format!("could not open the archive to check the photos: {error}")
                         }),
                 )
             },
@@ -827,7 +827,7 @@ impl LibraryController {
                 .map_err(|error| format!("the Library is unavailable: {error}"))?
                 .remove_photos_permanently(&run.photos)
                 .map_err(|error| {
-                    format!("{status}, but the catalog could not be updated: {error}")
+                    format!("{status}, but the archive could not be updated: {error}")
                 })?;
             self.selection.retain(|id| !run.photos.contains(id));
             if self
@@ -878,7 +878,7 @@ impl LibraryController {
                 let count = plan.photos.len();
                 self.remove_from_catalog(plan)?;
                 Ok(format!(
-                    "Removed {} from the catalog",
+                    "Removed {} from the archive",
                     count_label(count, "photo")
                 ))
             }
@@ -1001,7 +1001,7 @@ impl LibraryController {
             .collect();
         let catalog = self
             .catalog_path()
-            .ok_or("no catalog location")?
+            .ok_or("no archive location")?
             .to_path_buf();
         let targets = work.targets.clone();
         self.spawn_job(Work::Trash(work), moving, files, status, move |done| {
@@ -1571,7 +1571,7 @@ impl LibraryController {
                     "holding",
                     "Deleted Photos on Shares",
                     if holding.entries.is_empty() {
-                        "No deleted files are recorded for this catalog."
+                        "No deleted files are recorded for this archive."
                     } else {
                         "These files are held on the share, not in the Mac’s Trash. You can put them back while they are still there."
                     },
@@ -1746,9 +1746,9 @@ impl LibraryController {
         state.set_trash_label(dialog.trash_label.as_str().into());
         state.set_catalog_label(
             if !dialog.review.is_empty() && dialog.photos.len() != dialog.review.len() {
-                format!("Remove {} from Catalog", group_digits(dialog.photos.len())).into()
+                format!("Remove {} from Archive", group_digits(dialog.photos.len())).into()
             } else {
-                "Remove from Catalog".into()
+                "Remove from Archive".into()
             },
         );
         state.set_permanent_label(if scope.is_empty() {
@@ -2022,9 +2022,9 @@ fn catalog_note(summary: &RemovalSummary) -> String {
             )
         ));
     }
-    let mut note = "Remove from Catalog leaves the files on disk.".to_owned();
+    let mut note = "Remove from Archive leaves the files on disk.".to_owned();
     if !lost.is_empty() {
-        note.push_str(" The catalog forgets their ");
+        note.push_str(" The archive forgets their ");
         note.push_str(&join_and(&lost));
         note.push('.');
     }

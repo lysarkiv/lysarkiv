@@ -87,7 +87,7 @@ fn grid_pair(library: &RefCell<LibraryController>) -> Result<(Version, Version),
     let resolve = |(photo, version): (&LibraryPhoto, Option<VersionId>)| match version {
         Some(id) => grid
             .version(&id)?
-            .ok_or_else(|| format!("version {id} is not in this catalog")),
+            .ok_or_else(|| format!("version {id} is not in this archive")),
         None => grid.current_version(&photo.id),
     };
     let select = resolve(

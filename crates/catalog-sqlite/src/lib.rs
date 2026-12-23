@@ -317,22 +317,22 @@ impl fmt::Display for CatalogError {
             {
                 formatter.write_str(LONG_WRITE_BUSY)
             }
-            Self::Sqlite(error) => write!(formatter, "catalog database error: {error}"),
+            Self::Sqlite(error) => write!(formatter, "archive database error: {error}"),
             Self::Settings(error) => write!(formatter, "{error}"),
-            Self::Io(error) => write!(formatter, "catalog file error: {error}"),
+            Self::Io(error) => write!(formatter, "archive file error: {error}"),
             Self::NonUtf8Path(path) => {
                 write!(formatter, "path is not valid UTF-8: {}", path.display())
             }
-            Self::UnknownPhoto(photo) => write!(formatter, "photo {photo} is not in the catalog"),
+            Self::UnknownPhoto(photo) => write!(formatter, "photo {photo} is not in the archive"),
             Self::UnknownVersion(version) => {
-                write!(formatter, "version {version} is not in the catalog")
+                write!(formatter, "version {version} is not in the archive")
             }
-            Self::UnknownScan(scan) => write!(formatter, "scan {} is not in the catalog", scan.0),
+            Self::UnknownScan(scan) => write!(formatter, "scan {} is not in the archive", scan.0),
             Self::UnknownRoot(root) => {
-                write!(formatter, "folder {} is not in the catalog", root.value())
+                write!(formatter, "folder {} is not in the archive", root.value())
             }
             Self::UnknownVolume(volume) => {
-                write!(formatter, "volume {} is not in the catalog", volume.value())
+                write!(formatter, "volume {} is not in the archive", volume.value())
             }
             Self::NewerSchema {
                 component,
@@ -340,12 +340,12 @@ impl fmt::Display for CatalogError {
                 supported,
             } => write!(
                 formatter,
-                "catalog {component} schema {found} is newer than supported version {supported}"
+                "archive {component} schema {found} is newer than supported version {supported}"
             ),
-            Self::Corrupt(field) => write!(formatter, "catalog is corrupt: {field}"),
-            Self::InvalidValue(field) => write!(formatter, "invalid catalog value: {field}"),
+            Self::Corrupt(field) => write!(formatter, "archive is corrupt: {field}"),
+            Self::InvalidValue(field) => write!(formatter, "invalid archive value: {field}"),
             Self::UnknownCollection(id) => {
-                write!(formatter, "collection {} is not in the catalog", id.value())
+                write!(formatter, "collection {} is not in the archive", id.value())
             }
             Self::CollectionNameTaken(name) => {
                 write!(
@@ -356,7 +356,7 @@ impl fmt::Display for CatalogError {
             Self::InvalidCollection(reason) => formatter.write_str(reason),
             Self::InvalidRules(reason) => formatter.write_str(reason),
             Self::UnknownKeyword(id) => {
-                write!(formatter, "keyword {} is not in the catalog", id.value())
+                write!(formatter, "keyword {} is not in the archive", id.value())
             }
             Self::KeywordNameTaken(name) => {
                 write!(

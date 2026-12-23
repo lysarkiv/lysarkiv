@@ -148,7 +148,7 @@ pub(super) fn photo_mount<'a>(
                         || (volume.share_url.is_some() && !volume.answers_to(&share_key(actual)))))
         })
     {
-        return Err("the catalogued volume is offline".to_owned());
+        return Err("the volume in the archive is offline".to_owned());
     }
     Ok(mount)
 }

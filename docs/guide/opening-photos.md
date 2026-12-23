@@ -1,32 +1,32 @@
-## Opening photos and the catalog
+## Opening photos and the archive
 
 Photo Workflow Lab opens the camera RAW files rawler decodes, such as Canon
 CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
 [Supported cameras and files](../../README.md#supported-cameras-and-files)).
 
 - **File ▸ Import Photos…** (Shift-Cmd-I) brings photos from a memory
-  card or a folder into the catalog; see
+  card or a folder into the archive; see
   [Importing photos](#importing-photos). The empty Library's **Import
   Photos…** and **+** on FOLDERS open it too. From a terminal, pass a folder to open
-  it in the Library (and catalogue it), or one RAW file to open it
+  it in the Library (and add it to the archive), or one RAW file to open it
   straight in Develop:
 
   ```sh
-  photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
+  photo-workflow-desktop [--catalog ARCHIVE_PATH] [RAW_PATH | FOLDER]
   ```
 
   **File ▸ Open Files…**, and opening a RAW by path, open the photo's
-  current version if it is already in the catalog.
+  current version if it is already in the archive.
 
 - On macOS, the app remembers the window's size, position, screen, and
   whether it was zoomed (maximized) or full screen. This is shared across
-  catalogs, including when you open a photo or folder directly. If the
+  archives, including when you open a photo or folder directly. If the
   old frame no longer fits, the window opens at its preferred size (or
   as large as fits) on the main screen.
 - Opened without a photo or folder, the app **reopens where you left
   off**: the same view, source, filter,
-  selection and grid scroll. It keeps them next to the catalog
-  (`CATALOG_PATH.session`) whenever they change and at quit, so a crash
+  selection and grid scroll. It keeps them next to the archive
+  (`ARCHIVE_PATH.session`) whenever they change and at quit, so a crash
   still restores.
   - A folder or volume that is gone, offline or not responding gives
     way to **All Photos**, with a note on the status line. A collection or keyword
@@ -43,26 +43,26 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   - **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) has an **At Launch**
     section. **Show the import screen** opens **File ▸ Import Photos…**
     at launch instead; **Reopen where I left off** is the default.
-    The choice applies to every catalog.
+    The choice applies to every archive.
   - Without a session to reopen, the app bundle opens the Library. A
-    source-checkout run on the default catalog, without an explicit
+    source-checkout run on the default archive, without an explicit
     `--catalog`, opens the reviewed Pentax K10D fixture in Develop.
 - PWL reads originals without writing edits into them. If you choose **Move
   to Trash** in the photo removal dialog, it moves files to the Mac's Trash
   or to a holding folder on a share. **Delete Permanently…** requires a
   separate confirmation and cannot be undone. See [Culling](culling.md#deleting-rejected-photos).
   Your work lives in the
-  **catalog**, a SQLite file: the Library's index, culling, and every
+  **archive**, a SQLite file: the Library's index, culling, and every
   photo's develop settings and undo history. It defaults to
   `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`; pass
-  **File > New Catalog...** to try things in a throwaway one, or pass
-  `--catalog /tmp/try.sqlite3`. See [Catalogs](catalogs.md) for opening,
-  switching, recent catalogs and the At Launch choice.
+  **File > New Archive...** to try things in a throwaway one, or pass
+  `--catalog /tmp/try.sqlite3`. See [Archives](catalogs.md) for opening,
+  switching, recent archives and the At Launch choice.
 - Thumbnails are cached in `~/Library/Caches/Photo Workflow Lab/` (in
-  `CATALOG_PATH.cache/` with an explicit `--catalog`), never next to the
-  originals. Panel layout is kept in `CATALOG_PATH.layout`, the last
-  session in `CATALOG_PATH.session` and imported LUTs in
-  `CATALOG_PATH.luts/`.
+  `ARCHIVE_PATH.cache/` with an explicit `--catalog`), never next to the
+  originals. Panel layout is kept in `ARCHIVE_PATH.layout`, the last
+  session in `ARCHIVE_PATH.session` and imported LUTs in
+  `ARCHIVE_PATH.luts/`.
 
 ### Importing photos
 
@@ -77,31 +77,31 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   taken, with their thumbnails. Every photo starts checked: click one (or
   its checkbox) to leave it out, or use **Check All** and **Uncheck
   All**. The line above says how many photos there are, their size, how
-  many are already in the catalog and what was skipped, for example
-  *214 photos, 5.2 GB, 12 already in the catalog, 3 videos and 2 other
+  many are already in the archive and what was skipped, for example
+  *214 photos, 5.2 GB, 12 already in the archive, 3 videos and 2 other
   files skipped*. Videos and other files are never imported.
-- A photo already in the catalog is dimmed, unchecked and marked
-  *Already in catalog* in Add; it cannot be checked.
+- A photo already in the archive is dimmed, unchecked and marked
+  *Already in the archive* in Add; it cannot be checked.
 - In Add, a photo you left unchecked when you added from this folder
   before starts unchecked and is marked *Left out before* (the line above
   counts them too); check it to add it now. What you
-  leave out stays out of the catalog, also when the folder is shown
+  leave out stays out of the archive, also when the folder is shown
   again from FOLDERS, checked or its card is connected again; the
   status line then says, for example, *12 photos left out by an earlier
   import*. With **Include Subfolders** off, so do the photos in its
   subfolders until you import them, unless a subfolder already has
-  photos in the catalog. Removing the folder from the catalog forgets
+  photos in the archive. Removing the folder from the archive forgets
   what was left out.
-- **Add** catalogues the checked photos where they are: nothing is
+- **Add** brings the checked photos into the archive where they are: nothing is
   copied, moved or changed, and the source folder appears in
   [FOLDERS](library.md#folders).
-- **Copy** copies the checked photos into a folder first and catalogues
+- **Copy** copies the checked photos into a folder first and adds
   the copies; the card or folder you copy from is only read. Copy is
   chosen for a memory card and Add for anything else; the sheet
   remembers what you last used for each kind of source.
 - **Add N Photos** or **Copy N Photos** (or **Return**) imports and
   closes the sheet; **Cancel** (or **Esc**) closes it without importing.
-  The Library then shows **CATALOG ▸ Previous Import**, filling in as the
+  The Library then shows **ARCHIVE ▸ Previous Import**, filling in as the
   photos are read, and a bar at the bottom shows the progress. **Cancel**
   on the bar stops the import: the photos taken in so far stay.
   **Dismiss** hides the bar once it has finished.
@@ -134,23 +134,23 @@ file, read back and compared with the original (SHA-256) and only then
 given its name, so an unplugged card or a full disk never leaves a
 half-written photo behind. An existing file is never overwritten: a
 different file of the same name makes the copy *IMG_0001-1.CR3*, and a
-byte-identical one is kept and catalogued instead of copied again. A
+byte-identical one is kept and added to the archive instead of copied again. A
 photo's XMP sidecar (*IMG_0001.xmp* or *IMG_0001.CR3.xmp*) is copied
 with it. The import first checks the destination has room for all the
 photos.
 
 A photo is marked *Already imported* and starts unchecked when the
-catalog holds a photo with the same file name and size, taken at the
+archive holds a photo with the same file name and size, taken at the
 same time and with the same content where both are known; you can still
 check it. Copied photos renamed by a template are not recognised this
 way, but copying one again finds the identical file and adds nothing.
 
 **Cancel** on the bar stops at once: the photo being copied is abandoned
 and its partial copy removed, the photos already copied and checked stay
-catalogued, and nothing half-copied is left. When it ends the bar says
+in the archive, and nothing half-copied is left. When it ends the bar says
 what happened, for example *Copied 212 photos from EOS_DIGITAL to
-~/Pictures, 2 failed: IMG_0040.CR3 (…)*. Photos that failed are not
-catalogued, and the card is not ejected if any photo or sidecar failed.
+~/Pictures, 2 failed: IMG_0040.CR3 (…)*. Photos that failed are not added
+to the archive, and the card is not ejected if any photo or sidecar failed.
 
 When a card is put in while the sheet is closed, the bar at the bottom
 offers it: *EOS_DIGITAL connected* with **Import…** and **Dismiss**.

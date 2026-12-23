@@ -32,7 +32,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
                 .is_some_and(|detail| detail.starts_with("Your photos are from "))
             && profiles[2]["choice"] == "without"
             && review["to_import"] == 3,
-        "the profile review uses the catalog's cameras and offers all three defaults",
+        "the profile review uses the archive's cameras and offers all three defaults",
     )?;
     client.check_labelled("the preset profile review")?;
     client.call("ui.click", json!({ "id": "preset_import.profiles.uncovered" }))?;

@@ -1,6 +1,6 @@
 # Lightroom import progress (#364)
 
-Import preparation and writing use the same throttled observer as catalog
+Import preparation and writing use the same throttled observer as archive
 reading. `LightroomState` owns the current step, count, elapsed time and
 Cancel state, not the dialog view. The UI polls every 100 ms as well as
 receiving worker wakes, so a system permission prompt cannot lose the
@@ -75,7 +75,7 @@ synthetic TIFF also puts IFD0 4 MiB into a file and still reads only 30 bytes.
 The demo exercises progress and cancellation in both preparation and writing
 without using a network share or real photo data.
 
-No catalog schema, settings schema or process version changes. The single
+No archive schema, settings schema or process version changes. The single
 transaction and Library undo step remain.
 
 ## Running in the background
@@ -93,8 +93,8 @@ the menu title says why. Still one transaction and one undo step, with no
 partial commits: photos appear when it commits.
 
 **Edits during an import.** The UI writes on its own connection. Reads
-can continue under WAL. Opening an up-to-date catalog and finding an
-already-catalogued photo in Develop do not take a write lock.
+can continue under WAL. Opening an up-to-date archive and finding an
+already-registered photo in Develop do not take a write lock.
 The import's preparation does not hold the write
 lock, so edits then are saved normally, and the write step reads each
 photo's current state inside its transaction: fill-empty decisions, the
@@ -102,13 +102,13 @@ develop policy's "edited here" check and the undo step's before-state all
 see those edits. The write step holds SQLite's write lock until it commits
 or rolls back. `Library::import_lightroom_observed`
 marks it as a long write (`LongWrite`), and the UI thread is marked
-`fail_fast_during_long_writes` for the active catalog: its busy handler
-gives up at once for that catalog's import, not another catalog's, and
+`fail_fast_during_long_writes` for the active archive: its busy handler
+gives up at once for that archive's import, not another archive's, and
 the error reads `LONG_WRITE_BUSY` ("Saving edits is paused while the
 Lightroom import saves"), instead of freezing the UI for
 the 5 s busy timeout and then failing with "database is locked". Other
 threads keep the normal 5 s busy wait. A refused rating or metadata save
-leaves the catalog unchanged and says why. Develop checks the same
+leaves the archive unchanged and says why. Develop checks the same
 per-window write gate before previews and commits, including direct
 slider, crop, spot, mask and preset callbacks. A refused interaction
 cancels its uncommitted preview and says the change was not applied.
@@ -135,9 +135,9 @@ refreshed rows. For example, a pending title keeps a newly imported
 caption. Undo follows the actual write order: the title first, then the
 import. The draft's photos are found by ID, and those the refresh took
 out of the source (a smart collection that no longer matches after the
-import) are read from the catalog, so the field still reaches them. A
-photo no longer in the catalog at all is reported instead of dropped
-silently. Only this held draft uses the catalog: an ordinary commit (for
+import) are read from the archive, so the field still reaches them. A
+photo no longer in the archive at all is reported instead of dropped
+silently. Only this held draft uses the archive: an ordinary commit (for
 example a draft left while switching to a source without its photo)
 still covers only the photos the source shows, as before. A submitted
 field whose save is refused (Return during the write)
@@ -145,7 +145,7 @@ is dropped and reports the error, as any failed save does; it is not
 retried when the import completes.
 
 The worker also sets a per-window atomic flag at the start of the write
-phase. The registry disables catalog-edit commands until the result is
+phase. The registry disables archive-edit commands until the result is
 drained, including command introspection and native menu enabled states.
 `LightroomState.edits-paused` invalidates the menu bindings and displays
 the reason with the progress count in the dialog and status area.
@@ -155,9 +155,9 @@ The ignored `measure_142k_write_phase` release test measured **5.031 s**
 from the start of writing through commit for 142,416 synthetic Lightroom
 images (142,412 links). This fixture shares three originals: it measures
 link-writing throughput, not 142k unique photo inserts, full develop
-imports, SMB traffic or the pause on a real catalog.
+imports, SMB traffic or the pause on a real archive.
 
-### Quit and catalog switches
+### Quit and archive switches
 
 `catalog.new`, `catalog.open` and
 `catalog.recent` call `LightroomState.ask-cancel` once their path is
@@ -165,7 +165,7 @@ chosen. The window's close button returns `KeepWindowShown` while an
 import runs. These and the `app.quit` command set
 `confirm` ("quit" or "switch") and keep the action as `Pending`.
 `lightroom.confirm {answer}`: keep forgets it; cancel cancels the import,
-and the wake that sees the rollback quits or runs the catalog command
+and the wake that sees the rollback quits or runs the archive command
 again with its path.
 
 On macOS, the app menu's Quit item and Cmd-Q are pointed at `app.quit`.
@@ -180,7 +180,7 @@ documents. Each event is suspended and goes through `app.quit` on the next
 Slint turn; events arriving meanwhile join it. Every one is answered once:
 `userCanceledErr` (-128) on Keep Importing, which cancels a logout, or
 success just before `quit_event_loop`, after any rollback. `main` answers
-any left when the event loop ends. A pending quit wins: a catalog switch
+any left when the event loop ends. A pending quit wins: an archive switch
 asked while quitting is asked, rolling back, or rolled back but not yet
 done, or while an event waits for its `app.quit`, is refused, and a waiting event that arrives during Cancel Import
 and Switch turns the switch into a quit, so none is left unanswered or

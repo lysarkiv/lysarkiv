@@ -40,7 +40,7 @@ light fill runs from the default's tick to the knob, and the value turns
 brighter once it differs from the default. Temp, Tint and the
 hue sliders show their colours on the track instead. **Cmd-Z** and **Shift-Cmd-Z** (or **Edit ▸ Undo** and
 **Redo**) undo and redo; each photo keeps its own history, saved in the
-catalog, so it survives a relaunch.
+archive, so it survives a relaunch.
 
 | Section | Controls |
 |---|---|

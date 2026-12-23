@@ -24,7 +24,7 @@ existing JSON columns carry it.
   "Quick Collection (Lightroom)". Keyword names with this app's separators
   (`, ; > › |`, line breaks) get `-` and are listed. Synonyms are merged;
   export flags are set on keywords created or found through
-  `lightroom_items`, and a keyword of this catalog's own found by name
+  `lightroom_items`, and a keyword of this archive's own found by name
   keeps its own.
 - **Keywords per photo.** The policy decides as for the other fields
   (`plan::decide`); keywords compare as paths. `same_keywords` treats a

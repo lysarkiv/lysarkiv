@@ -19,11 +19,11 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.folder.add",
-            "Add Folder to Catalog",
-            "Adds `path` (or a folder chosen in the folder picker) to the catalog and \
+            "Add Folder to Archive",
+            "Adds `path` (or a folder chosen in the folder picker) to the archive and \
              synchronises it in the background, leaving the source as it is; with `show`, \
-             shows it as `library.open_folder` does. A folder inside a catalogued folder is \
-             already catalogued and is only synchronised; one holding catalogued folders \
+             shows it as `library.open_folder` does. A folder inside one already in the \
+             archive is only synchronised; one holding folders in the archive \
              becomes their parent. Not in a menu: File ▸ Import Photos… (#305) brings photos \
              in.",
         )
@@ -59,9 +59,9 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.folder.sync",
             "Sync Folder…",
             "Sync Folder… (#399): shows the Import review on a folder (`folder`, a path, or \
-             the source's; catalogued or not) and its subfolders, in Add; its new photos come in only once \
+             the source's; whether in the archive or not) and its subfolders, in Add; its new photos come in only once \
              Import is clicked. A volume (`volume`, or the source's), or a folder with \
-             `check`, is checked in the background instead: its catalogued photos show as \
+             `check`, is checked in the background instead: its photos already in the archive show as \
              changed, missing or back, and nothing is added. The walk waits while a folder \
              is being opened.",
         )

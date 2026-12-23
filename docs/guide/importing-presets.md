@@ -31,7 +31,7 @@ why at the top of the review.
   presets made only for other cameras are skipped, and presets missing a
   profile keep their other settings without it. With no photos that name a
   camera, presets made for other cameras are kept. A film preset stays if
-  its profile works with at least one camera in the catalog; it can still
+  its profile works with at least one camera in the archive; it can still
   show a note on photos from the other cameras. Choose **Show all** to see
   the full list when there are more names than shown.
 - **Groups**: each pack becomes a group, named after its folder (an `.xmp`

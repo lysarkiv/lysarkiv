@@ -83,7 +83,7 @@ in the same step.
   `ui.inspect` reports `process_version` (the open photo's in Develop, the
   grid's current photo's in the Library) and `latest_process`.
 - **Grouped undo (#26).** A Library paste, sync, reset or process update is one transaction in the
-  catalog (`EditCatalog::apply_group`): every changed photo gets one entry in
+  archive (`EditCatalog::apply_group`): every changed photo gets one entry in
   its own persisted history, and the members (photo and entry sequence
   number) are one step on the Library's session undo stack, which it shares
   with culling. Undoing that step (`undo_group`) is again one transaction and
@@ -92,7 +92,7 @@ in the same step.
   and redo works the same way. If any photo is missing, the whole group rolls
   back. Because each photo has the step in its own history, a photo can still
   undo it in Develop after a relaunch, when the session stack is gone. A
-  photo open in Develop is reloaded from the catalog after a group step
+  photo open in Develop is reloaded from the archive after a group step
   changes it.
 
 **Before** (`EditDocument::before`) is the photo's default adjustments under

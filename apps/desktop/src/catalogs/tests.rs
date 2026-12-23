@@ -129,7 +129,7 @@ fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
     .unwrap();
     assert!(Preferences::change(|prefs| prefs.recent.clear()).is_err());
     let (_, note) = startup(None, Some(dir.0.join("default.sqlite3"))).unwrap();
-    assert!(note.unwrap().contains("Could not read catalog preferences"));
+    assert!(note.unwrap().contains("Could not read archive preferences"));
 }
 
 #[cfg(unix)]

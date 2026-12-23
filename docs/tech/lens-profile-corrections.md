@@ -128,7 +128,7 @@ developed thumbnails all sample through one map.
   (process 5).
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
-The remaining catalog/performance milestone should extend that evidence with
+The remaining archive/performance milestone should extend that evidence with
 private local 8k x 8k 16-bit TIFF film scans and representative approximately
 100-megapixel Fujifilm RAWs. A controlled backend or tiled-engine comparison
 follows only when measured format support, preview extraction,

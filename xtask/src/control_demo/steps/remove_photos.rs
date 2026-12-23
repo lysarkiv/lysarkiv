@@ -93,8 +93,8 @@ fn remove_photos(app: &mut App, dir: &Path, shoot: &Path) -> Result<(), Box<dyn 
         .flatten()
         .find(|widget| widget["id"] == "remove_photos.catalog");
     check(
-        default.is_some_and(|widget| widget["label"] == "Remove from Catalog"),
-        "Remove from Catalog is offered",
+        default.is_some_and(|widget| widget["label"] == "Remove from Archive"),
+        "Remove from Archive is offered",
     )?;
 
     client.call("ui.click", json!({ "id": "remove_photos.trash" }))?;
@@ -107,7 +107,7 @@ fn remove_photos(app: &mut App, dir: &Path, shoot: &Path) -> Result<(), Box<dyn 
     eprintln!("remove-photos: left {left:?}, in the trash {trashed:?}");
     check(
         inspect["library"]["photos"] == 1 && inspect["library"]["remove_photos"]["open"] == false,
-        "the two photos left the catalog",
+        "the two photos left the archive",
     )?;
     check(
         left == ["nikon-z-50-iso250-12bit-lossless.nef"],

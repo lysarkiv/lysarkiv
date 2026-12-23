@@ -679,7 +679,7 @@ impl LibraryController {
         catalog
             .root_holding(volume, &relative)
             .inspect_err(|error| {
-                eprintln!("library: could not read the catalogued folders: {error}")
+                eprintln!("library: could not read the archive's folders: {error}")
             })
             .is_ok_and(|holding| holding.is_some())
     }
@@ -853,21 +853,21 @@ impl LibraryController {
         if self.index.is_none() {
             return Err("the Library is unavailable".to_owned());
         }
-        let (volume, folder, name) =
-            match &place {
-                Place::Volume(volume) => {
-                    let node = self.folders.tree.volume(*volume).ok_or_else(|| {
-                        format!("no catalogued folder on volume {}", volume.value())
-                    })?;
-                    (*volume, None, node.volume.display_name())
-                }
-                Place::Folder(volume, relative) => {
-                    let node = self.folders.tree.node(*volume, relative).ok_or_else(|| {
+        let (volume, folder, name) = match &place {
+            Place::Volume(volume) => {
+                let node = self.folders.tree.volume(*volume).ok_or_else(|| {
+                    format!("no folder in the archive on volume {}", volume.value())
+                })?;
+                (*volume, None, node.volume.display_name())
+            }
+            Place::Folder(volume, relative) => {
+                let node =
+                    self.folders.tree.node(*volume, relative).ok_or_else(|| {
                         format!("no folder {relative} on volume {}", volume.value())
                     })?;
-                    (*volume, Some(node.path.clone()), node.name.clone())
-                }
-            };
+                (*volume, Some(node.path.clone()), node.name.clone())
+            }
+        };
         let state = self
             .folders
             .tree
@@ -928,9 +928,12 @@ impl LibraryController {
         if let Some(folder) = folder {
             let (volume, relative) = self
                 .place_of(folder)
-                .ok_or_else(|| format!("{} is not in the catalog", folder.display()))?;
+                .ok_or_else(|| format!("{} is not in the archive", folder.display()))?;
             if self.folders.tree.node(volume, &relative).is_none() {
-                return Err(format!("{} is not a catalogued folder", folder.display()));
+                return Err(format!(
+                    "{} is not a folder in the archive",
+                    folder.display()
+                ));
             }
             return Ok(Place::Folder(volume, relative));
         }
@@ -974,10 +977,10 @@ impl LibraryController {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
             format!("the Library is unavailable: {reason}")
         })?;
-        eprintln!("library: adding {} to the catalog", folder.display());
+        eprintln!("library: adding {} to the archive", folder.display());
         index.add_folder(folder);
         self.notice = Some(format!(
-            "Adding {} to the catalog…",
+            "Adding {} to the archive…",
             super::folder_name(folder)
         ));
         self.update_ui();
@@ -1108,9 +1111,9 @@ impl LibraryController {
             IndexEvent::Added { path, result } => {
                 match result {
                     Ok(root) => {
-                        eprintln!("library: added {} to the catalog", root.path.display());
+                        eprintln!("library: added {} to the archive", root.path.display());
                         self.notice = Some(format!(
-                            "Added {} to the catalog",
+                            "Added {} to the archive",
                             self.place_label(&root.path)
                                 .unwrap_or_else(|| super::folder_name(&root.path))
                         ));
@@ -1120,7 +1123,7 @@ impl LibraryController {
                         eprintln!("library: could not add {}: {error}", path.display());
                         self.notice = None;
                         self.add_problem(
-                            format!("Couldn't add this folder to the catalog: {error}"),
+                            format!("Couldn't add this folder to the archive: {error}"),
                             path.display().to_string(),
                             "Check that the folder still exists and that you can open it in Finder, then add it again.",
                         );

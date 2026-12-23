@@ -44,14 +44,14 @@ Leaving a thread is safe because of what it can be doing:
   `ExportError::Cancelled`). A file is therefore whole or absent, never
   half written; a write still going after those 2 s (a stalled volume)
   can at worst leave its hidden temporary file, never a final name.
-- **A catalog transaction** (the indexer, offline previews, Lightroom
+- **An archive transaction** (the indexer, offline previews, Lightroom
   thumbnails): SQLite rolls back a transaction that never committed when
-  the catalog is next opened. A thumbnail written but not yet recorded is
+  the archive is next opened. A thumbnail written but not yet recorded is
   an orphan file the next scan overwrites under the same key, as after a
   crash or a cancelled scan.
 - **Moving thumbnails between the cache and the durable store** (the
   offline pass, when a volume's thumbnail keeping changes): the files and
-  the catalog rows naming their storage must change together, or a row
+  the archive rows naming their storage must change together, or a row
   would name a folder without its file. Each batch holds one write of the
   gate from its first move to the transaction recording it, so quitting
   waits for both or neither. A batch is small (`MOVE_BATCH`, 32 files)
@@ -68,17 +68,17 @@ Leaving a thread is safe because of what it can be doing:
   that every row names a folder holding its file.
 
 A Lightroom import runs as one transaction. App-menu Quit, Cmd-Q, window
-close, Dock Quit, logout and catalog switches first ask **Cancel
+close, Dock Quit, logout and archive switches first ask **Cancel
 import?**. Confirming cancels the import and waits for its rollback,
 rather than letting it finish and commit. Dock Quit and logout arrive as
 the `quit` Apple Event; see
-[Dock Quit and logout](lightroom-import-progress.md#quit-and-catalog-switches).
+[Dock Quit and logout](lightroom-import-progress.md#quit-and-archive-switches).
 Before #371 they ran AppKit's `terminate:`, which exits inside the event
 loop, so this shutdown sequence did not run for them at all.
 On quit, an unfinished import is abandoned and rolled back, with nothing
 partly committed and no resume on the next launch. Normal shutdown
 cancels its worker and waits for rollback. Force Quit and SIGKILL leave
-the open transaction for SQLite to roll back when the catalog next opens.
+the open transaction for SQLite to roll back when the archive next opens.
 
 The loaders' `Drop` no longer joins either (the developed-thumbnail
 renderer, Survey's loader, the thumbnail loader): dropping one with a

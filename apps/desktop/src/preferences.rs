@@ -944,7 +944,7 @@ pub fn install(
         CommandSpec::new(
             "library.folder.auto_add",
             "Add New Photos When Opening Added Folders",
-            "Whether showing an added folder in FOLDERS (#399) catalogues its new photos, as \
+            "Whether showing an added folder in FOLDERS (#399) adds its new photos to the archive, as \
              Sync Folder… and Import do, remembered app-wide; off by default. A folder above \
              the added ones never adds anything.",
         )
