@@ -205,10 +205,14 @@ the columns, height, and whether the browser is open across archives.
 Click a value to pick it, or **Cmd-click** (Ctrl-click on other platforms)
 to add or remove a value. **All** clears that column. Each column counts
 photos that match Search, the other filters, and the other columns. A
-field with just one value in the source fits in its heading. Exposure
-settings use bands, **Date taken** expands from years to months, and
-missing details are grouped under **Unknown**. Hiding the browser keeps
-its filters active; **Clear Filter** clears them with the rest.
+field with just one value in the source fits in its heading. **Focal
+length** shows the lens's own focal length rounded to whole mm, not a
+35 mm equivalent. **Aperture** shows f-numbers rounded to one decimal
+place. Focal lengths go from shortest to longest, apertures from widest
+to narrowest, shutter speeds from fastest to slowest, and ISO from
+lowest to highest. **Date taken** expands from years to months. Missing
+details are grouped under **Unknown** at the end. Hiding the browser
+keeps its filters active; **Clear Filter** clears them with the rest.
 
 The filtered grid is the photo sequence: arrow keys in the grid, Left and
 Right in the Loupe and Develop, auto-advance and the filmstrip all follow

@@ -33,7 +33,7 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
     let root = store.open_root(&workspace.canonicalize().unwrap()).unwrap();
     let scan = store.begin_scan(root.id).unwrap();
     let records = [
-        ("trip-a.raf", "X-T5", Some("Prime"), 24.0, 400, "2025-01"),
+        ("trip-a.raf", "X-T5", Some("Prime"), 23.8, 400, "2025-01"),
         ("trip-b.jpg", "X-T5", None, 50.0, 401, "2025-02"),
         ("trip-c.nef", "Z6", Some("Zoom"), 106.0, 1601, "2026-03"),
         ("other-d.raf", "X-T5", Some("Prime"), 24.0, 1600, "2025-01"),
@@ -141,7 +141,7 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
     assert_eq!(counts(&ui, "camera"), pairs(&[("X-T5", "3"), ("Z6", "1")]));
     assert_eq!(
         counts(&ui, "focal_length"),
-        pairs(&[("14–24 mm", "2"), ("25–50 mm", "1"), ("106 mm+", "1")])
+        pairs(&[("24 mm", "2"), ("50 mm", "1"), ("106 mm", "1")])
     );
     let row_top = |id| {
         crate::control::widgets::find(&ui.app, id)
@@ -252,6 +252,15 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
     assert!(ui.app.global::<LibraryState>().get_filter().active);
     click_widget(&mut ui, "filter.metadata");
     assert!(browser.get_shown());
+    settle(&mut ui, &library);
+    let focal = column(&ui, "focal_length")
+        .rows
+        .iter()
+        .find(|row| row.label == "106 mm")
+        .unwrap();
+    browser.invoke_pick("focal_length".into(), focal.id, false, false);
+    settle(&mut ui, &library);
+    assert_eq!(library.borrow().shown_count(), 1);
     let saved = library.borrow().grid_place().unwrap().to_json();
     library.borrow_mut().shutdown();
     drop(library);
@@ -269,7 +278,14 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
         assert!(browser.get_shown());
         assert_eq!(browser.get_height(), height);
         assert!(column(&ui, "size").collapsed);
-        assert_eq!(library.borrow().shown_count(), 2);
+        assert_eq!(library.borrow().shown_count(), 1);
+        assert_eq!(library.borrow().photos()[0].file_name, "trip-c.nef");
+        assert!(
+            column(&ui, "focal_length")
+                .rows
+                .iter()
+                .any(|row| row.selected && row.label == "106 mm")
+        );
         assert_eq!(
             column(&ui, "camera")
                 .rows
