@@ -222,57 +222,82 @@ pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
     let runs = |ui: &Harness| ui.editor.develop.render_report().stats.expect("stats").runs;
     let start = runs(&ui);
 
-    // Drag Exposure right until it reaches +3, a frame per pointer move.
+    // Wait for a fresh GPU readback after each change while the pointer is held.
     let slider = widgets::find(&ui.app, "slider.light.exposure").expect("Exposure");
     let from = slider.point(0.5, 0.5);
     ui.press(from.x, from.y);
-    let mut serials = Vec::new();
+    let mut serial = before.serial;
+    let mut updates = 0;
     let mut drag_times = Vec::new();
+    let mut slowest_histogram = Duration::ZERO;
     let mut x = from.x;
     while ui.live_exposure() < 3.0 {
+        let previous_exposure = ui.live_exposure();
         assert!(
             x < from.x + 400.0,
             "Exposure stopped at {}",
-            ui.live_exposure()
+            previous_exposure
         );
         x += 4.0;
         ui.wait(16);
-        let start = Instant::now();
+        let moved = Instant::now();
         ui.dispatch(WindowEvent::PointerMoved {
             position: LogicalPosition::new(x, from.y),
         });
         slint::platform::update_timers_and_animations();
-        ui.editor.develop.pump();
-        let first = start.elapsed();
-        std::thread::sleep(Duration::from_millis(4));
-        let start = Instant::now();
-        ui.editor.develop.pump();
+        let exposure = ui.live_exposure();
+        if exposure == previous_exposure {
+            continue;
+        }
+
+        let mut active_time = moved.elapsed();
+        loop {
+            let pump_started = Instant::now();
+            ui.editor.develop.pump();
+            active_time += pump_started.elapsed();
+            assert_eq!(
+                *ui.editor.fatal_error.borrow(),
+                None,
+                "drag at {exposure} EV"
+            );
+            if let Some(frame) = ui.editor.develop.histogram()
+                && frame.serial > serial
+            {
+                serial = frame.serial;
+                updates += 1;
+                break;
+            }
+            assert!(
+                moved.elapsed() < Duration::from_secs(5),
+                "no fresh histogram at {exposure} EV while dragging (last serial {serial})"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if capture {
+            slowest_histogram = slowest_histogram.max(moved.elapsed());
+            let paint_started = Instant::now();
             app.set_viewport_texture(slint::Image::default());
             ui.render();
-            drag_times.push((first + start.elapsed()).as_micros());
-        }
-        if let Some(frame) = ui.editor.develop.histogram() {
-            serials.push(frame.serial);
+            drag_times.push((active_time + paint_started.elapsed()).as_micros());
         }
     }
     let during = runs(&ui);
+    assert!(
+        updates >= 5,
+        "the histogram follows the drag live: {updates} fresh histograms"
+    );
     if capture {
         drag_times.sort_unstable();
         eprintln!(
-            "Retina drag with offscreen painting: {} steps, median {} us, p95 {} us, {} histogram runs",
+            "Retina drag with offscreen painting: {} steps, median {} us, p95 {} us, {} histogram runs, longest move-to-histogram {} ms",
             drag_times.len(),
             drag_times[drag_times.len() / 2],
             drag_times[drag_times.len() * 95 / 100],
             during.histogram - start.histogram,
+            slowest_histogram.as_millis(),
         );
     }
     ui.release(x, from.y);
-    serials.dedup();
-    assert!(
-        serials.len() >= 5,
-        "the histogram follows the drag live: {serials:?}"
-    );
     assert_eq!(
         (during.source, during.linear, during.spatial),
         (start.source, start.linear, start.spatial),

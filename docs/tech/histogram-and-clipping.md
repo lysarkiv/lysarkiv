@@ -40,7 +40,9 @@ viewport.
   spatial run; frame readbacks stay zero (histogram readbacks are counted
   apart, `stats().histogram_readbacks`). `develop_view.rs`, the ui_check
   exposure drag to +3, the control demo and the `histogram_frame` bench
-  check this.
+  check this. The UI check waits for a fresh histogram after each exposure
+  change before moving again. This checks for live updates while the pointer
+  is held without assuming how fast the GPU readback finishes.
 - **Clipping.** A channel clips at display code 255 (highlights) or 0
   (shadows). The triangles light up when any photo pixel clips on that
   side, in the colour of the clipped channels (white when all three); their
