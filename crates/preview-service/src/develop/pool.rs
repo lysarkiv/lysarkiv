@@ -913,22 +913,26 @@ impl DevelopPool {
     /// Stops every view's threads and hands them over without waiting
     /// (#234): they only decode and develop, and write nothing.
     pub fn stop_threads(mut self) -> Vec<std::thread::JoinHandle<()>> {
-        let views: Vec<DevelopView> = self
-            .current
-            .take()
-            .and_then(|entry| entry.view)
-            .into_iter()
-            .chain(self.companion.take().and_then(|entry| entry.view))
-            .chain(self.parked.drain(..).filter_map(|entry| entry.view))
-            .chain(self.retiring.drain(..))
-            .collect();
+        // Plain loops, not chained adapters: entries and views are tens of
+        // KB, and unoptimised builds copy them into every adapter's stack
+        // frame (#468).
+        let mut views = Vec::new();
+        views.extend(self.current.take().and_then(|entry| entry.view));
+        views.extend(self.companion.take().and_then(|entry| entry.view));
+        for entry in self.parked.drain(..) {
+            if let Some(view) = entry.view {
+                views.push(view);
+            }
+        }
+        views.append(&mut self.retiring);
         for view in &views {
             view.request_shutdown();
         }
-        views
-            .into_iter()
-            .flat_map(DevelopView::stop_threads)
-            .collect()
+        let mut threads = Vec::new();
+        for view in views {
+            threads.extend(view.stop_threads());
+        }
+        threads
     }
 }
 
