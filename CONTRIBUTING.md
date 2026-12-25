@@ -54,9 +54,9 @@ The sign-off states that you have the right to submit the contribution under the
 
 ## Project license status
 
-A repository license has not yet been selected. The current tentative direction is Apache-2.0, subject to review before accepting outside code contributions or distributing application builds.
-
-Until a license is added, do not assume that repository content is licensed for reuse or redistribution.
+Project code is licensed under [GPL-3.0-or-later](LICENSE). Contributions
+to the project code are made under the same license. The DCO sign-off
+described above still applies.
 
 ## Contribution quality
 

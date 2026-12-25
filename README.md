@@ -4,8 +4,8 @@ A fast, nondestructive RAW photo organiser and developer, written in Rust
 with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 
 > **Early development, macOS only.** Lysarkiv is not released yet: there
-> are no signed builds, no license has been chosen, and the archive and
-> develop formats can still change.
+> are no signed builds, and the archive and develop formats can still change.
+> The project code is licensed under [GPL-3.0-or-later](LICENSE).
 
 ![The Library: a grid of RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
 
