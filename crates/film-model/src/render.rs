@@ -174,6 +174,43 @@ impl Plan {
         Ok(out)
     }
 
+    /// Renders a window of a larger frame: `input` is the window (`width`
+    /// × `height` RGB values) and `origin` its top-left pixel in the
+    /// frame. Grain is drawn at frame positions, so windows of one frame
+    /// draw the same grain where they overlap. The spatial steps see only
+    /// the window, so keep [`Plan::margin`] around the part you use; there
+    /// the window gives the frame's pixels, as a region does.
+    pub fn render_window(
+        &self,
+        input: &[f32],
+        width: usize,
+        height: usize,
+        origin: (usize, usize),
+        opts: &RenderOptions,
+    ) -> Result<Vec<f32>> {
+        check(input, width, height, opts)?;
+        if origin
+            .0
+            .checked_add(width)
+            .is_none_or(|e| e > u32::MAX as usize)
+            || origin
+                .1
+                .checked_add(height)
+                .is_none_or(|e| e > u32::MAX as usize)
+        {
+            return Err(Error::parameter("the window must lie inside a u32 frame"));
+        }
+        let mut out = vec![0.0f32; input.len()];
+        let whole = Region {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        self.render_into_at(input, width, height, whole, opts, &mut out, width, origin)?;
+        Ok(out)
+    }
+
     /// Renders `region` into `out`, whose rows are `out_stride` pixels apart.
     #[allow(clippy::too_many_arguments)]
     fn render_into(
@@ -185,6 +222,23 @@ impl Plan {
         opts: &RenderOptions,
         out: &mut [f32],
         out_stride: usize,
+    ) -> Result<()> {
+        self.render_into_at(input, width, height, region, opts, out, out_stride, (0, 0))
+    }
+
+    /// [`Self::render_into`] for a frame that is a window at `origin` of a
+    /// larger one ([`Self::render_window`]).
+    #[allow(clippy::too_many_arguments)]
+    fn render_into_at(
+        &self,
+        input: &[f32],
+        width: usize,
+        height: usize,
+        region: Region,
+        opts: &RenderOptions,
+        out: &mut [f32],
+        out_stride: usize,
+        origin: (usize, usize),
     ) -> Result<()> {
         let Region {
             x,
@@ -212,7 +266,7 @@ impl Plan {
                     }
                 });
         } else {
-            self.render_crop(input, width, height, region, opts, out, out_stride);
+            self.render_crop(input, width, height, region, opts, out, out_stride, origin);
         }
         Ok(())
     }
@@ -231,6 +285,7 @@ impl Plan {
         opts: &RenderOptions,
         out: &mut [f32],
         out_stride: usize,
+        origin: (usize, usize),
     ) {
         let pitch = opts.pixel_pitch_um;
         let nf = self.film_channels;
@@ -337,7 +392,8 @@ impl Plan {
         }
         if let Some(g) = &self.grain {
             let gain = self.preview_grain_gain(pitch);
-            g.apply(&mut density, (c2.w, c2.h), (c2.x, c2.y), opts, &gain);
+            let at = (origin.0 + c2.x, origin.1 + c2.y);
+            g.apply(&mut density, (c2.w, c2.h), at, opts, &gain);
         }
         let density = cut(density, c2, c3);
 
@@ -501,6 +557,46 @@ mod tests {
             .render(&img, w, h, &RenderOptions { seed: 4, ..opts })
             .unwrap();
         assert!(a.iter().zip(&b).any(|(a, b)| (a - b).abs() > 1e-3));
+    }
+
+    /// A window of a frame, with the margin around the part kept, gives
+    /// that part of the whole frame, grain included: the grain is drawn at
+    /// frame positions.
+    #[test]
+    fn a_window_matches_the_whole_frame() {
+        let mut look = look();
+        look.couplers.diffusion_tail_um = 40.0;
+        let p = plan(&look);
+        let (w, h) = (720, 560);
+        let img = scene(w, h);
+        let opts = RenderOptions {
+            pixel_pitch_um: 8.0,
+            seed: 3,
+        };
+        let m = p.margin(opts.pixel_pitch_um);
+        let whole = p.render(&img, w, h, &opts).unwrap();
+        let (x0, y0) = (40, 30);
+        let (ww, wh) = (w - x0 - 20, h - y0 - 10);
+        assert!(ww > 2 * m + 20 && wh > 2 * m + 20, "margin {m}");
+        let mut window = Vec::with_capacity(ww * wh * 3);
+        for y in y0..y0 + wh {
+            window.extend_from_slice(&img[(y * w + x0) * 3..(y * w + x0 + ww) * 3]);
+        }
+        let ours = p.render_window(&window, ww, wh, (x0, y0), &opts).unwrap();
+        let mut worst = 0.0f32;
+        for y in m..wh - m {
+            for x in m..ww - m {
+                for c in 0..3 {
+                    let a = ours[(y * ww + x) * 3 + c];
+                    let b = whole[((y0 + y) * w + x0 + x) * 3 + c];
+                    worst = worst.max((a - b).abs());
+                }
+            }
+        }
+        assert!(worst < 5e-5, "window vs whole frame: {worst}");
+        // Without the origin the grain is another frame's.
+        let shifted = p.render_window(&window, ww, wh, (0, 0), &opts).unwrap();
+        assert!(shifted.iter().zip(&ours).any(|(a, b)| (a - b).abs() > 1e-3));
     }
 
     fn channel_stats(img: &[f32]) -> ([f64; 3], [[f64; 3]; 3]) {

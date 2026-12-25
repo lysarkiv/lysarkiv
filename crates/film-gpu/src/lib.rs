@@ -373,6 +373,37 @@ impl FilmGpu {
         self.run(input, width, region, &programs)
     }
 
+    /// Renders a window of a larger frame (as [`Plan::render_window`]):
+    /// `input` is the window and `origin` its top-left pixel in the frame,
+    /// so grain is drawn at frame positions.
+    pub fn render_window(
+        &mut self,
+        input: &[f32],
+        width: usize,
+        height: usize,
+        origin: (usize, usize),
+        opts: &RenderOptions,
+    ) -> Result<Vec<f32>> {
+        check_input(input, width, height)?;
+        let (Ok(ox), Ok(oy)) = (u32::try_from(origin.0), u32::try_from(origin.1)) else {
+            return Err(GpuError::TooLarge("the window origin needs a u32".into()));
+        };
+        let region = Region {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let mut programs = self.fitting_tiles(width, height, region, opts)?;
+        // Words 6 and 7 of each pass are the frame position of the planes'
+        // origin, which only the grain reads.
+        for dispatch in programs.iter_mut().flat_map(|p| &mut p.dispatches) {
+            dispatch.params[6] = dispatch.params[6].wrapping_add(ox);
+            dispatch.params[7] = dispatch.params[7].wrapping_add(oy);
+        }
+        self.run(input, width, region, &programs)
+    }
+
     /// Renders the whole frame in full-width bands of `rows` rows, whatever
     /// the budget (for measuring; [`FilmGpu::render`] chooses for itself).
     pub fn render_in_bands(
