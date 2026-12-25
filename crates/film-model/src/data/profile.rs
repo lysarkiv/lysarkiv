@@ -378,6 +378,10 @@ impl Profile {
             reference_illuminant: string(info, "reference_illuminant", "D55")?,
             viewing_illuminant: string(info, "viewing_illuminant", "D50")?,
         };
+        // The preset files keep their class defaults under this name.
+        if info.stock == "defaults" {
+            return Err(Error::data(WHAT, "info.stock may not be \"defaults\""));
+        }
         if info.stock.is_empty() {
             return Err(Error::data(WHAT, "info.stock is missing"));
         }
@@ -477,6 +481,24 @@ impl Profile {
                 Some(t.data)
             }
         };
+        // Python keeps one density curve per film channel, except that a B&W
+        // profile may hold one curve per development time.
+        match (&development_time, n_ch) {
+            (Some(_), 1) => {}
+            (Some(_), _) => {
+                return Err(Error::data(
+                    WHAT,
+                    "only a B&W profile may have development times",
+                ));
+            }
+            (None, _) if n_curves != n_ch => {
+                return Err(Error::data(
+                    WHAT,
+                    "density_curves needs one column per channel, or development times",
+                ));
+            }
+            (None, _) => {}
+        }
         let default_development_time = match data.get("default_development_time") {
             None | Some(Value::Null) => None,
             Some(v) => {
@@ -637,6 +659,53 @@ pub(crate) mod tests {
     use super::*;
 
     /// A small, made-up colour negative profile (not derived from any stock).
+    /// Profiles that once loaded and then crashed the model (review of
+    /// #484): the class-defaults stock name, development times on a colour
+    /// film, and a B&W film with more curves than channels.
+    pub(crate) fn crafted_jsons() -> Vec<(&'static str, String)> {
+        let edit = |kind: &str, model: &str, f: &dyn Fn(&mut Value)| {
+            let mut v: Value = serde_json::from_str(&synthetic_json(kind, model)).unwrap();
+            f(&mut v);
+            v.to_string()
+        };
+        vec![
+            (
+                "stock named defaults",
+                edit("negative", "color", &|v| {
+                    v["info"]["stock"] = "defaults".into()
+                }),
+            ),
+            (
+                "colour film with development times",
+                edit("negative", "color", &|v| {
+                    v["data"]["development_time"] = serde_json::json!([5.0, 6.0, 7.0])
+                }),
+            ),
+            (
+                "B&W film with four curves",
+                edit("negative", "bw", &|v| {
+                    for row in v["data"]["density_curves"].as_array_mut().unwrap() {
+                        let x = row[0].clone();
+                        *row = serde_json::json!([x, x, x, x]);
+                    }
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn refuses_profiles_that_break_the_channel_rules() {
+        let reasons = [
+            "\"defaults\"",
+            "development times",
+            "one column per channel",
+        ];
+        for ((name, json), reason) in crafted_jsons().into_iter().zip(reasons) {
+            let e = Profile::load(json.as_bytes()).expect_err(name).to_string();
+            assert!(e.contains(reason), "{name}: {e}");
+        }
+    }
+
     pub(crate) fn synthetic_json(kind: &str, channel_model: &str) -> String {
         let n_ch = if channel_model == "bw" { 1 } else { 3 };
         let wl: Vec<f64> = (0..WAVELENGTHS).map(wavelength).collect();

@@ -64,7 +64,7 @@ impl Data {
         } else {
             Output::Print(Box::new(self.profile(paper)))
         };
-        let mut look = Look::new(self.profile(film), output, &self.stock);
+        let mut look = Look::new(self.profile(film), output, &self.stock).expect("look");
         look.exposure_ev = ev;
         match mode {
             "core" => look.without_spatial_effects().without_grain(),
@@ -146,14 +146,16 @@ pub fn cases() -> Vec<(String, String, String, f64)> {
 }
 
 /// Max and mean CIEDE2000 between two sRGB-encoded interleaved images.
+/// Panics on a non-finite ΔE, which `f64::max` would otherwise drop.
 pub fn delta_e(a: &[f32], b: &[f32]) -> (f64, f64) {
     assert_eq!(a.len(), b.len());
     let (mut max, mut sum) = (0.0f64, 0.0);
-    for (x, y) in a.chunks_exact(3).zip(b.chunks_exact(3)) {
+    for (i, (x, y)) in a.chunks_exact(3).zip(b.chunks_exact(3)).enumerate() {
         let d = film_model::colour::delta_e2000_srgb(
             [x[0] as f64, x[1] as f64, x[2] as f64],
             [y[0] as f64, y[1] as f64, y[2] as f64],
         );
+        assert!(d.is_finite(), "pixel {i}: ΔE00 {d} ({x:?} vs {y:?})");
         max = max.max(d);
         sum += d;
     }

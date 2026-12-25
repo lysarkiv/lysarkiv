@@ -132,6 +132,9 @@ impl GrainPlan {
         positive: bool,
     ) -> Result<GrainPlan> {
         let channels = curves.cols;
+        if !(1..=3).contains(&channels) || layers.iter().any(|l| l.cols != channels) {
+            return Err(Error::parameter("grain needs 1 to 3 channels of curves"));
+        }
         let single = [curves.clone()];
         let layers = if layers.is_empty() {
             &single[..]

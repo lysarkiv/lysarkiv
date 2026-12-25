@@ -75,7 +75,7 @@ fn main() {
     };
     let film = Profile::load(&read("profiles/kodak_portra_400.json")).unwrap();
     let paper = Profile::load(&read("profiles/kodak_portra_endura.json")).unwrap();
-    let mut look = Look::new(film, Output::Print(Box::new(paper)), &stock);
+    let mut look = Look::new(film, Output::Print(Box::new(paper)), &stock).unwrap();
     if mode == "core" {
         look = look.without_spatial_effects().without_grain();
     }

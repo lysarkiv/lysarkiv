@@ -373,6 +373,12 @@ impl Look {
             .select_development_time(self.film_chemistry.development_time);
         let Curves { total, layers } = morphed_curves(&film, &self.film_chemistry)?;
         let nf = film.channels();
+        if total.cols != nf || nf > MAX_CHANNELS || layers.iter().any(|l| l.cols != nf) {
+            return Err(Error::data(
+                "profile",
+                "the film needs one density curve per channel",
+            ));
+        }
         let positive = film.is_positive();
         let le = &film.log_exposure;
         let norm = normalized(&total);
@@ -465,6 +471,12 @@ impl Look {
                 let paper = paper.select_development_time(self.print_chemistry.development_time);
                 let np = paper.channels();
                 let print_curves = morphed_curves(&paper, &self.print_chemistry)?.total;
+                if print_curves.cols != np || np > MAX_CHANNELS {
+                    return Err(Error::data(
+                        "profile",
+                        "the paper needs one density curve per channel",
+                    ));
+                }
                 let psens = sensitivity(&paper);
                 let light = enlarger_light(&self.enlarger, filters)?;
                 // Midgray balance: sRGB 0.184 through the same table, developed

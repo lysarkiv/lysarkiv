@@ -9,6 +9,7 @@ use crate::couplers::Couplers;
 use crate::curves::Chemistry;
 use crate::data::presets::{CouplerPresets, GrainPresets, NeutralFilters};
 use crate::data::profile::{Antihalation, Profile, StockUse, Support};
+use crate::error::Result;
 use crate::gamut::{InputGamut, OutputGamut};
 use crate::grain::GrainParams;
 
@@ -164,17 +165,18 @@ pub struct Look {
 
 impl Look {
     /// spektrafilm's defaults for this film and output, with the stock's
-    /// presets applied (`digest_params`).
-    pub fn new(film: Profile, output: Output, data: &StockData) -> Look {
+    /// presets applied (`digest_params`). Fails if a preset does not fit
+    /// this film.
+    pub fn new(film: Profile, output: Output, data: &StockData) -> Result<Look> {
         let halation = Halation::for_film(&film);
         let couplers = data
             .couplers
             .as_ref()
-            .map_or_else(Couplers::default, |p| p.for_film(&film));
+            .map_or_else(|| Ok(Couplers::default()), |p| p.for_film(&film))?;
         let grain = data
             .grain
             .as_ref()
-            .map_or_else(GrainParams::default, |p| p.for_film(&film));
+            .map_or_else(|| Ok(GrainParams::default()), |p| p.for_film(&film))?;
         let mut look = Look {
             film,
             output,
@@ -193,7 +195,7 @@ impl Look {
             scanner: Scanner::default(),
         };
         look.apply_neutral_filters(data.neutral_filters.as_ref());
-        look
+        Ok(look)
     }
 
     /// `apply_database_neutral_print_filters`: the filters for this paper,

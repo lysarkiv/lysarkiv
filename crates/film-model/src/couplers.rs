@@ -88,6 +88,9 @@ impl CouplerPlan {
         positive: bool,
     ) -> Result<CouplerPlan> {
         let n = normalized.cols;
+        if !(1..=3).contains(&n) {
+            return Err(Error::parameter("couplers need 1 to 3 channels of curves"));
+        }
         let finite = [
             c.amount,
             c.inhibition_samelayer,

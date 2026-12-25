@@ -395,7 +395,7 @@ fn cut(planes: Vec<Vec<f32>>, from: Crop, to: Crop) -> Vec<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::profile::{Profile, tests::synthetic_json};
+    use crate::data::profile::{Matrix, Profile, tests::synthetic_json};
     use crate::data::table::{
         SpectralTable,
         tests::{DESCRIPTOR, flat_npy},
@@ -404,7 +404,7 @@ mod tests {
 
     fn look() -> Look {
         let film = Profile::load(synthetic_json("negative", "color").as_bytes()).unwrap();
-        Look::new(film, Output::Scan, &StockData::default())
+        Look::new(film, Output::Scan, &StockData::default()).unwrap()
     }
 
     fn plan(look: &Look) -> Plan {
@@ -472,6 +472,7 @@ mod tests {
                         .map(|(a, b)| (a - b).abs()),
                 );
             }
+            assert!(diffs.iter().all(|d| d.is_finite()), "non-finite difference");
             let worst = diffs.iter().copied().fold(0.0f32, f32::max);
             let flipped = diffs.iter().filter(|&&d| d > 1e-4).count() as f64 / diffs.len() as f64;
             println!(
@@ -565,6 +566,19 @@ mod tests {
             c0.abs() < 0.05 && c1 > 0.8,
             "correlation {c0:.3} -> {c1:.3}"
         );
+    }
+
+    #[test]
+    fn plan_refuses_curves_that_do_not_match_the_channels() {
+        let mut look = look();
+        let d = &mut look.film.channel_density;
+        *d = Matrix {
+            rows: d.rows,
+            cols: 1,
+            data: d.col(0),
+        };
+        let table = SpectralTable::load(&flat_npy(), DESCRIPTOR.as_bytes()).unwrap();
+        assert!(look.plan(&table, &EnlargerFilters::default()).is_err());
     }
 
     #[test]

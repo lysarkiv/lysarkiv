@@ -186,6 +186,10 @@ fn grain_statistics_match_python() {
                     "grain {name} level {} ch {c}: std ours/python {ratio:.3}, mean {:.4} vs {wm:.4}",
                     levels[k], mean[c]
                 );
+                assert!(
+                    ratio.is_finite(),
+                    "{name} level {k} ch {c}: std ratio {ratio}"
+                );
                 worst = worst.max((ratio - 1.0).abs());
                 assert!(
                     (mean[c] - wm).abs() < 0.01,

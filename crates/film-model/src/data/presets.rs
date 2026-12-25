@@ -64,6 +64,14 @@ fn class_path(film: &Profile) -> (&'static str, &'static str) {
     (model, polarity)
 }
 
+/// The stock's own table; never the class defaults, whatever the profile
+/// calls itself.
+fn stock_table<'a>(root: &'a Table, film: &Profile) -> Option<&'a Table> {
+    (film.info.stock != "defaults")
+        .then(|| root.get(&film.info.stock)?.as_table())
+        .flatten()
+}
+
 fn class_table<'a>(root: &'a Table, film: &Profile) -> Option<&'a Table> {
     let (model, polarity) = class_path(film);
     root.get("defaults")?.get(model)?.get(polarity)?.as_table()
@@ -188,10 +196,10 @@ impl CouplerPresets {
     /// `_apply_couplers_preset`: the schema defaults, the film's class
     /// defaults (for colour negative cine stock, its tungsten or daylight
     /// branch), then the stock's own table.
-    pub fn for_film(&self, film: &Profile) -> Couplers {
+    pub fn for_film(&self, film: &Profile) -> Result<Couplers> {
         let mut c = Couplers::default();
         if let Some(class) = class_table(&self.root, film) {
-            apply_couplers(&mut c, class, true).expect("checked on load");
+            apply_couplers(&mut c, class, true)?;
             let colour_negative_cine = film.info.channel_model == ChannelModel::Colour
                 && film.info.polarity == Polarity::Negative
                 && film.info.stock_use == StockUse::Cine;
@@ -211,14 +219,14 @@ impl CouplerPresets {
                     .and_then(|c| c.get(branch))
                     .and_then(Value::as_table)
                 {
-                    apply_couplers(&mut c, t, false).expect("checked on load");
+                    apply_couplers(&mut c, t, false)?;
                 }
             }
         }
-        if let Some(t) = self.root.get(&film.info.stock).and_then(Value::as_table) {
-            apply_couplers(&mut c, t, false).expect("checked on load");
+        if let Some(t) = stock_table(&self.root, film) {
+            apply_couplers(&mut c, t, false)?;
         }
-        c
+        Ok(c)
     }
 }
 
@@ -310,16 +318,16 @@ impl GrainPresets {
 
     /// `_apply_grain_preset`: only for stocks listed in the file. Their
     /// class defaults, then their own table, over the schema defaults.
-    pub fn for_film(&self, film: &Profile) -> GrainParams {
+    pub fn for_film(&self, film: &Profile) -> Result<GrainParams> {
         let mut g = GrainParams::default();
-        let Some(stock) = self.root.get(&film.info.stock).and_then(Value::as_table) else {
-            return g;
+        let Some(stock) = stock_table(&self.root, film) else {
+            return Ok(g);
         };
         if let Some(class) = class_table(&self.root, film) {
-            apply_grain(&mut g, class).expect("checked on load");
+            apply_grain(&mut g, class)?;
         }
-        apply_grain(&mut g, stock).expect("checked on load");
-        g
+        apply_grain(&mut g, stock)?;
+        Ok(g)
     }
 }
 
@@ -410,12 +418,15 @@ amount = 0.5
     fn coupler_presets_merge_like_python() {
         let p = CouplerPresets::load(COUPLERS_TOML.as_bytes()).unwrap();
         let mut film = Profile::load(synthetic_json("negative", "color").as_bytes()).unwrap();
-        let c = p.for_film(&film);
+        let c = p.for_film(&film).unwrap();
         assert_eq!(c.gamma_samelayer_rgb, [0.5, 0.6, 0.3]);
         assert_eq!(c.amount, 0.5);
         film.info.stock_use = StockUse::Cine;
         film.info.reference_illuminant = "T".into();
-        assert_eq!(p.for_film(&film).gamma_samelayer_rgb, [0.4, 0.4, 0.4]);
+        assert_eq!(
+            p.for_film(&film).unwrap().gamma_samelayer_rgb,
+            [0.4, 0.4, 0.4]
+        );
         assert!(CouplerPresets::load(b"[x]\nsurprise = 1\n").is_err());
         assert!(CouplerPresets::load(b"[x]\ngamma_samelayer_rgb = [1, 2]\n").is_err());
     }
@@ -425,12 +436,19 @@ amount = 0.5
         let toml = "[defaults.color.negative]\nuniformity = [0.9, 0.9, 0.9]\n[synthetic]\nrms_granularity = [4.0]\n";
         let p = GrainPresets::load(toml.as_bytes()).unwrap();
         let mut film = Profile::load(synthetic_json("negative", "color").as_bytes()).unwrap();
-        let g = p.for_film(&film);
+        let g = p.for_film(&film).unwrap();
         assert_eq!(g.uniformity, [0.9; 3]);
         assert_eq!(g.rms_granularity[0], 4.0);
         assert!(g.rms_granularity[1].is_nan());
+        film.info.stock = "defaults".into();
+        assert_eq!(p.for_film(&film).unwrap(), GrainParams::default());
+        let c = CouplerPresets::load(COUPLERS_TOML.as_bytes()).unwrap();
+        assert_eq!(
+            c.for_film(&film).unwrap().gamma_samelayer_rgb,
+            [0.5, 0.6, 0.3]
+        );
         film.info.stock = "other".into();
-        assert_eq!(p.for_film(&film), GrainParams::default());
+        assert_eq!(p.for_film(&film).unwrap(), GrainParams::default());
         assert!(GrainPresets::load(b"[x]\nsparkle = 1\n").is_err());
     }
 

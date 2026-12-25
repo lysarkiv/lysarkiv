@@ -13,7 +13,10 @@
 use super::filter::{FilterCurve, Scale};
 use super::npy;
 use super::presets::{CouplerPresets, GrainPresets, NeutralFilters};
-use super::profile::{Profile, tests::synthetic_json};
+use super::profile::{
+    Profile,
+    tests::{crafted_jsons, synthetic_json},
+};
 use super::table::{SpectralTable, tests::DESCRIPTOR, tests::flat_npy};
 use crate::{EnlargerFilters, Look, Output, RenderOptions, StockData};
 use std::time::{Duration, Instant};
@@ -92,8 +95,10 @@ fn mutate(rng: &mut Rng, seed: &[u8]) -> Vec<u8> {
     b
 }
 
-fn exercise_profile(p: Profile, table: &SpectralTable) {
-    let mut look = Look::new(p, Output::Scan, &StockData::default());
+fn exercise_profile(p: Profile, table: &SpectralTable, stock: &StockData) {
+    let Ok(mut look) = Look::new(p, Output::Scan, stock) else {
+        return;
+    };
     look.output_gamut = None;
     look.input_gamut = None;
     if let Ok(plan) = look.plan(table, &EnlargerFilters::default()) {
@@ -134,6 +139,17 @@ fn fuzz_loaders() {
         .iter()
         .flat_map(|m| ["negative", "positive"].map(|k| synthetic_json(k, m).into_bytes()))
         .collect();
+    profiles.extend(crafted_jsons().into_iter().map(|(_, j)| j.into_bytes()));
+    let stock = StockData {
+        couplers: Some(CouplerPresets::load(super::presets::tests::COUPLERS_TOML.as_bytes()).unwrap()),
+        grain: Some(
+            GrainPresets::load(
+                b"[defaults.color.negative]\nuniformity = [0.9, 0.9, 0.9]\n[defaults.bw.negative]\nuniformity = [0.9, 0.9, 0.9]\n[synthetic]\nrms_granularity = [4.0]\n",
+            )
+            .unwrap(),
+        ),
+        neutral_filters: None,
+    };
     let mut tomls: Vec<Vec<u8>> = vec![super::presets::tests::COUPLERS_TOML.as_bytes().to_vec()];
     let mut jsons: Vec<Vec<u8>> =
         vec![br#"{"paper": {"TH-KG3": {"film": [0, 45.5, 60]}}}"#.to_vec()];
@@ -173,7 +189,7 @@ fn fuzz_loaders() {
         };
         if let Ok(profile) = Profile::load(&p) {
             accepted += 1;
-            exercise_profile(profile, &table);
+            exercise_profile(profile, &table, &stock);
         }
         let t = {
             let k = rng.below(tomls.len());
