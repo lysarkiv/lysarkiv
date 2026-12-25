@@ -564,7 +564,7 @@ spektrafilm on the same machine (`docs/benchmarks.md`).
   would avoid.
 - Our CPU port (B) is faster than Negs's CPU path and faster than
   Python (18–38×), without any tuning; it keeps full-frame f64 planes, which is why
-  60 MP takes 11 GB. The CPU path is the reference and the fallback, not
+  60 MP takes 12 GB. The CPU path is the reference and the fallback, not
   the interactive path.
 - The interactive preview target needs the GPU stage: at Negs's GPU speed,
   a 3 MP view takes about 20–35 ms (scaled from the 24 MP times).
