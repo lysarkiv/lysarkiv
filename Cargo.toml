@@ -8,6 +8,7 @@ members = [
     "crates/develop-pyramid",
     "crates/develop-settings",
     "crates/desktop-ui",
+    "crates/film-model",
     "crates/image-domain",
     "crates/library-index",
     "crates/lightroom-import",
