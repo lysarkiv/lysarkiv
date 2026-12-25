@@ -147,21 +147,21 @@ impl PassTimer {
         });
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         if matches!(receiver.recv(), Ok(Ok(()))) {
-            let mapped = slice.get_mapped_range();
-            let stamps: &[u64] = bytemuck::cast_slice(&mapped);
-            let mut spans = BTreeMap::<&'static str, (u64, u64, u32)>::new();
-            for (pass, label) in state.labels.iter().enumerate() {
-                let (begin, end) = (stamps[2 * pass], stamps[2 * pass + 1]);
-                for key in [*label, "all"] {
-                    let span = spans.entry(key).or_insert((u64::MAX, 0, 0));
-                    *span = (span.0.min(begin), span.1.max(end), span.2 + 1);
+            if let Ok(mapped) = slice.get_mapped_range() {
+                let stamps: &[u64] = bytemuck::cast_slice(&mapped);
+                let mut spans = BTreeMap::<&'static str, (u64, u64, u32)>::new();
+                for (pass, label) in state.labels.iter().enumerate() {
+                    let (begin, end) = (stamps[2 * pass], stamps[2 * pass + 1]);
+                    for key in [*label, "all"] {
+                        let span = spans.entry(key).or_insert((u64::MAX, 0, 0));
+                        *span = (span.0.min(begin), span.1.max(end), span.2 + 1);
+                    }
+                }
+                for (label, (begin, end, count)) in spans {
+                    let ms = end.saturating_sub(begin) as f64 * f64::from(state.period_ns) * 1e-6;
+                    timings.insert(label, (ms, count));
                 }
             }
-            for (label, (begin, end, count)) in spans {
-                let ms = end.saturating_sub(begin) as f64 * f64::from(state.period_ns) * 1e-6;
-                timings.insert(label, (ms, count));
-            }
-            drop(mapped);
             state.readback.unmap();
         }
         state.labels.clear();

@@ -78,8 +78,9 @@ export component LabButton inherits Rectangle {
     height: root.side;
     border-radius: root.variant == 2 ? Metrics.button-radius : Metrics.radius-sm;
     background: root.fill;
-    // (The duration must not read a local property: Slint 1.17 drops it when
-    // the background folds to a constant, then panics.)
+    // (The duration must not read a local property: Slint 1.17 dropped it
+    // when the background folded to a constant, then panicked. Not rechecked
+    // on 1.19.1.)
     animate background { duration: LabState.hover-duration; easing: Motion.ease-hover; }
     border-width: root.variant == 1 && !root.primary && !root.ghost && !root.checked ? Metrics.divider-width : 0px;
     border-color: root.hovered ? Palette.muted : Palette.border-strong;

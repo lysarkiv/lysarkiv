@@ -67,7 +67,7 @@ bytemuck = "=1.25.2"
 half = { version = "=2.7.1", default-features = false }
 # Slint's runtime, already built for `slint`: the control channel (#30)
 # reads the accessibility tree and geometry from it. Pinned with Slint.
-i-slint-core = { version = "=1.17.1", default-features = false }
+i-slint-core = { version = "=1.19.1", default-features = false }
 # Already in the locked graph (through `url`'s IDNA support); NFC for
 # collection names, so a name typed and one read from a file compare equal.
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
@@ -85,7 +85,7 @@ miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-
 # bundle-mac` renders the User Guide to the bundle's offline help (#255).
 pulldown-cmark = { version = "=0.13.4", default-features = false, features = ["html"] }
 
-objc2 = { version = "=0.6.4", default-features = false, features = ["std"] }
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSColor", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSNotification", "NSProcessInfo", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString", "NSURL", "NSValue"] }
 png = "=0.18.1"
@@ -95,7 +95,7 @@ rusqlite = { version = "=0.40.2", features = ["bundled"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
-slint = { version = "=1.17.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg-wgpu", "unstable-wgpu-29", "compat-1-2"] }
-slint-build = "=1.17.1"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg-wgpu", "unstable-wgpu-30", "compat-1-2"] }
+slint-build = "=1.19.1"
 uuid = { version = "=1.24.1", features = ["v4"] }
-wgpu = { version = "=29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "gles", "vulkan", "wgsl"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "gles", "vulkan", "wgsl"] }

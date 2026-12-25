@@ -227,7 +227,10 @@ fn benchmark(
             .recv()
             .expect("timestamp callback")
             .expect("timestamp map");
-        let mapped = read.slice(..used).get_mapped_range();
+        let mapped = read
+            .slice(..used)
+            .get_mapped_range()
+            .expect("timestamp range");
         let (mut start, mut end) = (u64::MAX, 0);
         for pair in mapped.chunks_exact(16) {
             start = start.min(u64::from_le_bytes(

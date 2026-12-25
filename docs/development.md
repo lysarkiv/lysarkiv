@@ -417,6 +417,11 @@ cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
   wgpu texture through a shared device and queue with no pixel readback,
   upload or CPU conversion in the visible path; the wgpu-major coupling
   remains a risk.
+- The spikes keep their own lockfiles and still pin Slint 1.17.1 and
+  wgpu 29.0.4; the app moved to Slint 1.19.1 and wgpu 30.0.2 (#338). The
+  spikes that use the app's crates (`binned-draft`, `catalog-preview`,
+  `edit-demo`, `tiled-develop`, `zoom-edit`) no longer resolve with
+  `--locked`; they had already drifted from those crates before that.
 - The **archive/browser** spike measures migrated SQLite state, embedded
   preview extraction, sharded thumbnail storage, warm-cache reuse, offline
   originals, visible-first decode, `ListView` virtualization at 1,000

@@ -1569,9 +1569,9 @@ export component DevelopPanel inherits Rectangle {
                     visible: PanelLayoutState.presets-shown && !LayoutState.collapsed[PresetState.heading]
                         && PresetState.scroll-bounds.overflow > 0px && self.height > 0px;
                     interactive: false;
-                    viewport-width: self.width;
-                    viewport-height: self.height + PresetState.scroll-bounds.overflow;
-                    viewport-y <=> PresetState.scroll-position;
+                    content-width: self.width;
+                    content-height: self.height + PresetState.scroll-bounds.overflow;
+                    content-y <=> PresetState.scroll-position;
                 }
             }
             // Crop & Straighten (#177): the crop tool's controls, the

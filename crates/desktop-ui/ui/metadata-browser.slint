@@ -168,8 +168,8 @@ export component MetadataBrowser inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height - root.splitter-height;
-        viewport-width: max(self.visible-width, root.columns-width);
-        viewport-height: self.visible-height;
+        content-width: max(self.visible-width, root.columns-width);
+        content-height: self.visible-height;
         HorizontalLayout {
             spacing: Metrics.divider-width;
             for column in MetadataBrowserState.columns: Column {

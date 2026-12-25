@@ -1,6 +1,6 @@
 use std::fmt;
 
-use slint::wgpu_29::{WGPUConfiguration, WGPUSettings};
+use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::winit_030::winit::window::WindowAttributes;
 
 #[derive(Clone)]
@@ -33,7 +33,7 @@ pub fn select_wgpu_backend_with_attributes(
     }
     settings.device_required_limits = wgpu::Limits::default();
     slint::BackendSelector::new()
-        .require_wgpu_29(WGPUConfiguration::Automatic(settings))
+        .require_wgpu_30(WGPUConfiguration::Automatic(settings))
         .with_winit_window_attributes_hook(move |attributes| {
             customise(opaque_window_attributes(attributes))
         })
@@ -50,7 +50,7 @@ pub fn opaque_window_attributes(attributes: WindowAttributes) -> WindowAttribute
 pub fn shared_wgpu_context(
     graphics_api: &slint::GraphicsAPI<'_>,
 ) -> Result<SharedWgpuContext, BridgeError> {
-    let slint::GraphicsAPI::WGPU29 { device, queue, .. } = graphics_api else {
+    let slint::GraphicsAPI::WGPU30 { device, queue, .. } = graphics_api else {
         return Err(BridgeError::WrongGraphicsApi);
     };
     Ok(SharedWgpuContext {
@@ -84,7 +84,7 @@ impl fmt::Display for BridgeError {
             Self::WrongGraphicsApi => {
                 write!(
                     formatter,
-                    "Slint did not provide the required WGPU29 graphics API"
+                    "Slint did not provide the required WGPU30 graphics API"
                 )
             }
             Self::TextureImport(error) => {

@@ -37,8 +37,22 @@ fn main() {
         format!(
             "GeneratedUi {{ bytes: {}, bodies: {} }}",
             generated.len(),
-            generated.matches("struct InnerComponent_").count()
+            bodies(&generated)
         ),
     )
     .expect("generated UI size");
+}
+
+/// The distinct components that `if` and `for` create. Each is the type of a
+/// `sp :: Conditional < … >` or `sp :: Repeater < … >` field; the generated
+/// code puts spaces between tokens and may wrap a line anywhere between them.
+fn bodies(generated: &str) -> usize {
+    let tokens: Vec<&str> = generated.split_whitespace().collect();
+    let mut bodies = std::collections::BTreeSet::new();
+    for window in tokens.windows(6) {
+        if let ["sp", "::", "Conditional" | "Repeater", "<", body, ">"] = window {
+            bodies.insert(*body);
+        }
+    }
+    bodies.len()
 }

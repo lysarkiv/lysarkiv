@@ -633,13 +633,14 @@ impl PendingHistogram {
         if mapped.is_err() {
             return Some(None);
         }
-        let counts = {
-            let view = self.buffer.slice(..).get_mapped_range();
-            let counts: &[u32] = bytemuck::cast_slice(&view);
-            Histogram::from_counts(counts)
-        };
+        let counts = self
+            .buffer
+            .slice(..)
+            .get_mapped_range()
+            .ok()
+            .map(|view| Histogram::from_counts(bytemuck::cast_slice(&view)));
         self.buffer.unmap();
-        Some(Some(counts))
+        Some(counts)
     }
 }
 
@@ -2690,7 +2691,13 @@ impl TiledCompositor {
             .recv()
             .map_err(|error| RenderError::Poll(error.to_string()))?
             .map_err(|error| RenderError::Poll(error.to_string()))?;
-        let mapped = slice.get_mapped_range();
+        let mapped = match slice.get_mapped_range() {
+            Ok(mapped) => mapped,
+            Err(error) => {
+                buffer.unmap();
+                return Err(RenderError::Poll(error.to_string()));
+            }
+        };
         let mut bytes = Vec::with_capacity(unpadded as usize * height as usize);
         for row in mapped.chunks_exact(padded as usize).take(height as usize) {
             bytes.extend_from_slice(&row[..unpadded as usize]);

@@ -111,7 +111,8 @@ rendering uses Slint's exact device and queue. The visible path updates one
 explicit texture copy; Slint samples the texture into its own surface. The
 unstable wgpu-major API, Slint-owned surface/presentation, broad dependency
 graph, occluded automation environment, device/surface recovery, and
-cross-platform behavior remain explicit limitations.
+cross-platform behavior remain explicit limitations. The spike keeps those
+versions; the app does the same on Slint 1.19.1 and wgpu 30.0.2 (#338).
 
 ### Archive browser and preview cache
 

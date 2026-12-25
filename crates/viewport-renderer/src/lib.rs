@@ -831,6 +831,7 @@ mod gpu_tests {
                         power_preference: wgpu::PowerPreference::HighPerformance,
                         force_fallback_adapter: false,
                         compatible_surface: None,
+                        apply_limit_buckets: false,
                     })
                     .await
                     .ok()?;
@@ -897,7 +898,7 @@ mod gpu_tests {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("map wait");
             receiver.recv().expect("map callback").expect("map");
-            let mapped = slice.get_mapped_range();
+            let mapped = slice.get_mapped_range().expect("mapped range");
             let mut bytes = Vec::with_capacity(
                 dimensions
                     .pixel_count()

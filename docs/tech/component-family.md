@@ -252,7 +252,8 @@ Layout parsing ignores legacy preference lines and no longer writes them.
 Tests isolate preferences per temporary workspace; the control demo uses
 `PHOTO_WORKFLOW_PREFERENCES` to avoid the user's preferences.
 
-Slint 1.17 has no native application-menu role. A macOS menu-change observer
+Slint 1.17 had no native application-menu role (1.19 adds `MenuItem`'s
+`role`; the app doesn't use it yet). A macOS menu-change observer
 adds an app-owned Settings item to its generated app menu after each rebuild,
 dispatching `app.settings` with Cmd-,. It hides Slint's fallback submenu,
 but never moves or removes muda-owned items (muda still tears them down

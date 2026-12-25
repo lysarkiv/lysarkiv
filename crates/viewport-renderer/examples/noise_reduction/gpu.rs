@@ -387,7 +387,10 @@ impl Gpu {
             });
         self.wait();
         receive.recv().expect("NR map callback").expect("NR map");
-        let bytes = buffer.slice(..).get_mapped_range();
+        let bytes = buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("NR mapped range");
         let rgb = bytes
             .chunks_exact(stride as usize)
             .flat_map(|row| {

@@ -99,9 +99,9 @@ Findings for the rollout:
   the scroll they want, and the rest bubbles to the panel. Scroll-to-adjust
   in the app needs the same.
 - **An `animate` duration must not read a local property.** Slint 1.17's
-  compiler panics (`remove_unused.rs`) when such a duration's animated
-  property folds to a constant, as a disabled button's background does.
-  Durations read `LabState` globals only.
+  compiler panicked (`remove_unused.rs`) when such a duration's animated
+  property folded to a constant, as a disabled button's background does.
+  Not rechecked on 1.19.1, so durations still read `LabState` globals only.
 - **The software renderer does not rotate or scale.** `transform-rotation`
   on a Path (a turning caret) is ignored, so the lab's caret cross-fades
   from down to right instead. Soft buttons' (C) slight shrink under a press
