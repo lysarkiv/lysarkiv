@@ -81,7 +81,7 @@ fn icon_of(section: Section, group: &str) -> &'static str {
         Section::ColorMixer | Section::ColorGrading => "palette",
         Section::ToneCurve => "chart-line",
         Section::BlackWhite => "circle-half",
-        Section::Lut => "squares-four",
+        Section::Lut | Section::Film => "squares-four",
         Section::Detail if group == "Sharpening" => "crosshair-simple",
         Section::Detail if group == "Presence" => "gradient",
         Section::Detail if group == "Noise Reduction" => "circle-dashed",

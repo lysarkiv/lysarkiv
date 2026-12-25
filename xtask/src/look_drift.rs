@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use develop_settings::DevelopSettings;
+use develop_settings::{DevelopSettings, FilmData, FilmLook};
 use image::RgbImage;
 use image_domain::ProcessVersion;
 use lightroom_import::delta_e::delta_e_stats;
@@ -33,6 +33,11 @@ const REFERENCE: [(&str, Input); 5] = [
     ),
     ("X-Pro2 (synthetic bias)", Input::SyntheticBias),
 ];
+/// SHA-256s of the starter pack's files (`tkjaer/film-profiles`,
+/// `packs/starter-1.0.0/SOURCES.toml`); the table by its `.npy`.
+const STARTER_PORTRA_400: &str = "eb8b733fd8f79223b93ee389f1f32774378ea1905364ed658e4ce1d46ec1c069";
+const STARTER_ENDURA: &str = "e3450fd941155c88e63060dcf202542ccb6da151e9ab6c56c295d7b2d4837969";
+const STARTER_ARCTIC: &str = "cf5b3dafad6470cdd3981038149374c967820654b94142332808681d364083a6";
 const MEAN_LIMIT: f64 = 0.5;
 const MAX_LIMIT: f64 = 2.0;
 
@@ -76,13 +81,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
         }
         let (path, _scratch) =
             input_path(input, &fixtures, offline).map_err(|error| format!("{camera}: {error}"))?;
-        for (recipe, edited) in [("defaults", false), ("typical", true)] {
+        for recipe in ["defaults", "typical", "film"] {
             eprintln!("look-drift: {camera}, {recipe}");
             let mut settings = DevelopSettings {
                 process_version: old,
                 ..DevelopSettings::default()
             };
-            if edited {
+            if recipe != "defaults" {
                 settings.adjustments.light.exposure_ev = 0.5;
                 settings.adjustments.light.contrast = 15.0;
                 settings.adjustments.light.highlights = -25.0;
@@ -90,6 +95,10 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
                 settings.adjustments.color.saturation = 10.0;
                 settings.adjustments.effects.vignette = -15.0;
             }
+            if recipe == "film" {
+                settings.adjustments.film = Some(film_look());
+            }
+            let film = settings.film_status().and_then(|status| status.message());
             let before = render(&path, &settings, &control)
                 .map_err(|error| format!("{camera} {recipe}, {old}: {error}"))?;
             settings.process_version = new;
@@ -112,6 +121,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
                 "mean_delta_e00": mean,
                 "max_delta_e00": max,
                 "within_tolerance": mean < MEAN_LIMIT && max < MAX_LIMIT,
+                "film_not_rendered": film,
             }));
         }
     }
@@ -128,6 +138,21 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
     )?;
     writeln!(out)?;
     Ok(())
+}
+
+/// The film recipe's look (#478): Kodak Portra 400 on Kodak Portra
+/// Endura through Arctic 2026, from the starter pack, at the stock's own
+/// settings with a little more exposure. Without a film stage or its data
+/// it renders as the typical recipe, and the row says why.
+fn film_look() -> FilmLook {
+    FilmLook {
+        exposure_ev: 0.3,
+        ..FilmLook::new(
+            FilmData::new(STARTER_PORTRA_400, "Kodak Portra 400"),
+            Some(FilmData::new(STARTER_ENDURA, "Kodak Portra Endura")),
+            FilmData::new(STARTER_ARCTIC, "Arctic 2026"),
+        )
+    }
 }
 
 fn process(arg: Option<String>, name: &str) -> Result<ProcessVersion, String> {

@@ -492,7 +492,10 @@ flowchart LR
   stock, paper and table with the SHA-256 of each file, and every Film
   setting. A newer model or pack never changes an existing photo: an old
   edit keeps rendering with the data it names, or shows "missing" if that
-  data is gone.
+  data is gone. *As built (#478):* see
+  [Film look](../tech/film-look.md#film-look-the-edit-model-478). The
+  table is pinned by its `.npy`, the stock's pack presets as one more
+  hash, and the neutral print filters are recorded in the edit.
 - **Lightroom and XMP:** no equivalent. Lightroom export and XMP sidecars
   leave the film look out (and say so); image exports bake it in.
 - **Without the `film` feature:** a photo with a film look opens, shows

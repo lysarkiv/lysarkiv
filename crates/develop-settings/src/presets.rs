@@ -7,9 +7,14 @@
 //!   at the control level: it touches exactly the ids it lists;
 //! - **parts**, by [`Section`]: the structured values a section owns
 //!   besides its controls ([`Section::has_structured_values`]: the white
-//!   balance mode, black & white's switch, the LUT, the vignette's style,
-//!   the crop, the profile corrections switch, spots and masks), in the
-//!   settings document's own shape.
+//!   balance mode, black & white's switch, the film look, the LUT, the
+//!   vignette's style, the crop, the profile corrections switch, spots and
+//!   masks), in the settings document's own shape.
+//!
+//! A preset's film look (#478) is kept by the hashes and names of the film
+//! data it uses, like a LUT. Unlike a LUT it is applied even when that data
+//! is not installed: the photo then shows without the film stage and says
+//! what is missing, and gets the look once the data is installed.
 //!
 //! A preset holding the Tone Curve part may hold only some of its curves
 //! ([`Preset::tone_curve_parts`]): a Lightroom preset that sets only the
@@ -183,6 +188,7 @@ impl PresetGroup {
                 Section::ToneCurve => "Curve",
                 Section::ColorGrading => "Grading",
                 Section::BlackWhite => "B&W",
+                Section::Film => "Film",
                 Section::Lut => "LUT",
                 Section::Detail => "Detail",
                 Section::Geometry => "Crop",
@@ -217,8 +223,8 @@ impl PresetGroup {
     }
 
     /// Whether Save Preset ticks the group until the user changes it: the
-    /// look (Tone, Colour, Colour Mixer, Tone Curve, Black & White, LUT,
-    /// Detail, Effects, Calibration) but not what belongs to one photo, its
+    /// look (Tone, Colour, Colour Mixer, Tone Curve, Black & White, Film,
+    /// LUT, Detail, Effects, Calibration) but not what belongs to one photo, its
     /// light or its lens (White Balance, Exposure, Lens, Crop & Rotate, Spot
     /// Removal, Masks), nor the camera Profile (#254): a preset saved from a
     /// photo without one would otherwise take every photo's profile away
@@ -863,8 +869,9 @@ fn clamp_amount(amount: f32) -> f32 {
 ///   the grain's Size and Roughness are those of the end with grain, so a
 ///   preset's grain fades in (or the photo's out) without changing
 ///   character;
-/// - the other switches and choices (black & white, the camera profile
-///   (#254), the crop, the profile corrections, spots and masks, a LUT
+/// - the other switches and choices (black & white, the film look (#478),
+///   the camera profile (#254), the crop, the profile corrections, spots
+///   and masks, a LUT
 ///   that replaces the photo's) are
 ///   the preset's at any Amount above 0: [`switched_parts`] names them for
 ///   the Amount control. Black & white's mix blends with the other
@@ -1100,7 +1107,10 @@ fn switches(section: Section, before: &Adjustments, full: &Adjustments) -> bool 
                 && full.lut.id.is_some()
                 && (before.lut.id != full.lut.id || before.lut.input != full.lut.input)
         }
+        // A film look switches whole: its stock, paper and table are
+        // choices, and its settings mean nothing without them (#478).
         Section::BlackWhite
+        | Section::Film
         | Section::Profile
         | Section::Geometry
         | Section::Lens
