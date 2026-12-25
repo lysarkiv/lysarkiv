@@ -25,7 +25,7 @@ let table = SpectralTable::load(&table_npy, &table_toml)?;
 let filters = EnlargerFilters { kg3: Some(FilterCurve::from_csv(&kg3_csv, Scale::Fraction)?), ..Default::default() };
 let data = StockData { couplers, grain, neutral_filters }; // presets from the pack
 let look = Look::new(film, Output::Print(Box::new(paper)), &data)?;
-let plan = look.plan(&table, &filters)?;               // about 0.1 s
+let plan = look.plan(&table, &filters)?;               // about 10 ms
 let opts = RenderOptions { pixel_pitch_um: pixel_pitch_um(w, h, 35.0), seed: 1 };
 let rgb = plan.render_in_bands(&input, w, h, &opts, DEFAULT_BAND_ROWS)?;
 ```
@@ -75,6 +75,25 @@ details are in `src/grain.rs`):
   distribution).
 - No frame-wide renormalisation after the grain's unsharp mask (a factor of
   0.9993 to 0.99999 in Python).
+- Soft steps: a draw does not jump a whole particle when its mean or its
+  random number crosses a step; it ramps linearly over a small window
+  around the step, and the two Poisson methods (inversion below a mean of
+  30, the rounded normal above) blend over the means 30 to 34. A tiny
+  difference in (f32 on the GPU, a band against the whole frame) then gives
+  a tiny difference out, instead of a visible one-particle jump in a few
+  pixels. The mean is unchanged and the variance drops by at most 1/24 of
+  a particle squared; the strength still matches Python within 2%. The
+  inversion clamps its normal number to ±4 (6e-5 of the draws), where f32
+  cannot resolve the far tail.
+
+For previews, `Plan::match_preview_grain(Some(export_pitch_um))` makes
+renders at a coarser pitch scale their grain so it matches the export
+shrunk to the preview's size. Grain is set per µm of film, but its blurs
+and the sharpening are in pixels, so a preview is otherwise too smooth
+(0.57 of the shrunk export's strength at a quarter of a 60 MP frame's
+size). `Plan::preview_grain_gain` works the factor out from the grain's
+noise and filters (a sum of separable Gaussians, see `noise_variance`);
+it matches measured renders within 2%.
 
 `GrainParams::luma` (0 to 1, default 0) is our own addition. It
 correlates the three dye layers' random numbers, so colour grain turns into
@@ -90,9 +109,8 @@ grown by the reaches of the steps still to come, shrinking after each
 step, so the costly spectral steps run close to the region itself. The
 recursive Gaussian never quite ends; its reach is counted to 4 sigma. So:
 
-- without grain, a band or region matches the whole frame to about 1e-5;
-- with grain, such a 1e-5 difference can change a whole-particle draw, so
-  about 0.02% of values differ by up to 1e-3.
+- a band or region matches the whole frame to about 1e-5, with grain too
+  (its draws have soft steps).
 
 At 60 MP the margin is about 760 px (mostly the couplers' 200 µm tail).
 
@@ -119,6 +137,29 @@ The input and output alone are 0.58 GB at 24 MP and 1.44 GB at 60 MP, so
 Bands cost extra time because the early steps also run on the margins.
 Python spektrafilm needs about 12 GB for a 60 MP frame.
 
+## GPU
+
+`src/gpu/` describes the GPU stage; `crates/film-gpu` runs it on a wgpu
+device. This crate stays free of wgpu.
+
+- `Plan::shaders()`: one WGSL module (`src/gpu/film.wgsl` with a generated
+  header of constants), the same for every look, so pipelines are built
+  once per device. `gpu::Entry` lists its entry points and exactly the
+  bindings each uses (at most 7 storage buffers, within wgpu's default
+  limits).
+- `Plan::uniform_bytes()` and `Plan::table_bytes()` (or `gpu_data()` for
+  both): the look's uniform (flags, matrices, table offsets; layout in
+  `gpu/mod.rs`) and its tables (curves, the exposure table, spectra, the
+  gamut table) as `f32`.
+- `Plan::gpu_program(width, height, region, opts)`: the passes for one
+  region of one frame, in the CPU's order and with the same crops, so a
+  region or band matches the whole frame as on the CPU. Each pass names its
+  entry point, its planes and a 256-byte block of parameters. Recursive
+  blurs run as three first-order sections (f32 needs that; the direct
+  third-order form loses its gain at large sigma), and short lines are cut
+  into runs that each first settle the filter over a warm-up.
+- Grain hashes are the CPU's, so the GPU draws the same grain.
+
 ## Tests
 
 ```sh
@@ -140,7 +181,9 @@ makes that a failure.
   to 4 decimals.
 - Unit tests, which need no data: loaders, curves, blurs and gamut
   compression against Python values, bands and regions against the whole
-  frame, and the luma grain statistics.
+  frame, the luma grain statistics, soft grain draws, and the GPU
+  description (the recursive blur's sections and runs, the uniform
+  layout). `crates/film-gpu` compares the GPU with this crate.
 - Fuzzing: `FILM_MODEL_FUZZ_SECS=300 cargo test --release -p film-model
   fuzz -- --ignored --nocapture` mutates inputs for every loader for that
   long; accepted profiles are also planned and rendered.

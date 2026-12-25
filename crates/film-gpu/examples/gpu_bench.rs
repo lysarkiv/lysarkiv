@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// film-gpu: runs film-model's film stage on our wgpu device.
+//! Times the GPU film stage: whole 24 MP and 60 MP frames (no spatial
+//! effects, no grain, everything) and screen-sized previews, with Portra 400
+//! printed on Portra Endura (spektrafilm's defaults).
+//!
+//!     FILM_MODEL_DATA=/path/to/spektrafilm/data \
+//!         cargo run --release -p film-gpu --example gpu_bench
+//!
+//! Each case runs four times; the first (which also creates the buffers) is
+//! reported apart, then the best of the other three. `--cpu` also times
+//! film-model's CPU path for the same frames.
+
+use film_gpu::FilmGpu;
+use film_model::data::filter::{FilterCurve, Scale};
+use film_model::data::presets::{CouplerPresets, GrainPresets, NeutralFilters};
+use film_model::data::profile::Profile;
+use film_model::data::table::SpectralTable;
+use film_model::plan::pixel_pitch_um;
+use film_model::{EnlargerFilters, Look, Output, Region, RenderOptions, StockData};
+use std::time::{Duration, Instant};
+
+fn image(w: usize, h: usize) -> Vec<f32> {
+    let mut img = vec![0.0f32; w * h * 3];
+    for (i, px) in img.chunks_exact_mut(3).enumerate() {
+        let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+        let v = 0.02 + 0.6 * x * y + 0.2 * ((x * 37.0).sin() * (y * 23.0).cos()).abs();
+        px.copy_from_slice(&[v * (0.7 + 0.6 * y), v, v * (1.3 - 0.6 * x)]);
+        if (i / w) % 500 < 6 && (i % w) % 700 < 6 {
+            px.copy_from_slice(&[30.0, 25.0, 20.0]);
+        }
+    }
+    img
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+fn main() {
+    let cpu = std::env::args().any(|a| a == "--cpu");
+    let root =
+        std::path::PathBuf::from(std::env::var_os("FILM_MODEL_DATA").expect("set FILM_MODEL_DATA"));
+    let read = |rel: &str| std::fs::read(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    let t = "luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc";
+    let table =
+        SpectralTable::load(&read(&format!("{t}.npy")), &read(&format!("{t}.toml"))).unwrap();
+    let filters = EnlargerFilters {
+        kg3: Some(
+            FilterCurve::from_csv(
+                &read("filters/heat_absorbing/schott/KG3.csv"),
+                Scale::Fraction,
+            )
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    let stock = StockData {
+        couplers: Some(CouplerPresets::load(&read("presets/couplers.toml")).unwrap()),
+        grain: Some(GrainPresets::load(&read("presets/grain.toml")).unwrap()),
+        neutral_filters: Some(
+            NeutralFilters::load(&read("filters/neutral_print_filters.json")).unwrap(),
+        ),
+    };
+    let film = Profile::load(&read("profiles/kodak_portra_400.json")).unwrap();
+    let paper = Profile::load(&read("profiles/kodak_portra_endura.json")).unwrap();
+    let full = Look::new(film, Output::Print(Box::new(paper)), &stock).unwrap();
+    let looks = [
+        (
+            "core",
+            full.clone().without_spatial_effects().without_grain(),
+        ),
+        ("no grain", full.clone().without_grain()),
+        ("full", full.clone()),
+    ];
+
+    let (device, queue) = film_gpu::headless_device().expect("no GPU adapter");
+    let mut gpu = FilmGpu::new(device, queue).unwrap();
+    let mut plans = Vec::new();
+    for (name, look) in &looks {
+        let t0 = Instant::now();
+        let plan = look.plan(&table, &filters).unwrap();
+        let t_plan = t0.elapsed();
+        let t1 = Instant::now();
+        gpu.set_plan(&plan).expect("look");
+        println!(
+            "{name}: plan on the CPU {:.1} ms, upload to the GPU {:.1} ms",
+            ms(t_plan),
+            ms(t1.elapsed())
+        );
+        plans.push((*name, plan));
+    }
+
+    let frames = [
+        ("preview 3 MP", 2121, 1414, None),
+        ("preview 4 MP", 2560, 1600, None),
+        ("24 MP", 6000, 4000, None),
+        ("60 MP", 9504, 6336, None),
+        (
+            "60 MP 100% view 2000x1500",
+            9504,
+            6336,
+            Some(Region {
+                x: 3700,
+                y: 2400,
+                width: 2000,
+                height: 1500,
+            }),
+        ),
+    ];
+    for (frame, w, h, region) in frames {
+        let img = image(w, h);
+        let opts = RenderOptions {
+            pixel_pitch_um: pixel_pitch_um(w, h, 35.0),
+            seed: 1,
+        };
+        let region = region.unwrap_or(Region {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        });
+        for (name, plan) in &plans {
+            gpu.set_plan(plan).expect("look");
+            let mut times = Vec::new();
+            let mut stats = Vec::new();
+            for _ in 0..4 {
+                let t0 = Instant::now();
+                let out = gpu.render_region(&img, w, h, region, &opts).unwrap();
+                times.push(t0.elapsed());
+                stats.push(gpu.stats());
+                std::hint::black_box(out);
+            }
+            let best = (1..4).min_by_key(|&i| times[i]).unwrap();
+            let s = stats[best];
+            println!(
+                "{frame} {name}: {:.0} ms (first {:.0} ms); GPU {:.0} ms, upload {:.0} ms, readback {:.0} ms; {} tile(s), {} dispatches, scratch {:.2} GB",
+                ms(times[best]),
+                ms(times[0]),
+                ms(s.gpu),
+                ms(s.upload),
+                ms(s.readback),
+                s.tiles,
+                s.dispatches,
+                s.scratch_bytes as f64 / 1e9,
+            );
+            if cpu {
+                let t0 = Instant::now();
+                let out = if region.width == w && region.height == h {
+                    plan.render_in_bands(&img, w, h, &opts, film_model::render::DEFAULT_BAND_ROWS)
+                } else {
+                    plan.render_region(&img, w, h, region, &opts)
+                }
+                .unwrap();
+                std::hint::black_box(out);
+                println!("{frame} {name}: CPU {:.0} ms", ms(t0.elapsed()));
+            }
+        }
+    }
+}

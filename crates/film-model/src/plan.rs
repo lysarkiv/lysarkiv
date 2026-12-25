@@ -23,6 +23,7 @@ use crate::interp::{Curve, cubic_lut_2d};
 use crate::look::{Enlarger, Halation, Look, Output};
 use crate::spatial;
 use crate::spectral::{self, EnlargerFilters, Spectrum, cmfs};
+use rayon::prelude::*;
 
 /// Channels are at most three (colour) and may be one (B&W).
 pub const MAX_CHANNELS: usize = 3;
@@ -405,9 +406,9 @@ impl Look {
             }
         };
         let mut lut = vec![0.0; l * l * nf];
-        for (cell, out) in lut.chunks_mut(nf).enumerate() {
-            relight(&table.spectra[cell * WL..(cell + 1) * WL], out);
-        }
+        lut.par_chunks_mut(nf)
+            .enumerate()
+            .for_each(|(cell, out)| relight(&table.spectra[cell * WL..(cell + 1) * WL], out));
         let tx = scene_xy[0];
         let white_tc = [
             ((1.0 - tx) * (1.0 - tx)).clamp(0.0, 1.0),
@@ -546,6 +547,45 @@ impl Look {
             encoding: self.encoding,
             encode_matrix: colour::mul(&self.output_space.from_xyz(), &self.output_space.to_xyz()),
         })
+    }
+}
+
+impl Plan {
+    /// Makes renders at a pitch coarser than `export_pitch_um` (previews)
+    /// scale their grain so its strength matches the export shrunk to the
+    /// preview's size; `None` turns it off. Grain is defined per pixel of
+    /// film, but its blurs and the sharpening are in pixels, so a render at
+    /// a coarse pitch is otherwise smoother than the shrunk export.
+    pub fn match_preview_grain(&mut self, export_pitch_um: Option<f64>) {
+        if let Some(g) = &mut self.grain {
+            g.export_pitch_um = export_pitch_um;
+        }
+    }
+
+    /// The factor each film channel's grain is scaled by at this pitch (see
+    /// [`Plan::match_preview_grain`]): 1 without an export pitch or at or
+    /// below it.
+    pub fn preview_grain_gain(&self, pixel_pitch_um: f64) -> Vec<f64> {
+        let ones = vec![1.0; self.film_channels];
+        let Some(g) = &self.grain else { return ones };
+        let Some(export) = g.export_pitch_um else {
+            return ones;
+        };
+        if !(export > 0.0 && pixel_pitch_um > export) {
+            return ones;
+        }
+        let sharpen: Vec<(f64, f64)> = self.unsharp.into_iter().collect();
+        (0..self.film_channels.min(g.channels))
+            .map(|c| {
+                let shrunk = g.noise_variance(c, export, &sharpen, pixel_pitch_um / export);
+                let preview = g.noise_variance(c, pixel_pitch_um, &sharpen, 1.0);
+                if shrunk > 0.0 && preview > 0.0 {
+                    (shrunk / preview).sqrt()
+                } else {
+                    1.0
+                }
+            })
+            .collect()
     }
 }
 

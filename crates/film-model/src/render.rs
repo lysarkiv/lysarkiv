@@ -332,7 +332,8 @@ impl Plan {
             });
         }
         if let Some(g) = &self.grain {
-            g.apply(&mut density, c2.w, c2.h, (c2.x, c2.y), pitch, opts.seed);
+            let gain = self.preview_grain_gain(pitch);
+            g.apply(&mut density, (c2.w, c2.h), (c2.x, c2.y), opts, &gain);
         }
         let density = cut(density, c2, c3);
 
@@ -427,10 +428,9 @@ mod tests {
         img
     }
 
-    /// Bands and regions give the whole frame's pixels. Without grain they
-    /// agree to the recursive blurs' cut-off tails (about 1e-5). Grain draws
-    /// whole particles, so where such a tiny difference reaches it, a draw
-    /// can flip by one particle; that must stay rare.
+    /// Bands and regions give the whole frame's pixels, to the recursive
+    /// blurs' cut-off tails (about 1e-5). Grain draws have soft steps, so
+    /// such a tiny difference stays tiny with grain too.
     #[test]
     fn bands_and_regions_match_the_whole_frame() {
         for grain in [false, true] {
@@ -479,11 +479,10 @@ mod tests {
                 "grain {grain}: bands and region vs whole frame max {worst:.1e}, {:.3}% of values off by more than 1e-4",
                 flipped * 100.0
             );
-            if grain {
-                assert!(flipped < 1e-3 && worst < 1e-2, "{flipped} {worst}");
-            } else {
-                assert!(worst < 5e-5, "bands differ from the whole frame by {worst}");
-            }
+            assert!(
+                worst < 5e-5,
+                "bands differ from the whole frame by {worst} ({flipped})"
+            );
         }
         // Another seed gives other grain.
         let p = plan(&look());
@@ -537,7 +536,11 @@ mod tests {
             grain.luma = luma;
             let mut planes: Vec<Vec<f32>> =
                 [0.6f32, 0.8, 0.7].iter().map(|&d| vec![d; w * h]).collect();
-            grain.apply(&mut planes, w, h, (0, 0), 6.0, 11);
+            let opts = RenderOptions {
+                pixel_pitch_um: 6.0,
+                seed: 11,
+            };
+            grain.apply(&mut planes, (w, h), (0, 0), &opts, &[]);
             let interleaved: Vec<f32> = (0..w * h)
                 .flat_map(|i| [planes[0][i], planes[1][i], planes[2][i]])
                 .collect();

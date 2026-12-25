@@ -63,7 +63,7 @@ fn reflect(i: isize, n: isize) -> usize {
     i as usize
 }
 
-fn kernel(sigma: f64) -> (Vec<f64>, usize) {
+pub(crate) fn kernel(sigma: f64) -> (Vec<f64>, usize) {
     let r = (FIR_TRUNCATE * sigma + 0.5) as usize;
     let mut k: Vec<f64> = (0..=2 * r)
         .map(|i| {
@@ -116,7 +116,7 @@ fn fir(src: &[f32], dst: &mut [f32], w: usize, h: usize, sigma: f64) {
 }
 
 /// Young-van Vliet coefficients `(B, b1, b2, b3)`.
-fn yvv(sigma: f64) -> [f64; 4] {
+pub(crate) fn yvv(sigma: f64) -> [f64; 4] {
     let q = if sigma >= 2.5 {
         0.98711 * sigma - 0.96330
     } else {

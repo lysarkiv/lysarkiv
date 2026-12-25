@@ -35,11 +35,18 @@ use crate::curves::norm_cdf;
 use crate::data::profile::Matrix;
 use crate::error::{Error, Result};
 use crate::interp::Curve;
+use crate::render::RenderOptions;
 use crate::spatial;
 use rayon::prelude::*;
 
 const RMS_APERTURE_AREA_UM2: f64 = std::f64::consts::PI * 24.0 * 24.0;
 const POISSON_NORMAL_FROM: f64 = 30.0;
+/// [`poisson`]'s inversion clamps `z` to ±this: further out, `Phi(z)` is
+/// within f32 rounding of 0 or 1 and a GPU cannot find the same count. It
+/// moves 6e-5 of the draws a little way in from the far tail.
+pub const INVERSE_Z_MAX: f64 = 4.0;
+/// The range of means over which [`poisson`] blends its two methods.
+pub const POISSON_BLEND: f64 = 4.0;
 const USM_EPS: f64 = 1e-6;
 
 /// Grain settings (`GrainParams`), per channel where there are three
@@ -109,6 +116,11 @@ pub struct GrainPlan {
     pub blur: f64,
     pub usm: (f64, f64),
     pub luma: f64,
+    /// For previews: the export's pixel pitch, µm. A render at a coarser
+    /// pitch then scales its grain so it looks like the export shrunk to
+    /// the preview's size ([`crate::Plan::preview_grain_gain`]). `None`
+    /// (the default) renders grain as it comes at every pitch.
+    pub export_pitch_um: Option<f64>,
 }
 
 fn finite_channels(v: &[f64; 3], n: usize, what: &str) -> Result<Vec<f64>> {
@@ -251,6 +263,7 @@ impl GrainPlan {
             blur: g.blur,
             usm: (g.mult_usm_sigma, g.mult_usm_amount),
             luma: g.luma,
+            export_pitch_um: None,
         })
     }
 
@@ -270,30 +283,91 @@ impl GrainPlan {
         dye + micro + spatial::reach(self.blur) + spatial::reach(self.usm.0)
     }
 
-    fn particles_per_pixel(&self, i: usize, pixel_pitch_um: f64) -> f64 {
+    /// The variance of channel `c`'s grain noise at this pitch, on a
+    /// mid-density layer, after the grain's blurs and sharpening, then
+    /// `sharpen` (more `(sigma px, amount)` unsharp masks, the scanner's),
+    /// then averaged over squares `boxed` pixels a side (1: not averaged).
+    ///
+    /// Each sub-layer's draws are white noise of variance `od² λ sat`
+    /// (`poisson`'s), blurred by its dye clouds and the grain blur. An
+    /// unsharp mask is linear about the mean, `(1 + a) x - a blur(x)`
+    /// (the multiplicative one in relative terms), so the whole is a sum
+    /// of separable Gaussians and needs only 1-D sums. Micro-structure
+    /// clumps are left out.
+    pub(crate) fn noise_variance(
+        &self,
+        c: usize,
+        pitch: f64,
+        sharpen: &[(f64, f64)],
+        boxed: f64,
+    ) -> f64 {
+        let (us, ua) = self.usm;
+        let mut masks: Vec<(f64, f64)> = Vec::new();
+        if us > 0.0 && ua > 0.0 {
+            masks.push((us, ua));
+        }
+        masks.extend(sharpen.iter().filter(|(s, a)| *s > 0.0 && *a > 0.0));
+        let p = 0.5;
+        let sat = 1.0 - p * self.uniformity[c];
+        let mut total = 0.0;
+        for s in 0..self.sublayers {
+            let i = c * self.sublayers + s;
+            let n = self.particles_per_pixel(i, pitch);
+            if n.is_nan() || n <= 0.0 {
+                continue;
+            }
+            let od = self.density_max_layers[i] / n;
+            let white = od * od * n * p * sat;
+            let dye = self.blur_dye_clouds * od.sqrt();
+            // (weight, Gaussian variance) terms.
+            let mut terms = vec![(1.0, dye * dye + self.blur * self.blur)];
+            for &(sigma, a) in &masks {
+                terms = terms
+                    .iter()
+                    .flat_map(|&(w, v)| [(w * (1.0 + a), v), (-w * a, v + sigma * sigma)])
+                    .collect();
+            }
+            let reach = terms.iter().map(|t| t.1.sqrt()).fold(0.0, f64::max);
+            let r = (5.0 * reach + boxed) as isize + 2;
+            let kernels: Vec<Vec<f64>> = terms.iter().map(|t| line_kernel(t.1, boxed, r)).collect();
+            let mut sum = 0.0;
+            for (a, ka) in terms.iter().zip(&kernels) {
+                for (b, kb) in terms.iter().zip(&kernels) {
+                    let dot: f64 = ka.iter().zip(kb).map(|(x, y)| x * y).sum();
+                    sum += a.0 * b.0 * dot * dot;
+                }
+            }
+            total += white * sum;
+        }
+        total
+    }
+
+    pub(crate) fn particles_per_pixel(&self, i: usize, pixel_pitch_um: f64) -> f64 {
         pixel_pitch_um * pixel_pitch_um * self.fractions[i] / self.particle_area_um2[i]
     }
 
-    fn micro_sigma(&self, pixel_pitch_um: f64) -> f64 {
+    pub(crate) fn micro_sigma(&self, pixel_pitch_um: f64) -> f64 {
         self.micro_structure.1 * 0.001 / pixel_pitch_um
     }
 
-    fn micro_blur_px(&self, pixel_pitch_um: f64) -> Option<f64> {
+    pub(crate) fn micro_blur_px(&self, pixel_pitch_um: f64) -> Option<f64> {
         let b = self.micro_structure.0 / pixel_pitch_um;
         (self.micro_sigma(pixel_pitch_um) > 0.05 && b > 0.4).then_some(b)
     }
 
     /// Adds grain to the film's density planes in place. `origin` is the
-    /// planes' top-left pixel in the full frame.
+    /// planes' top-left pixel in the full frame; `gain` scales each
+    /// channel's grain (missing channels: 1; see
+    /// [`crate::Plan::preview_grain_gain`]).
     pub fn apply(
         &self,
         planes: &mut [Vec<f32>],
-        w: usize,
-        h: usize,
+        (w, h): (usize, usize),
         origin: (usize, usize),
-        pixel_pitch_um: f64,
-        seed: u64,
+        opts: &RenderOptions,
+        gain: &[f64],
     ) {
+        let (pixel_pitch_um, seed) = (opts.pixel_pitch_um, opts.seed);
         let n_px = w * h;
         let independent = (1.0 - self.luma).sqrt();
         let shared = self.luma.sqrt();
@@ -375,10 +449,18 @@ impl GrainPlan {
                 multiplicative_unsharp(&mut acc, &mut blurred, w, h, us, ua);
             }
             let dmin = self.density_min[c] as f32;
+            let g = gain.get(c).copied().unwrap_or(1.0);
             plane
                 .par_iter_mut()
                 .zip(acc.par_iter())
-                .for_each(|(p, &a)| *p = a - dmin);
+                .for_each(|(p, &a)| {
+                    *p = if g == 1.0 {
+                        a - dmin
+                    } else {
+                        // The grain's departure from the density, scaled.
+                        (g * (a - dmin) as f64 + (1.0 - g) * *p as f64) as f32
+                    }
+                });
         }
     }
 }
@@ -407,9 +489,38 @@ fn multiplicative_unsharp(
         });
 }
 
+/// A sampled Gaussian of this variance (a unit impulse for none), averaged
+/// over a box `boxed` pixels wide, on pixels `-r..=r`; sums to 1 (`r`
+/// must cover the Gaussian and the box).
+fn line_kernel(variance: f64, boxed: f64, r: isize) -> Vec<f64> {
+    let mut g: Vec<f64> = (-r..=r)
+        .map(|x| {
+            if variance < 1e-9 {
+                (x == 0) as u8 as f64
+            } else {
+                (-0.5 * (x * x) as f64 / variance).exp()
+            }
+        })
+        .collect();
+    let total: f64 = g.iter().sum();
+    g.iter_mut().for_each(|v| *v /= total);
+    if boxed <= 1.0 {
+        return g;
+    }
+    // Pixel x covers [x - 0.5, x + 0.5]; the box starts at a pixel's
+    // edge, as when shrinking by a whole factor, [-0.5, boxed - 0.5].
+    let weight = |x: isize| {
+        let (lo, hi) = (x as f64 - 0.5, x as f64 + 0.5);
+        (hi.min(boxed - 0.5) - lo.max(-0.5)).max(0.0) / boxed
+    };
+    (-r..=r)
+        .map(|x| (-r..=r).map(|k| g[(k + r) as usize] * weight(x - k)).sum())
+        .collect()
+}
+
 /// Which random variable a draw is for.
 #[derive(Clone, Copy, Debug)]
-enum Stream {
+pub(crate) enum Stream {
     Particles { channel: usize, sublayer: usize },
     SharedParticles { sublayer: usize },
     Clumps { channel: usize },
@@ -417,7 +528,7 @@ enum Stream {
 }
 
 impl Stream {
-    fn id(self) -> u32 {
+    pub(crate) fn id(self) -> u32 {
         match self {
             Stream::Particles { channel, sublayer } => 1 + (channel as u32) * 16 + sublayer as u32,
             Stream::SharedParticles { sublayer } => 0x100 + sublayer as u32,
@@ -470,26 +581,73 @@ fn coupled_normal(key: u32, own: Stream, common: Stream, independent: f64, share
 
 /// A Poisson draw of mean `lambda` from a standard normal `z`: inversion of
 /// the CDF at `Phi(z)` below 30, `round(lambda + sqrt(lambda) z)` above
-/// (as `fast_poisson`).
+/// (as `fast_poisson`), with soft steps and a blend from one to the other
+/// over [`POISSON_BLEND`].
+///
+/// A hard draw jumps a whole particle when `lambda` or `z` moves across a
+/// step, so a difference of 1e-6 (f32 against f64, the GPU against the CPU,
+/// one band against the whole frame) could change a pixel by a visible
+/// amount. Near each step the draw instead ramps linearly between the two
+/// counts over a window symmetric about the step ([`SOFT_STEP`] of the
+/// smaller neighbouring probability, or of one unit above 30), so a tiny
+/// difference in gives a tiny difference out. The mean is unchanged and the
+/// variance drops by at most `SOFT_STEP / 12` of a particle squared. The
+/// two methods give different counts for one `z`, so switching between them
+/// would jump too; they blend linearly over the means 30 to 34 instead.
 #[inline]
 pub fn poisson(lambda: f64, z: f64) -> f64 {
     if lambda.is_nan() || lambda <= 0.0 {
         return 0.0;
     }
-    if lambda >= POISSON_NORMAL_FROM {
-        return (lambda + lambda.sqrt() * z).round().max(0.0);
+    let normal = || soft_round(lambda + lambda.sqrt() * z).max(0.0);
+    let t = (lambda - POISSON_NORMAL_FROM) / POISSON_BLEND;
+    if t >= 1.0 {
+        return normal();
     }
-    let u = norm_cdf(z);
+    let k = poisson_inverse(lambda, z);
+    if t > 0.0 { k + t * (normal() - k) } else { k }
+}
+
+/// [`poisson`] by inversion of the CDF at `Phi(z)`, with soft steps.
+#[inline]
+fn poisson_inverse(lambda: f64, z: f64) -> f64 {
+    let u = norm_cdf(z.clamp(-INVERSE_Z_MAX, INVERSE_Z_MAX));
     let mut p = (-lambda).exp();
+    let mut below = 0.0;
+    let mut p_below = 0.0;
     let mut cdf = p;
     let mut k = 0.0;
     let cap = lambda + 12.0 * lambda.sqrt() + 30.0;
     while u > cdf && k < cap {
         k += 1.0;
+        p_below = p;
+        below = cdf;
         p *= lambda / k;
         cdf += p;
     }
+    if u > cdf {
+        return k;
+    }
+    let p_above = p * lambda / (k + 1.0);
+    let up = 0.5 * SOFT_STEP * p.min(p_above);
+    if u > cdf - up {
+        return k + 0.5 + (u - cdf) / (2.0 * up);
+    }
+    let down = 0.5 * SOFT_STEP * p.min(p_below);
+    if k > 0.0 && u < below + down {
+        return k - 0.5 + (u - below) / (2.0 * down);
+    }
     k
+}
+
+/// The width of [`poisson`]'s soft steps, as a fraction.
+pub const SOFT_STEP: f64 = 0.5;
+
+/// `round`, but ramping linearly over [`SOFT_STEP`] around each half.
+#[inline]
+pub fn soft_round(x: f64) -> f64 {
+    let n = x.floor();
+    n + ((x - n - 0.5) / SOFT_STEP + 0.5).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -498,7 +656,7 @@ mod tests {
 
     #[test]
     fn poisson_draws_have_the_right_moments() {
-        for lambda in [0.3, 4.0, 22.0, 80.0] {
+        for lambda in [0.3, 4.0, 22.0, 31.0, 80.0] {
             let n = 200_000u32;
             let (mut m, mut v) = (0.0, 0.0);
             for i in 0..n {
@@ -509,11 +667,34 @@ mod tests {
             m /= n as f64;
             v = v / n as f64 - m * m;
             assert!((m / lambda - 1.0).abs() < 0.01, "lambda {lambda}: mean {m}");
+            // The soft steps take at most SOFT_STEP / 12 off.
             assert!(
-                (v / lambda - 1.0).abs() < 0.03,
+                ((v + SOFT_STEP / 24.0) / lambda - 1.0).abs() < 0.03,
                 "lambda {lambda}: variance {v}"
             );
         }
+    }
+
+    /// A tiny change in lambda or z gives a tiny change in the draw.
+    #[test]
+    fn poisson_draws_are_continuous() {
+        let mut worst = 0.0f64;
+        for i in 0..200_000u32 {
+            let z = normal(pixel_key(3, i, 1), Stream::SharedClumps);
+            let lambda = 0.05 + 60.0 * (i as f64 / 200_000.0);
+            for (dl, dz) in [(1e-7 * lambda, 0.0), (0.0, 1e-7)] {
+                let a = poisson(lambda, z);
+                let b = poisson(lambda + dl, z + dz);
+                worst = worst.max((a - b).abs());
+            }
+        }
+        for i in 0..20_000u32 {
+            let z = normal(pixel_key(5, i, 2), Stream::SharedClumps);
+            for edge in [POISSON_NORMAL_FROM, POISSON_NORMAL_FROM + POISSON_BLEND] {
+                worst = worst.max((poisson(edge - 1e-9, z) - poisson(edge + 1e-9, z)).abs());
+            }
+        }
+        assert!(worst < 1e-4, "a tiny step moved a draw by {worst}");
     }
 
     #[test]

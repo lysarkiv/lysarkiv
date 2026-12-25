@@ -1,0 +1,983 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// film-model: a Rust port of spektrafilm by Andrea Volpato.
+//! One render as a list of compute dispatches, in the order of
+//! [`Plan::render_region`]'s plane pipeline and on the same crops.
+
+use super::{Entry, PASS_F, PASS_U, PASS_WORDS};
+use crate::error::{Error, Result};
+use crate::grain::{Stream, hash32};
+use crate::plan::Plan;
+use crate::render::{Region, RenderOptions};
+use crate::spatial::{self, EXPONENTIAL_FIT, SMALL_SIGMA_MAX};
+
+/// A rectangle in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// What a plane binding holds: a plane of the program, or nothing (the
+/// caller binds any small buffer; the shader does not touch it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Plane(usize),
+    Unused,
+}
+
+/// How a blur's result lands in its destination.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Combine {
+    /// `dst = k · result`
+    Set(f64),
+    /// `dst += k · result`
+    Add(f64),
+    /// `dst *= result`
+    Mul,
+}
+
+impl Combine {
+    fn mode(self) -> (u32, f64) {
+        match self {
+            Combine::Set(k) => (0, k),
+            Combine::Add(k) => (1, k),
+            Combine::Mul => (2, 1.0),
+        }
+    }
+}
+
+/// One compute dispatch.
+#[derive(Clone, Debug)]
+pub struct Dispatch {
+    pub entry: Entry,
+    /// Planes for `r0`-`r5` (only those in [`Entry::bindings`] are bound).
+    pub reads: [Slot; 6],
+    /// Planes for `w0`-`w5`.
+    pub writes: [Slot; 6],
+    /// The `pass_` uniform, [`super::PASS_WORDS`] words.
+    pub params: Vec<u32>,
+    pub workgroups: [u32; 3],
+}
+
+/// Everything one region's render does on the GPU.
+#[derive(Clone, Debug)]
+pub struct Program {
+    /// In frame pixels: the input crop (the planes' size), the crops the
+    /// development, the grain and the print work on, and the region.
+    pub crops: [Rect; 5],
+    /// How many planes the dispatches use, each `crops[0].w × crops[0].h`
+    /// `f32`.
+    pub planes: usize,
+    pub dispatches: Vec<Dispatch>,
+}
+
+impl Program {
+    /// Values per plane.
+    pub fn plane_len(&self) -> usize {
+        self.crops[0].w * self.crops[0].h
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Copy,
+    Fir,
+    Iir,
+}
+
+fn kind(sigma: f64) -> Kind {
+    // A kernel of radius 0 is the identity (its one weight is 1).
+    if !(sigma > 0.0 && sigma.is_finite())
+        || (sigma < SMALL_SIGMA_MAX && spatial::kernel(sigma).1 == 0)
+    {
+        Kind::Copy
+    } else if sigma >= SMALL_SIGMA_MAX {
+        Kind::Iir
+    } else {
+        Kind::Fir
+    }
+}
+
+/// The largest FIR radius: sigma below 3, truncated at 3 sigma.
+const FIR_MAX_TAPS: usize = 19;
+
+/// The Young-van Vliet filter of this sigma as three first-order sections
+/// `y += c (x - y)`: `[c1, re c2, im c2]`, the third section being the
+/// conjugate of the second. Their product is the CPU's third-order
+/// recursion `1 / (1 - b1 z⁻¹ - b2 z⁻² - b3 z⁻³)` with its gain `B`.
+pub(crate) fn iir_sections(sigma: f64) -> [f64; 3] {
+    let [_, b1, b2, b3] = spatial::yvv(sigma);
+    // The poles are the roots of z³ - b1 z² - b2 z - b3: one real in
+    // (0, 1) (the polynomial is -b3 < 0 at 0 and the gain B > 0 at 1) and
+    // a complex pair.
+    let f = |z: f64| ((z - b1) * z - b2) * z - b3;
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if f(m) < 0.0 {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    let r = 0.5 * (lo + hi);
+    // z³ - b1 z² - b2 z - b3 = (z - r)(z² + a z + b)
+    let a = r - b1;
+    let b = a * r - b2;
+    let (re, im) = (-0.5 * a, (b - 0.25 * a * a).max(0.0).sqrt());
+    [1.0 - r, 1.0 - re, -im]
+}
+
+/// Threads a recursive blur pass should have; with fewer lines than this,
+/// lines are cut into runs.
+const IIR_THREADS: usize = 32768;
+/// Runs need two more planes per lane; above this size (pixels) lines are
+/// plentiful anyway, and memory is better spent on bigger tiles.
+const IIR_RUNS_MAX_PIXELS: usize = 8 << 20;
+/// The shortest run worth a thread.
+const IIR_MIN_RUN: usize = 64;
+
+/// Samples after which these sections have forgotten their start: run on
+/// zero input from a unit error in any one state (real or imaginary part),
+/// the output stays below 1e-8 from then on. A wrong start is a mix of
+/// these, of the size of the signal's changes.
+pub(crate) fn iir_warm_up(c: &[f64; 3]) -> usize {
+    let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+    let (c2, c3) = ((c[1], c[2]), (c[1], -c[2]));
+    let mut worst = 0;
+    for e in 0..5 {
+        let unit = |k: usize| if e == k { 1.0 } else { 0.0 };
+        let (mut u, mut v, mut q) = (unit(0), (unit(1), unit(2)), (unit(3), unit(4)));
+        let mut last = 0;
+        for n in 1..1_000_000 {
+            u -= c[0] * u;
+            let dv = mul(c2, (u - v.0, -v.1));
+            v = (v.0 + dv.0, v.1 + dv.1);
+            let dq = mul(c3, (v.0 - q.0, v.1 - q.1));
+            q = (q.0 + dq.0, q.1 + dq.1);
+            if q.0.abs() > 1e-8 {
+                last = n;
+            } else if n > 2 * last + 64 {
+                break;
+            }
+        }
+        worst = worst.max(last + 1);
+    }
+    worst
+}
+
+struct Params(Vec<u32>);
+
+impl Params {
+    fn u(&mut self, i: usize, v: u32) {
+        self.0[PASS_U + i] = v;
+    }
+    fn f(&mut self, i: usize, v: f64) {
+        self.0[PASS_F + i] = (v as f32).to_bits();
+    }
+}
+
+fn slots(planes: &[usize]) -> [Slot; 3] {
+    std::array::from_fn(|i| planes.get(i).map_or(Slot::Unused, |&p| Slot::Plane(p)))
+}
+
+fn six(a: [Slot; 3], b: [Slot; 3]) -> [Slot; 6] {
+    [a[0], a[1], a[2], b[0], b[1], b[2]]
+}
+
+const NONE3: [Slot; 3] = [Slot::Unused; 3];
+
+struct Builder {
+    stride: usize,
+    origin: (usize, usize),
+    free: Vec<usize>,
+    planes: usize,
+    out: Vec<Dispatch>,
+}
+
+impl Builder {
+    fn alloc(&mut self, n: usize) -> Vec<usize> {
+        (0..n)
+            .map(|_| {
+                self.free.pop().unwrap_or_else(|| {
+                    self.planes += 1;
+                    self.planes - 1
+                })
+            })
+            .collect()
+    }
+
+    fn release(&mut self, planes: &[usize]) {
+        self.free.extend(planes.iter().rev());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch(
+        &mut self,
+        entry: Entry,
+        rect: Rect,
+        lanes: usize,
+        reads: [Slot; 6],
+        writes: [Slot; 6],
+        set: impl FnOnce(&mut Params),
+    ) {
+        let mut p = Params(vec![0; PASS_WORDS]);
+        p.0[..8].copy_from_slice(&[
+            rect.x as u32,
+            rect.y as u32,
+            rect.w as u32,
+            rect.h as u32,
+            self.stride as u32,
+            lanes as u32,
+            self.origin.0 as u32,
+            self.origin.1 as u32,
+        ]);
+        set(&mut p);
+        let workgroups = match entry {
+            Entry::IirH => [(lanes * rect.h).div_ceil(64) as u32, 1, 1],
+            Entry::IirV => [(lanes * rect.w).div_ceil(64) as u32, 1, 1],
+            Entry::IirRun | Entry::IirRunCombine => {
+                let (n, lines) = if p.0[PASS_U] == 1 {
+                    (rect.h, rect.w)
+                } else {
+                    (rect.w, rect.h)
+                };
+                let runs = n.div_ceil(p.0[PASS_U + 2] as usize);
+                [(lanes * lines * runs).div_ceil(64) as u32, 1, 1]
+            }
+            _ => [rect.w.div_ceil(16) as u32, rect.h.div_ceil(16) as u32, 1],
+        };
+        self.out.push(Dispatch {
+            entry,
+            reads,
+            writes,
+            params: p.0,
+            workgroups,
+        });
+    }
+
+    /// Gaussian blurs of `src[l]` into `dst[l]` with `sigma[l]`, as
+    /// `spatial::gaussian_into` (FIR below sigma 3, IIR above, a copy for
+    /// zero), combined per lane.
+    fn blur(
+        &mut self,
+        rect: Rect,
+        src: &[usize],
+        dst: &[usize],
+        sigma: &[f64],
+        combine: &[Combine],
+    ) {
+        for k in [Kind::Copy, Kind::Fir, Kind::Iir] {
+            let lanes: Vec<usize> = (0..src.len()).filter(|&l| kind(sigma[l]) == k).collect();
+            if lanes.is_empty() {
+                continue;
+            }
+            let n = lanes.len();
+            let s: Vec<usize> = lanes.iter().map(|&l| src[l]).collect();
+            let d: Vec<usize> = lanes.iter().map(|&l| dst[l]).collect();
+            let set_combine = |p: &mut Params| {
+                for (i, &l) in lanes.iter().enumerate() {
+                    let (mode, scale) = combine[l].mode();
+                    p.u(4 + i, mode);
+                    p.f(i, scale);
+                }
+            };
+            match k {
+                Kind::Copy => {
+                    self.dispatch(
+                        Entry::Copy,
+                        rect,
+                        n,
+                        six(slots(&s), NONE3),
+                        six(slots(&d), NONE3),
+                        set_combine,
+                    );
+                }
+                Kind::Fir => {
+                    let kernels: Vec<(Vec<f64>, usize)> =
+                        lanes.iter().map(|&l| spatial::kernel(sigma[l])).collect();
+                    let set_kernels = |p: &mut Params| {
+                        for (i, (w, r)) in kernels.iter().enumerate() {
+                            debug_assert!(w.len() <= FIR_MAX_TAPS);
+                            p.u(i, *r as u32);
+                            for (t, &v) in w.iter().enumerate() {
+                                p.f(3 + i * FIR_MAX_TAPS + t, v);
+                            }
+                        }
+                    };
+                    let tmp = self.alloc(n);
+                    self.dispatch(
+                        Entry::FirV,
+                        rect,
+                        n,
+                        six(slots(&s), NONE3),
+                        six(slots(&tmp), NONE3),
+                        set_kernels,
+                    );
+                    self.dispatch(
+                        Entry::FirH,
+                        rect,
+                        n,
+                        six(slots(&tmp), NONE3),
+                        six(slots(&d), NONE3),
+                        |p| {
+                            set_kernels(p);
+                            set_combine(p);
+                        },
+                    );
+                    self.release(&tmp);
+                }
+                Kind::Iir => {
+                    let coeffs: Vec<[f64; 3]> =
+                        lanes.iter().map(|&l| iir_sections(sigma[l])).collect();
+                    let set_coeffs = |p: &mut Params| {
+                        for (i, c) in coeffs.iter().enumerate() {
+                            for (j, &v) in c.iter().enumerate() {
+                                p.f(3 + i * 3 + j, v);
+                            }
+                        }
+                    };
+                    let warm: Vec<usize> = coeffs.iter().map(iir_warm_up).collect();
+                    let runs = |len: usize, lines: usize| {
+                        if rect.w * rect.h > IIR_RUNS_MAX_PIXELS {
+                            return 1;
+                        }
+                        let wanted = IIR_THREADS.div_ceil(n * lines);
+                        let most = len / (2 * warm.iter().max().unwrap()).max(IIR_MIN_RUN);
+                        wanted.min(most)
+                    };
+                    let (runs_h, runs_v) = (runs(rect.w, rect.h), runs(rect.h, rect.w));
+                    if runs_h <= 1 && runs_v <= 1 {
+                        let tmp = self.alloc(n);
+                        self.dispatch(
+                            Entry::IirH,
+                            rect,
+                            n,
+                            six(slots(&s), NONE3),
+                            six(slots(&tmp), NONE3),
+                            set_coeffs,
+                        );
+                        self.dispatch(
+                            Entry::IirV,
+                            rect,
+                            n,
+                            [Slot::Unused; 6],
+                            six(slots(&tmp), slots(&d)),
+                            |p| {
+                                set_coeffs(p);
+                                set_combine(p);
+                            },
+                        );
+                        self.release(&tmp);
+                        continue;
+                    }
+                    // Short lines: each line in runs, each run first
+                    // settling its filter over the `warm` samples before
+                    // it (or after it, going backward), so more threads
+                    // work at once. Runs read one plane and write another.
+                    let (a, b) = (self.alloc(n), self.alloc(n));
+                    let pass = |b: &mut Self,
+                                vertical: bool,
+                                backward: bool,
+                                runs: usize,
+                                from: &[usize],
+                                to: [Slot; 6],
+                                entry: Entry| {
+                        let len = if vertical { rect.h } else { rect.w }.div_ceil(runs.max(1));
+                        b.dispatch(entry, rect, n, six(slots(from), NONE3), to, |p| {
+                            set_coeffs(p);
+                            p.u(0, vertical as u32);
+                            p.u(1, backward as u32);
+                            p.u(2, len as u32);
+                            for (i, &w) in warm.iter().enumerate() {
+                                p.u(8 + i, w as u32);
+                            }
+                            if entry == Entry::IirRunCombine {
+                                set_combine(p);
+                            }
+                        });
+                    };
+                    pass(
+                        self,
+                        false,
+                        false,
+                        runs_h,
+                        &s,
+                        six(slots(&a), NONE3),
+                        Entry::IirRun,
+                    );
+                    pass(
+                        self,
+                        false,
+                        true,
+                        runs_h,
+                        &a,
+                        six(slots(&b), NONE3),
+                        Entry::IirRun,
+                    );
+                    pass(
+                        self,
+                        true,
+                        false,
+                        runs_v,
+                        &b,
+                        six(slots(&a), NONE3),
+                        Entry::IirRun,
+                    );
+                    pass(
+                        self,
+                        true,
+                        true,
+                        runs_v,
+                        &a,
+                        six(NONE3, slots(&d)),
+                        Entry::IirRunCombine,
+                    );
+                    self.release(&a);
+                    self.release(&b);
+                }
+            }
+        }
+    }
+
+    /// `spatial::core_and_tail`: `(1 - w) gaussian(sigma) + w
+    /// exponential(decay)`, per lane.
+    fn core_and_tail(
+        &mut self,
+        rect: Rect,
+        src: &[usize],
+        dst: &[usize],
+        sigma: &[f64],
+        decay: &[f64],
+        weight: &[f64],
+    ) {
+        let core: Vec<Combine> = weight.iter().map(|w| Combine::Set(1.0 - w)).collect();
+        self.blur(rect, src, dst, sigma, &core);
+        let tails: Vec<usize> = (0..src.len()).filter(|&l| weight[l] != 0.0).collect();
+        if tails.is_empty() {
+            return;
+        }
+        let s: Vec<usize> = tails.iter().map(|&l| src[l]).collect();
+        let d: Vec<usize> = tails.iter().map(|&l| dst[l]).collect();
+        for (amp, ratio) in EXPONENTIAL_FIT {
+            let sig: Vec<f64> = tails.iter().map(|&l| ratio * decay[l]).collect();
+            let comb: Vec<Combine> = tails
+                .iter()
+                .map(|&l| Combine::Add(weight[l] * amp))
+                .collect();
+            self.blur(rect, &s, &d, &sig, &comb);
+        }
+    }
+
+    /// `dst = a · dst + b · src`, per lane.
+    fn mix(&mut self, rect: Rect, dst: &[usize], src: &[usize], a: &[f64], b: &[f64]) {
+        self.dispatch(
+            Entry::Mix,
+            rect,
+            dst.len(),
+            six(slots(src), NONE3),
+            six(slots(dst), NONE3),
+            |p| {
+                for l in 0..dst.len() {
+                    p.f(2 * l, a[l]);
+                    p.f(2 * l + 1, b[l]);
+                }
+            },
+        );
+    }
+
+    /// `v = a · v + c`, then `max(v, 0)` if `clamp`, per lane.
+    fn affine(&mut self, rect: Rect, planes: &[usize], a: &[f64], c: &[f64], clamp: bool) {
+        self.dispatch(
+            Entry::Affine,
+            rect,
+            planes.len(),
+            [Slot::Unused; 6],
+            six(slots(planes), NONE3),
+            |p| {
+                p.u(0, clamp as u32);
+                for l in 0..planes.len() {
+                    p.f(2 * l, a[l]);
+                    p.f(2 * l + 1, c[l]);
+                }
+            },
+        );
+    }
+}
+
+fn grow(r: Rect, m: usize, width: usize, height: usize) -> Rect {
+    let (x0, y0) = (r.x.saturating_sub(m), r.y.saturating_sub(m));
+    let (x1, y1) = ((r.x + r.w + m).min(width), (r.y + r.h + m).min(height));
+    Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    }
+}
+
+/// The seed part of `grain::pixel_key`.
+fn seed_key(seed: u64) -> u32 {
+    hash32(seed as u32 ^ hash32((seed >> 32) as u32 ^ 0x9e37_79b9))
+}
+
+impl Plan {
+    /// The crops a region's render works on, in frame pixels, as
+    /// [`Plan::render_region`] uses them: the input crop, then after
+    /// halation, after the couplers' spread, after the grain, and the region
+    /// itself. Each is the next grown by the reach of the step in between,
+    /// clamped to the frame.
+    pub fn crops(&self, width: usize, height: usize, region: Region, pitch_um: f64) -> [Rect; 5] {
+        let [r_halation, r_couplers, r_grain, r_unsharp] = self.reaches(pitch_um);
+        let c4 = Rect {
+            x: region.x,
+            y: region.y,
+            w: region.width,
+            h: region.height,
+        };
+        let c3 = grow(c4, r_unsharp, width, height);
+        let c2 = grow(c3, r_grain, width, height);
+        let c1 = grow(c2, r_couplers, width, height);
+        let c0 = grow(c1, r_halation, width, height);
+        [c0, c1, c2, c3, c4]
+    }
+
+    /// The GPU dispatches that render `region` of a `width` × `height`
+    /// frame, the same steps as [`Plan::render_region`].
+    pub fn gpu_program(
+        &self,
+        width: usize,
+        height: usize,
+        region: Region,
+        opts: &RenderOptions,
+    ) -> Result<Program> {
+        let pitch = opts.pixel_pitch_um;
+        if !(pitch.is_finite() && pitch > 0.0) {
+            return Err(Error::parameter("the pixel pitch must be above zero"));
+        }
+        if region.x.checked_add(region.width).is_none_or(|e| e > width)
+            || region
+                .y
+                .checked_add(region.height)
+                .is_none_or(|e| e > height)
+            || region.width == 0
+            || region.height == 0
+        {
+            return Err(Error::parameter(
+                "the region must lie inside the frame and not be empty",
+            ));
+        }
+        let crops = self.crops(width, height, region, pitch);
+        let c0 = crops[0];
+        if c0
+            .w
+            .checked_mul(c0.h)
+            .is_none_or(|n| n > u32::MAX as usize / 4)
+        {
+            return Err(Error::parameter("the region is too large for one program"));
+        }
+        let local = |c: Rect| Rect {
+            x: c.x - c0.x,
+            y: c.y - c0.y,
+            ..c
+        };
+        let [r0, r1, r2, r3, r4] = crops.map(local);
+        let nf = self.film_channels;
+        let mut b = Builder {
+            stride: c0.w,
+            origin: (c0.x, c0.y),
+            free: Vec::new(),
+            planes: 0,
+            out: Vec::new(),
+        };
+
+        // Exposure, then halation on the raw exposure.
+        let raw = b.alloc(nf);
+        b.dispatch(
+            Entry::Expose,
+            r0,
+            nf,
+            [Slot::Unused; 6],
+            six(slots(&raw), NONE3),
+            |_| {},
+        );
+        if let Some(h) = &self.halation {
+            if h.scatters(nf) {
+                let acc = b.alloc(nf);
+                let core: Vec<f64> = (0..nf)
+                    .map(|c| (h.scatter_core_um[c] / pitch).max(1e-6))
+                    .collect();
+                let tail: Vec<f64> = (0..nf)
+                    .map(|c| (h.scatter_tail_um[c] / pitch).max(1e-6))
+                    .collect();
+                b.core_and_tail(r0, &raw, &acc, &core, &tail, &h.scatter_tail_weight[..nf]);
+                let s = h.scatter_amount;
+                b.mix(r0, &raw, &acc, &vec![1.0 - s; nf], &vec![s; nf]);
+                b.release(&acc);
+            }
+            if h.bounces(nf) {
+                let acc = b.alloc(nf);
+                for (k, &wk) in h.bounce_weights.iter().enumerate() {
+                    let sigma: Vec<f64> = (0..nf)
+                        .map(|c| (h.first_sigma_um[c] / pitch * ((k + 1) as f64).sqrt()).max(1e-6))
+                        .collect();
+                    let comb = if k == 0 {
+                        Combine::Set(wk)
+                    } else {
+                        Combine::Add(wk)
+                    };
+                    b.blur(r0, &raw, &acc, &sigma, &vec![comb; nf]);
+                }
+                let norm: Vec<f64> = (0..nf)
+                    .map(|c| {
+                        if h.renormalize {
+                            1.0 + h.strength[c]
+                        } else {
+                            1.0
+                        }
+                    })
+                    .collect();
+                let a: Vec<f64> = norm.iter().map(|n| 1.0 / n).collect();
+                let bb: Vec<f64> = (0..nf).map(|c| h.strength[c] / norm[c]).collect();
+                b.mix(r0, &raw, &acc, &a, &bb);
+                b.release(&acc);
+            }
+        }
+
+        // Development, with the coupler correction spread over the
+        // development crop.
+        let density = match self.couplers.as_ref().and_then(|c| c.diffusion) {
+            Some((size, tail, weight)) => {
+                let corr = b.alloc(nf);
+                b.dispatch(
+                    Entry::DevelopStart,
+                    r1,
+                    nf,
+                    [Slot::Unused; 6],
+                    six(slots(&raw), slots(&corr)),
+                    |p| p.u(0, 1),
+                );
+                let spread = b.alloc(nf);
+                b.core_and_tail(
+                    r1,
+                    &corr,
+                    &spread,
+                    &vec![size / pitch; nf],
+                    &vec![tail / pitch; nf],
+                    &vec![weight; nf],
+                );
+                b.release(&corr);
+                b.dispatch(
+                    Entry::DevelopFinish,
+                    r2,
+                    nf,
+                    six(slots(&raw), NONE3),
+                    six(slots(&spread), NONE3),
+                    |_| {},
+                );
+                b.release(&raw);
+                spread
+            }
+            None => {
+                b.dispatch(
+                    Entry::DevelopStart,
+                    r2,
+                    nf,
+                    [Slot::Unused; 6],
+                    six(slots(&raw), NONE3),
+                    |p| p.u(0, 0),
+                );
+                raw
+            }
+        };
+
+        let density = match &self.grain {
+            Some(g) => self.gpu_grain(&mut b, r2, density, pitch, opts.seed, g),
+            None => density,
+        };
+
+        // Print, scan, sharpen, encode.
+        let rgb = b.alloc(3);
+        b.dispatch(
+            Entry::PrintScan,
+            r3,
+            nf,
+            six(slots(&density), NONE3),
+            six(slots(&rgb), NONE3),
+            |_| {},
+        );
+        b.release(&density);
+        let (blurred, amount) = match self.unsharp {
+            Some((sigma, amount)) => {
+                let bl = b.alloc(3);
+                b.blur(r3, &rgb, &bl, &[sigma; 3], &[Combine::Set(1.0); 3]);
+                (bl, amount)
+            }
+            None => (rgb.clone(), 0.0),
+        };
+        b.dispatch(
+            Entry::Encode,
+            r4,
+            3,
+            six(slots(&rgb), slots(&blurred)),
+            [Slot::Unused; 6],
+            |p| {
+                p.u(0, self.unsharp.is_some() as u32);
+                p.f(0, amount);
+            },
+        );
+        Ok(Program {
+            crops,
+            planes: b.planes,
+            dispatches: b.out,
+        })
+    }
+
+    /// `GrainPlan::apply` on the density planes; returns the planes that
+    /// hold the grainy density.
+    fn gpu_grain(
+        &self,
+        b: &mut Builder,
+        rect: Rect,
+        density: Vec<usize>,
+        pitch: f64,
+        seed: u64,
+        g: &crate::grain::GrainPlan,
+    ) -> Vec<usize> {
+        let nf = g.channels.min(density.len());
+        let curves = self.grain_curve_offsets();
+        let key = seed_key(seed);
+        let independent = (1.0 - g.luma).sqrt();
+        let shared = g.luma.sqrt();
+        let layer = b.alloc(nf);
+        let mut acc = b.alloc(nf);
+        for s in 0..g.sublayers {
+            let idx = |c: usize| c * g.sublayers + s;
+            let od: Vec<f64> = (0..nf)
+                .map(|c| g.density_max_layers[idx(c)] / g.particles_per_pixel(idx(c), pitch))
+                .collect();
+            b.dispatch(
+                Entry::GrainDraw,
+                rect,
+                nf,
+                six(slots(&density), NONE3),
+                six(slots(&layer), NONE3),
+                |p| {
+                    p.u(0, key);
+                    p.u(1, Stream::SharedParticles { sublayer: s }.id());
+                    p.u(8, g.positive as u32);
+                    p.f(0, independent);
+                    p.f(1, shared);
+                    for (c, &od) in od.iter().enumerate() {
+                        let i = idx(c);
+                        p.u(2 + c, curves[i]);
+                        p.u(
+                            5 + c,
+                            Stream::Particles {
+                                channel: c,
+                                sublayer: s,
+                            }
+                            .id(),
+                        );
+                        let lane = [
+                            g.density_min_layers[i],
+                            g.density_max_layers[i],
+                            g.particles_per_pixel(i, pitch),
+                            od,
+                            g.uniformity[c],
+                        ];
+                        for (k, &v) in lane.iter().enumerate() {
+                            p.f(2 + c * 5 + k, v);
+                        }
+                    }
+                },
+            );
+            let sigma: Vec<f64> = od.iter().map(|od| g.blur_dye_clouds * od.sqrt()).collect();
+            let comb = if s == 0 {
+                Combine::Set(1.0)
+            } else {
+                Combine::Add(1.0)
+            };
+            b.blur(rect, &layer, &acc, &sigma, &vec![comb; nf]);
+        }
+        let gain = self.preview_grain_gain(pitch);
+        let scaled = gain.iter().any(|&g| g != 1.0);
+        if !scaled {
+            b.release(&density);
+        }
+        let micro = g.micro_sigma(pitch);
+        if micro > 0.05 {
+            let s2 = micro.powi(2).ln_1p();
+            b.dispatch(
+                Entry::GrainClumps,
+                rect,
+                nf,
+                [Slot::Unused; 6],
+                six(slots(&layer), NONE3),
+                |p| {
+                    p.u(0, key);
+                    p.u(1, Stream::SharedClumps.id());
+                    for c in 0..nf {
+                        p.u(2 + c, Stream::Clumps { channel: c }.id());
+                    }
+                    p.f(0, independent);
+                    p.f(1, shared);
+                    p.f(2, s2.sqrt());
+                    p.f(3, s2);
+                },
+            );
+            let sigma = g.micro_blur_px(pitch).unwrap_or(0.0);
+            b.blur(
+                rect,
+                &layer,
+                &acc,
+                &vec![sigma; nf],
+                &vec![Combine::Mul; nf],
+            );
+        }
+        let mut layer = layer;
+        if g.blur > 0.0 {
+            b.blur(
+                rect,
+                &acc,
+                &layer,
+                &vec![g.blur; nf],
+                &vec![Combine::Set(1.0); nf],
+            );
+            std::mem::swap(&mut acc, &mut layer);
+        }
+        let dmin: Vec<f64> = g.density_min[..nf].to_vec();
+        let (us, ua) = g.usm;
+        let out = if us > 0.0 && ua > 0.0 {
+            b.affine(rect, &acc, &vec![1.0; nf], &vec![0.0; nf], true);
+            b.blur(
+                rect,
+                &acc,
+                &layer,
+                &vec![us; nf],
+                &vec![Combine::Set(1.0); nf],
+            );
+            b.dispatch(
+                Entry::GrainFinish,
+                rect,
+                nf,
+                six(slots(&acc), NONE3),
+                six(slots(&layer), NONE3),
+                |p| {
+                    p.f(0, ua);
+                    for (c, &d) in dmin.iter().enumerate() {
+                        p.f(1 + c, d);
+                    }
+                },
+            );
+            b.release(&acc);
+            layer
+        } else {
+            let neg: Vec<f64> = dmin.iter().map(|d| -d).collect();
+            b.affine(rect, &acc, &vec![1.0; nf], &neg, false);
+            b.release(&layer);
+            acc
+        };
+        if scaled {
+            // The grain's departure from the density, scaled.
+            let rest: Vec<f64> = gain.iter().map(|g| 1.0 - g).collect();
+            b.mix(rect, &out, &density, &gain, &rest);
+            b.release(&density);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sections' product is the CPU's recursion: a step response and an
+    /// impulse response run through both agree.
+    #[test]
+    fn sections_are_the_third_order_recursion() {
+        for sigma in [3.0, 5.5, 17.0, 60.0, 150.0] {
+            let [_, b1, b2, b3] = spatial::yvv(sigma);
+            let [c1, cr, ci] = iir_sections(sigma);
+            let n = 2000;
+            let x: Vec<f64> = (0..n).map(|i| if i == 300 { 1.0 } else { 0.25 }).collect();
+            // Direct form, started at steady state.
+            let bb = 1.0 - (b1 + b2 + b3);
+            let (mut w1, mut w2, mut w3) = (x[0], x[0], x[0]);
+            let mut direct = Vec::new();
+            for &v in &x {
+                let w = bb * v + b1 * w1 + b2 * w2 + b3 * w3;
+                direct.push(w);
+                (w3, w2, w1) = (w2, w1, w);
+            }
+            // Sections.
+            let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+            let (mut u, mut v, mut q) = (x[0], (x[0], 0.0), (x[0], 0.0));
+            for (i, &xi) in x.iter().enumerate() {
+                u += c1 * (xi - u);
+                let d = mul((cr, ci), (u - v.0, -v.1));
+                v = (v.0 + d.0, v.1 + d.1);
+                let d = mul((cr, -ci), (v.0 - q.0, v.1 - q.1));
+                q = (q.0 + d.0, q.1 + d.1);
+                assert!(
+                    (q.0 - direct[i]).abs() < 1e-9 && q.1.abs() < 1e-9,
+                    "sigma {sigma} at {i}: {q:?} vs {}",
+                    direct[i]
+                );
+            }
+        }
+    }
+
+    /// Forward over `x[from..to]`, started at steady state at `x[start]`
+    /// and stepped from there.
+    fn forward(c: [f64; 3], x: &[f64], start: usize, from: usize, to: usize) -> Vec<f64> {
+        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+        let (mut u, mut v, mut q) = (x[start], (x[start], 0.0), (x[start], 0.0));
+        let mut out = Vec::new();
+        for (i, &xi) in x.iter().enumerate().take(to).skip(start) {
+            u += c[0] * (xi - u);
+            let d = mul((c[1], c[2]), (u - v.0, -v.1));
+            v = (v.0 + d.0, v.1 + d.1);
+            let d = mul((c[1], -c[2]), (v.0 - q.0, v.1 - q.1));
+            q = (q.0 + d.0, q.1 + d.1);
+            if i >= from {
+                out.push(q.0);
+            }
+        }
+        out
+    }
+
+    /// A line filtered in runs, each settled over its warm-up first (as
+    /// the shader's `iir_run`), equals the whole line.
+    #[test]
+    fn runs_after_their_warm_up_match_the_whole_line() {
+        for sigma in [3.0, 8.0, 40.0] {
+            let c = iir_sections(sigma);
+            let warm = iir_warm_up(&c);
+            let n = 6 * warm + 500;
+            // Steps, a spike and a ramp, up to 30.
+            let x: Vec<f64> = (0..n)
+                .map(|i| match i % 700 {
+                    0..=99 => 30.0,
+                    100..=399 => (i % 700) as f64 / 400.0,
+                    _ => 0.05,
+                })
+                .collect();
+            let whole = forward(c, &x, 0, 0, n);
+            let len = 2 * warm;
+            for s in (0..n).step_by(len) {
+                let run = forward(c, &x, s.saturating_sub(warm), s, (s + len).min(n));
+                for (k, v) in run.iter().enumerate() {
+                    assert!(
+                        (v - whole[s + k]).abs() < 30.0 * 1e-7,
+                        "sigma {sigma}, sample {}: {v} vs {}",
+                        s + k,
+                        whole[s + k]
+                    );
+                }
+            }
+        }
+    }
+}
