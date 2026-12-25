@@ -95,13 +95,17 @@ Higher-risk or commercially important features may require qualified counsel to 
 
 Dependencies must follow the [dependency policy](dependency-policy.md).
 
-Contributors should use DCO sign-off as described in the repository’s `CONTRIBUTING.md`. The tentative project-license direction is Apache-2.0 because it includes explicit contributor patent terms, but no license choice grants rights under patents held by unrelated third parties.
+Contributors should use DCO sign-off as described in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+Project code is licensed under [GPL-3.0-or-later](../../LICENSE). GPL-3.0
+section 11 includes a patent license for contributors' essential patent
+claims as defined there. It does not grant rights under patents held by
+unrelated third parties.
 
 ## Review checkpoints
 
 Revisit provenance and IP review when:
 
-- selecting a project license;
+- changing the project license;
 - accepting outside code contributions;
 - adding a specialized codec, reconstruction, denoising, masking, object-removal, HDR, panorama, or machine-learning feature;
 - adding third-party camera, development, or lens-profile data;
