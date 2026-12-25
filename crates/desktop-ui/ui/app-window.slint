@@ -205,12 +205,24 @@ export component AppWindow inherits Window {
     // typing); the menu titles show them instead.
     MenuBar {
         Menu {
-            title: "Photo Workflow Lab";
+            title: "Lysarkiv";
+            MenuItem {
+                title: "About Lysarkiv";
+                role: about;
+                activated => { Commands.run("app.about", ""); }
+            }
             // Opens Settings, or goes back from it (#423).
             MenuItem {
                 title: "Settings…";
+                role: preferences;
                 shortcut: @keys(Control + ",");
                 activated => { Commands.run("app.settings", ""); }
+            }
+            MenuItem {
+                title: "Quit Lysarkiv";
+                role: quit;
+                shortcut: @keys(Control + "q");
+                activated => { Commands.run("app.quit", ""); }
             }
         }
         Menu {

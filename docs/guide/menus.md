@@ -3,7 +3,7 @@
 <!-- BEGIN GENERATED TABLE -->
 | Menu | Items |
 |---|---|
-| **Photo Workflow Lab** | Settings… |
+| **Lysarkiv** | About Lysarkiv, Settings…, Quit Lysarkiv |
 | **File** | New Archive…, Open Archive…, Open Recent, Archive Info…, Import Photos…, Import Lightroom Catalog…, Show Lightroom Import, Import from Lightroom / Camera Raw…, Export…, Export with |
 | **Edit** | Undo, Redo, Select All |
 | **Photo** | Copy File Path, Copy File Name, Show in Finder, Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, New Version, Open Version…, Rename Version…, Make Current, Delete Version, Compare Versions…, Open Stack, Delete Rejected Photos…, Remove Photo…, Undo Library Step, Redo Library Step, Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Import Presets…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections |
@@ -39,4 +39,7 @@ Loupe only.
 selected you get every path or name. **Show in Finder** shows the files
 selected in Finder.
 
-**Photo Workflow Lab ▸ Settings…** (Cmd-,) opens [Appearance, Larger Text, At Launch and Info Overlay](panels-layout-and-appearance.md#panels-layout-and-appearance).
+**Lysarkiv ▸ Settings…** (Cmd-,) opens [Appearance, Larger Text, At Launch and Info Overlay](panels-layout-and-appearance.md#panels-layout-and-appearance).
+
+**Lysarkiv ▸ About Lysarkiv** opens a separate window with the app version,
+build and licence. See [About Lysarkiv](about.md#about-lysarkiv) for credits.

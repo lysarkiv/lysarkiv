@@ -22,9 +22,16 @@ fn main() {
         &icons::global(&phosphor, &icons::names_used(&ui)),
     );
 
-    let config = slint_build::CompilerConfiguration::new()
-        .with_library_paths([("icons".to_string(), generated)].into());
-    slint_build::compile_with_config("ui/app-window.slint", config)
+    let config = || {
+        slint_build::CompilerConfiguration::new()
+            .with_library_paths([("icons".to_string(), generated.clone())].into())
+    };
+    slint_build::compile_with_config(
+        "ui/about.slint",
+        config().embed_resources(slint_build::EmbedResourcesKind::EmbedFiles),
+    )
+    .expect("Slint About window compilation failed");
+    slint_build::compile_with_config("ui/app-window.slint", config())
         .expect("Slint UI compilation failed");
 
     // The generated module's size and its number of `if`/`for` bodies, for

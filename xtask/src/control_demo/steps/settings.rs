@@ -12,7 +12,7 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
         .or_else(|| commands["commands"].as_array())
         .ok_or("commands.list has no commands")?;
     for (id, menu) in [
-        ("app.settings", "Photo Workflow Lab"),
+        ("app.settings", "Lysarkiv"),
         ("settings.copy", "Photo"),
         ("settings.paste", "Photo"),
         ("develop.reset_all", "Photo"),
@@ -111,7 +111,7 @@ fn app_settings(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.execute("appearance.theme", json!({"name": "graphite"}))?;
     client.execute("app.settings", json!({"shown": false}))?;
     // Crop changes a tracked menu title and enabled states. This exercises
-    // muda's teardown/rebuild after the native application menu was repaired.
+    // Slint's native application menu rebuild.
     if client.call("ui.inspect", json!({}))?["mode"] != "develop" {
         client.execute("view.develop", json!({}))?;
     }
