@@ -447,8 +447,8 @@ against Python spektrafilm, and how we credit them; ask Andrea about the
 crate's name, the spectral tables' licence and, optionally, "or later".
 No promises of support.
 
-`docs/legal/dependency-policy.md` gets a "Film simulation" review entry
-with these findings when the data lands (the data follow-up issue).
+`docs/legal/dependency-policy.md` has a "Film simulation review" entry
+with these findings (#476).
 
 ## 7. Where it sits in the develop pipeline
 
@@ -611,6 +611,7 @@ negs-stocks-0.22.1/
   presets/couplers.toml     per-stock DIR coupler values
   presets/grain.toml        per-stock grain values
   filters/neutral_print_filters.json
+  filters/heat_absorbing/, lens_transmission/, dichroics/   enlarger curves
   luts/spectral_upsampling/*.npy + *.toml   (optional)
   SPEKTRAFILM_LICENSE.txt   unchanged
   FOTUFILM_LICENSE.txt      unchanged
@@ -622,6 +623,27 @@ What a pack needs beside the profile JSON is exactly what the prototype
 showed: coupler presets, grain presets, neutral filters, and the
 development-time default. `pack.toml` names the profile format version it
 was written for.
+
+*The format as built (#476).* The full description is in the profiles
+repository's README (`tkjaer/film-profiles`). In short:
+
+- Every file except `pack.toml` and `SOURCES.toml` keeps spektrafilm's own
+  path and file format, so the same loader reads spektrafilm's data folder
+  and a pack. A zip holds one folder, named `<id>-<version>`.
+- `pack.toml` also has the credit lines to show (`credits`), the default
+  table, and `neutral_solved_for`: the table the neutral filters were
+  solved with. If the table in use differs, the app solves them again.
+  spektrafilm's and Negs's filters say `hanatos2025`; the starter pack's
+  say `arctic2026beta04`.
+- The enlarger curves are spektrafilm data too: the default `TH-KG3` lamp
+  reads Schott KG3, `TH-KG3-L` adds a lens curve. The Thorlabs dichroics
+  are optional (the default enlarger uses analytic ones).
+- A reader refuses a file that is not in `SOURCES.toml` or whose SHA-256
+  differs.
+- Three packs so far: the starter pack (7.3 MB; 3.2 MB zipped),
+  spektrafilm's 31 profiles, and Negs 0.22.1's 90. Re-solving the starter
+  filters for Arctic moved them by at most 1.02 CC (Ektar 100 on Portra
+  Endura) and prints mid-grey with a\* and b\* at 0.00.
 
 **Add from file.** Any spektrafilm profile (`.json`) or table (`.npy` and
 `.toml`) that people download themselves, like adding a LUT; also the way
