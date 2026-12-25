@@ -109,7 +109,7 @@ status bar while the Library stays usable.
   - <a name="spot-removal-131"></a>[Spot removal (#131)](tech/spot-removal.md#spot-removal-131)
   - <a name="final-renders-outside-the-viewport-render-core-62"></a>[Final renders outside the viewport: render-core (#62)](tech/final-renders-outside-the-viewport-render-core.md#final-renders-outside-the-viewport-render-core-62)
   - <a name="developed-thumbnails-108"></a>[Developed thumbnails (#108)](tech/developed-thumbnails.md#developed-thumbnails-108)
-- <a name="desktop-commands-32"></a>[Desktop commands (#32)](tech/desktop-commands.md#desktop-commands-32)
+- <a name="desktop-commands-32"></a>[Desktop commands (#32)](tech/desktop-commands.md#desktop-commands-32), including [zoom control visibility](tech/desktop-commands.md#zoom-controls)
 - <a name="control-channel-30"></a>[Control channel (#30)](tech/control-channel.md#control-channel-30)
   - [Methods](tech/control-channel.md#methods)
   - [Inspecting app state](tech/control-inspect.md#inspecting-app-state)

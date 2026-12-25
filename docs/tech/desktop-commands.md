@@ -118,6 +118,11 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   #190) can place it without new wiring. `ui.inspect`'s `info` reports the
   same sections plus the details as recorded, also while the panel is
   hidden, and `info.edit {open, photos, fields}` the Edit Metadata fields.
+- <a name="zoom-controls"></a>**Zoom controls (#452).** `view.zoom_controls {shown?}`
+  is a View menu toggle with no shortcut. Develop and both Compare panes
+  share one setting in `CATALOG_PATH.layout` (shown unless `zoom_controls=false`).
+  `DevelopViewport` hides the bar and its hover hints without changing
+  input routing. Cropping still hides the bar regardless of the setting.
 - **The info overlay (#317).** `view.info_overlay {show?}` (I in the Loupe
   and Develop; View ▸ Info Overlay) cycles Off, Info 1 and Info 2: up to
   three lines over the top left of the photo, under the status chip, in

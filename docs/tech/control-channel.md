@@ -197,7 +197,10 @@ validated fixtures of `fixtures/raw` (or `PATH`, which is only read) with a fres
    `template: "{original}"` and `sharpen: "off"` unless it names them, and
    none inherits the profile's subfolders or output sharpening (#300).
    `--only export-profiles` runs this part and the NEF step after it;
-6. with two or more photos, returns to the grid and compares the first
+6. with two or more photos, checks that View ▸ Zoom Controls hides the
+   bar in Develop and both Compare panes (`zoom-controls-*.png`,
+   `--only zoom-controls` to run just this step, #452). It then returns
+   to the grid and compares the first
    photo with the next (`library.compare`, the Library's Compare view,
    #106): picks the candidate (`compare.switch {"side": "right"}`,
    `compare.pick`) and swaps (`compare.swap`) with linked panes, then picks
