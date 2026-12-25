@@ -35,6 +35,12 @@ exclude = [
 ]
 resolver = "3"
 
+# The generated UI's debug info costs about 1.5 GB at its single rustc's
+# peak in dev and test builds (#338), enough to swap a 16 GB laptop.
+# Backtraces still name its functions; app crates keep full debug info.
+[profile.dev.package.photo-workflow-desktop-ui]
+debug = false
+
 # `cargo xtask control-demo` (#312): optimised like release, so full-size
 # renders take seconds rather than minutes, but with the debug build's
 # checks (debug assertions, overflow checks) and line-level backtraces.
