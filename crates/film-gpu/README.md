@@ -1,0 +1,97 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# film-gpu
+
+The film stage on the GPU (#480): runs the WGSL and buffers that
+`film-model` describes (`film_model::gpu`) on a wgpu device.
+
+- **Licence:** GPL-3.0-only, like `film-model` (a port of spektrafilm),
+  which it runs. Not published to crates.io.
+- **Device:** the caller passes its device and queue (the app's own);
+  `headless_device()` makes one for tests, benchmarks and tools.
+- **Same pixels as the CPU:** every pass mirrors `film-model`'s CPU
+  render, in f32. Grain uses the same hashed random numbers, so it draws the
+  same grain.
+
+## Use
+
+```rust
+let mut film = FilmGpu::new(device, queue)?;   // builds every pipeline once
+film.set_plan(&plan);                          // uploads the look (< 1 ms)
+let rgb = film.render(&input, w, h, &opts)?;   // or render_region(...)
+```
+
+Input and output are as `Plan::render`: interleaved RGB `f32`, linear in
+the look's input space in, output space and encoding out.
+
+- **Tiles:** a render is split into full-width bands (then narrower tiles)
+  when its planes do not fit the device's buffer limits or
+  `FilmGpu::scratch_budget` (2 GiB by default). Each tile carries the
+  margins the spatial steps need, as `Plan::render_region` does, so tiles
+  join without seams and a tile gives the whole frame's pixels.
+- **Scratch:** planes and staging buffers are kept and only grow, so
+  repeated renders (slider changes) allocate nothing. `stats()` reports the
+  last render's tiles, passes, times and scratch size.
+- **Limits:** with wgpu's default limits (8 storage buffers a stage,
+  128 MiB a binding; what the app's device asks for today) everything
+  works, but frames over about 30 MP need more tiles. Asking the adapter
+  for its own limits (`max_storage_buffer_binding_size`,
+  `max_buffer_size`) lets a 24 MP frame render in one piece.
+- **Previews:** call `plan.match_preview_grain(Some(export_pitch_um))`
+  before `set_plan` so a preview's grain matches the export shrunk to the
+  preview's size (see film-model's README).
+
+## Speed
+
+Synthetic frame, Portra 400 on Portra Endura with spektrafilm's defaults,
+M2 Ultra, `examples/bench.rs`; best of three after a first run. "Total"
+includes copying the input in and the result out; the app could keep the
+image on the GPU and skip both.
+
+| Frame | Film stage | Total | GPU | CPU (film-model, 24 threads) |
+|---|---|---|---|---|
+| 3 MP preview (2121 × 1414) | everything | 42 ms | 36 ms | 0.55 s |
+| 4 MP preview (2560 × 1600) | everything | 54 ms | 47 ms | 0.69 s |
+| 24 MP (6000 × 4000) | colour only | 0.12 s | 0.08 s | 1.5 s |
+| 24 MP | no grain | 0.29 s | 0.25 s | 2.9 s |
+| 24 MP | everything | 0.34 s | 0.30 s | 4.2 s |
+| 60 MP (9504 × 6336) | colour only | 0.30 s | 0.20 s | 4.1 s |
+| 60 MP | no grain | 1.03 s | 0.87 s | 8.3 s |
+| 60 MP | everything | 1.16 s | 0.98 s | 11.8 s |
+| 2000 × 1500 region of 60 MP (100% view) | everything | 0.14 s | 0.12 s | 0.78 s |
+
+A new look takes about 10 ms to plan on the CPU (`Look::plan`) and under
+1 ms to upload. The 100% view costs more than its size suggests: at 60 MP
+the spatial steps need a margin of about 760 px around it.
+
+```sh
+FILM_MODEL_DATA=/path/to/spektrafilm/src/spektrafilm/data \
+    cargo run --release -p film-gpu --example bench   # add --cpu for the CPU column
+```
+
+## Tests
+
+```sh
+FILM_MODEL_DATA=/path/to/spektrafilm/src/spektrafilm/data FILM_MODEL_REQUIRE_DATA=1 \
+    cargo test --release -p film-gpu
+```
+
+Without a GPU adapter the tests print a note and pass.
+
+- `tests/synthetic.rs` (no data needed): a made-up colour negative on a
+  made-up spectral table, GPU against CPU and bands and a region against
+  the whole frame, with and without grain; and a device with wgpu's
+  default limits rendering a 34 MP frame in tiles.
+- `tests/against_cpu.rs` (needs spektrafilm's data, like film-model's
+  reference tests; without `FILM_MODEL_DATA` they print a note and pass,
+  with `FILM_MODEL_REQUIRE_DATA=1` they fail):
+  - the colour model, 300 patches, 8 film and paper pairs;
+  - spatial effects and grain, a 64 × 48 image, 3 pairs;
+  - a colour chart (ColorChecker, grey ramp, saturated colours,
+    speculars) with every effect on, 4 pairs, at 24 MP and 60 MP pixel
+    pitch;
+  - bands and a region against the whole frame on the GPU;
+  - preview grain against the export shrunk 4×.
+
+ΔE00 between GPU and CPU is under 0.5 everywhere (the issue's limit):
+about 2e-4 without grain, and with grain a mean of 1e-4 and a worst pixel
+of 0.15 (a few pixels where f32 and f64 grain draws differ most).

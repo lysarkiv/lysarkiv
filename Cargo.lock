@@ -1231,6 +1231,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "film-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "film-model",
+ "pollster",
+ "serde_json",
+ "sha2",
+ "wgpu",
+]
+
+[[package]]
 name = "film-model"
 version = "0.1.0"
 dependencies = [

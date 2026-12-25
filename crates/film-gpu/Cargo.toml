@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# film-gpu: runs film-model's film stage on our wgpu device.
+[package]
+name = "film-gpu"
+version.workspace = true
+edition.workspace = true
+# Runs film-model (GPL-3.0-only, a port of spektrafilm), so the same.
+license = "GPL-3.0-only"
+publish = false
+description = "The film stage on the GPU: film-model's WGSL on a wgpu device, by tiles"
+
+[dependencies]
+bytemuck.workspace = true
+film-model = { path = "../film-model" }
+pollster.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+sha2.workspace = true

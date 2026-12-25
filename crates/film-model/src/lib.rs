@@ -16,6 +16,7 @@ pub mod curves;
 pub mod data;
 pub mod error;
 pub mod gamut;
+pub mod gpu;
 pub mod grain;
 pub mod interp;
 pub mod look;

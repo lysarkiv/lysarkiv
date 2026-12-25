@@ -23,7 +23,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors");
+/// Through `..`, so film-gpu's tests (which include this file) find them too.
+pub const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../film-model/tests/vectors");
 
 pub fn vector_bytes(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(VECTORS).join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))

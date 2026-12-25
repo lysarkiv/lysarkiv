@@ -8,6 +8,7 @@
 use crate::colour::{self, ColourSpace, M3};
 use crate::error::{Error, Result};
 use crate::spectral::cmfs;
+use rayon::prelude::*;
 use std::f64::consts::PI;
 
 /// A soft knee: `(threshold, limit, power)`.
@@ -241,25 +242,26 @@ pub fn remap_tc_lut(
     };
     let mut out = vec![0.0; lut.len()];
     let lm1 = (l - 1) as f64;
-    for i in 0..l {
-        for j in 0..l {
-            let (qx, qy) = (i as f64 / lm1, j as f64 / lm1);
-            let xy = [1.0 - qx.sqrt(), qy * qx.sqrt()];
-            let c = compress_xy_radial(xy, white_xy, spec.knee, &boundary);
-            let y = (c[1] / (1.0 - c[0]).max(1e-10)).clamp(0.0, 1.0);
-            let x = ((1.0 - c[0]) * (1.0 - c[0])).clamp(0.0, 1.0);
-            let (ci, cj) = ((x * lm1).clamp(0.0, lm1), (y * lm1).clamp(0.0, lm1));
-            let (i0, j0) = (ci.floor() as usize, cj.floor() as usize);
-            let (fi, fj) = (ci - i0 as f64, cj - j0 as f64);
-            let (i1, j1) = ((i0 + 1).min(l - 1), (j0 + 1).min(l - 1));
-            for k in 0..channels {
-                let g = |a: usize, b: usize| lut[(a * l + b) * channels + k];
-                out[(i * l + j) * channels + k] = (1.0 - fi)
-                    * ((1.0 - fj) * g(i0, j0) + fj * g(i0, j1))
-                    + fi * ((1.0 - fj) * g(i1, j0) + fj * g(i1, j1));
+    out.par_chunks_mut(l * channels)
+        .enumerate()
+        .for_each(|(i, out)| {
+            for j in 0..l {
+                let (qx, qy) = (i as f64 / lm1, j as f64 / lm1);
+                let xy = [1.0 - qx.sqrt(), qy * qx.sqrt()];
+                let c = compress_xy_radial(xy, white_xy, spec.knee, &boundary);
+                let y = (c[1] / (1.0 - c[0]).max(1e-10)).clamp(0.0, 1.0);
+                let x = ((1.0 - c[0]) * (1.0 - c[0])).clamp(0.0, 1.0);
+                let (ci, cj) = ((x * lm1).clamp(0.0, lm1), (y * lm1).clamp(0.0, lm1));
+                let (i0, j0) = (ci.floor() as usize, cj.floor() as usize);
+                let (fi, fj) = (ci - i0 as f64, cj - j0 as f64);
+                let (i1, j1) = ((i0 + 1).min(l - 1), (j0 + 1).min(l - 1));
+                for k in 0..channels {
+                    let g = |a: usize, b: usize| lut[(a * l + b) * channels + k];
+                    out[j * channels + k] = (1.0 - fi) * ((1.0 - fj) * g(i0, j0) + fj * g(i0, j1))
+                        + fi * ((1.0 - fj) * g(i1, j0) + fj * g(i1, j1));
+                }
             }
-        }
-    }
+        });
     out
 }
 
@@ -284,25 +286,30 @@ impl OklchCompressor {
     pub fn new(space: ColourSpace, spec: &OutputGamut) -> OklchCompressor {
         let (to_xyz, from_xyz) = (space.to_xyz(), space.from_xyz());
         let mut c_max = vec![0.0; OKLCH_L_STEPS * OKLCH_H_STEPS];
-        for (li, row) in c_max.chunks_mut(OKLCH_H_STEPS).enumerate() {
-            let l = OKLCH_L_MIN + (1.0 - OKLCH_L_MIN) * li as f64 / (OKLCH_L_STEPS - 1) as f64;
-            for (hi, v) in row.iter_mut().enumerate() {
-                let h = -PI + 2.0 * PI * hi as f64 / OKLCH_H_STEPS as f64;
-                let (sin, cos) = h.sin_cos();
-                let (mut lo, mut up) = (0.0f64, 0.5f64);
-                for _ in 0..18 {
-                    let mid = (lo + up) * 0.5;
-                    let rgb =
-                        colour::apply(&from_xyz, colour::oklab_to_xyz([l, mid * cos, mid * sin]));
-                    if rgb.iter().all(|&c| (-1e-6..=1.0 + 1e-6).contains(&c)) {
-                        lo = mid;
-                    } else {
-                        up = mid;
+        c_max
+            .par_chunks_mut(OKLCH_H_STEPS)
+            .enumerate()
+            .for_each(|(li, row)| {
+                let l = OKLCH_L_MIN + (1.0 - OKLCH_L_MIN) * li as f64 / (OKLCH_L_STEPS - 1) as f64;
+                for (hi, v) in row.iter_mut().enumerate() {
+                    let h = -PI + 2.0 * PI * hi as f64 / OKLCH_H_STEPS as f64;
+                    let (sin, cos) = h.sin_cos();
+                    let (mut lo, mut up) = (0.0f64, 0.5f64);
+                    for _ in 0..18 {
+                        let mid = (lo + up) * 0.5;
+                        let rgb = colour::apply(
+                            &from_xyz,
+                            colour::oklab_to_xyz([l, mid * cos, mid * sin]),
+                        );
+                        if rgb.iter().all(|&c| (-1e-6..=1.0 + 1e-6).contains(&c)) {
+                            lo = mid;
+                        } else {
+                            up = mid;
+                        }
                     }
+                    *v = lo;
                 }
-                *v = lo;
-            }
-        }
+            });
         OklchCompressor {
             to_xyz,
             from_xyz,
