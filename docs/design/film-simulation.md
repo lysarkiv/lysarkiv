@@ -242,7 +242,7 @@ upstream's 31, 90 in all.
   spectral windows; its `docs/adding-film-stocks.md` has eleven steps).
   Converting them ourselves would repeat that.
 
-**First offer:** a built-in starter set from spektrafilm's own profiles:
+**First offer:** a starter pack from spektrafilm's own profiles:
 Portra 400, Gold 200 and Ektar 100 on Portra Endura, Provia 100F scanned,
 and Double-X on 2302, so there is one slide and one B&W. Velvia 50, HP5
 Plus and the other Fotufilm stocks come in a film pack.
@@ -409,7 +409,7 @@ changed. Negs's conversions of them are CC BY-SA 4.0 too, and Negs keeps a
 
 | Table | Source | Licence | Ship? |
 |---|---|---|---|
-| Arctic 2026 (beta04) | spektrafilm `experimental` data | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | Yes, the built-in table |
+| Arctic 2026 (beta04) | spektrafilm `experimental` data | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | Yes, in the starter pack |
 | Mallett 2019 | spektrafilm `experimental` data, from Mallett and Yuksel's 2019 paper | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | In a pack |
 | Athanor 2027 v1.0 | Paulo Cunha Martins, Alchemy Color | CC BY-SA 4.0 | In a pack |
 | Hanatos 2025 | hanatos (vkdt), via spektrafilm | None stated | No. Add-from-file only, or regenerate with vkdt's BSD-2 tools |
@@ -579,9 +579,11 @@ spektrafilm on the same machine (`docs/benchmarks.md`).
 
 Three ways in, all through the same loading and checking code.
 
-**Built in.** The starter set from section 2 (five stocks, two papers) and
-one table, Arctic 2026, about 8 MB in total. Its neutral print filters are
-solved for Arctic when the set is built (below), and stored beside it.
+**Starter pack.** The starter set from section 2 (five stocks, two papers)
+and one table, Arctic 2026, about 8 MB in total. It is installed by hand
+(Settings ▸ Add Film Pack…), not built into the app. Its neutral print
+filters are solved for Arctic when the pack is built (below), and stored
+beside it.
 
 **Which table.** A grey ramp from −5 to +4 EV through four stock and paper
 pairs, and our three photos:
@@ -776,7 +778,7 @@ Each step is a follow-up issue, split so lanes don't overlap:
    a crate (and later a repository) called `spektrafilm` is fine, or pick
    a neutral name such as `film-model` and describe it as "a Rust port of
    spektrafilm".
-3. **The built-in table:** Arctic 2026 (beta04) with re-solved filters.
+3. **The starter pack's table:** Arctic 2026 (beta04) with re-solved filters.
 4. **The starter set:** Portra 400, Gold 200 and Ektar 100 on Portra
    Endura, Provia 100F scanned, Double-X on 2302.
 5. **Ask Andrea about "or later"** at the same time? Optional; it would
