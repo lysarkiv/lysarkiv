@@ -666,6 +666,12 @@ pub struct PhotoWhiteBalance {
     pub auto: Option<TemperatureTint>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookPreview {
+    Preset,
+    Lut,
+}
+
 pub struct EditController {
     store: Option<(EditCatalog, catalog_sqlite::Version)>,
     document: EditDocument,
@@ -673,10 +679,9 @@ pub struct EditController {
     catalog_writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     write_refused: bool,
     photo_white_balance: Option<PhotoWhiteBalance>,
-    /// The live preview is a preset under the pointer or the keys, or its
-    /// Amount being dragged (#188): never committed by another control, so
-    /// any other edit drops it first.
-    preset_preview: bool,
+    /// A LUT or preset preview (including a preset Amount drag).
+    /// Other edits drop it first so they never commit the preview.
+    look_preview: Option<LookPreview>,
     /// The live preview is the white balance under the pointer while
     /// Option is held with the eyedropper (#381): like a preset's, never
     /// committed by another edit.
@@ -696,7 +701,7 @@ impl EditController {
                 catalog_writing: Default::default(),
                 write_refused: false,
                 photo_white_balance: None,
-                preset_preview: false,
+                look_preview: None,
                 white_balance_preview: false,
             },
             Err(error) => Self {
@@ -706,7 +711,7 @@ impl EditController {
                 catalog_writing: Default::default(),
                 write_refused: false,
                 photo_white_balance: None,
-                preset_preview: false,
+                look_preview: None,
                 white_balance_preview: false,
             },
         }
@@ -721,7 +726,7 @@ impl EditController {
             catalog_writing: Default::default(),
             write_refused: false,
             photo_white_balance: None,
-            preset_preview: false,
+            look_preview: None,
             white_balance_preview: false,
         }
     }
@@ -754,7 +759,7 @@ impl EditController {
                 catalog_writing: Default::default(),
                 write_refused: false,
                 photo_white_balance: None,
-                preset_preview: false,
+                look_preview: None,
                 white_balance_preview: false,
             },
             Err(error) => Self::unsaved(format!("edits will not be saved: {error}")),
@@ -1151,6 +1156,15 @@ impl EditController {
         &self.document.committed().adjustments.lut
     }
 
+    /// Browsing LUTs changes the photo, not the controls above the list.
+    pub fn lut_for_controls(&self) -> &LutAdjustments {
+        if self.look_preview == Some(LookPreview::Lut) {
+            self.committed_lut()
+        } else {
+            self.lut()
+        }
+    }
+
     /// Shows `lut` on the photo as the live preview, recording nothing (a
     /// LUT under the pointer in the LUTs panel, #368). Like a preset's
     /// preview, any other edit drops it first.
@@ -1163,7 +1177,10 @@ impl EditController {
         adjustments.lut = lut;
         self.document.preview_adjustments(adjustments);
         self.white_balance_preview = false;
-        self.preset_preview = self.document.has_uncommitted_preview();
+        self.look_preview = self
+            .document
+            .has_uncommitted_preview()
+            .then_some(LookPreview::Lut);
         if *self.document.live() == before {
             Change::None
         } else {
@@ -1591,7 +1608,7 @@ impl EditController {
 
     /// Drops the live preview, back to the committed settings.
     pub fn cancel_preview(&mut self) -> Change {
-        self.preset_preview = false;
+        self.look_preview = None;
         self.white_balance_preview = false;
         if !self.document.has_uncommitted_preview() {
             return Change::None;
@@ -1659,7 +1676,10 @@ impl EditController {
         let adjustments = preset.apply_to(&self.document.committed().adjustments);
         self.document.preview_adjustments(adjustments);
         self.white_balance_preview = false;
-        self.preset_preview = self.document.has_uncommitted_preview();
+        self.look_preview = self
+            .document
+            .has_uncommitted_preview()
+            .then_some(LookPreview::Preset);
         if *self.document.live() == before {
             Change::None
         } else {
@@ -1683,7 +1703,10 @@ impl EditController {
             return Change::None;
         }
         self.white_balance_preview = false;
-        self.preset_preview = self.document.has_uncommitted_preview();
+        self.look_preview = self
+            .document
+            .has_uncommitted_preview()
+            .then_some(LookPreview::Preset);
         if *self.document.live() == before {
             Change::None
         } else {
@@ -1691,9 +1714,9 @@ impl EditController {
         }
     }
 
-    /// Whether the live preview is a preset's (#188).
+    /// Whether the live preview is a preset's (#188) or a LUT's (#368).
     pub const fn previewing_preset(&self) -> bool {
-        self.preset_preview
+        self.look_preview.is_some()
     }
 
     /// Ends a preset's preview, back to the committed settings; any other
@@ -1710,7 +1733,7 @@ impl EditController {
     /// before another edit, so that edit never commits it; whether there
     /// was one.
     fn drop_preset_preview(&mut self) -> bool {
-        let preset = std::mem::take(&mut self.preset_preview);
+        let preset = self.look_preview.take().is_some();
         let white_balance = std::mem::take(&mut self.white_balance_preview);
         if !preset && !white_balance {
             return false;

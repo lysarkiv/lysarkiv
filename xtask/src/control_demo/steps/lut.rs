@@ -36,7 +36,15 @@ fn lut(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error
         "develop.section",
         json!({ "section": "luts", "expanded": true }),
     )?;
-    show_panel_row(client, "develop.section.luts")?;
+    let path = cube.to_str().ok_or("the LUT path is not UTF-8")?;
+    client.execute("develop.luts.import", json!({ "path": path }))?;
+    let panel = client.call("ui.inspect", json!({}))?["luts_panel"].clone();
+    let index = panel["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().position(|row| row["name"] == "Channel Swap"))
+        .ok_or("no Channel Swap row")?;
+    let row = format!("lut.row.{index}");
+    show_panel_row(client, &row)?;
     let before = client.screenshot("03-lut-before")?;
     check(
         before["inspect"]["lut"].is_null(),
@@ -53,12 +61,31 @@ fn lut(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error
         !shown(client, "develop.section.lut")?,
         "there is no separate LUT section",
     )?;
+    let rect = widget(client, &row)?["rect"].clone();
+    client.call("ui.hover", json!({ "id": row }))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.call("ui.inspect", json!({}))?["luts_panel"]["previewing"]["name"] != "Channel Swap"
+    {
+        check(Instant::now() < deadline, "resting on a LUT previews it")?;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let preview = client.screenshot("03-lut-hover")?;
+    check(
+        preview["inspect"]["lut"]["name"] == "Channel Swap"
+            && preview["inspect"]["history"]["undo"] == before["inspect"]["history"]["undo"]
+            && widget(client, &row)?["rect"] == rect
+            && !shown(client, "develop.lut.input")?,
+        "the LUT previews without moving the list or adding settings or history",
+    )?;
+    client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
+    let left = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        left["inspect"]["lut"].is_null(),
+        "leaving the list ends the preview",
+    )?;
     let plain = export_once(client, &dir.join("plain"), EDGE)?;
 
-    client.execute(
-        "develop.lut.import",
-        json!({ "path": cube.to_str().ok_or("the LUT path is not UTF-8")? }),
-    )?;
+    client.execute("develop.lut.import", json!({ "path": path }))?;
     show_panel_row(client, "develop.section.luts")?;
     let swap = client.screenshot("03-lut-swap")?;
     check(
