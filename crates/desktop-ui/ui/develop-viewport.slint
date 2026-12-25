@@ -144,6 +144,7 @@ export component DevelopViewport inherits Rectangle {
     // The zoom bar: the open photo's by default, the candidate's in the
     // compare pane.
     in property <string> zoom-label: DevelopInput.zoom-label;
+    in property <bool> zoom-controls: true;
     in property <string> active-preset: DevelopInput.active-preset;
     in property <bool> zoomed: DevelopInput.zoomed;
     in property <bool> draft: DevelopInput.draft;
@@ -432,7 +433,7 @@ export component DevelopViewport inherits Rectangle {
         height: Metrics.bar-height;
         border-radius: Metrics.radius-sm;
         background: Palette.viewport-chip;
-        visible: root.ready && !root.cropping;
+        visible: root.zoom-controls && root.ready && !root.cropping;
         accessible-role: groupbox;
         accessible-label: "Zoom";
         accessible-id: root.pane == 0 ? "develop.zoom_bar" : "compare.zoom_bar";
@@ -499,6 +500,9 @@ export component DevelopViewport inherits Rectangle {
         zoom-keys-text := Text {
             text: "Fit " + root.command-key + "0 · 1:2 " + root.command-key + "2 · 100% "
                 + root.command-key + "1 · Z toggles · pinch zooms · scroll pans";
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: root.pane == 0 ? "develop.zoom_keys" : "compare.zoom_keys";
             color: Palette.muted;
             font-size: Metrics.font-sm;
             horizontal-alignment: center;

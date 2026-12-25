@@ -2,6 +2,12 @@
 
 These work in Develop, the Loupe, Compare and the crop and spot tools.
 
+Use **View ▸ Zoom Controls** to hide the buttons and their keyboard hints
+in Develop and in both Compare panes. They are shown by default, and the
+archive remembers your choice after you quit. Shortcuts and gestures
+still work when the controls are hidden. This is separate from **Hide All
+Panels**. The controls always hide while cropping.
+
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the
   pointer; click again to return to Fit. **Drag** pans and never zooms.
 - **Trackpad pinch** zooms around the pointer.

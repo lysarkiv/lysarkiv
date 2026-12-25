@@ -130,6 +130,7 @@ mod tone_curve_checks;
 mod unsupported_checks;
 mod versions_checks;
 mod volume_checks;
+mod zoom_controls_checks;
 
 use support::*;
 

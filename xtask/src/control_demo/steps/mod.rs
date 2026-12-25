@@ -224,6 +224,7 @@ registry! {
         noise_reduction: ("noise_reduction", None, ["noise-reduction"]);
         develop_spacing: ("develop_spacing", Outdated, ["develop-spacing"]);
         process: ("03 process", Outdated, ["process"]);
+        zoom_controls: ("zoom controls", Pair, ["zoom-controls"]);
         compare: ("06 compare", Pair, []);
         loupe: ("11 loupe", Pair, ["survey-folder"]);
         info_overlay: ("11 info overlay", Pair, ["info-overlay", "survey-folder"]);

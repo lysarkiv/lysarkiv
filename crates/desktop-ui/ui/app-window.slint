@@ -941,6 +941,13 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("view.toggle_panels");
                 activated => { Commands.run("view.toggle_panels", ""); }
             }
+            MenuItem {
+                title: "Zoom Controls";
+                enabled: Commands.is-enabled("view.zoom_controls");
+                checkable: true;
+                checked <=> LayoutState.zoom-controls;
+                activated => { Commands.run("view.zoom_controls", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
+            }
             MenuSeparator { }
             MenuItem {
                 title: "Swap Compare Sides  (S)";
@@ -1031,6 +1038,7 @@ export component AppWindow inherits Window {
                                         width: parent.pane-width;
                                         height: parent.height;
                                         pane: 0;
+                                        zoom-controls: LoupeState.active || LayoutState.zoom-controls;
                                         accessible-id: CompareState.active ? "compare.select" : "develop.viewport";
                                         highlighted: CompareState.active && CompareState.active-pane == 0;
                                         info-overlay: !CompareState.active && !SurveyState.active;
@@ -1091,6 +1099,7 @@ export component AppWindow inherits Window {
                                         width: parent.pane-width;
                                         height: parent.height;
                                         pane: 1;
+                                        zoom-controls: LayoutState.zoom-controls;
                                         highlighted: CompareState.active-pane == 1;
                                         caption: CompareState.candidate-name;
                                         texture: CompareState.candidate-texture;

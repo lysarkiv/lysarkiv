@@ -43,7 +43,7 @@ their menus and keys, as JSON.
   - [Photo versions](guide/develop.md#photo-versions)
     - [Stacks in the grid](guide/develop.md#stacks-in-the-grid)
   - <a name="status-chip"></a>[Status chip](guide/develop.md#status-chip)
-  - <a name="zoom-and-pan"></a>[Zoom and pan](guide/zoom-and-pan.md#zoom-and-pan)
+  - <a name="zoom-and-pan"></a>[Zoom and pan](guide/zoom-and-pan.md#zoom-and-pan), including how to hide the zoom controls
   - <a name="the-develop-panel"></a>[The develop panel](guide/the-develop-panel.md#the-develop-panel)
   - <a name="colour-mixer-and-calibration"></a>[Colour mixer and calibration](guide/the-develop-panel.md#colour-mixer-and-calibration)
   - <a name="vignettes"></a>[Vignettes](guide/the-develop-panel.md#vignettes)

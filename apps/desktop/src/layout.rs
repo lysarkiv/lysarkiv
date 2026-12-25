@@ -298,6 +298,7 @@ pub struct Layout {
     /// The Library sidebar's closed levels and the target collection
     /// (#228).
     sidebar: SidebarPrefs,
+    zoom_controls_hidden: bool,
 }
 
 /// The layout file's version: files without a `layout=` line predate the
@@ -385,6 +386,12 @@ impl Layout {
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             if key.trim() == "layout" {
                 version = value.trim().parse().unwrap_or(version);
+                continue;
+            }
+            if key.trim() == "zoom_controls" {
+                if let Ok(shown) = value.trim().parse::<bool>() {
+                    layout.zoom_controls_hidden = !shown;
+                }
                 continue;
             }
             let (name, hidden) = match key.trim().split_once('.') {
@@ -484,6 +491,9 @@ impl Layout {
 
     pub fn to_text(&self) -> String {
         let mut text = format!("layout={LAYOUT_VERSION}\n");
+        if self.zoom_controls_hidden {
+            text.push_str("zoom_controls=false\n");
+        }
         for view in View::ALL {
             let panels = self.views[view.index()];
             text.push_str(&format!("{}={}\n", view.name(), panels.shown.to_text()));
@@ -671,6 +681,7 @@ impl Controller {
             crate::preferences::close(app);
         }
         state.set_view(view.name().into());
+        state.set_zoom_controls(!self.layout.zoom_controls_hidden);
         state.set_header(self.layout.shows(view, Panel::Header));
         state.set_side_panel(self.layout.shows(view, Panel::Side));
         let library = app.global::<LibraryState>();
@@ -940,6 +951,32 @@ pub fn install(
                 handler
                     .borrow_mut()
                     .change(&app, |layout, view| layout.toggle_all(view));
+            }
+            Ok(())
+        },
+    );
+
+    let (weak, handler, enabled) = (app.as_weak(), Rc::clone(&controller), app.as_weak());
+    registry.register(
+        CommandSpec::new(
+            "view.zoom_controls",
+            "Zoom Controls",
+            "Shows or hides the zoom bar and its key hints in Develop and both Compare panes. \
+             Zoom keys and gestures still work (toggles without `shown`).",
+        )
+        .menu("View")
+        .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown.")),
+        move || {
+            enabled
+                .upgrade()
+                .is_some_and(|app| matches!(View::of(&app), View::Develop | View::Compare))
+        },
+        move |_, params: &Params| {
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, |layout, _| {
+                    let shown = params.bool("shown").unwrap_or(layout.zoom_controls_hidden);
+                    layout.zoom_controls_hidden = !shown;
+                });
             }
             Ok(())
         },
