@@ -94,7 +94,7 @@ The [user guide](docs/user-guide.md) describes every view, tool, menu and key.
 - [Technical direction](docs/technical-direction.md): architecture, develop settings, process versions and rendering
 - [Library and archive](docs/library-and-catalog.md): the archive, indexing, culling and metadata
 - [Questions, decisions and risks](docs/questions-and-risks.md)
-- Design proposals: [local adjustments](docs/design/local-adjustments.md) (#198), [presets](docs/design/presets.md) (#188), [folders and volumes](docs/design/folders-and-volumes.md) (#227) and [collections and keywords](docs/design/collections-and-keywords.md) (#228)
+- Design proposals: [local adjustments](docs/design/local-adjustments.md) (#198), [presets](docs/design/presets.md) (#188), [folders and volumes](docs/design/folders-and-volumes.md) (#227), [collections and keywords](docs/design/collections-and-keywords.md) (#228) and [film simulation](docs/design/film-simulation.md) (#336, exploration)
 - [Viability checkpoint](docs/viability-checkpoint.md) and [spike strategy](docs/spike-strategy.md)
 - [Contributing](CONTRIBUTING.md), [dependency policy](docs/legal/dependency-policy.md) and [IP and provenance policy](docs/legal/ip-and-provenance-policy.md)
 
