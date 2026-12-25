@@ -169,7 +169,7 @@ export component Filmstrip inherits Rectangle {
 
     // Public so Rust can ask once its callbacks exist (`init` runs before).
     public function report-viewport() {
-        FilmstripState.viewport-changed(strip.visible-width, -strip.viewport-x, root.thumb-size);
+        FilmstripState.viewport-changed(strip.visible-width, -strip.content-x, root.thumb-size);
     }
     changed thumb-size => { root.report-viewport(); }
 
@@ -189,10 +189,10 @@ export component Filmstrip inherits Rectangle {
         accessible-role: list;
         accessible-label: "Filmstrip";
         accessible-id: "filmstrip";
-        viewport-width: max(self.visible-width, FilmstripState.content-width);
-        viewport-height: self.visible-height;
-        viewport-x <=> FilmstripState.viewport-x;
-        changed viewport-x => { root.report-viewport(); }
+        content-width: max(self.visible-width, FilmstripState.content-width);
+        content-height: self.visible-height;
+        content-x <=> FilmstripState.viewport-x;
+        changed content-x => { root.report-viewport(); }
         changed visible-width => { root.report-viewport(); }
         init => { root.report-viewport(); }
 

@@ -565,13 +565,13 @@ export component MasksPanel inherits VerticalLayout {
                     property <int> selected: MaskState.selected;
                     function reveal() {
                         if (self.selected >= 0) {
-                            self.viewport-y = max(min(self.viewport-y, -self.selected * DevelopMetrics.mask-row-height),
+                            self.content-y = max(min(self.content-y, -self.selected * DevelopMetrics.mask-row-height),
                                 (min(MaskState.count, 5) - self.selected - 1) * DevelopMetrics.mask-row-height);
                         }
                     }
                     init => { self.reveal(); }
                     changed selected => { self.reveal(); }
-                    viewport-height: MaskState.count * DevelopMetrics.mask-row-height;
+                    content-height: MaskState.count * DevelopMetrics.mask-row-height;
                     VerticalLayout {
                         alignment: start;
                         for item[index] in MaskState.masks: MaskRow {

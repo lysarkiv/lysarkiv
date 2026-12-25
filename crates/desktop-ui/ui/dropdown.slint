@@ -236,10 +236,10 @@ export component Dropdown inherits Rectangle {
                         return;
                     }
                     let top = root.highlight * Metrics.dropdown-row-height;
-                    if top < -list.viewport-y {
-                        list.viewport-y = -top;
-                    } else if top + Metrics.dropdown-row-height > list.height - list.viewport-y {
-                        list.viewport-y = list.height - top - Metrics.dropdown-row-height;
+                    if top < -list.content-y {
+                        list.content-y = -top;
+                    } else if top + Metrics.dropdown-row-height > list.height - list.content-y {
+                        list.content-y = list.height - top - Metrics.dropdown-row-height;
                     }
                 }
                 function move(index: int) {
@@ -292,8 +292,8 @@ export component Dropdown inherits Rectangle {
                     y: Metrics.space-xs;
                     width: parent.width - 2 * Metrics.space-xs;
                     height: root.list-height;
-                    viewport-width: self.width;
-                    viewport-height: root.count * Metrics.dropdown-row-height;
+                    content-width: self.width;
+                    content-height: root.count * Metrics.dropdown-row-height;
                     interactive: false;
                     VerticalLayout {
                         width: list.width;
@@ -331,11 +331,11 @@ export component Dropdown inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    visible: list.viewport-height > list.height;
+                    visible: list.content-height > list.height;
                     property <length> track: list.height;
-                    property <length> length: max(Metrics.scroll-thumb-min-length, self.track * list.height / list.viewport-height);
+                    property <length> length: max(Metrics.scroll-thumb-min-length, self.track * list.height / list.content-height);
                     x: parent.width - Metrics.space-xs / 2 - Metrics.scroll-thumb-width;
-                    y: list.y + (self.track - self.length) * (-list.viewport-y / (list.viewport-height - list.height));
+                    y: list.y + (self.track - self.length) * (-list.content-y / (list.content-height - list.height));
                     width: Metrics.scroll-thumb-width;
                     height: self.length;
                     border-radius: self.width / 2;

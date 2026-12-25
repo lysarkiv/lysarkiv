@@ -62,23 +62,23 @@ export component StatusLine inherits Rectangle {
 export component PanelScrollView inherits Rectangle {
     out property <length> visible-width <=> flickable.width;
     out property <length> visible-height <=> flickable.height;
-    in-out property <length> viewport-height <=> flickable.viewport-height;
-    in-out property <length> viewport-y <=> flickable.viewport-y;
+    in-out property <length> viewport-height <=> flickable.content-height;
+    in-out property <length> viewport-y <=> flickable.content-y;
     // How far the content can scroll.
-    property <length> overflow: max(0px, flickable.viewport-height - flickable.height);
+    property <length> overflow: max(0px, flickable.content-height - flickable.height);
     property <length> track: root.height - 2 * Metrics.space-xs;
     property <length> thumb-length: root.overflow <= 0px ? 0px
         : min(root.track, max(Metrics.scroll-thumb-min-length,
-            root.track * flickable.height / flickable.viewport-height));
+            root.track * flickable.height / flickable.content-height));
     property <length> thumb-y: Metrics.space-xs + (root.overflow <= 0px ? 0px
-        : (root.track - root.thumb-length) * (-flickable.viewport-y / root.overflow));
+        : (root.track - root.thumb-length) * (-flickable.content-y / root.overflow));
     property <bool> active: gutter.has-hover || gutter.pressed;
     // Where a drag began: the pointer and how far the content was scrolled.
     property <length> grab-y;
     property <length> grab-offset;
 
     function scroll-to(offset: length) {
-        flickable.viewport-y = -max(0px, min(root.overflow, offset));
+        flickable.content-y = -max(0px, min(root.overflow, offset));
     }
 
     horizontal-stretch: 1;
@@ -95,7 +95,7 @@ export component PanelScrollView inherits Rectangle {
         // The wheel and the thumb scroll; a drag over the controls is the
         // controls' own (sliders).
         interactive: false;
-        viewport-width: self.width;
+        content-width: self.width;
 
         @children
     }
@@ -114,7 +114,7 @@ export component PanelScrollView inherits Rectangle {
                         * root.overflow / max(1px, root.track - root.thumb-length));
                 }
                 root.grab-y = self.mouse-y;
-                root.grab-offset = -flickable.viewport-y;
+                root.grab-offset = -flickable.content-y;
             }
         }
         moved => {
@@ -125,9 +125,9 @@ export component PanelScrollView inherits Rectangle {
         }
         scroll-event(event) => {
             if (event.delta-y != 0) {
-                let before = flickable.viewport-y;
+                let before = flickable.content-y;
                 root.scroll-to(-before - event.delta-y);
-                if flickable.viewport-y != before {
+                if flickable.content-y != before {
                     return accept;
                 }
             }

@@ -502,10 +502,10 @@ export component ImportSheet inherits Rectangle {
                                 accessible-role: list;
                                 accessible-label: "Photos to Import";
                                 accessible-id: "import.grid";
-                                viewport-width: self.visible-width;
-                                viewport-height: max(self.visible-height, ImportState.content-height);
-                                viewport-y <=> ImportState.viewport-y;
-                                changed viewport-y => { root.report-viewport(); }
+                                content-width: self.visible-width;
+                                content-height: max(self.visible-height, ImportState.content-height);
+                                content-y <=> ImportState.viewport-y;
+                                changed content-y => { root.report-viewport(); }
                                 changed visible-width => { root.report-viewport(); }
                                 changed visible-height => { root.report-viewport(); }
                                 init => { root.report-viewport(); }
@@ -601,7 +601,7 @@ export component ImportSheet inherits Rectangle {
 
     // Public so Rust can ask once its callbacks exist (`init` runs before).
     public function report-viewport() {
-        ImportState.viewport-changed(grid.visible-width, grid.visible-height, -grid.viewport-y);
+        ImportState.viewport-changed(grid.visible-width, grid.visible-height, -grid.content-y);
     }
 }
 

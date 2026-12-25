@@ -770,10 +770,10 @@ export component LibrarySidebar inherits Rectangle {
 
     function reveal() {
         let top = CollectionState.highlighted * LibraryMetrics.sidebar-row-height + root.gaps-above(CollectionState.highlighted);
-        if (top < -list.viewport-y) {
-            list.viewport-y = -top;
-        } else if (top + LibraryMetrics.sidebar-row-height > -list.viewport-y + list.visible-height) {
-            list.viewport-y = -(top + LibraryMetrics.sidebar-row-height - list.visible-height);
+        if (top < -list.content-y) {
+            list.content-y = -top;
+        } else if (top + LibraryMetrics.sidebar-row-height > -list.content-y + list.visible-height) {
+            list.content-y = -(top + LibraryMetrics.sidebar-row-height - list.visible-height);
         }
     }
 
