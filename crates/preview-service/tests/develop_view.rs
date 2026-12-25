@@ -50,6 +50,7 @@ fn compositor_within(max_texture: Option<u32>) -> Option<Arc<TiledCompositor>> {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
                 compatible_surface: None,
+                apply_limit_buckets: false,
             })
             .await
             .ok()?;

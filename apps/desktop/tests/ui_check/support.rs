@@ -901,6 +901,7 @@ pub(super) fn headless_compositor() -> Option<Arc<viewport_renderer::TiledCompos
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
                 compatible_surface: None,
+                apply_limit_buckets: false,
             })
             .await
             .ok()?;

@@ -96,9 +96,8 @@ fn choose(ui: &mut Harness, on: &str, title: &str) -> bool {
 #[test]
 fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
     use develop_settings::presets::{Preset, PresetStore};
-    use i_slint_core::input::{MouseEvent, TouchPhase};
+    use i_slint_core::input::{BackendMouseEvent, TouchPhase};
     use i_slint_core::lengths::LogicalPoint;
-    use i_slint_core::window::WindowInner;
 
     crate::assert_test_mode();
     let dir = std::env::temp_dir().join(format!("pwl-presets-height-{}", std::process::id()));
@@ -153,18 +152,17 @@ fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
     let list_y = widget(&ui, "preset.list").rect().1;
     assert!(widgets::find(&ui.app, "preset.row.20").is_err());
     let at = widget(&ui, "preset.list").point(0.5, 0.5);
-    let window = WindowInner::from_pub(ui.app.window());
     for (phase, delta_y) in [
         (TouchPhase::Started, 0.0),
         (TouchPhase::Moved, -600.0),
         (TouchPhase::Ended, 0.0),
     ] {
-        window.process_mouse_input(MouseEvent::Wheel {
+        ui.dispatch(WindowEvent::internal(BackendMouseEvent::Wheel {
             position: LogicalPoint::new(at.x, at.y),
             delta_x: 0.0,
             delta_y,
             phase,
-        });
+        }));
     }
     for _ in 0..8 {
         ui.wait(32);
