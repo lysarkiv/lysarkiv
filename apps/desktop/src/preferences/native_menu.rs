@@ -1,4 +1,5 @@
-//! Slint 1.17 has no application-menu roles. Add our own Settings item to
+//! Slint 1.17 had no application-menu roles (1.19 adds `MenuItem`'s `role`;
+//! not used here yet). Add our own Settings item to
 //! its generated macOS app menu and hide Slint's fallback submenu. Never
 //! remove or relocate muda-owned items: its rebuild still owns them. Its
 //! Quit item is only pointed at `app.quit` (#364), which asks Cancel

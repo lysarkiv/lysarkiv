@@ -18,7 +18,7 @@ uses them too.
 
 ## Inter Num
 
-`InterNum-*.ttf` are Inter with tabular figures built in. Slint 1.17 cannot
+`InterNum-*.ttf` are Inter with tabular figures built in. Slint 1.19 cannot
 turn on OpenType features such as `tnum`, so these copies map the digits,
 and the other characters Inter's `tnum` feature substitutes, straight to
 their tabular glyphs in the `cmap`. The family is renamed "Inter Num" so it

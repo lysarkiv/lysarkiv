@@ -224,16 +224,18 @@ pub fn event_handler<F: Fn(&AppWindow) + 'static>(
 }
 
 /// Sends Slint the release of every modifier key that `held` says is up
-/// (#397). Slint 1.17 knows which modifiers are held only from their key
-/// presses and releases, and drops winit's `ModifiersChanged`. A release
+/// (#397). Slint 1.17 knew which modifiers were held only from their key
+/// presses and releases, and dropped winit's `ModifiersChanged`. A release
 /// it never gets, such as Cmd let go while the native photo menu is open
 /// or while another window is active, leaves Cmd held for every later
 /// click and key: a plain click adds to the selection and the arrows stop
 /// moving. Releasing a key that is already up changes nothing.
 ///
-/// Slint 1.19 does this itself (slint-ui/slint#14668): drop this, and the
-/// `ModifiersChanged` arm calling it, once we are on Slint 1.19 or later.
-/// Keep the `Focused` arm: it also covers releases winit never reports.
+/// Slint 1.19, which we now use, does this itself on `ModifiersChanged`
+/// (slint-ui/slint#14668), so that arm is now redundant. Dropping it also
+/// means dropping the two `modifier_checks` that drive it: the headless
+/// checks don't run Slint's winit code. Keep the `Focused` arm: it also
+/// covers releases winit never reports.
 fn release_modifiers_not_held(app: &AppWindow, held: ModifiersState) {
     use slint::platform::{Key, WindowEvent};
     // On macOS Slint names Cmd its Control key and Ctrl its Meta key.

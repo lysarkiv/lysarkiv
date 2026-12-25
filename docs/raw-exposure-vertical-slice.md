@@ -118,7 +118,7 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 | `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot whole-frame development; later also regional develop and binned levels from the retained mosaic (`MosaicSource`) | wgpu, Slint |
 | `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader and CPU reference matched exhaustively on process version, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
-| `slint-render-bridge` | Slint wgpu 29 setup, shared device/queue extraction, texture import | RAW and edit policy |
+| `slint-render-bridge` | Slint wgpu 30 setup, shared device/queue extraction, texture import | RAW and edit policy |
 | `photo-workflow-desktop` | CLI, Slint callbacks, edit controller (preview/commit/reset/undo/redo and saving), revision creation, resize sequencing, admission, status/error UI | Decoder internals |
 
 The Slint source is split by responsibility:
@@ -135,7 +135,7 @@ The Slint source is split by responsibility:
 
 ## Threading and revision behavior
 
-Slint creates the window and exposes its exact wgpu 29 device and queue during
+Slint creates the window and exposes its exact wgpu 30 device and queue during
 renderer setup. The desktop app clones those handles into one preview worker.
 RAW reading, decode, demosaic/interpolation, crop, project-owned unclipped
 as-shot white balance/calibration, source packing/upload, and viewport rendering
@@ -283,7 +283,7 @@ runnable.
   and user-visible resolution policy remain future work.
 - Every accepted request allocates an output texture. A future pool must retain
   immutable ownership until Slint releases each imported frame.
-- Slint 1.17.1 uses an unstable wgpu 29 API. Device/surface loss, scale-factor
+- Slint 1.19.1 uses an unstable wgpu 30 API. Device/surface loss, scale-factor
   and monitor changes, non-Metal backends, and visible automated UI validation
   remain open. The develop panel's drag/reset/undo behavior is checked
   headlessly through Slint's software renderer (`ui_check`), which does not

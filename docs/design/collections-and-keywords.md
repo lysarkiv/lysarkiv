@@ -161,7 +161,7 @@ and its undo puts it back.
   deleted).
 - **Drag and drop** (grid photos onto a collection row, rows onto sets)
   would be the natural gesture. The app has no drag and drop yet, and
-  Slint 1.17's support for dragging between parts of one window needs a
+  Slint's support for dragging between parts of one window needs a
   spike, so it is a later step; the context menus, the Info panel and
   **B** cover every operation without it.
 
