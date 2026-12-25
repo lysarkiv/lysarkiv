@@ -5,6 +5,7 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use develop_pyramid::{Framing, Orientation, RectF};
 use develop_settings::{
@@ -23,6 +24,16 @@ use render_core::{
 use viewport_renderer::render_reference;
 
 const PEF: &str = "pentax-k10d-iso100.pef";
+
+/// The heaviest tests here each use 2.5–5 GB in a release build; together
+/// with eight test threads they reached 7 GB, enough to swap a 16 GB
+/// laptop (#338). They take this lock to run one at a time; the rest still
+/// run beside them.
+static HEAVY: Mutex<()> = Mutex::new(());
+
+fn one_heavy_test_at_a_time() -> MutexGuard<'static, ()> {
+    HEAVY.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn fixture(name: &str) -> Option<PathBuf> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2052,6 +2063,7 @@ fn compare_coarse(a: &Rendered, b: &Rendered, cells: u32) -> (f64, f64) {
 /// tolerance, reads a binned plane, and is far from the unedited render.
 #[test]
 fn a_binned_render_matches_the_exact_render_at_thumbnail_size() {
+    let _heavy = one_heavy_test_at_a_time();
     let fixtures = [
         PEF,
         "fujifilm-x-pro2-iso500-compressed.raf",
@@ -2385,6 +2397,7 @@ fn a_crw_is_denoised_by_its_ciff_iso_from_process_sixteen() {
 /// off, and with them off process 12 renders exactly as process 11.
 #[test]
 fn profile_corrections_choose_the_source_from_process_twelve() {
+    let _heavy = one_heavy_test_at_a_time();
     let Some(path) = fixture("fujifilm-x-pro2-iso500-compressed.raf") else {
         return;
     };
@@ -2649,6 +2662,7 @@ fn vignetted(geometry: Geometry) -> DevelopSettings {
 /// and straightened, on a file with a lens profile and one without.
 #[test]
 fn process_ten_at_zero_renders_exactly_as_process_nine() {
+    let _heavy = one_heavy_test_at_a_time();
     for name in [PEF, "fujifilm-gfx-50r-iso100-compressed.raf"] {
         let Some(path) = fixture(name) else { continue };
         for geometry in [
@@ -2690,6 +2704,7 @@ fn process_ten_at_zero_renders_exactly_as_process_nine() {
 /// sharpens the ISO 500 X-Pro2 differently.
 #[test]
 fn process_eleven_renders_as_process_ten_at_base_iso_only() {
+    let _heavy = one_heavy_test_at_a_time();
     for (name, base_iso) in [
         (PEF, true),
         ("fujifilm-gfx-50r-iso100-compressed.raf", true),
@@ -2963,6 +2978,7 @@ fn grain_is_resolution_aware_in_reduced_exports() {
 /// after.
 #[test]
 fn lens_vignetting_lifts_the_measured_corner_falloff() {
+    let _heavy = one_heavy_test_at_a_time();
     let srgb_to_linear = |code: u8| {
         let value = f64::from(code) / 255.0;
         if value <= 0.040_45 {

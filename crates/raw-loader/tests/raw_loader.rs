@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
@@ -188,6 +189,16 @@ const FIXTURES: [Fixture; 7] = [
     },
 ];
 
+/// The heaviest tests here each use 2.5–5 GB in a release build; together
+/// with eight test threads they reached 12 GB, enough to swap a 16 GB
+/// laptop (#338). They take this lock to run one at a time; the rest still
+/// run beside them.
+static HEAVY: Mutex<()> = Mutex::new(());
+
+fn one_heavy_test_at_a_time() -> MutexGuard<'static, ()> {
+    HEAVY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn fixture_path(fixture: &Fixture) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/raw")
@@ -204,6 +215,7 @@ fn temp_path(case: &str, file_name: &str) -> PathBuf {
 
 #[test]
 fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
+    let _heavy = one_heavy_test_at_a_time();
     for fixture in &FIXTURES {
         let path = fixture_path(fixture);
         let bytes = fs::read(&path).expect("fixture reads");
@@ -344,6 +356,7 @@ fn earlier_processes_keep_their_development() {
 /// illumination `v`. Files without a profile develop exactly as process 4.
 #[test]
 fn process_five_corrects_embedded_vignetting() {
+    let _heavy = one_heavy_test_at_a_time();
     // (fixture, profile samples, first and last illumination, process 5 checksum)
     let cases = [
         (&FIXTURES[0], None, 0x3a98_ecac_ccbb_bccc),
@@ -439,6 +452,7 @@ fn process_five_corrects_embedded_vignetting() {
 /// polynomial (#274).
 #[test]
 fn process_seven_frames_with_the_embedded_distortion() {
+    let _heavy = one_heavy_test_at_a_time();
     let cases = [
         (&FIXTURES[0], None),
         (&FIXTURES[1], Some(0.009_76)),
@@ -496,6 +510,7 @@ fn process_seven_frames_with_the_embedded_distortion() {
 /// off (Profile corrections off) they develop as process 11 too.
 #[test]
 fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
+    let _heavy = one_heavy_test_at_a_time();
     // (fixture, profile samples, red and blue at the last radius, the
     // process 12 checksum)
     let cases = [
@@ -620,6 +635,7 @@ fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
 /// the baseline applied to process 7's pixels.
 #[test]
 fn process_eight_compensates_the_recorded_dynamic_range() {
+    let _heavy = one_heavy_test_at_a_time();
     for fixture in &FIXTURES {
         let camera = RawDecoder
             .decode(fixture_path(fixture))
@@ -1804,6 +1820,7 @@ fn high_efficiency_nefs_are_an_unsupported_mode() {
 /// pixel recovers that pixel's own scaled CFA sample in its CFA channel.
 #[test]
 fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
+    let _heavy = one_heavy_test_at_a_time();
     for fixture in &FIXTURES {
         let camera = RawDecoder
             .decode(fixture_path(fixture))
