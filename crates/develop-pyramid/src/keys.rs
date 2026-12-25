@@ -48,11 +48,11 @@
 //! source key can mix processes.
 
 use image_domain::{
-    ColourGrading, EditParameters, FalloffPreview, Grain, LensVignetting, LocalDetail, LocalEdits,
-    LocalMasks, LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls,
-    ProcessVersion, ProfileStage, RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook,
-    SpatialPreview, TemperatureTint, ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
-    WhiteBalance,
+    ColourGrading, EditParameters, FalloffPreview, FilmEdit, FilmField, Grain, LensVignetting,
+    LocalDetail, LocalEdits, LocalMasks, LocalTerms, LookLut, MaskFields, PostCropVignette,
+    PresenceControls, ProcessVersion, ProfileStage, RangeScene, SPATIAL_KEY_BITS, SpatialKernel,
+    SpatialLook, SpatialPreview, TemperatureTint, ToneAdjustments, ToneCurve, ToneCurves,
+    Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -459,6 +459,11 @@ pub struct FinalParams {
     /// camera); [`StageParams::with_profile`] sets it. Like the LUT it does
     /// not depend on the process, and `None` renders exactly as before.
     pub profile: Option<ProfileStage>,
+    /// The film look (#479) after the tone and colour controls, in place
+    /// of the base curve and the profile's LookTable and tone curve;
+    /// `None` renders exactly as before film existed. Like the LUT it
+    /// does not depend on the process.
+    pub film: Option<FilmEdit>,
 }
 
 impl FinalParams {
@@ -498,6 +503,12 @@ impl FinalParams {
             preview: FalloffPreview::Off,
             overlay: None,
             grain: self.grain.and_then(|grain| grain.field(grain_seed)),
+            film: self.film.zip(frame).map(|(film, frame)| FilmField {
+                key: film.key,
+                seed: grain_seed,
+                frame,
+                stored_long_edge: stored.0.max(stored.1),
+            }),
         }
     }
 }
@@ -555,6 +566,7 @@ impl StageParams {
                     grain: grain(edits),
                     masks: final_masks(&edits),
                     profile: None,
+                    film: edits.film,
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -577,6 +589,7 @@ impl StageParams {
                     grain: grain(edits),
                     masks: final_masks(&edits),
                     profile: None,
+                    film: edits.film,
                 },
             },
             // Process 7 corrects lens distortion in framing, process 8
@@ -602,6 +615,7 @@ impl StageParams {
                         grain: grain(edits),
                         masks: final_masks(&edits),
                         profile: None,
+                        film: edits.film,
                     },
                 }
             }
@@ -648,6 +662,7 @@ impl StageParams {
                         grain: grain(edits),
                         masks: final_masks(&edits),
                         profile: None,
+                        film: edits.film,
                     },
                 }
             }
@@ -676,6 +691,7 @@ impl StageParams {
             grain: None,
             masks: LocalMasks::NONE,
             profile: None,
+            film: None,
         };
         self
     }

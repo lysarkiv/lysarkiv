@@ -1069,6 +1069,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
                 preview: FalloffPreview::Off,
                 overlay: None,
                 grain: None,
+                film: None,
             };
             for vignettes in [
                 field,
@@ -1104,6 +1105,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         preview: FalloffPreview::Off,
         overlay: None,
         grain: Grain::OFF.field(7),
+        film: None,
     };
     assert_eq!(off, Vignettes::OFF);
     assert_eq!(

@@ -566,6 +566,19 @@ pub(crate) mod tests {
         install_stage(None);
     }
 
+    /// A look reaches the render parameters (by key) only while it renders.
+    #[test]
+    fn a_look_renders_only_when_the_stage_can() {
+        let mut settings = crate::DevelopSettings::default();
+        settings.adjustments.film = Some(look());
+        install_stage(None);
+        assert_eq!(settings.to_edit_parameters().unwrap().film, None);
+        install_everything();
+        let film = settings.to_edit_parameters().unwrap().film.expect("film");
+        assert_eq!(crate::film_look_for_key(film.key), Some(look()));
+        install_stage(None);
+    }
+
     #[test]
     fn loading_clamps_settings_and_checks_references() {
         let mut wild = look();

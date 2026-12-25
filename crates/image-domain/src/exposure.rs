@@ -4,6 +4,7 @@ use crate::colour_grading::ColourGrading;
 use crate::curves::ToneCurves;
 use crate::defringe::DefringeControls;
 use crate::error::DomainError;
+use crate::film::FilmEdit;
 use crate::geometry::Geometry;
 use crate::grain::Grain;
 use crate::local::LocalMasks;
@@ -123,6 +124,11 @@ pub struct EditParameters {
     /// dropped; the file's `ProfileGainTableMap` still applies, so this is
     /// not process 13's render.
     pub embedded_profile: bool,
+    /// The film look (#479), rendered after the tone and colour controls in
+    /// place of the base curve and the profile's look table and tone
+    /// curve, under every process; `None` renders exactly as before film
+    /// existed.
+    pub film: Option<FilmEdit>,
 }
 
 impl EditParameters {
@@ -153,7 +159,13 @@ impl EditParameters {
             masks: LocalMasks::NONE,
             profile: None,
             embedded_profile: true,
+            film: None,
         }
+    }
+
+    pub const fn with_film(mut self, film: Option<FilmEdit>) -> Self {
+        self.film = film;
+        self
     }
 
     /// The same parameters with `geometry` as the framing.

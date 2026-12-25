@@ -7,10 +7,10 @@ use crate::SectionSwitch;
 
 use image_domain::{
     BlackWhite, BlackWhiteFilter, Calibration, ColourGrading, ColourMixer, DefringeControls,
-    EditParameters, ExposureEv, Geometry, GradeRange, Grain, LensVignetting, LookLut, LutInput,
-    NoiseReductionControls, PostCropVignette, PresenceControls, ProcessVersion, ProfileChoice,
-    SharpeningControls, Spot, Spots, TemperatureTint, ToneAdjustments, VignetteStyle, WhiteBalance,
-    WhiteBalancePreset,
+    EditParameters, ExposureEv, FilmEdit, Geometry, GradeRange, Grain, LensVignetting, LookLut,
+    LutInput, NoiseReductionControls, PostCropVignette, PresenceControls, ProcessVersion,
+    ProfileChoice, SharpeningControls, Spot, Spots, TemperatureTint, ToneAdjustments,
+    VignetteStyle, WhiteBalance, WhiteBalancePreset,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1762,7 +1762,16 @@ impl DevelopSettings {
         .with_grain(adjustments.effects.grain())
         .with_masks(local_masks(&adjustments.masks))
         .with_profile(adjustments.profile.choice())
-        .with_embedded_profile(adjustments.profile.allows_embedded()))
+        .with_embedded_profile(adjustments.profile.allows_embedded())
+        .with_film(
+            adjustments
+                .film
+                .as_ref()
+                .filter(|look| look.status().renders())
+                .map(|look| FilmEdit {
+                    key: crate::film_key(look),
+                }),
+        ))
     }
 
     /// The photo's camera profile (#254) as resolved for `camera_model`,
