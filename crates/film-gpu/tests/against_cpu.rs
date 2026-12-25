@@ -3,10 +3,11 @@
 //! The GPU stage against film-model's CPU reference, on spektrafilm's data
 //! (`FILM_MODEL_DATA`, as film-model's own tests; `FILM_MODEL_REQUIRE_DATA=1`
 //! turns a missing folder into a failure). Without a GPU adapter the tests
-//! print a note and pass.
+//! print a note and pass, unless `FILM_GPU_REQUIRE_ADAPTER=1`.
 
 #[path = "../../film-model/tests/common/mod.rs"]
 mod common;
+mod support;
 
 use common::{cases, data, vector_json, vector_rgb};
 use film_gpu::FilmGpu;
@@ -25,7 +26,7 @@ fn gpu() -> Option<MutexGuard<'static, FilmGpu>> {
     GPU.get_or_init(|| match film_gpu::headless_device() {
         Some((device, queue)) => Some(Mutex::new(FilmGpu::new(device, queue).expect("pipelines"))),
         None => {
-            eprintln!("note: no GPU adapter; skipping the GPU comparisons");
+            support::no_device("no GPU adapter");
             None
         }
     })
@@ -62,7 +63,7 @@ fn compare(
     h: usize,
     opts: &RenderOptions,
 ) -> (f64, f64, f64) {
-    gpu.set_plan(plan);
+    gpu.set_plan(plan).expect("look");
     let ours = gpu.render(img, w, h, opts).expect("GPU render");
     let reference = plan.render(img, w, h, opts).expect("CPU render");
     delta_e(&ours, &reference)
@@ -250,7 +251,7 @@ fn gpu_tiles_match_the_gpu_whole_frame() {
         pixel_pitch_um: pixel_pitch_um(9504, 6336, 35.0),
         seed: 5,
     };
-    g.set_plan(&plan);
+    g.set_plan(&plan).expect("look");
     let whole = g.render(&img, w, h, &opts).unwrap();
     let banded = g.render_in_bands(&img, w, h, &opts, 150).unwrap();
     assert!(g.stats().tiles > 1);
@@ -294,7 +295,7 @@ fn preview_grain_matches_the_downsampled_export() {
         "gain at 4× the pitch: {:?}",
         plan.preview_grain_gain(4.0 * pitch)
     );
-    g.set_plan(&plan);
+    g.set_plan(&plan).expect("look");
     let std = |img: &[f32], c: usize| {
         let v: Vec<f64> = img.iter().skip(c).step_by(3).map(|&v| v as f64).collect();
         let m = v.iter().sum::<f64>() / v.len() as f64;

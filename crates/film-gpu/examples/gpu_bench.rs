@@ -5,7 +5,7 @@
 //! printed on Portra Endura (spektrafilm's defaults).
 //!
 //!     FILM_MODEL_DATA=/path/to/spektrafilm/data \
-//!         cargo run --release -p film-gpu --example bench
+//!         cargo run --release -p film-gpu --example gpu_bench
 //!
 //! Each case runs four times; the first (which also creates the buffers) is
 //! reported apart, then the best of the other three. `--cpu` also times
@@ -82,7 +82,7 @@ fn main() {
         let plan = look.plan(&table, &filters).unwrap();
         let t_plan = t0.elapsed();
         let t1 = Instant::now();
-        gpu.set_plan(&plan);
+        gpu.set_plan(&plan).expect("look");
         println!(
             "{name}: plan on the CPU {:.1} ms, upload to the GPU {:.1} ms",
             ms(t_plan),
@@ -121,7 +121,7 @@ fn main() {
             height: h,
         });
         for (name, plan) in &plans {
-            gpu.set_plan(plan);
+            gpu.set_plan(plan).expect("look");
             let mut times = Vec::new();
             let mut stats = Vec::new();
             for _ in 0..4 {

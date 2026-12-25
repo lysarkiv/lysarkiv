@@ -136,6 +136,35 @@ impl Scratch {
     }
 }
 
+/// Catches out-of-memory and validation errors from the work between
+/// [`Scopes::push`] and [`Scopes::check`], so they come back as
+/// [`GpuError::Device`] instead of reaching wgpu's uncaptured-error handler
+/// (which panics by default).
+struct Scopes {
+    out_of_memory: wgpu::ErrorScopeGuard,
+    validation: wgpu::ErrorScopeGuard,
+}
+
+impl Scopes {
+    fn push(device: &wgpu::Device) -> Self {
+        let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        Scopes {
+            out_of_memory,
+            validation,
+        }
+    }
+
+    fn check(self) -> Result<()> {
+        let validation = pollster::block_on(self.validation.pop());
+        let out_of_memory = pollster::block_on(self.out_of_memory.pop());
+        match validation.or(out_of_memory) {
+            Some(error) => Err(GpuError::Device(error.to_string())),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The film stage on one device.
 pub struct FilmGpu {
     device: wgpu::Device,
@@ -202,7 +231,7 @@ impl FilmGpu {
     /// buffer limits let bigger tiles through.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self> {
         let stage = film_model::gpu::shader();
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scopes = Scopes::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(stage.label),
             source: wgpu::ShaderSource::Wgsl(stage.source.as_str().into()),
@@ -238,9 +267,6 @@ impl FilmGpu {
             });
             pipelines.insert(entry, Pipeline { pipeline, layout });
         }
-        if let Some(error) = pollster::block_on(scope.pop()) {
-            return Err(GpuError::Device(error.to_string()));
-        }
         let dummies = (0..12)
             .map(|i| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -251,6 +277,7 @@ impl FilmGpu {
                 })
             })
             .collect();
+        scopes.check()?;
         Ok(FilmGpu {
             device,
             queue,
@@ -264,8 +291,8 @@ impl FilmGpu {
     }
 
     /// Uploads a look's tables and uniform. Cheap next to a render (well
-    /// under a megabyte); the pipelines stay.
-    pub fn set_plan(&mut self, plan: &Plan) {
+    /// under a megabyte); the pipelines stay. On an error no look is set.
+    pub fn set_plan(&mut self, plan: &Plan) -> Result<()> {
         let data = plan.gpu_data();
         let tables = data.table_bytes();
         let uniform = data.look_bytes();
@@ -273,6 +300,7 @@ impl FilmGpu {
             .look
             .take()
             .filter(|l| l.tables.size() >= tables.len() as u64);
+        let scopes = Scopes::push(&self.device);
         let (tables_buf, uniform_buf) = match reuse {
             Some(l) => (l.tables, l.uniform),
             None => (
@@ -292,11 +320,14 @@ impl FilmGpu {
         };
         self.queue.write_buffer(&tables_buf, 0, &tables);
         self.queue.write_buffer(&uniform_buf, 0, &uniform);
+        self.queue.submit([]);
+        scopes.check()?;
         self.look = Some(LookBuffers {
             plan: plan.clone(),
             tables: tables_buf,
             uniform: uniform_buf,
         });
+        Ok(())
     }
 
     /// The device this stage runs on.
@@ -430,7 +461,13 @@ impl FilmGpu {
         for p in programs {
             let c4 = p.crops[4];
             let at = ((c4.y - region.y) * region.width + (c4.x - region.x)) * 3;
-            self.run_tile(p, input, width, &mut out[at..], region.width, &mut stats)?;
+            let done = self.run_tile(p, input, width, &mut out[at..], region.width, &mut stats);
+            if let Err(e) = done {
+                // A buffer that failed (or a render that broke half way)
+                // must not be reused by the next render.
+                self.scratch = Scratch::default();
+                return Err(e);
+            }
         }
         stats.scratch_bytes = self.scratch.bytes();
         self.stats = stats;
@@ -451,6 +488,7 @@ impl FilmGpu {
         let [c0, .., c4] = p.crops;
         let plane_bytes = p.plane_len() as u64 * 4;
         let s = &mut self.scratch;
+        let scopes = Scopes::push(device);
         while s.planes.len() < p.planes {
             s.planes.push(Kept::default());
         }
@@ -564,6 +602,7 @@ impl FilmGpu {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| GpuError::Device(e.to_string()))?;
+        scopes.check()?;
         stats.gpu += t1.elapsed();
         stats.dispatches += p.dispatches.len();
 
@@ -673,4 +712,47 @@ pub fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
             .await
             .ok()
     })
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A buffer the device refuses comes back as an error, not a panic, and
+    /// is not kept: the next render works again.
+    #[test]
+    fn a_failed_buffer_is_an_error_and_is_not_kept() {
+        let Some((device, queue)) = headless_device() else {
+            support::no_device("no GPU adapter");
+            return;
+        };
+        let mut gpu = FilmGpu::new(device, queue).unwrap();
+        gpu.set_plan(&support::plan(true)).unwrap();
+        let (w, h) = (64, 48);
+        let img = support::scene(w, h);
+        let opts = RenderOptions {
+            pixel_pitch_um: 8.0,
+            seed: 2,
+        };
+        let good = gpu.render(&img, w, h, &opts).unwrap();
+
+        // An input buffer over the device's size limit is invalid, but big
+        // enough that the next render would reuse it.
+        let too_big = gpu.device.limits().max_buffer_size.saturating_add(16);
+        let scopes = Scopes::push(&gpu.device);
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        gpu.scratch
+            .input
+            .get(&gpu.device, "too big", too_big, usage);
+        assert!(scopes.check().is_err());
+
+        let err = gpu.render(&img, w, h, &opts).unwrap_err();
+        assert!(matches!(err, GpuError::Device(_)), "{err}");
+        assert_eq!(gpu.scratch.bytes(), 0);
+        assert_eq!(gpu.render(&img, w, h, &opts).unwrap(), good);
+    }
 }

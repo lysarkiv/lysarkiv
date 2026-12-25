@@ -16,7 +16,7 @@ The film stage on the GPU (#480): runs the WGSL and buffers that
 
 ```rust
 let mut film = FilmGpu::new(device, queue)?;   // builds every pipeline once
-film.set_plan(&plan);                          // uploads the look (< 1 ms)
+film.set_plan(&plan)?;                         // uploads the look (< 1 ms)
 let rgb = film.render(&input, w, h, &opts)?;   // or render_region(...)
 ```
 
@@ -36,6 +36,10 @@ the look's input space in, output space and encoding out.
   works, but frames over about 30 MP need more tiles. Asking the adapter
   for its own limits (`max_storage_buffer_binding_size`,
   `max_buffer_size`) lets a 24 MP frame render in one piece.
+- **Errors:** out-of-memory and validation errors from the device come
+  back as `GpuError::Device` (not wgpu's default panic), so the caller can
+  fall back to the CPU. After an error the scratch buffers are dropped and
+  the next render starts fresh.
 - **Previews:** call `plan.match_preview_grain(Some(export_pitch_um))`
   before `set_plan` so a preview's grain matches the export shrunk to the
   preview's size (see film-model's README).
@@ -43,7 +47,7 @@ the look's input space in, output space and encoding out.
 ## Speed
 
 Synthetic frame, Portra 400 on Portra Endura with spektrafilm's defaults,
-M2 Ultra, `examples/bench.rs`; best of three after a first run. "Total"
+M2 Ultra, `examples/gpu_bench.rs`; best of three after a first run. "Total"
 includes copying the input in and the result out; the app could keep the
 image on the GPU and skip both.
 
@@ -65,17 +69,22 @@ the spatial steps need a margin of about 760 px around it.
 
 ```sh
 FILM_MODEL_DATA=/path/to/spektrafilm/src/spektrafilm/data \
-    cargo run --release -p film-gpu --example bench   # add --cpu for the CPU column
+    cargo run --release -p film-gpu --example gpu_bench   # add --cpu for the CPU column
 ```
 
 ## Tests
 
 ```sh
 FILM_MODEL_DATA=/path/to/spektrafilm/src/spektrafilm/data FILM_MODEL_REQUIRE_DATA=1 \
-    cargo test --release -p film-gpu
+FILM_GPU_REQUIRE_ADAPTER=1 cargo test --release -p film-gpu
 ```
 
-Without a GPU adapter the tests print a note and pass.
+Without a GPU adapter the tests print a note and pass. Set
+`FILM_GPU_REQUIRE_ADAPTER=1` on machines with a GPU so a missing adapter
+fails instead.
+
+- `src/lib.rs` (no data needed): a buffer the device refuses gives an
+  error, not a panic, and is not reused by the next render.
 
 - `tests/synthetic.rs` (no data needed): a made-up colour negative on a
   made-up spectral table, GPU against CPU and bands and a region against
