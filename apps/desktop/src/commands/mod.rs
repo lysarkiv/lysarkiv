@@ -18,6 +18,7 @@
 
 pub mod collections;
 pub mod develop;
+pub(crate) mod film;
 pub mod folders;
 mod import;
 pub mod keywords;

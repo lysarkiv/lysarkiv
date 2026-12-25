@@ -1,0 +1,271 @@
+import { Button } from "button.slint";
+import { DevelopSlider, SliderValue } from "develop-slider.slint";
+import { Dropdown } from "dropdown.slint";
+import { Commands } from "commands.slint";
+import { SectionHeading } from "section.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Switch, OptionNote } from "toggles.slint";
+
+export struct FilmPackRow {
+    id: string,
+    name: string,
+    credits: string,
+    file-credits: [string],
+}
+
+export struct FilmControlRow {
+    id: string,
+    label: string,
+    unit: string,
+    min: float,
+    max: float,
+    default-value: float,
+    value: float,
+    adjustable: bool,
+}
+
+export global FilmState {
+    in property <bool> available;
+    in property <bool> has-look;
+    in property <bool> enabled;
+    in property <bool> has-stocks;
+    in property <bool> has-tables;
+    in property <bool> can-choose-paper;
+    in property <string> stock-card;
+    in property <string> paper-card;
+    in property <string> status;
+    in property <string> look-credit;
+    in property <string> model-credit;
+    in property <[FilmPackRow]> packs;
+    in property <[string]> stocks;
+    in property <[string]> stock-ids;
+    in property <int> stock-index;
+    in property <[string]> papers;
+    in property <[string]> paper-ids;
+    in property <int> paper-index;
+    in property <[string]> tables;
+    in property <[string]> table-ids;
+    in property <int> table-index;
+    in property <[FilmControlRow]> controls;
+}
+
+component FilmOption inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> kind;
+    in property <[string]> labels;
+    in property <[string]> ids;
+    in property <int> selected;
+    in property <bool> enabled;
+    spacing: Metrics.space-xs;
+    Text {
+        width: 58px;
+        text: root.label;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+    changed selected => { choice.current-index = root.selected; }
+    choice := Dropdown {
+        min-width: 0px;
+        horizontal-stretch: 1;
+        id-prefix: "develop.film." + root.kind;
+        accessible-id: "develop.film." + root.kind;
+        accessible-label: root.label;
+        focusable: true;
+        enabled: root.enabled;
+        labels: root.labels;
+        current-index: root.selected;
+        index-selected(index) => {
+            if index >= 0 && index < root.ids.length && root.ids[index] != "" {
+                Commands.run("develop.film." + root.kind, "{\"sha256\":\"" + root.ids[index] + "\"}");
+            }
+            self.current-index = root.selected;
+        }
+    }
+}
+
+component FilmCard inherits Rectangle {
+    in property <string> title;
+    in property <string> name;
+    min-height: 57px;
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Palette.faint;
+    VerticalLayout {
+        padding: Metrics.space-xs;
+        spacing: 2px;
+        Text { text: root.title; color: Palette.muted; font-size: Metrics.font-sm; }
+        Text { text: root.name; color: Palette.text; font-size: Metrics.font-body; wrap: word-wrap; }
+    }
+}
+
+component FilmSliderRow inherits VerticalLayout {
+    in property <FilmControlRow> control;
+    in property <bool> enabled;
+    property <float> drag-value: root.control.value;
+    changed control => { root.drag-value = root.control.value; }
+    function set(value: float) {
+        Commands.run("develop.film.set", "{\"" + root.control.id + "\":" + (round(value * 100) / 100) + "}");
+    }
+    HorizontalLayout {
+        Text { text: root.control.label; color: root.enabled ? Palette.text : Palette.muted; font-size: Metrics.font-body; }
+        SliderValue {
+            enabled: root.enabled;
+            at-default: root.drag-value == root.control.default-value;
+            text: (round(root.drag-value * 100) / 100) + root.control.unit;
+        }
+    }
+    DevelopSlider {
+        height: 20px;
+        accessible-id: "develop.film." + root.control.id;
+        accessible-label: root.control.label;
+        enabled: root.enabled;
+        minimum: root.control.min;
+        maximum: root.control.max;
+        default-value: root.control.default-value;
+        value: root.drag-value;
+        step: root.control.unit == " EV" ? 0.05 : 1;
+        changed(value) => { root.drag-value = value; }
+        released => { root.set(root.drag-value); root.drag-value = root.control.value; }
+        reset => { root.set(root.control.default-value); root.drag-value = root.control.value; }
+    }
+}
+
+export component FilmPanel inherits VerticalLayout {
+    in property <bool> enabled;
+    property <bool> expanded: false;
+    spacing: Metrics.space-xs;
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        SectionHeading {
+            text: "Film";
+            expanded: root.expanded;
+            horizontal-stretch: 1;
+            accessible-id: "develop.film.panel";
+            toggled => { root.expanded = !root.expanded; }
+        }
+        Switch {
+            text: "On";
+            checked: FilmState.enabled;
+            enabled: root.enabled && FilmState.has-look;
+            accessible-id: "develop.film.enabled";
+            toggled(on) => { Commands.run("develop.film.enable", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
+        }
+    }
+    if root.expanded: VerticalLayout {
+        spacing: Metrics.space-xs;
+        if !FilmState.has-stocks || !FilmState.has-tables: OptionNote {
+            text: "Add a film pack or a stock and spectral table in Settings › Film.";
+        }
+        FilmOption {
+            label: "Stock"; kind: "stock";
+            enabled: root.enabled && FilmState.has-stocks && FilmState.has-tables;
+            labels: FilmState.stocks; ids: FilmState.stock-ids; selected: FilmState.stock-index;
+        }
+        if FilmState.has-look: VerticalLayout {
+            spacing: Metrics.space-xs;
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                FilmCard { title: "Film"; name: FilmState.stock-card; }
+                FilmCard { title: FilmState.paper-index == 0 ? "Output" : "Paper"; name: FilmState.paper-card; }
+            }
+            FilmOption {
+                label: "Output"; kind: "paper";
+                enabled: root.enabled && FilmState.enabled && FilmState.can-choose-paper;
+                labels: FilmState.papers; ids: FilmState.paper-ids; selected: FilmState.paper-index;
+            }
+            FilmOption {
+                label: "Table"; kind: "table";
+                enabled: root.enabled && FilmState.enabled && FilmState.has-tables;
+                labels: FilmState.tables; ids: FilmState.table-ids; selected: FilmState.table-index;
+            }
+            for row in FilmState.controls: FilmSliderRow {
+                control: row;
+                enabled: root.enabled && FilmState.enabled && row.adjustable;
+            }
+            OptionNote { text: "Diffusion is not available in this model."; }
+            if FilmState.status != "": Text {
+                text: FilmState.status;
+                color: Palette.muted;
+                wrap: word-wrap;
+                font-size: Metrics.font-sm;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-id: "develop.film.status";
+            }
+            if FilmState.look-credit != "": OptionNote { text: FilmState.look-credit; }
+        }
+    }
+}
+
+component FilmSettingsPack inherits VerticalLayout {
+    in property <FilmPackRow> pack;
+    property <bool> show-files;
+    property <bool> confirm-remove;
+    spacing: Metrics.space-xs;
+    Text { text: root.pack.name + " (" + root.pack.id + ")"; color: Palette.text; wrap: word-wrap; }
+    if root.pack.credits != "": OptionNote { text: root.pack.credits; }
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        alignment: start;
+        Button {
+            text: root.show-files ? "Hide File Credits" : "File Credits";
+            focusable: true;
+            clicked => { root.show-files = !root.show-files; }
+        }
+        Button {
+            text: root.confirm-remove ? "Keep" : "Remove…";
+            focusable: true;
+            clicked => { root.confirm-remove = !root.confirm-remove; }
+        }
+    }
+    if root.confirm-remove: VerticalLayout {
+        spacing: Metrics.space-xs;
+        OptionNote { text: "Photos using these files keep their settings but show without the film look."; }
+        Button {
+            text: "Remove Film Data";
+            focusable: true;
+            clicked => {
+                root.confirm-remove = false;
+                Commands.run("film.pack.remove", "{\"id\":\"" + root.pack.id + "\"}");
+            }
+        }
+    }
+    if root.show-files: VerticalLayout {
+        spacing: Metrics.space-xs;
+        for credit in root.pack.file-credits: OptionNote { text: credit; }
+    }
+}
+
+export component FilmSettings inherits VerticalLayout {
+    spacing: Metrics.space-sm;
+    OptionNote { text: "Film data is not bundled. Install your own packs to use them in Develop."; }
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        alignment: start;
+        Button {
+            text: "Add Film Pack…";
+            accessible-id: "settings.film.install";
+            focusable: true;
+            enabled: FilmState.available;
+            clicked => { Commands.run("film.pack.install", ""); }
+        }
+        Button {
+            text: "Add Pack Folder…";
+            accessible-id: "settings.film.install-folder";
+            focusable: true;
+            enabled: FilmState.available;
+            clicked => { Commands.run("film.pack.install", "{\"folder\":true}"); }
+        }
+        Button {
+            text: "Add Film File…";
+            accessible-id: "settings.film.add";
+            focusable: true;
+            enabled: FilmState.available;
+            clicked => { Commands.run("film.file.add", ""); }
+        }
+    }
+    OptionNote { text: FilmState.model-credit; }
+    for pack in FilmState.packs: FilmSettingsPack { pack: pack; }
+}

@@ -10,6 +10,7 @@ import { OverlaySize, OverlayStyle } from "info-overlay.slint";
 import { PanelScrollView } from "primitives.slint";
 import { SidecarSettings } from "sidecar-settings.slint";
 import { ProfileSettings } from "profile-settings.slint";
+import { FilmSettings } from "film.slint";
 import { PreviewSettings } from "preview-settings.slint";
 
 export global PreferencesState {
@@ -661,6 +662,10 @@ export component SettingsView inherits Rectangle {
                             title: "Profiles";
                             ProfileSettings {
                                 run(id, params) => { Commands.run(id, params); }
+                            }
+                            Section {
+                                title: "Film";
+                                FilmSettings {}
                             }
                         }
                     }

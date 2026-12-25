@@ -4,6 +4,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, LayoutState } from "layout.slint";
 import { Button, ButtonKind, CentredButton } from "button.slint";
 import { Dropdown } from "dropdown.slint";
+import { FilmPanel } from "film.slint";
 import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
@@ -1535,6 +1536,7 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
 
+                    FilmPanel { enabled: root.enabled; }
                     // The tips are on the title's ? (#412); only a
                     // problem saving or applying an edit shows here.
                     Text {

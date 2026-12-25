@@ -54,6 +54,7 @@ macOS are not allowed them anyway.
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.profile.summary`, `export.policy`, `export.sharpen`, `export.sharpen_level` (choices `export.sharpen.<n>`, `export.sharpen_level.<n>`), for Custom `slider.export.sharpen_amount`, `slider.export.sharpen_radius`, `slider.export.sharpen_threshold`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Lightroom / Camera Raw import (#368) | `migrate.dialog`, `migrate.rows`, `migrate.kind.<id>` (a kind's checkbox: `profiles`, `presets`, `curves`, …; disabled for kinds that are skipped), `migrate.problem`, `migrate.choose` (Choose Folder…), `migrate.cancel`, `migrate.import` |
   | LUTs panel (#368) | `develop.section.luts`, `lut.filter`, `lut.actions` (the panel's ⋯), `lut.group.<n>`, `lut.row.<n>` (`n` its index in `ui.inspect`'s `luts_panel.rows`), `lut.menu.<n>`, `lut.rename`, `lut.empty`, `lut.dialog.*` |
+  | Film panel (#481) | `develop.film.panel`, `develop.film.enabled`, `develop.film.stock`, `develop.film.paper`, `develop.film.table`, `develop.film.status`, `settings.film.install`, `settings.film.install-folder`, `settings.film.add` |
   | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
@@ -102,6 +103,22 @@ were throttled until requests timed out. `ui.inspect` reports `window.visible`,
 or offscreen. A debug build with the window hidden opens a GFX 50R fixture and
 settles in about 5 s, and an exposure change settles in about 0.3 s. Each
 offscreen frame at 2240x1520 takes about 150 ms.
+
+**Film commands (#481).** Use `film.pack.install {path}` for a ZIP or
+folder, `film.file.add {path}` for a profile or paired table, and
+`film.pack.remove {id}` to remove installed data without changing edits.
+`ui.inspect.film` lists `packs`, `stocks`, `papers` and `tables`. Pass the
+listed `sha256` to `develop.film.stock`, `develop.film.paper` or
+`develop.film.table`; `develop.film.paper {sha256:"scan"}` scans without
+paper. `develop.film.set` takes named controls (for example
+`{exposure_ev:0.5, grain_amount:85}`); `develop.film.enable {enabled:false}`
+turns off the look without removing it. `film.look`, `film.status` and
+`film.message` show the result.
+
+With `PHOTO_WORKFLOW_FILM_PACK` set to the starter pack ZIP, the demo's
+`film-panel` step installs a copy in the demo store, chooses Portra 400,
+changes exposure, removes the pack and captures the missing-data state.
+Set `FILM_MODEL_REQUIRE_DATA=1` to fail instead of skipping if no ZIP is set.
 
 `cargo xtask control-demo [--folder PATH] [--keep-open] [--debug]` walks
 through v0.1 as a person would. It launches the app built with the `demo`
@@ -279,7 +296,7 @@ See [Inspecting app state](control-inspect.md) for field details.
 | `ui.drag` | {id, dx, dy, button?, x?, y?, release?, hold_ms?}: drags from a widget by dx, dy logical px, after holding still for hold_ms; with release false the button stays down, for a screenshot mid-drag, until ui.release. |
 | `ui.release` | {id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag. |
 | `ui.scroll` | {id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does. |
-| `ui.inspect` | Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state. |
+| `ui.inspect` | Mode, photo, controls, Film look and installed data, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state. |
 | `ui.settle` | {timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect. |
 | `ui.screenshot` | {name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. |
 | `ui.settings_shortcut` | Sends Cmd-, through the macOS native menu; returns whether its key equivalent was handled. |

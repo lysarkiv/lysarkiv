@@ -102,6 +102,20 @@ pub async fn pick_lut_file() -> Result<Option<PathBuf>, String> {
     .await
 }
 
+pub(crate) async fn pick_film_file(pack: bool) -> Result<Option<PathBuf>, String> {
+    choose(
+        "Add",
+        if pack {
+            "Choose a film pack ZIP."
+        } else {
+            "Choose a film profile (.json) or spectral table (.npy)."
+        },
+        Choose::File,
+        None,
+    )
+    .await
+}
+
 /// Asks the user for `.cube` LUTs to import into the LUTs panel (#368):
 /// a file, or (with `folder`) a folder of them.
 pub async fn pick_luts(folder: bool) -> Result<Option<PathBuf>, String> {

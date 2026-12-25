@@ -15,6 +15,7 @@ pub mod develop;
 mod diagnostics;
 pub mod edits;
 pub mod export;
+pub mod film;
 pub mod guides;
 pub mod help;
 mod import_profiles;
@@ -672,6 +673,7 @@ pub struct Editor {
     pub commands: Rc<commands::Registry>,
     /// The app-wide LUT store and the LUTs panel (#81, #368).
     pub luts: RefCell<lut::LutLibrary>,
+    pub films: RefCell<film::store::FilmStore>,
     /// The app-wide camera profile store and Settings › Profiles (#368).
     pub profiles: RefCell<camera_profile::store::ProfileSettings>,
     /// Import from Lightroom / Camera Raw…'s review while it is open
@@ -741,6 +743,7 @@ impl Editor {
             profiles_listener: RefCell::new(None),
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
+            films: RefCell::default(),
             profiles: RefCell::default(),
             migrate: RefCell::default(),
             presets: RefCell::new(presets::PresetController::default()),
@@ -1111,14 +1114,16 @@ impl Editor {
     }
 
     /// Uses the per-user data folder `root` (or none, as in `--commands`)
-    /// for presets and LUTs (#368).
+    /// for presets, LUTs, and film packs.
     pub fn set_data_root(&self, root: Option<&Path>) {
         self.presets.borrow_mut().set_root(root);
         self.luts.borrow_mut().set_root(root);
         self.presets.borrow_mut().refresh();
         self.profiles.borrow_mut().set_root(root);
+        *self.films.borrow_mut() = root.map(film::store::FilmStore::in_dir).unwrap_or_default();
         if let Some(app) = self.app.upgrade() {
             camera_profile::store::publish(&app, self);
+            film::publish(&app, self);
         }
     }
 
@@ -1130,6 +1135,11 @@ impl Editor {
         self.publish_grading(app, &edits.document().live().adjustments);
         develop::panel::sync_vignette(app, &edits);
         lut::sync(app, &edits, &self.luts.borrow());
+        film::sync(
+            app,
+            &self.films.borrow(),
+            edits.document().live().adjustments.film.as_ref(),
+        );
         let embedded = self
             .develop
             .dng_rendering()
@@ -1193,6 +1203,7 @@ pub fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     tone_curve::install(app, editor);
     commands::install(app, &editor.commands);
     commands::develop::register(&editor.commands, app, editor);
+    commands::film::register(&editor.commands, app, editor);
     colour_mixer::install(app, editor);
 }
 

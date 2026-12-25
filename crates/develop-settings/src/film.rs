@@ -129,6 +129,9 @@ impl std::fmt::Display for FilmModel {
 /// stock as its data describes it. Defaults are not written.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FilmLook {
+    /// Bypass the look without forgetting its settings. Existing looks are on.
+    #[serde(default = "enabled", skip_serializing_if = "enabled_ref")]
+    pub enabled: bool,
     pub model: FilmModel,
     /// The film stock's profile.
     pub stock: FilmData,
@@ -189,6 +192,14 @@ fn hundred() -> f32 {
     100.0
 }
 
+fn enabled() -> bool {
+    true
+}
+
+fn enabled_ref(value: &bool) -> bool {
+    *value
+}
+
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
@@ -223,6 +234,7 @@ impl FilmLook {
     /// stock's own settings, with the current model.
     pub fn new(stock: FilmData, paper: Option<FilmData>, table: FilmData) -> Self {
         Self {
+            enabled: true,
             model: FilmModel::current(),
             stock,
             paper,
@@ -268,7 +280,7 @@ impl FilmLook {
     /// bounded, the model named, the settings finite and clamped into
     /// range. A broken reference fails the document rather than being
     /// dropped, like a LUT's.
-    pub(crate) fn sanitized(mut self) -> Result<Self, SettingsError> {
+    pub fn sanitized(mut self) -> Result<Self, SettingsError> {
         self.model = self.model.sanitized()?;
         self.stock = self.stock.sanitized("stock")?;
         self.paper = self
@@ -315,6 +327,9 @@ impl FilmLook {
 
     /// [`Self::status`] with `stage` as the build's film stage.
     pub fn status_with(&self, stage: Option<&dyn FilmStage>) -> FilmStatus {
+        if !self.enabled {
+            return FilmStatus::Off;
+        }
         let Some(stage) = stage else {
             return FilmStatus::NotAvailable;
         };
@@ -337,6 +352,8 @@ impl FilmLook {
 /// What a build can do with a film look.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilmStatus {
+    /// The photo keeps the recipe but bypasses the film stage.
+    Off,
     /// It renders with the film stage.
     Ready,
     /// The build has no film stage (built without the `film` feature).
@@ -355,7 +372,7 @@ impl FilmStatus {
     /// A stable word for the render key while the look does not render.
     pub(crate) const fn key(&self) -> Option<&'static str> {
         match self {
-            Self::Ready => None,
+            Self::Ready | Self::Off => None,
             Self::NotAvailable => Some("not_available"),
             Self::OtherModel(_) => Some("other_model"),
             Self::Missing(_) => Some("missing"),
@@ -366,7 +383,7 @@ impl FilmStatus {
     /// it does. The settings are always kept.
     pub fn message(&self) -> Option<String> {
         let why = match self {
-            Self::Ready => return None,
+            Self::Ready | Self::Off => return None,
             Self::NotAvailable => "Film simulation is not available in this build.".to_owned(),
             Self::OtherModel(model) => {
                 format!("This film look was made with another film model ({model}).")
@@ -457,6 +474,20 @@ pub(crate) mod tests {
                 FilmData::new("33".repeat(32), "Arctic 2026"),
             )
         }
+    }
+
+    #[test]
+    fn turning_film_off_keeps_the_recipe_but_not_in_the_render_key() {
+        let mut settings = crate::DevelopSettings::default();
+        let neutral_key = settings.render_key();
+        settings.adjustments.film = Some(FilmLook {
+            enabled: false,
+            ..look()
+        });
+        let decoded = crate::DevelopSettings::decode(&settings.encode()).unwrap();
+        assert_eq!(decoded, settings);
+        assert_eq!(decoded.film_status(), Some(FilmStatus::Off));
+        assert_eq!(decoded.render_key(), neutral_key);
     }
 
     struct Fake {
