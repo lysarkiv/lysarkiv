@@ -2133,12 +2133,16 @@ impl DevelopController {
     /// Stops the develop pools and hands their threads over without waiting
     /// (#234): they decode and develop, and write nothing.
     pub fn stop_threads(&self) -> crate::quit::Threads {
-        let pools = [self.pool.take(), self.retired.take()];
-        pools
-            .into_iter()
-            .flatten()
-            .flat_map(DevelopPool::stop_threads)
-            .collect()
+        // A pool is about 70 KB. Iterator adapters over pools by value
+        // copy it into every layer's stack frame in unoptimised builds,
+        // which overflowed a 2 MiB test thread (#468); take one at a time.
+        let mut threads = crate::quit::Threads::new();
+        for pool in [&self.pool, &self.retired] {
+            if let Some(pool) = pool.take() {
+                threads.extend(pool.stop_threads());
+            }
+        }
+        threads
     }
 }
 
