@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# film-model: a Rust port of spektrafilm by Andrea Volpato.
+[package]
+name = "film-model"
+version.workspace = true
+edition.workspace = true
+# A port of GPL-3.0-only spektrafilm, so not the workspace's "or later".
+license = "GPL-3.0-only"
+publish = false
+description = "Spectral film simulation: a CPU reference port of spektrafilm"
+
+# No other workspace crate may be a dependency (tests/no_workspace_deps.rs).
+[dependencies]
+half.workspace = true
+libm = "=0.2.16"
+rayon = "=1.12.0"
+serde_json.workspace = true
+toml = { version = "=0.8.23", default-features = false, features = ["parse"] }
+
+[dev-dependencies]
+sha2.workspace = true

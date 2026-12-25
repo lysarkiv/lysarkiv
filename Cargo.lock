@@ -1231,6 +1231,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "film-model"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "libm",
+ "rayon",
+ "serde_json",
+ "sha2",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,26 @@
+{
+ "portra400_endura": {
+  "start": [
+   0.0,
+   0.0
+  ],
+  "m_filter_shift": 0.01202691975364724,
+  "y_filter_shift": 0.14459471532669813
+ },
+ "ektar100_endura": {
+  "start": [
+   0.0,
+   0.0
+  ],
+  "m_filter_shift": -0.7109893125426016,
+  "y_filter_shift": -1.021824437522858
+ },
+ "vision3_500t_2383": {
+  "start": [
+   0.0,
+   0.0
+  ],
+  "m_filter_shift": -0.13263234908382013,
+  "y_filter_shift": 0.022311796308814982
+ }
+}

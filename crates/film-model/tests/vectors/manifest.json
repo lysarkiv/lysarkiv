@@ -1,0 +1,77 @@
+{
+ "spektrafilm_commit": "28bf883",
+ "table": "arctic2026beta04",
+ "cases": [
+  {
+   "name": "portra400_endura",
+   "film": "kodak_portra_400",
+   "paper": "kodak_portra_endura",
+   "ev": 0.0,
+   "spatial_pitch_um": 5.0
+  },
+  {
+   "name": "portra400_endura_ev1",
+   "film": "kodak_portra_400",
+   "paper": "kodak_portra_endura",
+   "ev": 1.0
+  },
+  {
+   "name": "gold200_endura",
+   "film": "kodak_gold_200",
+   "paper": "kodak_portra_endura",
+   "ev": 0.0
+  },
+  {
+   "name": "ektar100_endura",
+   "film": "kodak_ektar_100",
+   "paper": "kodak_portra_endura",
+   "ev": 0.0
+  },
+  {
+   "name": "provia100f_scan",
+   "film": "fujifilm_provia_100f",
+   "paper": "scan",
+   "ev": 0.0,
+   "spatial_pitch_um": 5.0
+  },
+  {
+   "name": "doublex_2302",
+   "film": "kodak_doublex",
+   "paper": "kodak_2302",
+   "ev": 0.0,
+   "spatial_pitch_um": 5.0
+  },
+  {
+   "name": "vision3_500t_2383",
+   "film": "kodak_vision3_500t",
+   "paper": "kodak_2383",
+   "ev": 0.0
+  },
+  {
+   "name": "trix_scan",
+   "film": "kodak_trix",
+   "paper": "scan",
+   "ev": 0.0
+  }
+ ],
+ "files": {
+  "filters/heat_absorbing/schott/KG3.csv": "7654aa57fa8e42ae280e8d679ae9ebf8cef48ed5cbe6c2ab43eba1c6608f3d1f",
+  "filters/neutral_print_filters.json": "22ae6cca433cfbeab87df7f17cd58a2f65e88cab845818819195e6f1a80db67c",
+  "luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy": "cf5b3dafad6470cdd3981038149374c967820654b94142332808681d364083a6",
+  "luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.toml": "4bbc5183fb86a767d53c3851bffb02500a494f77bc9a8c1f447fbd2c05371d0e",
+  "presets/couplers.toml": "c155474dbab62674bd52540c3a5b6f72d57d36453c3b99cc551780dd0b514531",
+  "presets/grain.toml": "e3537e9c987b3d9e5f916d697c3726014da4f6387d3f5aae57edc88ba54c9de6",
+  "profiles/fujifilm_provia_100f.json": "fed3f45ae581996b2a5b826b8b5d19ccd1a6f7854fff475aa64d2755940b9c20",
+  "profiles/kodak_2302.json": "145d7ec07f070c2985d8c5f5845206903e00a6c2a5fed39d402368acbc8252b4",
+  "profiles/kodak_2383.json": "f61d0dbf2eb2479102add4b16c838b003742be631a32cbbe2b28c0086d339607",
+  "profiles/kodak_doublex.json": "4c36da545d10463b6249074bf644501082a11853aa08e8fbc1a8282b3d6709e5",
+  "profiles/kodak_ektar_100.json": "ec772dd4424c0b4e468697a8a64b37e73af765b1e6cbf050497155e80e72750f",
+  "profiles/kodak_gold_200.json": "e1fb1fb3b728c67be42524cfca77e03ebded2d53d81ca89f5f8d58bf5ab3291e",
+  "profiles/kodak_portra_400.json": "eb8b733fd8f79223b93ee389f1f32774378ea1905364ed658e4ce1d46ec1c069",
+  "profiles/kodak_portra_endura.json": "e3450fd941155c88e63060dcf202542ccb6da151e9ab6c56c295d7b2d4837969",
+  "profiles/kodak_trix.json": "223b6c940b7536558ff952ade5069c58d4ef1fd7a98949d3160e4e92d3b7869c",
+  "profiles/kodak_vision3_500t.json": "dabadd09d329b3b10148028f8061537bf16c4932282cef5d5bc33452e8f64e47"
+ },
+ "core_input": "300 patches: 20 greys 0.184 * 2^[-6, 4], then 280 random ProPhoto colours",
+ "spatial_input": "64 x 48 synthetic image"
+}
