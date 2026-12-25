@@ -103,6 +103,13 @@ struct Frame {
     // pitch, roughness, footprint (0: each pixel's own)], [seed low, seed
     // high, on, 0]; off when grain[1].z is 0
     grain: array<vec4<f32>, 2>,
+    // The film stage (#479, `crate::film::FilmGeometry::uniform`): x of
+    // film[0] the mode (0 off; 1 this pass writes the film's input, the
+    // adjusted scene clipped to non-negative; 2 the film's output in
+    // film_plane takes the display step's place), y drawn pixels per film
+    // pixel, zw the window's top-left corner on screen; xy of film[1] the
+    // window's size in film pixels
+    film: array<vec4<f32>, 2>,
 }
 
 // Film grain (#265): the port of `image_domain::GrainPlan`. MurmurHash3's
@@ -357,8 +364,29 @@ var brush_rasters: texture_2d_array<f32>;
 @group(0) @binding(4)
 var profile_table: texture_2d<f32>;
 
+// The film's output (#479), sRGB-encoded; a 1×1 placeholder without one.
+@group(0) @binding(5)
+var film_plane: texture_2d<f32>;
+
 @group(1) @binding(0)
 var plane: texture_2d<f32>;
+
+// The film's output at a screen point: bilinear between its pixel
+// centres, clamped to the window (`FilmGeometry::sample`).
+fn film_at(screen: vec2<f32>) -> vec3<f32> {
+    let at = (screen - frame.film[0].zw) / frame.film[0].y - vec2<f32>(0.5);
+    let base = floor(at);
+    let t = at - base;
+    let last = vec2<i32>(frame.film[1].xy) - vec2<i32>(1);
+    let b = vec2<i32>(base);
+    let p00 = textureLoad(film_plane, clamp(b, vec2<i32>(0), last), 0).rgb;
+    let p10 = textureLoad(film_plane, clamp(b + vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb;
+    let p01 = textureLoad(film_plane, clamp(b + vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb;
+    let p11 = textureLoad(film_plane, clamp(b + vec2<i32>(1, 1), vec2<i32>(0), last), 0).rgb;
+    let top = p00 + (p10 - p00) * t.x;
+    let bottom = p01 + (p11 - p01) * t.x;
+    return clamp(top + (bottom - top) * t.y, vec3<f32>(0.0), vec3<f32>(1.0));
+}
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -650,7 +678,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             tone_b = vec4<f32>(tone_b.x, 1.0 + units.w, tone_b.z, enabled);
         }
     }
-    let vignetted_scene = frame.vignette_c.w != 0.0 && frame.vignette_c.y != 0.0;
+    // After the film (#479) the Exposure style works on the film's
+    // display values instead.
+    let filmed = frame.film[0].x > 1.5;
+    let vignetted_scene = frame.vignette_c.w != 0.0 && frame.vignette_c.y != 0.0 && !filmed;
     if vignetted_scene {
         let weight = vignette_mask(input.position.xy);
         let exposure = vec3<f32>(frame.vignette_b.w, frame.vignette_c.x, frame.vignette_c.z);
@@ -660,8 +691,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let grey = black_white(calibrated, frame.bw_a, frame.bw_b, frame.bw_c);
     let mixed = colour_mix(grey, frame.colour);
     var adjusted = adjust(mixed, tone_a, tone_b);
+    if frame.film[0].x == 1.0 {
+        return vec4<f32>(max(adjusted, vec3<f32>(0.0)), 1.0);
+    }
     var encoded: vec3<f32>;
-    if profiled {
+    if filmed {
+        // The LUT reads display values after the film (`lut_after_film`).
+        encoded = film_at(input.position.xy);
+        adjusted = encoded;
+    } else if profiled {
         encoded = profile_display(adjusted, &adjusted);
     } else {
         encoded = display(adjusted, frame.curve_a, frame.curve_b);
@@ -674,7 +712,17 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         shown = grade(shown);
     }
     if frame.vignette_c.w != 0.0 && !vignetted_scene {
-        shown = vignetted(shown, vignette_mask(input.position.xy));
+        let weight = vignette_mask(input.position.xy);
+        if filmed && frame.vignette_c.y != 0.0 {
+            // `PostCropField::apply_after_film`.
+            let exposure = vec3<f32>(frame.vignette_b.w, frame.vignette_c.x, frame.vignette_c.z);
+            let display_linear = srgb_to_linear(shown);
+            shown = linear_to_srgb(
+                display_linear * local_exposure_gain(display_linear, weight, exposure),
+            );
+        } else {
+            shown = vignetted(shown, weight);
+        }
     }
     if frame.grain[1].z != 0.0 {
         shown = grain(shown, input.position.xy);

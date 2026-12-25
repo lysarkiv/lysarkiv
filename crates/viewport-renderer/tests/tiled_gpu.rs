@@ -4585,3 +4585,172 @@ fn spots_match_the_cpu_twin() {
         assert_eq!(gpu, cpu, "threshold {threshold}");
     }
 }
+
+/// A stand-in film (#479): a tone curve, a 3×3 blur within the window and
+/// "grain" hashed from frame positions, so the windows and their margins
+/// are exercised as a real film's would be.
+struct StandInFilm {
+    gpu_refuses: bool,
+}
+
+impl viewport_renderer::film::FilmRenderer for StandInFilm {
+    fn margin(&self, key: u64, _: f64) -> Option<usize> {
+        (key == 7).then_some(1)
+    }
+
+    fn render_cpu(
+        &self,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        let (w, h) = (request.width, request.height);
+        let toned: Vec<f32> = request
+            .input
+            .iter()
+            .map(|value| (value / (value + 0.4)).sqrt())
+            .collect();
+        let mut out = vec![0.0; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let (gx, gy) = (request.origin.0 + x, request.origin.1 + y);
+                let grain =
+                    ((gx * 7919 + gy * 104_729 + request.seed as usize) % 17) as f32 / 17.0 * 0.04;
+                for c in 0..3 {
+                    let mut sum = 0.0;
+                    for dy in [-1_i64, 0, 1] {
+                        for dx in [-1_i64, 0, 1] {
+                            let sx = (x as i64 + dx).clamp(0, w as i64 - 1) as usize;
+                            let sy = (y as i64 + dy).clamp(0, h as i64 - 1) as usize;
+                            sum += toned[(sy * w + sx) * 3 + c];
+                        }
+                    }
+                    out[(y * w + x) * 3 + c] = sum / 9.0 + grain;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn render_gpu(
+        &self,
+        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        assert!(gpu.is_some(), "the compositor passes its device");
+        if self.gpu_refuses {
+            return Err(viewport_renderer::film::FilmError::Refused(
+                "refused in the test".to_owned(),
+            ));
+        }
+        self.render_cpu(request)
+    }
+}
+
+/// The film stage (#479) composes on the GPU as on the CPU in every view:
+/// the pass before the film, the film window and its sampling, and the
+/// LUT, the post-crop vignette (both styles) and grain after it; a GPU
+/// that refuses the film sends it to the CPU.
+#[test]
+fn the_film_stage_matches_the_cpu_reference_in_every_view() {
+    use std::sync::Arc;
+    use viewport_renderer::film::{FilmPath, install_film_renderer};
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (plane, tiles) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    let mut draws = vec![TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+        correction: None,
+    }];
+    let mut reference = vec![plane.reference()];
+    for (tile, gpu) in tiles.iter().zip(&gpu_tiles) {
+        draws.push(TileDraw {
+            plane: gpu,
+            placement: tile.placement,
+            correction: None,
+        });
+        reference.push(tile.reference());
+    }
+    let lut = LookLut {
+        table: graded_lut(9),
+        input: LutInput::FLog,
+        strength: 0.7,
+    };
+    for gpu_refuses in [false, true] {
+        install_film_renderer(Some(Arc::new(StandInFilm { gpu_refuses })));
+        for (what, view) in views() {
+            let frame =
+                view.clip
+                    .unwrap_or([0.0, 0.0, f64::from(view.width), f64::from(view.height)]);
+            let film = image_domain::FilmField {
+                key: 7,
+                seed: 3,
+                frame,
+                stored_long_edge: 64.0,
+            };
+            for (style, lut) in [
+                (VignetteStyle::Exposure, None),
+                (VignetteStyle::Paint, Some(lut)),
+            ] {
+                let vignette = PostCropVignette {
+                    amount: -60.0,
+                    style,
+                    ..PostCropVignette::OFF
+                };
+                let filmed = ComposeView {
+                    lut,
+                    tone_curve: Some(ToneCurve::BASE_V4),
+                    vignettes: Vignettes {
+                        post_crop: vignette.field(frame),
+                        film: Some(film),
+                        ..view.vignettes
+                    },
+                    ..view
+                };
+                let gpu = compositor
+                    .compose_readable(&filmed, &draws)
+                    .expect("compose");
+                let actual = compositor.read_rgba8(&gpu).expect("readback");
+                let expected = compose_reference(&filmed, &reference);
+                assert_close(&actual, &expected, &format!("{what}, film, {style:?}"));
+                let stats = compositor.film_stats().expect("a film frame");
+                assert_eq!(
+                    stats.path,
+                    if gpu_refuses {
+                        FilmPath::Cpu
+                    } else {
+                        FilmPath::Gpu
+                    }
+                );
+                let unfilmed = ComposeView {
+                    vignettes: Vignettes {
+                        film: None,
+                        ..filmed.vignettes
+                    },
+                    ..filmed
+                };
+                assert_ne!(
+                    expected,
+                    compose_reference(&unfilmed, &reference),
+                    "{what}: the film changes the frame"
+                );
+                // An unknown look renders without its film.
+                let unknown = ComposeView {
+                    vignettes: Vignettes {
+                        film: Some(image_domain::FilmField { key: 8, ..film }),
+                        ..filmed.vignettes
+                    },
+                    ..filmed
+                };
+                assert_eq!(
+                    compose_reference(&unknown, &reference),
+                    compose_reference(&unfilmed, &reference)
+                );
+            }
+        }
+    }
+    install_film_renderer(None);
+}

@@ -23,7 +23,7 @@ pub struct FilmField {
     pub key: u64,
     /// The photo's grain seed (`raw_loader::CameraMetadata::grain_seed`).
     pub seed: u32,
-    /// The cropped frame `[x, y, width, height]` in drawn pixels; the film
+    /// The cropped frame `[x0, y0, x1, y1]` in drawn pixels; the film
     /// sees only this frame, so the screen and an export agree.
     pub frame: [f64; 4],
     /// The developed frame's long side in stored pixels, which sets the

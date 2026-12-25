@@ -399,6 +399,20 @@ impl PostCropField {
         }
     }
 
+    /// Display-referred `rgb` at a frame point after the film stage
+    /// (#479), which takes the place of the display step: Paint as
+    /// [`Self::apply_display`]; the Exposure style's offset on the
+    /// display-linear values, since the film has already developed the
+    /// scene.
+    pub fn apply_after_film(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        match self.exposure() {
+            Some(exposure) => exposure
+                .apply(rgb.map(srgb_to_linear), point)
+                .map(linear_to_srgb),
+            None => self.apply_display(rgb, point),
+        }
+    }
+
     /// `rgb` painted at `mask`: in linear light, darkening scales towards
     /// black and lightening blends towards white; Highlights spares bright
     /// pixels from darkening. Beyond an amount of ±1 the result passes
