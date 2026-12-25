@@ -54,12 +54,13 @@ be, where it sits in our pipeline, and how to keep the licences right.
   spektrafilm's data licence asks that its name is not used in product
   branding without asking, so the crate needs another name or Andrea
   Volpato's OK (see [Decisions](#decisions-for-thomas)).
-- **Spectral table: Arctic 2026 (beta04)**, CC BY-SA 4.0, from spektrafilm
-  itself, with the neutral print filters solved again for it. spektrafilm's
-  filter values were tuned with the Hanatos table, so with any other table
-  greys print slightly tinted (up to a\* −1.6, b\* −1.7 at mid-grey for
-  Ektar on Endura Premier); the solver takes 0.1 s and brings mid-grey back
-  to exactly neutral.
+- **Spectral table: Arctic 2026 (beta04)**, licence not confirmed yet (see
+  [section 6](#6-data-and-licences)), from spektrafilm itself, with the
+  neutral print filters solved again for it. spektrafilm's filter values
+  were tuned with the Hanatos table, so with any other table greys print
+  slightly tinted (up to a\* −1.6, b\* −1.7 at mid-grey for Ektar on
+  Endura Premier); the solver takes 0.1 s and brings mid-grey back to
+  exactly neutral.
 - **Speed.** On this Studio (M2 Ultra), Negs's GPU path renders 24 MP in 0.26 s and
   60 MP in 0.63 s with grain; our CPU port takes 1.6–4.0 s for 24 MP; Python spektrafilm takes 61 s for 24 MP. A GPU stage of
   our own, written for render-core, is the path to the targets in
@@ -241,7 +242,7 @@ upstream's 31, 90 in all.
   spectral windows; its `docs/adding-film-stocks.md` has eleven steps).
   Converting them ourselves would repeat that.
 
-**First offer:** a built-in starter set from spektrafilm's own profiles:
+**First offer:** a starter pack from spektrafilm's own profiles:
 Portra 400, Gold 200 and Ektar 100 on Portra Endura, Provia 100F scanned,
 and Double-X on 2302, so there is one slide and one B&W. Velvia 50, HP5
 Plus and the other Fotufilm stocks come in a film pack.
@@ -408,17 +409,22 @@ changed. Negs's conversions of them are CC BY-SA 4.0 too, and Negs keeps a
 
 | Table | Source | Licence | Ship? |
 |---|---|---|---|
-| Arctic 2026 (beta04) | spektrafilm `experimental` data | CC BY-SA 4.0 (spektrafilm data) | Yes, the built-in table |
-| Mallett 2019 | spektrafilm `experimental` data, from Mallett and Yuksel's 2019 paper | CC BY-SA 4.0 (spektrafilm data) | In a pack |
+| Arctic 2026 (beta04) | spektrafilm `experimental` data | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | Yes, in the starter pack |
+| Mallett 2019 | spektrafilm `experimental` data, from Mallett and Yuksel's 2019 paper | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | In a pack |
 | Athanor 2027 v1.0 | Paulo Cunha Martins, Alchemy Color | CC BY-SA 4.0 | In a pack |
 | Hanatos 2025 | hanatos (vkdt), via spektrafilm | None stated | No. Add-from-file only, or regenerate with vkdt's BSD-2 tools |
 
 Arctic and Mallett carry no licence line of their own: their `.toml`
-sidecars name only the method. They are CC BY-SA 4.0 because spektrafilm's
-README says "JSON profiles and LUTs are CC BY-SA 4.0" and Negs ships them
-under that licence; the licence file itself names the profiles and their
-derivatives. Confirm this with Andrea Volpato in the courtesy note before
-shipping the built-in table.
+sidecars name only the method. spektrafilm's README says "JSON profiles
+and LUTs are CC BY-SA 4.0" and Negs ships them under that licence, but the
+licence file itself names only the profiles and their derivatives. The
+enlarger filter curves (Schott KG3, a Canon lens, Thorlabs dichroics) are
+manufacturers' measured curves that spektrafilm collected, and no licence
+covers them clearly either. So the packs mark both `licence =
+"NOASSERTION"` (no claim made) in `SOURCES.toml`. These files are fine for
+our own private use and testing; their licence must be confirmed (or the
+files replaced) before any public release. The courtesy note asks Andrea
+Volpato.
 
 **Notice plan.**
 
@@ -573,9 +579,11 @@ spektrafilm on the same machine (`docs/benchmarks.md`).
 
 Three ways in, all through the same loading and checking code.
 
-**Built in.** The starter set from section 2 (five stocks, two papers) and
-one table, Arctic 2026, about 8 MB in total. Its neutral print filters are
-solved for Arctic when the set is built (below), and stored beside it.
+**Starter pack.** The starter set from section 2 (five stocks, two papers)
+and one table, Arctic 2026, about 8 MB in total. It is installed by hand
+(Settings ▸ Add Film Pack…), not built into the app. Its neutral print
+filters are solved for Arctic when the pack is built (below), and stored
+beside it.
 
 **Which table.** A grey ramp from −5 to +4 EV through four stock and paper
 pairs, and our three photos:
@@ -637,7 +645,10 @@ repository's README (`tkjaer/film-profiles`). In short:
   say `arctic2026beta04`.
 - The enlarger curves are spektrafilm data too: the default `TH-KG3` lamp
   reads Schott KG3, `TH-KG3-L` adds a lens curve. The Thorlabs dichroics
-  are optional (the default enlarger uses analytic ones).
+  are optional (the default enlarger uses analytic ones). Their licence is
+  not confirmed (see section 6).
+- `SOURCES.toml` gives each file's licence as SPDX. `NOASSERTION` means not
+  confirmed, and then `licence_note` says why.
 - A reader refuses a file that is not in `SOURCES.toml` or whose SHA-256
   differs.
 - Three packs so far: the starter pack (7.3 MB; 3.2 MB zipped),
@@ -767,7 +778,7 @@ Each step is a follow-up issue, split so lanes don't overlap:
    a crate (and later a repository) called `spektrafilm` is fine, or pick
    a neutral name such as `film-model` and describe it as "a Rust port of
    spektrafilm".
-3. **The built-in table:** Arctic 2026 (beta04) with re-solved filters.
+3. **The starter pack's table:** Arctic 2026 (beta04) with re-solved filters.
 4. **The starter set:** Portra 400, Gold 200 and Ektar 100 on Portra
    Endura, Provia 100F scanned, Double-X on 2302.
 5. **Ask Andrea about "or later"** at the same time? Optional; it would
