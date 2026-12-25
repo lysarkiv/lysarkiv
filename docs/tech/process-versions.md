@@ -67,6 +67,7 @@ colour controls (#56) are such controls. Per control:
 | Vibrance, saturation (#56) | Final pass, same place and rule as the tone controls |
 | Colour Grading (#267) | Final pass, on the encoded display values after the Tone Curve and before the post-crop vignette's Paint style; every process. Skipped while every saturation and luminance is 0, so no process was added |
 | Camera profile (#254) | Final pass: the matrices and HueSatMap after the lens vignetting gain and before exposure, the LookTable after the tone and colour controls, and the profile's tone curve (when it has one) in place of the process's base curve; every process. Skipped while no profile is chosen (or it is missing for the camera), so no process was added |
+| Film look (#478) | After the tone and colour controls (clipped to non-negative) and before the LUT, every process. It replaces the process's base curve (`BASE_V4` from process 4, none in 1–3) and the camera profile's look table and tone curve. No film look is an exact no-op, so no process; the look pins its own film model version. See [Film look](film-look.md#film-look-the-edit-model-478) |
 
 So in process 4 or later, a tone control reshapes the scene-linear values the
 base curve then maps, and in processes 1–3 the same values go straight to the
@@ -148,9 +149,16 @@ bias set to −2.72 EV, as in the exposure-bias demo. This exercises V18's
 brightening with a +2 EV correction. The unmodified RAFs select DR 100%
 and do not trigger that correction. Zero drift on those files shows only
 that those captures stayed unchanged; it does not mean V18 is neutral.
-The set covers Bayer and X-Trans RAWs and these two edit recipes. It does
-not cover every process change or setting: for example, it has no LinearRaw
-DNG for the ProRAW changes or Canon CRW for the ISO change.
+A third recipe, `film`, is the typical edits plus a film look (#478):
+the starter pack's Portra 400 on Portra Endura through Arctic 2026,
+pinned by hash. Its row's `film_not_rendered` says why the film stage
+did not run (no film stage in the build, or the data not installed), or
+is `null` when it did. Until #479 renders film, it always says so and the
+row renders like `typical`.
+
+The set covers Bayer and X-Trans RAWs and these three edit recipes. It
+does not cover every process change or setting: for example, it has no
+LinearRaw DNG for the ProRAW changes or Canon CRW for the ISO change.
 
 JSON goes to stdout and progress goes to stderr, so verify-on-studio can
 save the report or read its numbers. Being outside the limits is reported

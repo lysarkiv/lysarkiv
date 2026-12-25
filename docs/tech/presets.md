@@ -17,7 +17,8 @@ list of fields in the presets module:
 - **parts**, by `Section` id: the structured values a section owns beside
   its controls (`Section::has_structured_values`, an exhaustive match):
   white balance's mode, temperature and tint, black & white's switch, the
-  LUT (id, name, input), the vignette's style, the crop, the profile
+  film look (#478, kept by its hashes and names, and applied even while
+  its data is not installed), the LUT (id, name, input), the vignette's style, the crop, the profile
   corrections switch, spots and masks. They are stored in the settings
   document's own shape (`adjustments.white_balance`, `adjustments.masks`,
   ...) and applied with `Section::copy`, the code paste uses.
@@ -37,7 +38,7 @@ against `Section::copy`.
 **Groups.** Save offers the registry's sections, with Light split into
 Exposure (`light.exposure`) and Tone (the rest of Light): Exposure is
 per-photo, Tone is the look. Saved by default: Tone, Colour, Black &
-White, LUT, Detail and Effects; not: White Balance, Exposure, Lens,
+White, Film, LUT, Detail and Effects; not: White Balance, Exposure, Lens,
 Crop & Rotate (geometry), Spot Removal and Masks. A new section follows
 `Section::copied_by_default`. A preset's groups are read back from what
 it holds (`Preset::groups`).

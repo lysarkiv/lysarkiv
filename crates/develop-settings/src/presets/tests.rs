@@ -1423,3 +1423,30 @@ fn unique_path_takes_a_file_name_in_another_unicode_form() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_preset_carries_a_film_look_whole_and_switches_it_at_any_amount() {
+    // #478: like a LUT reference, the film look travels by its hashes and
+    // names, also when its data is not installed.
+    let source = Adjustments {
+        film: Some(crate::film::tests::look()),
+        ..Adjustments::default()
+    };
+    let film = PresetGroup::Section(Section::Film);
+    assert!(PresetGroup::defaults().contains(&film));
+    let preset = Preset::capture("Portra", &source, &[film]);
+    assert!(preset.parts().contains(&Section::Film));
+    let (loaded, warnings) = Preset::decode(&preset.encode()).expect("decode");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(loaded.apply_to(&Adjustments::default()).film, source.film);
+    assert_eq!(preset.groups(), [film]);
+
+    // A preset without the Film group keeps the photo's film look.
+    let tone = Preset::capture("Tone", &Adjustments::default(), &[PresetGroup::Tone]);
+    assert_eq!(tone.apply_to(&source).film, source.film);
+
+    let full = loaded.apply_to(&Adjustments::default());
+    let half = blend(&Adjustments::default(), &full, 50.0, &no_resolve);
+    assert_eq!(half.film, source.film);
+    assert_eq!(switched_parts(&Adjustments::default(), &full), ["Film"]);
+}

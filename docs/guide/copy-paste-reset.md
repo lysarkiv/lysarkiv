@@ -6,6 +6,8 @@ The **Photo** menu contains per-photo and selection edits:
   after asking which groups to take. Crop & Rotate and Masks are unticked
   by default, and the choice is remembered for the session. **Lens** takes
   the profile switch, Distortion, Vignetting Correction and Defringe.
+  **Film** takes the photo's film look, or its absence. Film simulation
+  has no panel yet, so for now only presets bring a film look.
 - **Paste Settings** (Shift-Cmd-V) pastes them onto the photo in Develop
   (one step of its history) or, in the Library, onto every selected photo.
 - **Sync Settings to Selection…** (Shift-Cmd-S) copies the current photo's

@@ -745,6 +745,7 @@ pub(crate) mod tests {
         adjustments.lens.vignetting_roundness = 0.0;
         // The post-crop vignette's style (#197) is no slider.
         adjustments.effects.vignette_style = image_domain::VignetteStyle::Paint;
+        adjustments.film = Some(crate::film::tests::look());
         adjustments.geometry = Geometry {
             crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
             straighten_degrees: 3.0,

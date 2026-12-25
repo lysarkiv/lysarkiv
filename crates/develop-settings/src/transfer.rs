@@ -118,6 +118,7 @@ pub(crate) mod tests {
         adjustments.spots = crate::document::tests::spots();
         adjustments.masks = crate::document::tests::masks();
         adjustments.lut = crate::document::tests::lut();
+        adjustments.film = Some(crate::film::tests::look());
         adjustments.profile = crate::document::tests::profile();
         crate::tone_curve::tests::shape_like_preset(&mut adjustments.tone_curve);
         adjustments

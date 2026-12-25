@@ -17,7 +17,9 @@ Spot Removal replaces the target's spots with the source's, which land on
 the same sensor pixels (they are kept in the stored frame), so dust healed
 on one frame of a shoot is healed on the rest whatever their orientation,
 crop or warp. LUT (#81) is ticked: a look travels, like a profile; it
-copies the LUT's id, name, input and strength (or its absence). The
+copies the LUT's id, name, input and strength (or its absence). Film
+(#478) is ticked too and copies the whole film look, or its absence
+([Film look](film-look.md#film-look-the-edit-model-478)). The
 checklist choice is remembered
 for the session.
 

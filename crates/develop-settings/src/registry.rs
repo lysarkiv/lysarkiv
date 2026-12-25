@@ -143,6 +143,9 @@ pub enum Section {
     /// Black & white (#130): whether the photo is converted, and the
     /// per-hue mix ([`Adjustments::black_white`]).
     BlackWhite,
+    /// A film look (#478, [`Adjustments::film`]): the film data it pins,
+    /// its model and every Film setting, as one value.
+    Film,
     /// A 3D LUT look (#81, [`Adjustments::lut`]): which LUT, its input
     /// encoding and its strength.
     Lut,
@@ -179,7 +182,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
@@ -187,6 +190,7 @@ impl Section {
         Self::ToneCurve,
         Self::ColorGrading,
         Self::BlackWhite,
+        Self::Film,
         Self::Lut,
         Self::Detail,
         Self::Geometry,
@@ -208,6 +212,7 @@ impl Section {
             Self::ToneCurve => "tone_curve",
             Self::ColorGrading => "color_grading",
             Self::BlackWhite => "black_white",
+            Self::Film => "film",
             Self::Lut => "lut",
             Self::Detail => "detail",
             Self::Geometry => "geometry",
@@ -229,6 +234,7 @@ impl Section {
             Self::ToneCurve => "Tone Curve",
             Self::ColorGrading => "Colour Grading",
             Self::BlackWhite => "Black & White",
+            Self::Film => "Film",
             Self::Lut => "LUT",
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
@@ -256,6 +262,7 @@ impl Section {
             Self::Lens => adjustments.geometry.profile_corrections = true,
             Self::BlackWhite => adjustments.black_white = Default::default(),
             Self::ToneCurve => adjustments.tone_curve = Default::default(),
+            Self::Film => adjustments.film = None,
             Self::Lut => adjustments.lut = Default::default(),
             Self::Profile => adjustments.profile = Default::default(),
             Self::Spots => adjustments.spots.clear(),
@@ -278,6 +285,7 @@ impl Section {
                 Self::Lens => adjustments.geometry.profile_corrections,
                 Self::BlackWhite => adjustments.black_white.is_default(),
                 Self::ToneCurve => adjustments.tone_curve.is_default(),
+                Self::Film => adjustments.film.is_none(),
                 Self::Lut => adjustments.lut.is_default(),
                 Self::Profile => adjustments.profile.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
@@ -314,6 +322,8 @@ impl Section {
             // amounts.
             Self::ToneCurve => to.tone_curve = from.tone_curve.clone(),
             // A look travels whole: the LUT, its input and its strength.
+            // A film look travels whole, with the data it pins (#478).
+            Self::Film => to.film = from.film.clone(),
             Self::Lut => to.lut = from.lut.clone(),
             // The profile travels by name and file; each target resolves
             // it for its own camera (#254).
@@ -345,6 +355,7 @@ impl Section {
             | Self::Effects
             | Self::BlackWhite
             | Self::ToneCurve
+            | Self::Film
             | Self::Lut
             | Self::Profile
             | Self::Geometry
@@ -1580,6 +1591,7 @@ mod tests {
                 "tone_curve",
                 "color_grading",
                 "black_white",
+                "film",
                 "lut",
                 "detail",
                 "geometry",

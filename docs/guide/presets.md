@@ -42,7 +42,7 @@ rest of the preset still applies).
 - **＋** on the heading (or **Photo ▸ Save Current Settings as
   Preset…**, **Shift-Cmd-N**) saves the photo's settings as a preset: a
   name, a group (or **New Group…**) and the groups of settings to save.
-  The look (Tone, Colour, Black & White, LUT, Detail, Effects) is ticked;
+  The look (Tone, Colour, Black & White, Film, LUT, Detail, Effects) is ticked;
   White Balance, Exposure, Lens, Crop, Spot Removal and Masks, which belong
   to one photo, are not, nor is Profile (tick it to save the camera
   profile). A name already in the group asks before replacing.
